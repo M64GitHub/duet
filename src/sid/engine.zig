@@ -72,6 +72,11 @@ const ReSid = struct {
     }
 };
 const dsp = @import("../audio/dsp.zig");
+// THE CHIPS' DC BLOCKER (s147, XXV.k/4) borrows DUST's, which has done
+// this job per slot since XIII: one unit, one cutoff, one set of
+// numbers to reason about. dust.zig is the PURE core (std + atomic +
+// rig, no reSID, no dsp), so this import adds no cycle and no weight.
+const dust = @import("dust.zig");
 const tapm = @import("../audio/tap.zig"); // XVIII THE SCOPE: the probe // THE ROOM (M17) — per-chip faders
 
 pub const PAL_CLOCK: f64 = 985248.0;
@@ -313,6 +318,17 @@ pub const SidEngine = struct {
     /// the pan-add: the chip is a mono source placed in the room, so
     /// EQ before pan is half the cost and the honest model (M17).
     chip_eq: [MAX_SIDS]dsp.Eq3 = @splat(.{}),
+    /// PER-CHIP DC BLOCKER (XXV.k/4 — internal_docs/BACKLOG.md's top
+    /// shelf since s138). reSID's own external filter high-passes at
+    /// ~16.7 Hz, but it steps that filter in INTEGERS
+    /// (`w0hp*delta_t*(Vlp - Vhp) >> 20`, vendor/resid/extfilt.cc), so
+    /// under about 10000 of a 734400 full scale the step TRUNCATES TO
+    /// ZERO and the offset the stage exists to remove sticks. It is
+    /// not a stop artifact: it rides every render, eats that much
+    /// headroom, and pours a DC into any send the strip feeds — a
+    /// delay hands it back one delay time later as a soft tick.
+    /// DUST's `DcBlock` at DUST's own 5 Hz, one per chip.
+    chip_dc: [MAX_SIDS]dust.DcBlock = @splat(.{}),
     /// f32 twin of `tmp` for the EQ path (the biquads run on floats;
     /// the bypassed loops keep converting inline, untouched).
     ftmp: [4096]f32 = undefined,
@@ -348,7 +364,9 @@ pub const SidEngine = struct {
     ctrl_shadow: [MAX_SIDS][3]u8 = @splat(@splat(0)),
 
     pub fn init(sample_rate: u32) SidEngine {
-        return .{ .sample_rate = sample_rate };
+        var e: SidEngine = .{ .sample_rate = sample_rate };
+        for (&e.chip_dc) |*d| d.config(sample_rate);
+        return e;
     }
 
     /// UI thread, BEFORE the device runs: hand the engine the room.
@@ -537,6 +555,7 @@ pub const SidEngine = struct {
     /// the flush.
     pub fn flushStrips(self: *SidEngine) void {
         for (&self.chip_eq) |*eq| eq.resetState();
+        for (&self.chip_dc) |*d| d.reset();
     }
 
     pub fn write(self: *SidEngine, sid_idx: usize, addr: u8, value: u8) void {
@@ -582,6 +601,7 @@ pub const SidEngine = struct {
         // biquad ring state zeroes where its host resets (M17):
         // offline renders start deterministic, nothing rings across
         for (&self.chip_eq) |*eq| eq.resetState();
+        for (&self.chip_dc) |*d| d.reset();
     }
 
     /// Add into an interleaved stereo f32 buffer, slicing at lane frames.
@@ -683,14 +703,25 @@ pub const SidEngine = struct {
                 var peak: f32 = 0;
                 const probing = tapm.codeIs(pcode, .sid_chip, ci);
                 const eq = &self.chip_eq[ci];
+                // THE STRIP'S HEAD (XXV.k/4): to float once, then the
+                // DC blocker, then everything else. Before the EQ and
+                // the fader ON PURPOSE — DUST's own comment says why
+                // ("applied AFTER the DC blocker so there is no offset
+                // for a moving gain to turn into a thump") — and
+                // before the meter, so the number on screen is the
+                // signal that leaves. All four branches below start
+                // from `ftmp` now; three of them used to convert
+                // inline.
+                const fsrc = self.ftmp[0..n];
+                for (self.tmp[0..n], 0..) |smp, i|
+                    fsrc[i] = @as(f32, @floatFromInt(smp)) * scale;
+                self.chip_dc[ci].process(fsrc);
                 if (taps.any and self.chip_sending[ci]) {
                     // THE SENDING PATH (M32) — one honest route: to
                     // float, EQ, fader, pan into `stmp`, then add it
                     // and tap it. It costs a buffer, and it only ever
                     // runs for a chip whose send is actually dialed.
                     const st = self.stmp[0 .. n * 2];
-                    for (self.tmp[0..n], 0..) |smp, i|
-                        self.ftmp[i] = @as(f32, @floatFromInt(smp)) * scale;
                     if (eq.on) eq.processMono(self.ftmp[0..n]);
                     const tgt = self.chip_tgt[ci];
                     const ramp_frames: f32 =
@@ -733,12 +764,9 @@ pub const SidEngine = struct {
                     continue;
                 }
                 if (eq.on) {
-                    // the EQ path (I.3c): convert once, filter MONO in
-                    // place, then fader + pan-add off the floats — the
-                    // meter stays post-EQ post-fader pre-pan (the
-                    // strip you hear)
-                    for (self.tmp[0..n], 0..) |smp, i|
-                        self.ftmp[i] = @as(f32, @floatFromInt(smp)) * scale;
+                    // the EQ path (I.3c): filter MONO in place, then
+                    // fader + pan-add off the floats — the meter stays
+                    // post-EQ post-fader pre-pan (the strip you hear)
                     eq.processMono(self.ftmp[0..n]);
                     if (!self.chip_on[ci]) {
                         for (self.ftmp[0..n], 0..) |v, i| {
@@ -767,14 +795,14 @@ pub const SidEngine = struct {
                         self.chip_ramp[ci].cur = fg;
                     }
                 } else if (!self.chip_on[ci]) {
-                    // the pre-mixer loop, byte for byte (bypass = the
-                    // old path; the peak scan is a pure read — M17)
-                    for (self.tmp[0..n], 0..) |smp, i| {
-                        const v = @as(f32, @floatFromInt(smp)) * scale;
+                    // the fader-bypassed path: pan-add straight off
+                    // the strip head (the peak scan is a pure read —
+                    // M17, and `ftmp` already holds what the probe
+                    // wants)
+                    for (self.ftmp[0..n], 0..) |v, i| {
                         out[i * 2] += v * g[0];
                         out[i * 2 + 1] += v * g[1];
                         peak = @max(peak, @abs(v));
-                        if (probing) self.ftmp[i] = v;
                     }
                 } else {
                     // the chip's fader rides the MONO signal pre-pan
@@ -785,13 +813,13 @@ pub const SidEngine = struct {
                         @floatFromInt(@max(self.sample_rate / 1000, 1));
                     const d = (tgt - self.chip_ramp[ci].cur) / ramp_frames;
                     var fg = self.chip_ramp[ci].cur;
-                    for (self.tmp[0..n], 0..) |smp, i| {
+                    for (self.ftmp[0..n], 0..) |fv, i| {
                         if (fg != tgt) {
                             fg += d;
                             if ((d > 0 and fg > tgt) or
                                 (d < 0 and fg < tgt)) fg = tgt;
                         }
-                        const v = @as(f32, @floatFromInt(smp)) * scale * fg;
+                        const v = fv * fg;
                         out[i * 2] += v * g[0];
                         out[i * 2 + 1] += v * g[1];
                         peak = @max(peak, @abs(v));

@@ -1379,3 +1379,82 @@ test "XXI.d: the SID rack renders the same samples whatever the span size" {
     while (off < small.len) : (off += 100 * 2) b.renderAt(small[off..@min(off + 100 * 2, small.len)], .{}, 1.0);
     try std.testing.expectEqualSlices(f32, &big, &small);
 }
+
+// XXV.k/4 THE CHIPS' DC — internal_docs/BACKLOG.md's top shelf since
+// s138, and the reason the baseline tag moved. reSID's external filter
+// exists to high-pass the mixer's offset away at ~16.7 Hz, but it steps
+// that filter in INTEGERS (`w0hp*delta_t*(Vlp - Vhp) >> 20`,
+// vendor/resid/extfilt.cc), so under about 10000 of a 734400 full scale
+// the step truncates to ZERO and the offset STICKS FOREVER.
+//
+// The minimal case is a 6581 with nothing playing: write $18 = $0F
+// (volume max, no filter, no voices) and the chip emits a CONSTANT
+// +1044.9 of 32768 -- 3.2 % of full scale, for as long as you render.
+// That is not a stop artifact and not a transient; it rides every
+// render, eats that headroom, and pours into any send the strip feeds.
+// One DcBlock per chip strip, at the strip's head, takes it out.
+test "XXV.k: the chip strip blocks DC, and the raw chip proves there is some" {
+    const std = @import("std");
+    const sidm = @import("sid/engine.zig");
+    const gpa = std.testing.allocator;
+
+    // ---- THE RAW CHIP: a constant, and it never decays.
+    var raw = try sidm.Sid.init(.mos6581, .interpolate, 48000);
+    defer raw.deinit();
+    raw.write(24, 0x0F);
+    var ibuf: [4800]i16 = undefined;
+    var sum: f64 = 0;
+    var n: usize = 0;
+    for (0..10) |_| {
+        raw.render(ibuf[0..]);
+        for (ibuf) |v| {
+            sum += @floatFromInt(v);
+            n += 1;
+        }
+    }
+    const raw_dc = sum / @as(f64, @floatFromInt(n)) / 32768.0;
+    try std.testing.expect(raw_dc > 0.03); // measured 0.0319 = +1044.9
+
+    // ---- THE STRIP: the same chip through the engine, and the mean
+    // lands on zero. The first buffer carries the blocker's own
+    // settling, so the pin reads the SECOND second onward -- a DC
+    // blocker is a filter, not a subtraction.
+    const eng = try gpa.create(sidm.SidEngine);
+    defer gpa.destroy(eng);
+    eng.* = sidm.SidEngine.init(48000);
+    defer eng.deinit();
+    eng.enabled.store(true, .release);
+    _ = try eng.addSid(.mos6581, .interpolate);
+    eng.write(0, 24, 0x0F);
+    var fbuf: [9600]f32 = undefined;
+    @memset(fbuf[0..], 0);
+    eng.render(fbuf[0..], .{}); // 4800 frames of settling, discarded
+    sum = 0;
+    n = 0;
+    for (0..10) |_| {
+        @memset(fbuf[0..], 0);
+        eng.render(fbuf[0..], .{});
+        var i: usize = 0;
+        while (i < fbuf.len) : (i += 2) {
+            sum += fbuf[i];
+            n += 1;
+        }
+    }
+    const strip_dc = @abs(sum / @as(f64, @floatFromInt(n)));
+    // the raw offset arrives at the strip scaled by gain*level
+    const scaled = raw_dc * eng.gain;
+    try std.testing.expect(strip_dc < scaled / 100.0);
+
+    // ---- AND IT IS RING STATE: both flushes clear it, like the EQ's.
+    eng.flushStrips();
+    try std.testing.expectEqual(@as(f32, 0), eng.chip_dc[0].y1);
+    eng.render(fbuf[0..], .{});
+    try std.testing.expect(eng.chip_dc[0].y1 != 0);
+    eng.resetAll();
+    try std.testing.expectEqual(@as(f32, 0), eng.chip_dc[0].y1);
+
+    // ---- CONFIGURED AT init, AT DUST'S OWN CUTOFF (one unit, one
+    // number): r = 1 - 2*pi*5/rate.
+    const want: f32 = 1.0 - (2.0 * std.math.pi * 5.0 / 48000.0);
+    try std.testing.expectApproxEqAbs(want, eng.chip_dc[0].r, 1e-7);
+}
