@@ -59,6 +59,20 @@
 # correlation is scale-invariant and wav_lr compares SIDE and SHAPE,
 # so neither check cares.
 #
+# FIVE ROWS RE-PINNED s150 (D4 THE STALE-PIN SWEEP), none of them a
+# regression: env-pitch +0.987 -> +0.991, nna-modes +0.995 -> +1.000,
+# pitch-scale +0.981 -> +0.982, autovib +0.976 -> +0.975 and moog
+# +0.994 -> +0.995. All five sit inside the 0.03 DRIFT bar, so nothing
+# ever flagged and nobody looked. Four moved at s147's T4 (THE TICK
+# TRUNCATES, which re-pinned the rows it went looking at and not these)
+# and moog at s149's XXVI.a/7, one commit after XXVI.a/6 had pinned it
+# at +0.994. EVERY ONE WAS PROVEN A STALE PIN AND NOT A MOVE THE SAME
+# WAY: the render at HEAD is `cmp`-identical to the same render from a
+# build of the baseline tag (`env-cluster`, 730d287), so the number the
+# file carried was already wrong when the tag was cut. That is the
+# check to repeat before re-pinning anything here — a pin is stale only
+# if the SOUND did not move.
+#
 # THE PAN VERDICT (dpan-priority, pinned 2026-08-06): when both default
 # pans are set, the SAMPLE's wins — openmpt renders section 1 hard LEFT.
 # player.zig's noteOn (the sample pan applied last, unconditionally) is CORRECT;
@@ -173,8 +187,8 @@ corr env-decay      tests/corpus/inst/env-decay.it      +1.000
 corr env-sustain    tests/corpus/inst/env-sustain.it    +1.000
 corr env-loop       tests/corpus/inst/env-loop.it       +0.992
 corr env-carry      tests/corpus/inst/env-carry.it      +1.000
-corr env-pitch      tests/corpus/inst/env-pitch.it      +0.987
-corr nna-modes      tests/corpus/inst/nna-modes.it      +0.995
+corr env-pitch      tests/corpus/inst/env-pitch.it      +0.991   # re-pinned s150, D4
+corr nna-modes      tests/corpus/inst/nna-modes.it      +1.000   # re-pinned s150, D4
 corr fadeout-rates  tests/corpus/inst/fadeout-rates.it  +1.000
 corr notemap-split  tests/corpus/inst/notemap-split.it  +0.999
 swing rand-vol      tests/corpus/inst/rand-vol.it
@@ -251,7 +265,7 @@ echo "== the pitch rows (I.3d++ — tools/wav_pitch.py, cents not correlation) =
 # +1594c, the cap's 6-cent shave included). Its RMS row pins +0.981
 # and would read the same with the scale halved — which is the whole
 # argument for judging these files in cents.
-corr  pitch-scale   tests/corpus/inst/pitch-scale.it    +0.981
+corr  pitch-scale   tests/corpus/inst/pitch-scale.it    +0.982   # re-pinned s150, D4
 pitch pitch-scale   tests/corpus/inst/pitch-scale.it    10
 pitch env-pitch     tests/corpus/inst/env-pitch.it      10
 # autovib.it (s32) wears 1_channel_moog's own sample-vibrato bytes
@@ -259,7 +273,7 @@ pitch env-pitch     tests/corpus/inst/env-pitch.it      10
 # riding openmpt's exact curve — same phase, same 1.4 s sweep-in,
 # ±34 cents at ~4.1 Hz (measured median 0.2c at pinning). The
 # correlation row would read +0.976 with the feature MISSING TOO.
-corr  autovib       tests/corpus/inst/autovib.it        +0.976
+corr  autovib       tests/corpus/inst/autovib.it        +0.975   # re-pinned s150, D4
 pitch autovib       tests/corpus/inst/autovib.it        10
 
 echo "== the level rows (s32 — tools/wav_level.py, dB not correlation) =="
@@ -450,4 +464,4 @@ corr razorbck tests/corpus/classics/razorbck.it       +0.999 30
 # the carry and the row reads +0.992 with its level median at 0.26 dB.
 # What survives is ~0.008 of correlation and a 1216-frame transport-END
 # difference (3141632 vs 3142848), which is a lead, not a ceiling.
-corr moog     tests/corpus/classics/1_channel_moog.it +0.994 30
+corr moog     tests/corpus/classics/1_channel_moog.it +0.995 30  # re-pinned s150, D4
