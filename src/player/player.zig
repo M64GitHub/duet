@@ -210,6 +210,26 @@ const Voice = struct {
     /// gain product alone says nothing about a decaying one-shot — see
     /// the VU block in updateVoices).
     src_peak: f32 = 0,
+
+    /// STOP THIS VOICE, AND ZERO ITS RAMP (s147, XXV.k — FINDINGS F23).
+    /// A voice that ends stops being mixed WITHOUT ramping down, so
+    /// the moment `active` goes false the emitted output is already 0
+    /// while `cur_l`/`cur_r` still hold whatever gain it last put in
+    /// the buffer. `noteOn` then starts the channel's next voice from
+    /// those gains on purpose ("ramp from the old gain, no click") —
+    /// which is right while the previous voice was still SOUNDING and
+    /// wrong once it was cut, because it ramps from a level nothing
+    /// has emitted for however long the channel was quiet. Zeroing
+    /// here makes the carry mean what its comment says. Every road out
+    /// of a voice goes through this: a cut, a DCA/NNA cut, a note-off
+    /// with no sustain, an envelope that ended at zero, a fadeout that
+    /// reached zero, a frequency slid out of range, an offset past the
+    /// end, and the four sample-end roads in `advance`.
+    inline fn silence(v: *Voice) void {
+        v.active = false;
+        v.cur_l = 0;
+        v.cur_r = 0;
+    }
 };
 
 // -------------------------------------------------------------- channel
@@ -2574,7 +2594,7 @@ pub const Player = struct {
 
     fn applyDca(self: *Player, v: *Voice, dca: u8) void {
         switch (dca) {
-            0 => v.active = false, // cut
+            0 => v.silence(), // cut
             1 => self.voiceKeyOff(v), // off
             2 => v.fading = true, // fade
             else => {},
@@ -2638,8 +2658,8 @@ pub const Player = struct {
                     ch.v.keyoff = true;
                     releaseSustain(&ch.v);
                     if (ch.v.smp) |s| {
-                        if (!s.flags.sustain) ch.v.active = false;
-                    } else ch.v.active = false;
+                        if (!s.flags.sustain) ch.v.silence();
+                    } else ch.v.silence();
                 }
             },
             itf.NOTE_FADE => {
@@ -2651,13 +2671,13 @@ pub const Player = struct {
                     ch.v.fading = true;
                 } else {
                     // no instrument = no fadeout concept: ~~~ cuts (IT sample mode)
-                    ch.v.active = false;
+                    ch.v.silence();
                 }
             },
             itf.NOTE_CUT => {
                 ch.note_ok = false;
                 self.emit(.note_off, .it, chan_idx, cell.note, 0);
-                ch.v.active = false;
+                ch.v.silence();
                 ch.v.vol = 0;
             },
             else => {
@@ -2683,12 +2703,12 @@ pub const Player = struct {
 
         const mapped = self.sampleForNote(ins_idx, note_in);
         if (mapped.smp == 0 or mapped.smp > self.mod.samples.len) {
-            ch.v.active = false;
+            ch.v.silence();
             return;
         }
         const smp = &self.mod.samples[mapped.smp - 1];
         if (smp.length == 0) {
-            ch.v.active = false;
+            ch.v.silence();
             return;
         }
         const inst = self.instrumentFor(ins_idx);
@@ -2741,7 +2761,19 @@ pub const Player = struct {
         ch.v.vol = if (cell.ins != 0) smp.vol else keep_vol;
         ch.v.sample_gvl = smp.global_vol;
         ch.v.freq = freq;
-        ch.v.cur_l = old_ramp_l; // ramp from the old gain, no click
+        // RAMP FROM THE OLD GAIN, NO CLICK — and since XXV.k that
+        // gain is honest: a voice that ENDED zeroes its own ramp on
+        // the way out (Voice.silence, FINDINGS F23), so `old_ramp_*`
+        // is either the level the previous voice is still emitting or
+        // exactly 0. Before, a channel that was cut and then
+        // retriggered ramped from a level nothing had emitted since
+        // the cut — inaudible while every gain is positive, and
+        // visible on a SURROUND channel, where the right side ramped
+        // from a stale POSITIVE value through zero to its negative
+        // target and the fold-down failed to cancel for one 10 ms
+        // window (surround.it's blocks 5 and 7 carried exactly one
+        // each).
+        ch.v.cur_l = old_ramp_l;
         ch.v.cur_r = old_ramp_r;
         ch.target_freq = freq;
         ch.note_ok = true;
@@ -2817,7 +2849,7 @@ pub const Player = struct {
                 } else {
                     // new-effects IT: offset past the end -> note not played
                     // (OffsetWithInstr.it "should remain silent")
-                    ch.v.active = false;
+                    ch.v.silence();
                     return;
                 }
             }
@@ -3208,7 +3240,7 @@ pub const Player = struct {
         for (&self.bg) |*v| {
             if (!v.active or v.host_chan != chan_idx) continue;
             switch (action) {
-                0 => v.active = false,
+                0 => v.silence(),
                 1 => self.voiceKeyOff(v),
                 2 => v.fading = true,
                 else => {},
@@ -3409,7 +3441,7 @@ pub const Player = struct {
         // IT cuts notes whose frequency slides out of range (DoubleSlide.it:
         // "the last few rows should stay silent")
         if (nf >= FREQ_CUT_HI or nf <= FREQ_CUT_LO) {
-            ch.v.active = false;
+            ch.v.silence();
             return;
         }
         ch.v.freq = nf;
@@ -3543,7 +3575,7 @@ pub const Player = struct {
                 if (r.ended) {
                     v.fading = true;
                     // envelope ended at zero -> voice is done
-                    if (env_vol == 0) v.active = false;
+                    if (env_vol == 0) v.silence();
                 }
             } else if (v.keyoff) {
                 v.fading = true;
@@ -3604,7 +3636,7 @@ pub const Player = struct {
                     @as(i32, @intCast(@min(ip.fadeout << 1, 65536)));
                 if (v.fadeout_vol <= 0) {
                     v.fadeout_vol = 0;
-                    v.active = false;
+                    v.silence();
                 }
             }
             // THE ENVELOPE DOT: the newest voice of the watched I##
@@ -3642,7 +3674,7 @@ pub const Player = struct {
             v.fadeout_vol -= 4096;
             if (v.fadeout_vol <= 0) {
                 v.fadeout_vol = 0;
-                v.active = false;
+                v.silence();
             }
         }
 
@@ -4244,7 +4276,7 @@ pub const Player = struct {
                 // forward branch below is this one mirrored.
                 const span = end - begin;
                 if (span == 0) {
-                    v.active = false;
+                    v.silence();
                     return false;
                 }
                 const under = (begin + inc) - v.pos; // 1..inc past begin
@@ -4254,7 +4286,7 @@ pub const Player = struct {
                 // voice. openmpt stops it — it does not bounce, and it
                 // does not wrap (measured, the ramp probe goes silent
                 // and stays silent).
-                v.active = false;
+                v.silence();
                 return false;
             }
         } else {
@@ -4268,13 +4300,13 @@ pub const Player = struct {
                 } else {
                     const span = end - begin;
                     if (span == 0) {
-                        v.active = false;
+                        v.silence();
                         return false;
                     }
                     v.pos = begin + (v.pos - end) % span;
                 }
             } else if (v.pos >= total) {
-                v.active = false;
+                v.silence();
                 return false;
             }
         }
@@ -7031,6 +7063,68 @@ test "s147: the volume column's vibrato wins the depth, and the two columns add 
     ch.cell = .{ .volcmd = .vibrato, .volparam = 1 };
     p.updateVoices();
     try std.testing.expectEqual(one, ch.v.out_freq);
+}
+
+test "s147: a voice that ENDS zeroes its ramp, and a sounding one hands it on" {
+    // FINDINGS F23, taken in XXV.k. noteOn carries the previous
+    // voice's cur_l/cur_r into the new one so a retrigger ramps from
+    // the old gain instead of clicking up from zero. That is right
+    // while the old voice was still SOUNDING and wrong once it ended:
+    // a voice that is cut stops being mixed WITHOUT ramping down, so
+    // its stored gains describe output nothing has emitted since. The
+    // next note then ramps out of a level that is not there.
+    //
+    // Invisible while every gain is positive; visible on a SURROUND
+    // channel, where the right side ramps from a stale POSITIVE value
+    // through zero to its negative target and the fold-down does not
+    // cancel for one 10 ms window (surround.it's blocks 5 and 7).
+    const gpa = std.testing.allocator;
+    var smp_data = [_]i16{0} ** 64;
+    var samples = [1]itf.Sample{.{ .length = 64, .data = &smp_data }};
+    var insts = [1]itf.Instrument{.{}};
+    for (&insts[0].note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 1 };
+    var mod = itf.Module{
+        .gpa = undefined, // never deinit'd: all storage is test-local
+        .arena = undefined,
+        .flags = .{ .instruments = true, .stereo = true },
+        .samples = &samples,
+        .instruments = &insts,
+    };
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(&mod, 48000);
+    const ch = &p.channels[0];
+
+    // ---- A SOUNDING VOICE HANDS ITS GAIN ON, exactly as before.
+    p.noteOn(ch, 61, 1);
+    ch.v.cur_l = 0.25;
+    ch.v.cur_r = -0.25; // a surround voice's right side is negative
+    p.noteOn(ch, 61, 1);
+    try std.testing.expectEqual(@as(f32, 0.25), ch.v.cur_l);
+    try std.testing.expectEqual(@as(f32, -0.25), ch.v.cur_r);
+
+    // ---- A CUT VOICE HANDS ON NOTHING. The cut is what the row
+    // `^^^` does (handleNote's NOTE_CUT arm); the gains go with it.
+    ch.v.cur_l = 0.25;
+    ch.v.cur_r = -0.25;
+    ch.cell = .{ .note = itf.NOTE_CUT };
+    p.triggerCell(ch);
+    try std.testing.expect(!ch.v.active);
+    try std.testing.expectEqual(@as(f32, 0), ch.v.cur_l);
+    try std.testing.expectEqual(@as(f32, 0), ch.v.cur_r);
+    p.noteOn(ch, 61, 1);
+    try std.testing.expectEqual(@as(f32, 0), ch.v.cur_l);
+    try std.testing.expectEqual(@as(f32, 0), ch.v.cur_r);
+
+    // ---- AND SO DOES A VOICE THAT RAN OFF THE END OF ITS SAMPLE:
+    // the other big family of endings, through `advance`.
+    ch.v.cur_l = 0.5;
+    ch.v.cur_r = 0.5;
+    ch.v.pos = @as(u64, 63) << 32;
+    try std.testing.expect(!Player.advance(&ch.v, @as(u64, 4) << 32));
+    try std.testing.expect(!ch.v.active);
+    try std.testing.expectEqual(@as(f32, 0), ch.v.cur_l);
+    try std.testing.expectEqual(@as(f32, 0), ch.v.cur_r);
 }
 
 test "s147: OLD EFFECTS doubles the vibrato depth, from every road" {
