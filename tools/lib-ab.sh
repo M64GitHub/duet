@@ -130,7 +130,22 @@ n=0; fail=0; skipped=0; known=0; newfiles=0
 # left channel goes p90 106.75 dB -> 5.20 and 41 bad windows -> 26.
 # Every one of the eight carries its before/after in tools/it-conform.py's
 # TABLE.
+#
+# s149, XXVI.a/1 -- THE NOTE FADE IS NOT A KEY-OFF. `~~~` starts the
+# fadeout and does nothing else: it does not set the key-off flag (so a
+# held volume envelope stays on its sustain point while the fade runs)
+# and in SAMPLE MODE it does nothing at all. FOUR more renders moved,
+# every one of them an openmpt player test again and every one a file
+# whose pattern carries a `~~~`: NoteFade-SmpMode (+0.033 -> +0.997,
+# PASSES), NoMapEffects (already listed above; F82's 6 dB step closed,
+# +0.891 -> +0.999, PASSES), OffsetWithInstr (-31.8 -> -34.9 dBFS),
+# ResetEnvNoteOffOldFx2 (+0.122 -> +0.076, still a GAP and XXVI.a/3's)
+# and test-notes1c (PASS both sides). No real module moved.
 KNOWN_DIFF=" \
+render:tests/corpus/openmpt-tests/NoteFade-SmpMode.it \
+render:tests/corpus/openmpt-tests/OffsetWithInstr.it \
+render:tests/corpus/openmpt-tests/ResetEnvNoteOffOldFx2.it \
+render:tests/corpus/openmpt-tests/test-notes1c.it \
 render:tests/corpus/openmpt-tests/NoMapEffects.it \
 render:tests/corpus/openmpt-tests/NoMap.it \
 render:tests/corpus/openmpt-tests/emptyslot.it \

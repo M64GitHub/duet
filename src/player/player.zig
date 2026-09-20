@@ -2739,16 +2739,27 @@ pub const Player = struct {
                 }
             },
             itf.NOTE_FADE => {
+                // THE NOTE FADE IS NOT A KEY-OFF (s149, XXVI.a). `~~~`
+                // starts the fadeout and does NOTHING else: it does not
+                // set the key-off flag, so a held volume envelope stays
+                // on its SUSTAIN point while the fade runs, and it does
+                // not release the sample's sustain loop. schism's
+                // csf_note_change sets `CHN_NOTEFADE` alone (the
+                // `default:` arm — "Impulse Tracker handles all unknown
+                // notes as fade internally"); ITTECH.TXT:462 describes
+                // only the fade arithmetic and never mentions the key.
+                // Keying off instead let the envelope escape its
+                // sustain: in NoMapEffects.it the instrument sustains
+                // at 64 and its next node is 32, so our render lost
+                // exactly 6 dB over the three ticks after the `~~~`
+                // while the file's own baked reference held (F82).
+                //
+                // In SAMPLE MODE it does nothing at all — there is no
+                // fadeout without an instrument, and the note must keep
+                // playing (NoteFade-SmpMode.it).
                 ch.note_ok = false;
                 self.emit(.note_off, .it, chan_idx, cell.note, 0);
-                if (self.mod.flags.instruments) {
-                    ch.v.keyoff = true;
-                    releaseSustain(&ch.v);
-                    ch.v.fading = true;
-                } else {
-                    // no instrument = no fadeout concept: ~~~ cuts (IT sample mode)
-                    ch.v.silence();
-                }
+                if (self.mod.flags.instruments) ch.v.fading = true;
             },
             itf.NOTE_CUT => {
                 ch.note_ok = false;
@@ -7403,4 +7414,104 @@ test "s147: OLD EFFECTS doubles the vibrato depth, from every road" {
         const expect: f64 = if (old) 100.0 else 50.0;
         try std.testing.expect(@abs(cents - expect) < 1.0);
     }
+}
+
+test "s149: a note fade is not a key-off, and in sample mode it is nothing" {
+    // XXVI.a/1. ITTECH.TXT gives the fade's ARITHMETIC (:207 "the
+    // fadeout Count is 1024", :462 "NFC = NFC - FadeOut") and never
+    // says what else `~~~` does; schism's csf_note_change answers it —
+    // the `NOTE_FADE`/`default` arm sets `CHN_NOTEFADE` and NOTHING
+    // ELSE, under `if (csf->flags & SONG_INSTRUMENTMODE)`, with the
+    // comment "Impulse Tracker handles all unknown notes as fade
+    // internally". So the key is NOT released: a volume envelope
+    // parked on its sustain point stays there while the fade runs, and
+    // the SAMPLE's sustain loop keeps looping.
+    //
+    // DUET keyed off as well, which let the envelope walk on. In
+    // openmpt's NoMapEffects.it that instrument sustains at 64 with its
+    // next node at 32, so our render lost exactly 6.0 dB over the three
+    // ticks after the `~~~` on row 0D while the file's own baked
+    // reference held — the whole of what FINDINGS F82 measured and
+    // could not explain.
+    const gpa = std.testing.allocator;
+    var smp_data = [_]i16{0} ** 64;
+    // a sample with BOTH loops: the sustain loop is the half a key-off
+    // gives up, and the fade must not give it up.
+    var samples = [1]itf.Sample{.{
+        .length = 64,
+        .data = &smp_data,
+        .flags = .{ .loop = true, .sustain = true },
+        .loop_begin = 0,
+        .loop_end = 64,
+        .sus_begin = 8,
+        .sus_end = 16,
+    }};
+    var insts = [1]itf.Instrument{itf.blankInstrument()};
+    for (&insts[0].note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 1 };
+    insts[0].fadeout = 256;
+    // 64 @ 0 -> 32 @ 3, SUSTAINING on node 0: NoMapEffects' own shape,
+    // where a released envelope falls 6 dB in three ticks.
+    insts[0].vol_env = .{
+        .on = true,
+        .sustain = true,
+        .nodes = 3,
+        .sus_begin = 0,
+        .sus_end = 0,
+        .points = blk: {
+            var pts: [25]itf.Envelope.Node = @splat(.{});
+            pts[0] = .{ .value = 64, .tick = 0 };
+            pts[1] = .{ .value = 32, .tick = 3 };
+            pts[2] = .{ .value = 0, .tick = 176 };
+            break :blk pts;
+        },
+    };
+    var mod = itf.Module{
+        .gpa = undefined, // never deinit'd: all storage is test-local
+        .arena = undefined,
+        .flags = .{ .instruments = true, .stereo = true },
+        .samples = &samples,
+        .instruments = &insts,
+    };
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(&mod, 48000);
+    const ch = &p.channels[0];
+
+    // ---- INSTRUMENT MODE: the fade starts, the key stays down.
+    p.noteOn(ch, 61, 1);
+    try std.testing.expect(ch.v.active);
+    ch.cell = .{ .note = itf.NOTE_FADE };
+    p.triggerCell(ch);
+    try std.testing.expect(ch.v.active); // still sounding
+    try std.testing.expect(ch.v.fading); // ... and fading
+    try std.testing.expect(!ch.v.keyoff); // but NOT keyed off
+    // ... so the SAMPLE's sustain loop is still the active one
+    try std.testing.expectEqual(@as(u32, 8), Player.activeLoop(&ch.v).begin);
+    try std.testing.expectEqual(@as(u32, 16), Player.activeLoop(&ch.v).end);
+
+    // ... and the VOLUME envelope stays parked on its sustain point:
+    // eight ticks of a released envelope would be at node 1 (32) by
+    // now, which is the 6 dB.
+    var t: u32 = 0;
+    while (t < 8) : (t += 1) p.voiceTick(&ch.v, 64, 64, 32);
+    try std.testing.expectEqual(@as(i32, 64), Player.envEval(&insts[0].vol_env, ch.v.env_vol.pos - 1));
+
+    // ---- `===` IS the key-off, and it does release both.
+    ch.cell = .{ .note = itf.NOTE_OFF };
+    p.triggerCell(ch);
+    try std.testing.expect(ch.v.keyoff);
+    try std.testing.expectEqual(@as(u32, 0), Player.activeLoop(&ch.v).begin);
+    try std.testing.expectEqual(@as(u32, 64), Player.activeLoop(&ch.v).end);
+
+    // ---- SAMPLE MODE: no instrument, no fadeout, nothing happens —
+    // the note must keep playing (openmpt's NoteFade-SmpMode.it, whose
+    // own message says the sample should sound all the way through).
+    mod.flags.instruments = false;
+    p.noteOn(ch, 61, 1);
+    try std.testing.expect(ch.v.active);
+    ch.cell = .{ .note = itf.NOTE_FADE };
+    p.triggerCell(ch);
+    try std.testing.expect(ch.v.active);
+    try std.testing.expect(!ch.v.fading);
+    try std.testing.expect(!ch.v.keyoff);
 }

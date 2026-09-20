@@ -152,15 +152,15 @@ LxxWith0Portamento-Linear         corr    +0.675   0.95  the same with linear sl
 MacroExtendedParam                silent   -24.5  -50.1  the extended MIDI macro parameter. GAP: 26 dB over the oracle
 MultiZxx                          silent   -24.2  -55.1  several Zxx on one row. GAP: 31 dB over the oracle
 NoMap                             sides   +0.900   0.95  an instrument's empty note-map slots. +0.286 -> +0.900 with s148's empty-map guard (XXVI.b), and its level residual against the oracle's own left channel goes median 107.22 dB -> 0.07, 51 bad windows -> 14. Still a GAP against the oracle's 0.999
-NoMapEffects                      sides   +0.891   0.95  effects in a cell whose note-map slot has no sample are IGNORED -- jumps, tempo, everything. THE LEN-DIFF IS CLOSED (s148, XXVI.b): +0.000 and 0.5 s of silence -> +0.891 and 9.39 s against the oracle's 9.375. Still a GAP, and what is left is NOT the note map: rows 00-0C track the file's own baked reference to 0.06 dB and the whole of the shortfall is a 6 dB step our render takes in the three ticks after the `~~~` on row 0D. The fade RATE is right (ITTECH:207/:462, and both engines hold 0.21 dB/tick from tick 4 on); the step is XXVI.a's
+NoMapEffects                      sides   +0.999   0.95  effects in a cell whose note-map slot has no sample are IGNORED -- jumps, tempo, everything. PASSES since s149 (XXVI.a/1): the LEN-DIFF closed at s148 (+0.000 and 0.5 s of silence -> +0.891 and 9.39 s against the oracle's 9.375), and F82's remaining 6 dB step was THE NOTE FADE KEYING OFF -- this instrument's volume envelope sustains at 64 with its next node at 32, so our `~~~` on row 0D walked it down 6 dB over three ticks where the file's own baked reference holds. +0.891 -> +0.999
 NoSlide                           corr    +0.993   0.95  a slide command with no parameter and no memory
 NoteFade                          corr    +0.999   0.95  the note-fade note in instrument mode
 NoteFade-InsMode                  corr    +1.000   0.95  a note fade must not reset the envelope
-NoteFade-SmpMode                  corr    +0.033   0.95  in SAMPLE mode a note-fade note does nothing and must not stop the sample. GAP: we stop it — our render is 15 dB quieter than the oracle's
+NoteFade-SmpMode                  corr    +0.997   0.95  in SAMPLE mode a note-fade note does nothing and must not stop the sample. PASSES since s149 (XXVI.a/1): we stopped it. +0.033 -> +0.997
 NoteOffInstr                      silent   -28.7  -46.5  a note-off beside an instrument number. GAP: 18 dB over the oracle
 Off-Porta                         sides   +0.999   0.95  a note-off picked up by a portamento
 Off-Porta-CompatGxx               sides   +0.297   0.95  the same with compatible Gxx. GAP: ours 0.297 against the oracle's 0.969
-OffsetWithInstr                   silent   -31.8  -50.1  Oxx beside a lone instrument number. GAP: 18 dB over the oracle
+OffsetWithInstr                   silent   -34.9  -50.1  Oxx beside a lone instrument number. GAP: 15 dB over the oracle (-31.8 -> -34.9 with s149's note-fade law, XXVI.a/1)
 PanReset                          silent   -32.4  -61.6  only a NOTE resets panning. GAP: 29 dB over the oracle
 PanResetInstr                     silent   -55.1  -51.7  the same through an instrument
 PanbrelloHold                     corr    -0.006   0.95  the panbrello offset is HELD on the rows after the command — the law XXV.f implemented. GAP: the oracle renders this one nearly silent and we do not
@@ -180,7 +180,7 @@ PortaSmpSwap                      sides   +0.918   0.95  the sample swap glitch.
 RandomPan                         corr    +0.995   0.95  pan swing must not be overridden by instrument pan or a pan envelope
 RandomWaveform                    corr    +0.995   0.95  panbrello's random waveform HOLDS for `speed` ticks — vibrato and tremolo do not. +0.994 -> +0.995 at XXV.k: the module's own randomness, re-rolled by the oracle (F68)
 ResetEnvNoteOffOldFx              sides   -0.280   0.95  envelopes on note-off with Old Effects ON. GAP: ours -0.280 against the oracle's 0.987
-ResetEnvNoteOffOldFx2             corr    +0.122   0.95  the second half of the same law. GAP
+ResetEnvNoteOffOldFx2             corr    +0.076   0.95  the second half of the same law. GAP (+0.122 -> +0.076 with s149's note-fade law, XXVI.a/1 — this file's row 12 is a `~~~` and its envelope no longer releases there)
 S7B_StillAppliesFilter            silent   -19.7  -50.8  S7B before the filter envelope's first tick still applies the filter. GAP: 31 dB over the oracle
 SCx-Reset                         silent   -22.8  -50.0  a lone instrument number after SCx resets the pitch. GAP: 27 dB over the oracle
 SampleNumberChange                sides   +0.999   0.95  a bare sample number change mid-note
