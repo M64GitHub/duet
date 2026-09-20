@@ -387,9 +387,35 @@ pub const VisitedMap = struct {
         self.* = fresh;
     }
 
+    /// THE AVALANCHE (s154, C5b). The map is a hash SET — an entry is
+    /// the 64-bit key and nothing else — so two different arrivals that
+    /// share a key are one arrival, and the second one ends the song.
+    /// FNV-1a is a BYTE-at-a-time hash; both hashes below absorb a whole
+    /// word per step, which is one multiply of diffusion, and multiplying
+    /// by an odd constant is a bijection — so `key` reduces to
+    /// `((FNV ^ pos)*P ^ sh) * P` and two arrivals collide exactly when
+    /// `(FNV ^ pos1)*P ^ sh1 == (FNV ^ pos2)*P ^ sh2`. **`pos` and the
+    /// loop count enter through the SAME multiplier**, so a step of +d in
+    /// the row and a step of -d in the count move the two sides by ±d*P
+    /// and cancel under XOR whenever the carries allow — and a row index
+    /// walking UP while a repeat count walks DOWN is *precisely* a pattern
+    /// loop. Measured over one order's 256 rows x 65 counts: **3.9 % of
+    /// keys collided.** splitmix64's finalizer on each hash takes that to
+    /// 0 of 66,560 (and 0 of 55,488 with two counts in flight); a 64-bit
+    /// hash that really avalanches collides over a 16,384-entry table with
+    /// probability ~7e-12.
+    fn avalanche(x: u64) u64 {
+        var z = x;
+        z = (z ^ (z >> 30)) *% 0xbf58476d1ce4e5b9;
+        z = (z ^ (z >> 27)) *% 0x94d049bb133111eb;
+        return z ^ (z >> 31);
+    }
+
     /// FNV-1a over the nonzero (channel, count) pairs, ascending
-    /// channel order — openmpt RowVisitor::LoopState. 0 = no loop in
-    /// flight (a real state always mixes, so it never lands on 0).
+    /// channel order, avalanched — openmpt RowVisitor::LoopState. 0 = no
+    /// loop in flight, and a real state never lands on it: the finalizer
+    /// is a bijection, so only `h == 0` maps to 0, and the FNV steps
+    /// reaching exactly 0 is a 2^-64 event.
     fn stateHash(channels: []const Channel) u64 {
         var h: u64 = 0xcbf29ce484222325;
         var any = false;
@@ -400,13 +426,14 @@ pub const VisitedMap = struct {
                 any = true;
             }
         }
-        return if (any) h else 0;
+        return if (any) avalanche(h) else 0;
     }
 
     fn key(pos: u32, sh: u64) u64 {
         var h: u64 = 0xcbf29ce484222325;
         h = (h ^ pos) *% 0x100000001b3;
         h = (h ^ sh) *% 0x100000001b3;
+        h = avalanche(h);
         return if (h == 0) 1 else h;
     }
 
@@ -5682,6 +5709,82 @@ fn patloopPlayer(gpa: std.mem.Allocator, mod: *const itf.Module) !struct { p: *P
     p.loop_song = false;
     p.playing.store(true, .release);
     return .{ .p = p, .vm = vm };
+}
+
+test "s154 C5b THE VISITED MAP'S KEYS: a pattern loop's arrivals are all DISTINCT" {
+    // THE DEFECT, MEASURED, NOT ARGUED. An offline render ends at the
+    // first arrival it has seen before, and the map is a hash SET — an
+    // entry is the 64-bit key and nothing else — so two arrivals that
+    // share a key are ONE arrival and the second one ends the song.
+    // Both hashes absorbed a whole word per FNV step, which is one
+    // multiply of diffusion, and `pos` and the loop count entered
+    // through the SAME multiplier: a row index walking UP against a
+    // repeat count walking DOWN cancelled under XOR. That is precisely
+    // a pattern loop, and 3.9 % of the (row, count) lattice collided.
+    // `forward 2 the 4th dimension.it` lost 46.70 s to it.
+    const gpa = std.testing.allocator;
+    const vm = try gpa.create(VisitedMap);
+    defer gpa.destroy(vm);
+    var chans: [64]Channel = @splat(.{});
+
+    // (1) THE ARRIVALS THAT WERE MEASURED, in the order a real loop
+    // makes them: rows 9 and 11 of order 1 on the first pass with no
+    // count in flight, both again with the count at 3, then row 9 with
+    // the count at 1. The old hash gave `(row 11, count 3)` and
+    // `(row 9, count 1)` the SAME key (0x38e156c78628c99a), so that
+    // last arrival read as a repeat and a 3-repeat loop died two rows
+    // into its final pass. The plain visits are not decoration: they
+    // are what gives row 9 its state entries, and without them the
+    // second clause of `visit` is never reached.
+    vm.reset();
+    try std.testing.expect(!vm.visit(1, 9, &chans));
+    try std.testing.expect(!vm.visit(1, 11, &chans));
+    chans[0].patloop_count = 3;
+    try std.testing.expect(!vm.visit(1, 9, &chans));
+    try std.testing.expect(!vm.visit(1, 11, &chans));
+    chans[0].patloop_count = 1;
+    try std.testing.expect(!vm.visit(1, 9, &chans));
+
+    // (2) THE WHOLE LATTICE a pattern loop walks: one order, 192 rows,
+    // counts 1..32. 6144 arrivals, every one of them new. (The table
+    // holds 16384, so nothing here is a capacity test.)
+    vm.reset();
+    for (1..33) |c| {
+        chans[0].patloop_count = @intCast(c);
+        for (0..192) |r| {
+            if (vm.visit(1, @intCast(r), &chans)) {
+                std.debug.print("collision at row {d} count {d}\n", .{ r, c });
+                return error.ArrivalsCollided;
+            }
+        }
+    }
+
+    // (3) TWO counts in flight at once — the state is a VECTOR, and
+    // two channels looping is what `patloop-breakinflight.it` does.
+    vm.reset();
+    for (1..9) |a| {
+        for (1..9) |b| {
+            chans[0].patloop_count = @intCast(a);
+            chans[3].patloop_count = @intCast(b);
+            for (0..48) |r| {
+                if (vm.visit(2, @intCast(r), &chans)) return error.ArrivalsCollided;
+            }
+        }
+    }
+    chans[0].patloop_count = 0;
+    chans[3].patloop_count = 0;
+
+    // (4) AND IT STILL ENDS A SONG. The map's whole job is to catch a
+    // real repeat: the same position with the same state, and the
+    // no-loop-in-flight case that carries no state entry at all.
+    vm.reset();
+    try std.testing.expect(!vm.visit(0, 0, &chans));
+    try std.testing.expect(vm.visit(0, 0, &chans));
+    chans[0].patloop_count = 7;
+    try std.testing.expect(!vm.visit(0, 5, &chans));
+    try std.testing.expect(vm.visit(0, 5, &chans));
+    chans[0].patloop_count = 6;
+    try std.testing.expect(!vm.visit(0, 5, &chans));
 }
 
 test "I.3d+ SBx: a beaten loop still arms, the count carries through B00, the state map ends the song" {

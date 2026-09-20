@@ -2762,6 +2762,47 @@ def patloop_corpus(dirpath):
     s.orders = [0, 1, 2]
     emit(s, "patloop-pastend.it")
 
+    # patloop-fullcount (s154, XXV C5b) — THE LOOP THAT MUST RUN ITS
+    # WHOLE COUNT. Every other file here pins what the transport DOES;
+    # this one pins the thing that decides when a render is OVER, and
+    # the two are not the same machine. An offline render ends at the
+    # first arrival it has seen before, and an arrival is
+    # (order, row, the in-flight loop counts) — so a pattern loop
+    # revisits its rows LEGALLY, once per pass, with a different count
+    # each time. The map is a hash SET, so two arrivals that share a
+    # key are one arrival and the second one ends the song; both hashes
+    # absorbed a whole word per FNV step, which is one multiply of
+    # diffusion, and `pos` and the count entered through the SAME
+    # multiplier. A row index walking UP while a repeat count walks
+    # DOWN is exactly a pattern loop, and 3.9 % of the (row, count)
+    # lattice collided.
+    #
+    #   order 0 -> pattern 0    8 rows, a ladder
+    #   order 1 -> pattern 1   48 rows; SB0 on row 24, SB6 on row 47,
+    #                          so rows 24-47 play SEVEN times in all
+    #   order 2 -> pattern 2    8 rows, a DIFFERENT ladder
+    #
+    # 208 rows = 24.96 s, which is openmpt's duration to the
+    # millisecond. The pre-fix engine collided on pass four and ended
+    # the song at 14.59 s, 42 % short, with pattern 2 never reached.
+    #
+    # THE ASSERTION IS THE LENGTH, and it has to be: the RMS-envelope
+    # correlation reads **+0.992 on that 42 %-short render** against
+    # +0.998 on a right one, because Pearson over the overlap cannot
+    # see music that is simply missing from the end. it-ab's `dur`
+    # judge exists for this row.
+    s, t = song("patloop fullcount")
+    p0 = s.pattern(rows=8)
+    rungs(s, p0, 0)
+    p1 = s.pattern(rows=48)
+    p1.set(24, 0, fx="SB0")
+    p1.set(47, 0, fx="SB6")
+    rungs(s, p1, 3)
+    p2 = s.pattern(rows=8)
+    rungs(s, p2, 5)
+    s.orders = [0, 1, 2]
+    emit(s, "patloop-fullcount.it")
+
 
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "hybrid-demo":

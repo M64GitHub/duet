@@ -104,6 +104,32 @@ corr() { # corr <name> <file> <expect> [seconds-cap]
   printf "%-16s %s  expect %s  %s\n" "$name" "$c" "$expect" "$flag"
 }
 
+dur() { # dur <name> <file> — THE LENGTH JUDGE (s154, XXV C5b).
+  # Correlation CANNOT see a render that simply STOPS. Pearson runs
+  # over the overlap, so a render 42 % short of the oracle still scores
+  # **+0.992** where a right one scores +0.998 — 0.006 apart, a fifth of
+  # this script's own DRIFT bar, which is a row that can never fail. The
+  # tree has called a LEN-DIFF the severest thing a board can say since
+  # s148 and it-ab had no road to it; this is that road. No pinned
+  # number to go stale: the oracle is rendered beside us and the two
+  # WAVS are measured. The bar is it-conform.py's own,
+  # max(0.15 s, 3 % of the oracle) — the oracle's tail alone is ~0.05 s.
+  name=$1 file=$2
+  $BIN --render "$T/$name-ours.wav" "$file" >/dev/null 2>&1
+  cp "$file" "$T/$name.it"
+  $OMP "$T/$name.it" >/dev/null 2>&1
+  python3 - "$T/$name-ours.wav" "$T/$name.it.wav" "$name" <<'PYEOF'
+import sys, wave
+def secs(p):
+    with wave.open(p) as w: return w.getnframes() / float(w.getframerate())
+o, r, name = secs(sys.argv[1]), secs(sys.argv[2]), sys.argv[3]
+bar = max(0.15, 0.03 * r)
+d = o - r
+print("%-16s ours %7.2fs  ref %7.2fs  diff %+6.2fs  %s"
+      % (name, o, r, d, "LEN-DIFF" if abs(d) > bar else ""))
+PYEOF
+}
+
 swing() { # swing <name> <file> — the RANDOM-VOLUME judge (I.2e).
   # Correlation CANNOT judge randomness: a no-swing build correlates
   # with openmpt BETTER than a differently-swung one (0.90 vs 0.85,
@@ -481,6 +507,22 @@ corr pl-plain     tests/corpus/patloop/patloop-plain.it         +1.000
 corr pl-target    tests/corpus/patloop/patloop-carrytarget.it   +0.996
 corr pl-break     tests/corpus/patloop/patloop-breakinflight.it +0.956
 corr pl-pastend   tests/corpus/patloop/patloop-pastend.it       +1.000
+# THE LOOP THAT MUST RUN ITS WHOLE COUNT (s154, XXV C5b) — and the one
+# row here whose assertion is the LENGTH, because on this defect the
+# correlation is nearly blind. `patloop-fullcount.it` loops rows 24-47
+# of a 48-row pattern seven times over and then plays an eighth order:
+# 208 rows, 24.96 s, openmpt's duration to the millisecond. An offline
+# render ends at the first arrival it has seen before and an arrival is
+# (order, row, the in-flight loop counts) — but the map is a hash SET,
+# and BOTH its hashes absorbed a whole word per FNV step, which is one
+# multiply of diffusion, with `pos` and the count entering through the
+# SAME multiplier. A row walking UP against a count walking DOWN
+# cancelled: 3.9 % of the (row, count) lattice collided, and this file
+# collided on pass four and ended at **14.59 s**, 42 % short, its last
+# order never reached. Measured at authoring: **diff +0.04 s with the
+# avalanche, -10.37 s without** — while the CORRELATION reads +0.998
+# against +0.992, which is why this row is a `dur` and not a `corr`.
+dur  pl-fullcount tests/corpus/patloop/patloop-fullcount.it
 # the two openmpt originals the laws were named after: LoopBreak's
 # five-pass Cxx/SBx dance (was +0.930 over a 1.6-vs-2.5 s truncation),
 # sbx-priority's 31.5 s carried-count cycle (was 6.3 s of it)
