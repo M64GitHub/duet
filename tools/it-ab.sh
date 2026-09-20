@@ -397,6 +397,22 @@ echo "== the transport laws (I.3d+ — tests/corpus/patloop + the two openmpt lo
 # against libopenmpt before pinning (the omptrace technique, GOTCHAS
 # § The oracle). The DURATION is the assertion as much as the shape:
 # pre-I.3d+ these read 0.4-6.3 s where the oracle plays 1.4-31.6 s.
+# THE ORDER LIST'S OUT-OF-RANGE ENTRY (s152, XXV C5a) — the row that
+# would have caught eight real modules ending in the wrong place. Its
+# file lives in inst/ with the rest of this pass's pins. An order byte
+# at or past the file's PatNum is SKIPPED like `+++` (measured on
+# openmpt over seven detected tracker stamps and the 200..253 band;
+# ITTECH stops at "Valid values are from 0->199"), while a pattern the
+# file DECLARED and left empty still costs its 64 rows — and the file
+# carries both clauses, because telling them apart is the whole law.
+# THE SLOT LAW is why this survived to s151: all 256 slots exist, so
+# the guard that asked `>= patterns.len` could never fire and every
+# out-of-range entry played as an empty pattern. Measured at
+# authoring: skipping +1.000 (19.2 s vs 19.2 s), playing them
+# **+0.108** (34.6 s vs 19.2 s, lag 950 ms) — the gaps sit in the
+# MIDDLE of the list, so everything after the first one is displaced
+# and the correlation collapses instead of truncating.
+corr order-oor    tests/corpus/inst/order-oor.it               +1.000
 corr pl-armcarry  tests/corpus/patloop/patloop-armcarry.it      +0.984
 corr pl-listend   tests/corpus/patloop/patloop-listend.it       +0.984
 corr pl-plain     tests/corpus/patloop/patloop-plain.it         +1.000

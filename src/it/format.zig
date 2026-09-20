@@ -423,6 +423,15 @@ pub const Module = struct {
     patterns: []Pattern = &.{},
     /// The allocation behind `patterns` — see PATTERNS_CAP.
     patterns_buf: []Pattern = &.{},
+    /// **THE DECLARED SPAN** — the file's `PatNum`, kept because the
+    /// SLOT LAW cannot re-derive it. Every slot exists here (M27), so
+    /// `patterns.len` is 256 for every song and says nothing about
+    /// which of them the FILE had; an order byte at or past `PatNum`
+    /// points at a pattern that is not in the file, and the transport
+    /// has to be able to tell that from a pattern the file declared and
+    /// left empty. 0 = a module assembled by hand — read it through
+    /// `patternSpan()`, never raw.
+    declared_patterns: usize = 0,
     samples: []Sample = &.{},
     instruments: []Instrument = &.{},
     message: []const u8 = "",
@@ -807,6 +816,32 @@ pub const Module = struct {
         var n = self.patterns.len;
         while (n > 1 and self.patterns[n - 1].isBlank()) n -= 1;
         return n;
+    }
+
+    /// **HOW MANY PATTERN SLOTS THIS SONG HAS** — the range an order
+    /// byte must land inside to name a pattern at all (XXV / C5a): the
+    /// file's own `PatNum`, or the highest MATERIALIZED slot, whichever
+    /// reaches further. *The file says what it declared; `live()` says
+    /// what you paid for.* Floored at 1, like `patternCount()`.
+    ///
+    /// Both halves were measured and neither alone is enough.
+    /// `local/trance/deep in space.it` declares 90 patterns and its 90th
+    /// is EMPTY — openmpt plays it as 64 empty rows and an order names
+    /// it — so a CONTENT count is too small; and the first keystroke in
+    /// a fresh slot must make that slot playable at once (M27:
+    /// `materializePattern` is what pays for it, and it runs BEFORE the
+    /// cell lands), so `PatNum` is too small too. `live()` rather than
+    /// `isBlank()` for that second half: a slot you have been into is
+    /// yours whether or not you have typed in it yet, and the whole walk
+    /// is then pointer comparisons — this is read on the audio thread.
+    ///
+    /// A module assembled by hand (a test fixture, a synthesized page)
+    /// declares nothing and materializes everything, so its span is its
+    /// whole table, which is the only answer that can be right for it.
+    pub fn patternSpan(self: *const Module) usize {
+        var n = self.patterns.len;
+        while (n > 0 and !self.patterns[n - 1].live()) n -= 1;
+        return @max(self.declared_patterns, @max(n, 1));
     }
 
     /// Highest channel with any pattern content, +1 — or **null when
@@ -1271,6 +1306,44 @@ test "slot law: the counts walk down from the top, and patterns floor at 1" {
 
     // and the shared silence is SHARED: two untouched slots, one block
     try t.expectEqual(m.patterns[5].cells.ptr, m.patterns[9].cells.ptr);
+}
+
+test "C5a patternSpan: the file's PatNum, or the highest slot you paid for" {
+    const m = try Module.createEmpty(t.allocator, "span");
+    defer m.deinit();
+
+    // a fresh song declares nothing and has materialized nothing, so
+    // the floor is the whole answer: pattern 00 and no further
+    try t.expectEqual(@as(usize, 0), m.declared_patterns);
+    try t.expectEqual(@as(usize, 1), m.patternSpan());
+
+    // THE FILE'S HALF. `green azid.it`'s shape: 49 patterns declared,
+    // orders reaching 49/149/194. Those three name nothing.
+    m.declared_patterns = 49;
+    try t.expectEqual(@as(usize, 49), m.patternSpan());
+
+    // ... and a DECLARED slot that is EMPTY is still inside it —
+    // `deep in space.it` is 90 patterns whose 90th holds nothing and
+    // an order names it, so `patternCount()` alone is too small
+    m.declared_patterns = 90;
+    try t.expectEqual(@as(usize, 1), m.patternCount());
+    try t.expectEqual(@as(usize, 90), m.patternSpan());
+
+    // THE CONTENT'S HALF, and it is `live()` not `isBlank()`: the first
+    // keystroke in a slot the file never had pays for that slot
+    // BEFORE the cell lands (M27's materializePattern), and the span
+    // has to move on the payment or the order would be skipped for one
+    // keypress. Slot 0x95 = 149, one of `green azid`'s own three.
+    try m.materializePattern(149);
+    try t.expectEqual(@as(usize, 1), m.patternCount()); // still nothing in it
+    try t.expectEqual(@as(usize, 150), m.patternSpan()); // ... and still playable
+    m.patterns[149].cells[0] = .{ .note = 61, .ins = 1 };
+    try t.expectEqual(@as(usize, 150), m.patternCount());
+    try t.expectEqual(@as(usize, 150), m.patternSpan()); // the two agree now
+
+    // the file's half never shrinks under the content's
+    m.declared_patterns = 200;
+    try t.expectEqual(@as(usize, 200), m.patternSpan());
 }
 
 test "slot law: an add fills the first blank, and a NAMED slot overrides it" {

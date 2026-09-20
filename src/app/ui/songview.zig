@@ -190,8 +190,10 @@ pub const Timeline = struct {
     /// Seconds at which each order position starts.
     start: [itf.ORDERS_CAP + 8]f32 = @splat(0),
     total: f32 = 0,
-    /// The position the song stops on (the `---`, or a pattern that is
-    /// not there). Everything at or after it is not in the song.
+    /// The position the song stops on — the `---`, or the end of the
+    /// list. Everything at or after it is not in the song. An entry
+    /// OUTSIDE the pattern span does not stop it: it is skipped like
+    /// `+++` (C5a, and the player reads it the same way).
     ends: usize = 0,
     /// The clock CHANGED en route, so naming one is a lie.
     varies: bool = false,
@@ -211,16 +213,23 @@ pub fn timelineOf(m: *const itf.Module, sd_mask: u64) Timeline {
     var speed: f32 = @floatFromInt(@max(m.speed, 1));
     var tempo: f32 = @floatFromInt(@max(m.tempo, 32));
     tl.ends = m.orders.len;
+    const span = m.patternSpan();
     var clock: f32 = 0;
     for (m.orders, 0..) |o, i| {
         if (i < tl.start.len) tl.start[i] = clock;
-        // the END mark and a pattern that is not there both stop the
-        // song — the player's own reading of either
-        if (o == ordedit.END or (o <= ordedit.MAX_PATTERN and o >= m.patterns.len)) {
+        // the END mark stops the song — the player's own reading of it
+        if (o == ordedit.END) {
             tl.ends = i;
             break;
         }
         if (o >= ordedit.SKIP) continue; // +++ costs no time
+        // ... and an entry outside the pattern span IS a `+++` (C5a):
+        // it names a pattern the file does not have, so it costs no
+        // time either. The old test asked `>= m.patterns.len`, which
+        // the slot law makes unreachable, so this clock used to spend a
+        // whole empty pattern on every such entry — the same 30.65 s
+        // the render spent on `green azid.it`.
+        if (o >= span) continue;
         const pat = &m.patterns[o];
         var row: usize = 0;
         while (row < pat.rows) : (row += 1) {
@@ -360,6 +369,7 @@ fn drawOrders(
 
     const total = m.orders.len;
     const first = firstVisible(st.song.order, total, visible);
+    const span = m.patternSpan(); // once per draw, not once per row
 
     var i: usize = 0;
     while (i < visible) : (i += 1) {
@@ -390,7 +400,14 @@ fn drawOrders(
         // PAT — the cell the cursor edits
         var ob: [4]u8 = undefined;
         const txt = ordedit.orderText(o, &ob);
-        const bad = o <= ordedit.MAX_PATTERN and o >= m.patterns.len;
+        // NAMES NOTHING (C5a): a number at or past the song's pattern
+        // span. It is not an error and it does not end the song — the
+        // transport skips it like a `+++` — but it is worth SEEING,
+        // because nothing else on the screen says the position is
+        // silent. The test used to ask `>= m.patterns.len`, which the
+        // slot law makes unreachable for any byte a u8 can hold, and
+        // the colour it guarded had never once been drawn.
+        const bad = o <= ordedit.MAX_PATTERN and o >= span;
         const pbg = if (focused)
             (if (st.blink_on) theme.cursor_bg else theme.cursor_bg_blink)
         else
@@ -399,7 +416,7 @@ fn drawOrders(
         const pfg = if (focused)
             theme.cursor_fg
         else if (bad)
-            theme.accent_pink // names a pattern that is not there: the song ENDS here
+            theme.accent_pink // names a pattern the song does not have
         else if (o > ordedit.MAX_PATTERN)
             theme.text_dim
         else if (isRepeat(m.orders, idx))
@@ -408,8 +425,10 @@ fn drawOrders(
             theme.text_bright;
         c.putStr(x0 + PAT_X, y, txt, pfg, pbg);
 
-        if (o > ordedit.MAX_PATTERN) {
-            // a mark has no length and no time of its own
+        if (o > ordedit.MAX_PATTERN or bad) {
+            // a mark has no length and no time of its own — and nor
+            // does a position that names nothing, which is the same
+            // thing spelled in decimal (C5a)
             c.putStr(x0 + LEN_X, y, "  -", theme.dots, rbg);
             c.putStr(x0 + TIME_X, y, "   - ", theme.dots, rbg);
             continue;

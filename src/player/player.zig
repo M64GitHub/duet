@@ -1507,8 +1507,9 @@ pub const Player = struct {
     /// XXI.d — the playhead of a PARKED transport (a `seek` or a
     /// pattern request taken while stopped): the order and row the
     /// first tick will land on, the pattern that order names (a
-    /// read-only walk past `+++`; a list end or `---` leaves the
-    /// pattern as it stands). Published so `position()` says where the
+    /// read-only walk past `+++` and past an entry outside the pattern
+    /// span, which is the same thing — C5a; a list end or `---` leaves
+    /// the pattern as it stands). Published so `position()` says where the
     /// song will start, before it does.
     fn publishParked(self: *Player) void {
         var order: u32 = self.cur_order;
@@ -1518,11 +1519,12 @@ pub const Player = struct {
             // a parked pattern request: cur_pattern is the target
             if (row >= self.patternRows()) row = 0;
         } else {
+            const span = self.mod.patternSpan();
             var o: i32 = self.process_order + 1;
             while (o >= 0 and o < self.mod.orders.len) : (o += 1) {
                 const e = self.mod.orders[@intCast(o)];
-                if (e == 0xFE) continue;
-                if (e == 0xFF or e >= self.mod.patterns.len) break;
+                if (e == 0xFE or (e < 0xFE and e >= span)) continue; // +++ (C5a)
+                if (e == 0xFF) break;
                 order = @intCast(o);
                 pattern = e;
                 if (row >= self.mod.patterns[e].rows) row = 0;
@@ -2076,6 +2078,7 @@ pub const Player = struct {
             };
         }
         // mirror of incrementOrder's walk, without state changes
+        const span = self.mod.patternSpan();
         var order = self.process_order;
         var guard: usize = 0;
         while (true) {
@@ -2096,7 +2099,7 @@ pub const Player = struct {
                     continue;
                 },
                 else => {
-                    if (o >= self.mod.patterns.len) return null;
+                    if (o >= span) continue; // out of range = +++ (C5a)
                     const rows = self.mod.patterns[o].rows;
                     return self.peekGuard(@intCast(order), .{
                         .pattern = o,
@@ -2220,6 +2223,7 @@ pub const Player = struct {
     fn incrementOrder(self: *Player) void {
         self.process_row = self.break_row;
         self.break_row = 0;
+        const span = self.mod.patternSpan();
         var guard: usize = 0;
         while (true) {
             guard += 1;
@@ -2255,10 +2259,19 @@ pub const Player = struct {
                     continue;
                 },
                 else => {
-                    if (o >= self.mod.patterns.len) {
-                        self.endSong(); // corrupt order entry
-                        return;
-                    }
+                    // THE ORDER LIST'S OUT-OF-RANGE ENTRY (C5a): a byte
+                    // at or past the song's pattern span names a pattern
+                    // that is not in the file, and it is SKIPPED — `+++`
+                    // in every way but its spelling. ITTECH says only
+                    // "valid values are from 0->199" and stops; the law
+                    // is openmpt's, measured (tests/corpus/inst/
+                    // order-oor.it), and it does not branch on the
+                    // tracker stamp. We used to play such an entry as an
+                    // empty 64-row pattern, because THE SLOT LAW makes
+                    // every one of the 256 slots exist and this guard
+                    // asked `patterns.len` — a test that can never fire.
+                    // `green azid.it` ran 30.65 s long on six of them.
+                    if (o >= span) continue;
                     self.cur_order = @intCast(self.process_order);
                     self.cur_pattern = o;
                     // NOTE: per-channel patloop state deliberately
@@ -5737,6 +5750,71 @@ test "I.3d+ SBx: a carried target past the pattern's end continues with the next
         // wrap: (0,0) with count=1 was seen on pat0's loop return - end
     });
     try std.testing.expect(h.p.ended);
+}
+
+// THE ORDER LIST'S OUT-OF-RANGE ENTRY (s152, XXV C5a). ITTECH's four
+// lines on the order list name 255 and 254 and say "Valid values are
+// from 0->199"; they do not say what a value inside that range does
+// when it points at a pattern THE FILE DOES NOT HAVE. openmpt SKIPS it
+// — measured on a render and on `--info`, over seven detected tracker
+// stamps and over the 200..253 band as well (tests/corpus/inst/
+// order-oor.it, whose walk this test is) — and the law does not branch
+// on the stamp.
+//
+// We played it as an empty 64-row pattern for 151 sessions, because
+// THE SLOT LAW hands every song all 256 slots and this guard asked
+// `>= mod.patterns.len`: a test that can never fire on a byte a `u8`
+// can hold. Eight real modules ran 1.6 to 35.5 s long on it.
+test "C5a: an order past the pattern span is skipped like +++, a declared empty one plays" {
+    const gpa = std.testing.allocator;
+    var cells: [4][2 * itf.MAX_CHANNELS]itf.Cell = @splat(@splat(.{}));
+    var pats: [4]itf.Pattern = undefined;
+    for (&pats, 0..) |*p, i| p.* = .{ .rows = 2, .cells = cells[i][0..] };
+    // the corpus file's own order list: a byte just past the count, and
+    // one in the band ITTECH calls invalid, with a DECLARED pattern
+    // between them that must still cost its rows
+    var orders = [_]u8{ 0, 5, 1, 3, 200, 2, 0xFF };
+    var it_mod = itf.Module{
+        .gpa = undefined,
+        .arena = undefined,
+        .orders = &orders,
+        .patterns = &pats,
+        .declared_patterns = 4,
+    };
+    try std.testing.expectEqual(@as(usize, 4), it_mod.patternSpan());
+
+    const h = try patloopPlayer(gpa, &it_mod);
+    defer gpa.destroy(h.p);
+    defer gpa.destroy(h.vm);
+    const log = LatchLog.run(h.p, 4000);
+    try log.expect(&[_][2]u32{
+        .{ 0, 0 }, .{ 0, 1 }, // order 0
+        // order 1 is `5`, past the span — no rows at all
+        .{ 1, 0 }, .{ 1, 1 }, // order 2
+        .{ 3, 0 }, .{ 3, 1 }, // order 3: DECLARED, so it plays
+        // order 4 is `200`, past the span — no rows at all
+        .{ 2, 0 }, .{ 2, 1 }, // order 5
+        // order 6 is `---`
+    });
+    try std.testing.expect(h.p.ended);
+
+    // THE PARKED MIRROR agrees with the walk: peekNextPosition is a
+    // second copy of it (the host's `position()` before the first
+    // tick), and a split between the two is the class of defect
+    // plans/CORRECTIONS.md D2 exists for. Parked on order 0, the next
+    // position is order 2's PATTERN 1 — the `5` is not a position, and
+    // before C5a this returned null, i.e. "the song ends here".
+    const p2 = try gpa.create(Player);
+    defer gpa.destroy(p2);
+    p2.* = Player.init(&it_mod, 48000);
+    p2.loop_song = false;
+    p2.process_order = 0;
+    p2.cur_order = 0;
+    p2.cur_pattern = 0;
+    p2.process_row = 1; // the last row of pattern 0
+    const nxt = p2.peekNextPosition().?;
+    try std.testing.expectEqual(@as(u32, 1), nxt.pattern); // not 5, not the end
+    try std.testing.expectEqual(@as(u32, 0), nxt.row);
 }
 
 // The two controls the SONG SCREEN needs to act on what you HEAR and

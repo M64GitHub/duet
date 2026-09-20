@@ -2494,6 +2494,55 @@ def inst_corpus(dirpath):
     s.orders = [0]
     emit(s, "dpan-restore.it")
 
+    # ---- order-oor (s152, XXV C5a) — THE ORDER LIST'S OUT-OF-RANGE
+    # ENTRY. ITTECH's Orders paragraph is four lines long — "Valid
+    # values are from 0->199. 255 = '---', End of song marker. 254 =
+    # '+++', Skip to next order" — and says nothing about a value that
+    # is valid by that sentence and still names a pattern the file does
+    # not have. Measured on openmpt (both `--info` and a render, over
+    # seven detected tracker stamps from IT 2.00 to OpenMPT and the
+    # 200..253 band as well as the ordinary one): such an entry is
+    # SKIPPED, exactly like `+++`, and the law does not branch on the
+    # stamp.
+    #
+    # DUET played it as an empty 64-row pattern — THE SLOT LAW makes
+    # all 256 slots exist, so the guard that asked `>= patterns.len`
+    # could never fire — and eight real modules ran 1.6 to 35.5 s long
+    # because of it (`local/techno/green azid.it` +30.65 on six such
+    # entries).
+    #
+    # THE FILE CARRIES BOTH CLAUSES, because the second is what makes
+    # the first hard: FOUR patterns are declared, and the fourth is
+    # DECLARED AND EMPTY. An entry past the count costs NOTHING; a
+    # declared one costs its 64 rows even though there is not a cell in
+    # it. An engine that cannot tell them apart is wrong twice.
+    #
+    #   order 0 -> pattern 0   32 rows, a ladder        3.84 s
+    #   order 1 -> 5           past PatNum 4            SKIPPED
+    #   order 2 -> pattern 1   32 rows, a ladder        3.84 s
+    #   order 3 -> pattern 3   declared, EMPTY, 64 rows 7.68 s SILENT
+    #   order 4 -> 200         ITTECH's invalid band    SKIPPED
+    #   order 5 -> pattern 2   32 rows, a ladder        3.84 s
+    #
+    # 19.2 s played right; 34.56 s if the two skips cost a pattern
+    # each — and because the gaps are in the MIDDLE, everything after
+    # the first one is displaced in time, so the correlation collapses
+    # instead of merely truncating. The last row of every ladder is a
+    # `^^^`, so the declared-empty pattern is DIGITAL SILENCE and the
+    # two kinds of gap are the two things an envelope can see.
+    s, t = song("order oor")
+    LADDER = [64, 20, 48, 12, 56, 28, 40, 8]  # adjacent rows differ hard
+    NOTES = ["C-5", "D-5", "E-5", "G-5", "A-5", "C-6", "D-6", "E-6"]
+    for idx in range(3):
+        pat = s.pattern(rows=32)
+        for r in range(31):
+            pat.set(r, 0, note=NOTES[(idx * 3 + r) % 8], ins=t,
+                    vol=LADDER[(idx * 5 + r) % 8])
+        pat.set(31, 0, note="^^^")
+    s.pattern(rows=64)  # pattern 3: DECLARED, and not one cell in it
+    s.orders = [0, 5, 1, 3, 200, 2]
+    emit(s, "order-oor.it")
+
 
 def patloop_corpus(dirpath):
     """tests/corpus/patloop/ — the IT pattern-loop TRANSPORT laws

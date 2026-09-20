@@ -30,9 +30,21 @@ pub fn write(gpa: std.mem.Allocator, mod: *const itf.Module) Error![]u8 {
     // the highest non-blank one. In-memory the arrays run to the CAP;
     // here they run to the content. Three numbers, and every loop below
     // is sliced by them so the header can never disagree with the body.
+    //
+    // PATTERNS ASK `patternSpan()`, NOT `patternCount()` (s152, C5a).
+    // Since the transport skips an order byte at or past `PatNum`, the
+    // count is no longer cosmetic: a song that declared a trailing
+    // EMPTY pattern and let an order name it would come back from a
+    // resave one pattern shorter and PLAY DIFFERENTLY. The span is the
+    // count or the file's own `PatNum`, whichever reaches further, and
+    // a declared-but-blank slot goes out the way it came in — with a
+    // parapointer of 0, which is legal IT and costs four bytes. On the
+    // 221 `.it` files under `tests/corpus/` and `gallery/` the two
+    // numbers differ on exactly one file: `inst/order-oor.it`, which
+    // exists to say so.
     const n_ins = mod.instrumentCount();
     const n_smp = mod.sampleCount();
-    const n_pat = mod.patternCount();
+    const n_pat = mod.patternSpan();
 
     // ------------------------------------------------------------ header
     try out.appendSlice(gpa, "IMPM");
@@ -346,6 +358,9 @@ fn expectModulesEqual(m1: *const itf.Module, m2: *const itf.Module) !void {
     try t.expectEqualSlices(u8, m1.orders, m2.orders);
 
     try t.expectEqual(m1.patternCount(), m2.patternCount());
+    // the DECLARED span survives the round trip too (C5a) — it is what
+    // decides whether an order names a pattern at all
+    try t.expectEqual(m1.patternSpan(), m2.patternSpan());
     for (m1.patterns[0..m1.patternCount()], m2.patterns[0..m2.patternCount()]) |*p1, *p2| {
         try t.expectEqual(p1.rows, p2.rows);
         try t.expectEqualSlices(itf.Cell, p1.cells, p2.cells);
@@ -458,7 +473,7 @@ test "writer round-trips the entire corpus (semantic + byte idempotence)" {
     // 15 -> 140. That is the widest the round trip has ever been: 140
     // modules written by OTHER PEOPLE'"'"'S trackers, every one of them
     // load -> write -> load -> write byte-identical.
-    try std.testing.expectEqual(@as(usize, 177), total);
+    try std.testing.expectEqual(@as(usize, 178), total); // +order-oor s152
 }
 
 test "a fresh createEmpty song round-trips through write + load" {

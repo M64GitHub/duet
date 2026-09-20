@@ -51,7 +51,7 @@ test "entire corpus loads" {
     // by other people's trackers, every one of which must parse. The
     // inst half is I.2a + I.2e + I.3d + I.3d++ + s147's tick-residue,
     // surround, play-backward, panbrello and dpan-restore.
-    try std.testing.expectEqual(@as(usize, 172), total);
+    try std.testing.expectEqual(@as(usize, 173), total); // +inst/order-oor s152
 }
 
 test "semantics.it — the mkit cross-check: two implementations, one meaning" {
@@ -171,6 +171,34 @@ test "dk-tune counts match openmpt123 --info" {
     // both samples must carry PCM data (the used ones — M27 fills the
     // rest of the address space with blanks)
     for (mod.samples[0..mod.sampleCount()]) |s| try std.testing.expect(s.data.len > 0);
+}
+
+test "C5a: the loader keeps the file's PatNum, and order-oor.it is its shape" {
+    const gpa = std.testing.allocator;
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/inst/order-oor.it", 1 << 20);
+    defer gpa.free(bytes);
+    const mod = try loader.load(gpa, bytes);
+    defer mod.deinit();
+
+    // FOUR patterns declared, and the fourth is DECLARED AND EMPTY —
+    // which is the whole reason the count has to be kept: the slot law
+    // gives every song all 256 slots, so after the load nothing else
+    // in the module can say how many the FILE had.
+    try std.testing.expectEqual(@as(usize, 4), mod.declared_patterns);
+    try std.testing.expectEqual(@as(usize, 4), mod.patternSpan());
+    try std.testing.expect(mod.patterns[3].isBlank()); // ... and empty
+    try std.testing.expectEqual(@as(usize, 3), mod.patternCount()); // too small
+    try std.testing.expectEqual(@as(u16, 64), mod.patterns[3].rows); // 7.68 s of it
+
+    // the order list is the file's own bytes, untouched: 5 and 200 are
+    // both outside the span and the transport skips them — the LOADER
+    // does not rewrite them, because the order editor draws what the
+    // file says and a pattern typed into slot 5 must start playing
+    try std.testing.expectEqualSlices(
+        u8,
+        &[_]u8{ 0, 5, 1, 3, 200, 2, 0xFF },
+        mod.orders,
+    );
 }
 
 test "non-IT data is rejected" {

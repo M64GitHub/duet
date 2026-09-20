@@ -171,6 +171,12 @@ pub fn load(gpa: std.mem.Allocator, data: []const u8) Error!*itf.Module {
     // says which of them it filled in — the rest were always there, and
     // an untouched one costs 24 bytes of table and no cells at all.
     try mod.initPatterns(&.{});
+    // THE DECLARED SPAN (C5a): how many the file HAD, which the slot law
+    // cannot re-derive afterwards — every slot exists, and a declared
+    // pattern left empty is indistinguishable from one that was never
+    // there unless the count is kept. The transport reads it through
+    // `patternSpan()` to decide whether an order names a pattern at all.
+    mod.declared_patterns = patnum;
     for (mod.patterns[0..@min(patnum, mod.patterns.len)], pat_para) |*pat, para| {
         // parapointer 0 = an empty 64-row pattern, which is exactly what
         // the slot already is — leave it borrowing the shared block
