@@ -104,9 +104,16 @@ n=0; fail=0; skipped=0; known=0; newfiles=0
 #            discontinuity histogram unchanged to the count)
 #   XXVI.a/3 the bare instrument number -- 7 rows, all openmpt tests
 #   XXVI.a/4 the key-off law -- 7 rows: 3 openmpt tests and DUET's own
-#            four sample-mode demos, where a `===` now lets the sample
-#            ring out (the two acid demos corr 0.947/0.935 at +0.3 dB
-#            median; co3-demo and hybrid-demo level-unchanged to 0.1 dB)
+#            four demos AS RAW .it FILES, where a `===` now lets the
+#            sample ring out (the two acid demos corr 0.947/0.935 at
+#            +0.3 dB median; co3-demo and hybrid-demo level-unchanged to
+#            0.1 dB). THEIR PROJECTS DID NOT MOVE, and the reason is
+#            worth knowing: every one of those `===` cells sits on a
+#            SYNTH channel -- 40-42 for the two acid demos (DUSK) and
+#            3-5 for the other two (the SID rig) -- which the .zon never
+#            hands to the IT engine at all. lib-ab renders both forms of
+#            every corpus song, which is why it saw this and dusk-ab
+#            (9/9) and dust-ab (9/9) did not.
 #   XXVI.a/5 the OLD EFFECTS note-off -- 5 rows, all openmpt tests
 #   XXVI.a/6 the carry is the instrument's own -- 3 rows: 2 openmpt
 #            tests and `classics/1_channel_moog.it`, which got BETTER
