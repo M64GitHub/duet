@@ -92,7 +92,37 @@ n=0; fail=0; skipped=0; known=0; newfiles=0
 #
 # The shape of an entry, if one is ever needed again:
 #   sid-test  s129: the self-test's noise hat asked for 9 kHz ... clamped
-KNOWN_DIFF=" "
+#
+# ONE ENTRY SINCE s147 (XXV.j THE CONFORMANCE SUITE), AND IT NEEDS m64's
+# RULING, NOT A STANDING EXCEPTION:
+#
+#   render:tests/corpus/openmpt-tests/VibratoDouble.it
+#     s147, XXV.j. VibratoDouble.it is openmpt's own test for IT's
+#     doubled vibrato: the volume column's Hx and the effect column's
+#     Hxy are SEPARATE commands sharing ONE depth memory, the volume
+#     column's parameter WINS when both sit on a row, and the two swings
+#     ADD. DUET let the effect column win and applied one swing, so it
+#     played the file's first four rows at depth 60 where IT plays 4 and
+#     its last four at 4 where IT plays 36. The module carries its own
+#     oracle -- channel 2 is a RECORDING of what channel 1 should sound
+#     like -- and our left channel now tracks that baked right channel
+#     to a median 2.5 cents where it was 60.4 (openmpt's own is 1.4).
+#     The row moved BY CONSTRUCTION and the file is the one that exists
+#     to catch it: ratio 0.9795, corr 0.52031, first diff at frame 216
+#     (tools/wav_diff.py), and NOTHING ELSE IN THE BASELINE MOVED --
+#     across tests/corpus/, gallery/ and local/ (391 modules, m64's 100
+#     talk songs and the 71 leads included) exactly TWO files put a
+#     vibrato in both columns of one cell, this one and
+#     local/_leads/jewels/spx-shuttledeparture.it.
+#     THE PASS FORBIDS BASELINE MOVES and m64 rules on them in a batch
+#     when the block closes (plans/CORRECTIONS.md, THE INVARIANTS), so
+#     this sits here with its citation until he moves the tag -- which
+#     is the right outcome, because a baseline carrying a KNOWN WRONG
+#     render is not a baseline either. The F47 waveform-table fix and
+#     ITTECH's OldEffects depth clause are the other two candidates for
+#     that same batch; both are MEASURED and UNCOMMITTED
+#     (internal_docs/BACKLOG.md, THE WAVEFORM TABLES).
+KNOWN_DIFF=" render:tests/corpus/openmpt-tests/VibratoDouble.it "
 is_known() { case "$KNOWN_DIFF" in *" $1 "*) return 0 ;; esac; return 1; }
 
 # run_sub BINDIR EXE OUTFILE ARGS...  — every @OUT@ in ARGS becomes OUTFILE

@@ -1,0 +1,466 @@
+#!/usr/bin/env python3
+"""THE CONFORMANCE SUITE's judge (s147, XXV.j) — the board, file by file.
+
+`tools/it-conform.sh` renders every module in tests/corpus/openmpt-tests/
+with both engines and hands the directory to this script, which picks
+each file's judge from THE TABLE below, measures it, and prints one row.
+
+WHY A TABLE AND NOT ONE METRIC. These 140 modules are openmpt's own IT
+player tests: each one is built so that a WRONG engine is audible, and
+each one says HOW in its song name or on the wiki. Three quarters of
+them do it in one of two ways that an RMS-envelope correlation — the
+instrument every other row in this tree is judged with — cannot see:
+
+  * channel 1 is panned hard LEFT and carries the effect under test,
+    channel 2 is panned hard RIGHT and plays a RECORDING of what the
+    left should sound like, baked into the module as a sample. The
+    published pass criterion is then literally "the left and right
+    channel should sound identical" — an assertion THE FILE CARRIES,
+    needing no oracle and no second player.
+  * the two channels are the same music through different spellings,
+    one of them phase-inverted, so a correct engine CANCELS them and
+    the module's own song name says "Should remain silent". A
+    correlation is scale-invariant, so it reads the same whether we
+    cancel to -45 dBFS or play the whole thing 35 dB loud —
+    dct_smp_note_test.it did exactly that behind a pinned +0.883
+    `corr` row in tools/it-ab.sh for six sessions.
+
+So the judge is chosen per file, by how the file is built, and the
+choice is DATA in the table below rather than a rule re-derived at run
+time. The six judges:
+
+  sides   the file's own assertion: the envelope correlation of OUR
+          render's own two channels, at lag 0 (they share a clock by
+          construction; a lag search would hide a timing defect).
+          Chosen only when the module is built L-vs-R, when neither
+          render's channels are the same samples (identical channels
+          make the judge VACUOUS — it would print +1.000 for any
+          engine at all) and when the ORACLE's own sides correlation
+          reaches 0.95, which is what certifies the premise. Bar 0.95.
+  silent  the whole render's RMS in dBFS against a bar. Chosen when
+          the module's own expectation is silence, or when the oracle
+          renders it at or below -45 dBFS — under that a mono RMS is a
+          click floor, not music, and correlating a click floor against
+          anything is noise (the same trap as FINDINGS F51).
+  corr    the RMS-envelope correlation against `openmpt123 --render`,
+          the M4 oracle, for everything else. Bar 0.95.
+  pitch   the same L-vs-R assertion measured in CENTS instead of
+          amplitude. When the effect under test is a pitch effect over
+          a steady tone, the sides ENVELOPE is a proxy for pitch so
+          sharp that a few cents of interpolation wobble sinks it --
+          VibratoDouble.it reads +0.347 there with its pitch correct to
+          2.5 cents against the oracle's 1.4. Bar in cents.
+  level   the whole render's RMS against the oracle's, in dB. For the
+          files under ~0.6 s, where 50 ms windows leave too few
+          samples for a correlation to mean anything.
+  swing   RANDOM by design ("you are not supposed to produce the same
+          sequence of random numbers" — the wiki, swing3.it). Only the
+          per-note level SPREAD can agree; tools/wav_swing.py is the
+          judge, exactly as it-ab's rand-vol row uses it.
+  none    nothing measurable (both engines render digital silence over
+          a module with no audible content). Reported, never scored.
+
+A JUDGE MARKED `~` IS STOCHASTIC IN THE ORACLE. Thirteen of the 140
+modules re-roll their own randomness every render (random vibrato or
+panbrello waveforms, RV/RP swing, a random MIDI macro) -- `--dither 0`
+cannot help, because the randomness is the MODULE's, not the
+renderer's. Their `corr` rows move by up to 0.05 between two runs of
+openmpt123 on the same file, so those rows carry a 0.10 DRIFT
+tolerance and their pin is a CENTRE, not a value. Note that `sides`,
+`pitch` and `silent` rows judge OUR render alone and are immune: the
+oracle only ever certified the premise.
+
+EVERY row also checks the RENDER LENGTH against the oracle's, because a
+transport divergence makes every other judge untrustworthy and no `corr`
+row in this tree has ever looked (the trap FINDINGS F8 names: "moog
+matches openmpt to the sample" stood in a comment for five sessions
+while the two renders differed by 1216 frames). A LEN-DIFF is a GAP
+whatever the judge says.
+
+TWO NUMBERS PER ROW, AND THEY ANSWER DIFFERENT QUESTIONS.
+  * `pin` is the REGRESSION bar: what we measured at pinning. Drifting
+    off it by more than the tolerance prints DRIFT — that is a change
+    in OUR engine, good or bad, and it has to be explained.
+  * `bar` is the CONFORMANCE bar: what passing the file means. A row
+    can sit exactly on its pin and still read GAP, and 73 of them do.
+    That is the point: a scored known-bad row is worth more than an
+    unscored one, and until XXV.j these 125 files had no row at all.
+
+  it-conform.py <dir>            # the board
+  it-conform.py <dir> --gaps     # the GAP rows only
+  it-conform.py <dir> --csv      # raw rows
+  it-conform.py <dir> --pins     # THE TABLE with today's numbers in the
+                                 #   pin and bar columns, to paste back
+                                 #   when a row is re-pinned on purpose
+"""
+import array
+import math
+import os
+import sys
+import wave
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import swm_compare as sc    # noqa: E402  (the tree's ONE envelope correlator)
+import wav_pitch as wp      # noqa: E402  (and its ONE pitch tracker)
+
+# THE TABLE — name, judge, pin, bar.
+#
+# `pin` is what HEAD measured when the row was written (a correlation
+# for sides/corr, dBFS for silent, dB of residual for level); `bar` is
+# what PASSING the file means. Both were measured, neither is a target.
+# A row's judge was chosen from how the module is built — see the
+# module docstring — and the note after the '#' says what the file
+# tests and, for a GAP, what we get wrong. The whole board was pinned
+# 2026-09-20 (s147, XXV.j) against openmpt123 v0.8.9 / libopenmpt
+# 0.8.9+r25652.
+TABLE = """
+Autovibrato-Reset                 sides   +0.499   0.95  the autovibrato sweep is not reset by a portamento. GAP: ours 0.499 against the oracle's 0.988
+Bidi-Loops                        corr    +1.000   0.95  IT's software mixer shortens a ping-pong loop by one sample
+BidiPrecision                     corr    +0.994   0.95  a ping-pong loop's length is exact: the two channels must not phase
+Carry0Vol                         corr    +1.000   0.95  envelope carry off a zero-volume envelope
+CarryCompatGxxPortaWithIns        corr    +0.097   0.95  compat-Gxx + envelope carry through IT's global last-NNA-channel variable. GAP: the pitch of the two channels must match at all times and ours do not
+CarryNNA                          corr    +0.990   0.95  envelope carry vs NNA: we follow IT's WAV writer, as the wiki recommends
+DNA-NoInstr                       level     -4.1    6.0  DNA/NNA checks with no instrument number. 0.26 s of audio, so a correlation has no windows
+DoubleSlide                       sides   +1.000   0.95  the porta family's row-start memory order. PASSES the L/R assertion; its own `corr` row in it-ab.sh reads +0.744 against the oracle
+DoubleSlideCompatGxx              sides   +1.000   0.95  DoubleSlide with compatible Gxx
+EnvLoopEscape                     sides   +0.999   0.95  escaping an envelope loop on note-off
+EnvLoops                          sides   +0.723   0.95  every sustain/loop combination. GAP: ours 0.723 against the oracle's 0.999 — the `corr` row in it-ab.sh has read +0.825 since M4 and could not say which half was wrong
+EnvOffLength                      silent   -45.1  -52.5  an envelope turned off must not change the note's length. GAP: 13 dB over the oracle
+EnvReset                          sides   +0.573   0.95  envelopes reset on a new note. GAP: ours 0.573 against the oracle's 0.989
+Fade-Porta                        corr    +1.000   0.95  a fading note picked up by a portamento
+FilterEnvReset                    corr    +0.969   0.95  the filter envelope resets with the note
+FilterPortaSmpChange              corr    +0.753   0.95  a filter reset when a portamento changes the sample. GAP
+FilterPortaSmpChange-InsMode      corr    +0.319   0.95  the same in instrument mode. GAP
+FilterResetPatDelay               corr    +0.629   0.95  the filter reset under a pattern delay. GAP
+FineVolColSlide                   sides   +0.475   0.95  the volume column's fine slides. GAP: ours 0.475 against the oracle's 1.000
+GlobalVolFirstTick                corr    +1.000   0.95  Vxx applies on the row's first tick
+GlobalVolume-Macro                corr~   +0.555   0.95  the global/channel volume MIDI macros. GAP
+InitialNoteMemory                 silent   -21.5  -55.5  a channel's initial last-note memory is C-0. GAP: 34 dB over the oracle
+InitialNoteMemoryInstrMode        silent   -14.5  -51.7  the same in instrument mode. GAP: 37 dB over the oracle
+InstrAfterMultisamplePorta        silent   -24.5  -55.4  an instrument number after a portamento across a multisample map. GAP: 31 dB over the oracle
+InstrumentNumberChange            sides   +0.864   0.95  a lone instrument number on a playing note. GAP: ours 0.864 against the oracle's 0.996
+JxxTicks                          corr    +0.996   0.95  Jxx arpeggio tick assignment
+LinearSlides                      sides   +0.999   0.95  IT slides frequencies, not periods, so fine slides converge
+LoopBreak                         sides   +1.000   0.95  Cxx and Bxx against the end of an SBx loop
+LoopStartAfterPatternEnd          corr    +0.999   0.95  an SB0 target carried past the pattern's end
+LxxWith0Portamento-Amiga          corr    +0.831   0.95  Lxx with a zero tone-portamento memory, Amiga slides. GAP
+LxxWith0Portamento-Linear         corr    +0.675   0.95  the same with linear slides. GAP
+MacroExtendedParam                silent   -24.5  -50.1  the extended MIDI macro parameter. GAP: 26 dB over the oracle
+MultiZxx                          silent   -24.2  -55.1  several Zxx on one row. GAP: 31 dB over the oracle
+NoMap                             sides   +0.286   0.95  an instrument's empty note-map slots. GAP: ours 0.286 against the oracle's 0.999
+NoMapEffects                      sides   +0.000   0.95  effects in a cell whose note-map slot has no sample are IGNORED — jumps, tempo, everything. GAP AND LEN-DIFF: our render is 0.5 s of silence where the oracle plays 9.5 s
+NoSlide                           corr    +0.993   0.95  a slide command with no parameter and no memory
+NoteFade                          corr    +0.999   0.95  the note-fade note in instrument mode
+NoteFade-InsMode                  corr    +1.000   0.95  a note fade must not reset the envelope
+NoteFade-SmpMode                  corr    +0.033   0.95  in SAMPLE mode a note-fade note does nothing and must not stop the sample. GAP: we stop it — our render is 15 dB quieter than the oracle's
+NoteOffInstr                      silent   -28.7  -46.5  a note-off beside an instrument number. GAP: 18 dB over the oracle
+Off-Porta                         sides   +0.999   0.95  a note-off picked up by a portamento
+Off-Porta-CompatGxx               sides   +0.297   0.95  the same with compatible Gxx. GAP: ours 0.297 against the oracle's 0.969
+OffsetWithInstr                   silent   -31.8  -50.1  Oxx beside a lone instrument number. GAP: 18 dB over the oracle
+PanReset                          silent   -32.4  -61.6  only a NOTE resets panning. GAP: 29 dB over the oracle
+PanResetInstr                     silent   -55.1  -51.7  the same through an instrument
+PanbrelloHold                     corr    -0.006   0.95  the panbrello offset is HELD on the rows after the command — the law XXV.f implemented. GAP: the oracle renders this one nearly silent and we do not
+PatternDelay-NoteDelay            sides   +0.332   0.95  SDx under SEx retriggers on every repetition. GAP: ours 0.332 against the oracle's 0.991 — the `corr` row in it-ab.sh reads +0.913 and called it borderline
+PatternDelays                     sides   +0.992   0.95  S6x adds up, only the FIRST SEx counts
+PatternDelaysRetrig               sides   +0.937   0.95  every multiple of speed+tickdelay is a first tick. GAP by 0.013 against the oracle's 0.986
+PitchPanReset                     silent   -18.6  -50.8  pitch/pan separation survives a note-off and yields to a pan command. GAP: 32 dB over the oracle
+PortaCutCompat                    level     +0.3    3.0  compat-Gxx does not apply when no note is playing. 0.34 s of audio
+PortaInsNum                       sides   +0.616   0.95  an instrument number beside a tone portamento. GAP: ours 0.616 against the oracle's 0.973
+PortaInsNumCompat                 sides   +0.403   0.95  the same with compatible Gxx. GAP: ours 0.403 against the oracle's 0.959
+PortaJustStoppedNote              corr    +0.997   0.95  a portamento onto a note that has just stopped
+PortaReset                        corr    +0.896   0.95  the portamento memory resets. GAP
+PortaResetAfterRetrigger          silent   -61.3  -54.8  the portamento target after a retrigger
+PortaSample                       corr    +0.310   0.95  a tone portamento must not swap the sample. GAP: 0.5 s of audio, and the sides number (+0.995 to the oracle's +0.885) says the L/R halves agree
+PortaSampleCompat                 corr    +0.960   0.95  the same with compatible Gxx
+PortaSmpSwap                      sides   +0.918   0.95  the sample swap glitch. GAP by 0.032 against the oracle's 0.974
+RandomPan                         corr    +0.995   0.95  pan swing must not be overridden by instrument pan or a pan envelope
+RandomWaveform                    corr    +0.994   0.95  panbrello's random waveform HOLDS for `speed` ticks — vibrato and tremolo do not
+ResetEnvNoteOffOldFx              sides   -0.280   0.95  envelopes on note-off with Old Effects ON. GAP: ours -0.280 against the oracle's 0.987
+ResetEnvNoteOffOldFx2             corr    +0.122   0.95  the second half of the same law. GAP
+S7B_StillAppliesFilter            silent   -19.7  -50.8  S7B before the filter envelope's first tick still applies the filter. GAP: 31 dB over the oracle
+SCx-Reset                         silent   -22.8  -50.0  a lone instrument number after SCx resets the pitch. GAP: 27 dB over the oracle
+SampleNumberChange                sides   +0.999   0.95  a bare sample number change mid-note
+SampleSustainAfterPorta           sides   +0.886   0.95  a sample's sustain loop after a portamento. GAP against the oracle's 0.993
+SampleSustainAfterPortaCompatGxx  sides   +0.711   0.95  the same with compatible Gxx. GAP against the oracle's 0.993
+SampleSustainAfterPortaInstrMode  sides   +0.825   0.95  the same in instrument mode. GAP against the oracle's 0.990
+SlideDelay                        silent   -18.4  -38.5  a slide under a tick delay. GAP: 20 dB over the oracle
+SmpInsPanSurround                 corr    +1.000   0.95  a sample's or instrument's pan turns SURROUND off — XXV.i's law, one clause over
+StoppedInstrSwap                  silent   -36.8  -52.7  swapping the instrument of a stopped note. GAP: 16 dB over the oracle
+SusAfterLoop                      sides   +1.000   0.95  a sustain loop after the sample's own loop
+SwapNNA                           silent   -37.0  -51.0  an instrument swap under an NNA. GAP: 14 dB over the oracle
+VibratoDouble                     pitch     +2.5   10.0  the volume column's Hx and the effect column's Hxy are SEPARATE commands sharing one depth memory: the volume column wins and the two ADD UP. IMPLEMENTED s147, XXV.j — was +0.347
+VibratoSweep0                     silent   -57.0  -50.8  a zero autovibrato sweep rate
+VolColMemory                      silent   -66.8  -60.3  the volume column's a/b/c/d share one memory, separate from Dxy
+VolColNoSlideMemoryPropagation    silent   -61.3  -55.1  a volume-column slide's memory does not propagate to the others
+Volume-Macro-Letters              corr    +0.950   0.95  the volume MIDI macro's letters
+ZxxSecrets                        corr    +0.182   0.95  Zxx's undocumented corners. GAP
+allvalues                         none       0.0    0.0  every field at its extreme — a LOADER probe. Both engines render digital silence; the lengths differ (ours 9.1 s, the oracle's 2.8 s) and nothing audible can say who is right
+cut-carry                         sides   +0.805   0.95  SCx against envelope carry. GAP against the oracle's 1.000
+dct_smp_note_test                 silent   -10.4  -39.4  DCT sample checks only fire within one instrument; DCT note compares the PATTERN note, not the mapped one. GAP: 35 dB over the oracle — the loudest failure in the suite, and its `corr` row in it-ab.sh has read +0.883 since M4
+empty_sample_offset               corr    +0.942   0.95  an offset beside a note mapping to an empty sample slot is ignored whole. GAP by 0.008
+emptyslot                         sides   +0.617   0.95  empty note-map slots do nothing. GAP: ours 0.617 against the oracle's 0.999
+env-flt-max                       sides   +0.999   0.95  a filter envelope at maximum neither enables nor disables filtering
+envelope-ticks1                   corr    +0.995   0.95  the envelope tick counter
+envelope-ticks2                   corr    +0.994   0.95  the same, second shape
+envoff                            corr    +0.735   0.95  an instrument number beside a note-off. GAP
+extreme-filter-test-1             corr    +0.999   0.95  the filter at its extremes
+extreme-filter-test-2             corr    +0.903   0.95  the same, second shape. GAP
+exx-low                           corr    +0.999   0.95  Exx at the bottom of the frequency range
+filter-7F                         sides   +0.780   0.95  cutoff 7F is not "no filter". GAP against the oracle's 0.980
+filter-nna                        sides   +0.998   0.95  the filter across an NNA
+filter-reset                      corr    +0.375   0.95  when the filter resets. GAP. Built L-vs-R, but the ORACLE's own sides correlation is 0.895 -- under the 0.95 that certifies the premise -- so the row is judged against the oracle instead
+filter-reset-carry                corr    +0.705   0.95  the filter reset against envelope carry. GAP
+filter-reset-envelope             silent   -42.3  -36.1  the filter envelope's own reset
+flt-env-carry                     sides   +0.995   0.95  filter envelope carry
+fltmacro                          sides   +0.998   0.95  the filter MIDI macros
+freqreset-noins                   corr    +0.999   0.95  a sample frequency change with no instrument number. OUR two channels come out sample-identical, which makes `sides` unfailable, so the row is judged against the oracle
+glissando                         corr    +0.985   0.95  S1x glissando — UNIMPLEMENTED here (XXV's T6 audit), and the oracle's own render is close enough that this row cannot see it
+globalvol-invalid                 silent   -15.0 -993.0  V81..VFF must not change the global volume; the module must be COMPLETELY silent. GAP: the oracle renders digital zero and we render -15 dBFS
+gm-trippy01                       corr    +0.962   0.95  a real tune over the pattern-loop laws
+gxsmp                             sides   +0.699   0.95  Gxx across a sample change. GAP against the oracle's 0.991
+gxsmp2                            sides   +0.582   0.95  the same, second shape. GAP against the oracle's 0.993
+gxxtest                           sides   +0.975   0.95  portamento plus a sample change
+gxxtest2temp                      corr    +1.000   0.95  the same, second shape
+ins-flt-porta-reset               corr    +0.498   0.95  an instrument's filter reset under a portamento. GAP
+ins-oc                            sides   +0.466   0.95  the instrument/note-map matrix, one of four. GAP against the oracle's 0.995
+ins-ox                            sides   +0.739   0.95  the second of four. GAP against the oracle's 0.995
+ins-xc                            sides   +0.569   0.95  the third of four. GAP against the oracle's 0.996
+ins-xx                            sides   +0.999   0.95  the fourth of four
+last                              corr    +1.000   0.95  a real tune, "The Last Morning"
+macro-lastnote                    silent   -19.6  -50.7  the MIDI macro letter n sends the last TRIGGERED note. GAP: 31 dB over the oracle
+midipoop                          none       0.0    0.0  a 0.1 s MIDI-macro probe; both engines render digital silence
+multisample                       corr    +1.000   0.95  a multisample instrument's note map. Same reason as freqreset-noins: our channels are sample-identical, so `sides` would be vacuous
+noteoff2                          sides   +0.999   0.95  a note-off against an envelope
+noteoff3                          corr    +0.145   0.95  the third note-off shape. GAP
+porta-offset                      sides   +0.549   0.95  the volume column's gx beside Oxx. GAP against the oracle's 0.999
+retrig                            sides   +0.868   0.95  Qxy retrigger. GAP against the oracle's 0.999
+retrig-short                      corr    +0.144   0.95  the first note of a Qxy does not retrigger. GAP
+s77                               sides   +1.000   0.95  S77/S79/S7B PAUSE the envelopes, they do not turn them off
+s7xinsnum                         sides   +0.962   0.95  S7x beside an instrument number
+sbx-priority                      sides   +0.993   0.95  Bxx left of SBx lets the loop win
+scx                               silent   -37.7  -41.2  SCx beside an instrument number. GAP: 3.5 dB over the oracle
+smallest                          level     -1.2    3.0  the smallest playing .IT — a LOADER probe, 0.17 s of audio
+surround-pan                      sides   +1.000   0.95  pan swing, panbrello and pan envelopes have NO effect on a surround channel (the mono sum is blind to this file — it cancels)
+swaptest                          silent   -45.9  -39.6  sample swapping
+swing1                            corr    +1.000   0.95  volume swing is multiplied by the volume, so v00 is silence
+swing2                            none       0.0    0.0  the whole module must be silent for the same reason; both engines render digital zero
+swing3                            swing      0.0    0.0  which variables volume swing touches. RANDOM BY DESIGN — only the per-note level SPREAD can agree
+swing4                            swing      0.0    0.0  the same, second shape
+swing5                            swing      0.0    0.0  the same, third shape
+test-notes1c                      corr    +1.000   0.95  schism's 2010 note tests. LEN-DIFF: our render ends at 8.0 s where the oracle plays past 60 s
+tickdelay                         sides   +0.998   0.95  a note delay against a tick delay
+tremolo                           corr~   +0.870   0.95  Rxy's waveform tables. GAP, and the sides numbers name it: ours +0.340 against the oracle's +0.884. This is F47 — tables.zig's ramp-down is one step ahead of IT's and its square is bipolar where IT's is unipolar
+vibrato                           corr~   +0.511   0.95  Hxy's waveform tables with Old Effects OFF. GAP, and F47 again: sides +0.993 vs the oracle's +0.961 does NOT see it, the correlation does
+vibrato-oldfx                     corr~   +0.095   0.95  the same tables with Old Effects ON, where IT plays the vibrato BACKWARDS. GAP
+vol-env-carry                     sides   +0.351   0.95  volume envelope carry. GAP against the oracle's 0.980
+weirdloop                         corr    +1.000   0.95  a pattern loop with a strange target
+"""
+
+SILENCE_BAR_MARGIN = 6.0     # dB over the oracle's own RMS
+LEN_TOL_S = 0.15             # the oracle's tail alone is ~0.05 s
+LEN_TOL_FRAC = 0.03
+DRIFT_CORR = 0.03            # it-ab's tolerance, one board over
+DRIFT_CORR_RANDOM = 0.10     # a `~` row: the oracle re-rolls, measured
+DRIFT_DB = 1.5
+DRIFT_CENTS = 3.0
+PITCH_OPT = {"from": 0.0, "to": 0.0, "hop": 10.0, "win": 40.0, "band": None,
+             "fmin": 55.0, "fmax": 2400.0, "gate_db": -55.0, "bar": 10.0,
+             "csv": False}
+
+
+def read_stereo(path):
+    w = wave.open(path)
+    n, ch, sr = w.getnframes(), w.getnchannels(), w.getframerate()
+    assert ch == 2, f"{path}: stereo expected, got {ch}"
+    a = array.array("h", w.readframes(n))
+    return a[0::2], a[1::2], sr
+
+
+def db(v):
+    return -999.0 if v <= 0 else 20.0 * math.log10(v / 32768.0)
+
+
+def rms_db(a):
+    if not len(a):
+        return -999.0
+    s = 0
+    for x in a:
+        s += x * x
+    return db(math.sqrt(s / len(a)))
+
+
+def mono(left, right):
+    m = min(len(left), len(right))
+    return array.array("h", [(left[i] + right[i]) // 2 for i in range(m)])
+
+
+def pitch_sides(path):
+    """Median |cents| between one render's own two channels, or None."""
+    st = wp.ab_stats(wp.track_file(path, PITCH_OPT, 0),
+                     wp.track_file(path, PITCH_OPT, 1))
+    return None if st is None else st[0]
+
+
+def measure(d, name, want_pitch=False):
+    """Everything any judge could want, for one file, both engines."""
+    lo, ro, sr = read_stereo(f"{d}/{name}-ours.wav")
+    lr, rr, _ = read_stereo(f"{d}/{name}.it.wav")
+    mo, mr = mono(lo, ro), mono(lr, rr)
+    e_lo, e_ro = sc.envelope(lo, sr, 50), sc.envelope(ro, sr, 50)
+    e_lr, e_rr = sc.envelope(lr, sr, 50), sc.envelope(rr, sr, 50)
+    e1, e2 = sc.envelope(mo, sr, 50), sc.envelope(mr, sr, 50)
+    best = -2.0
+    for lag in range(-20, 21):
+        c = sc.pearson(e1[max(0, -lag):], e2[max(0, lag):])
+        if c > best:
+            best = c
+    po = pr = None
+    if want_pitch:
+        po = pitch_sides(f"{d}/{name}-ours.wav")
+        pr = pitch_sides(f"{d}/{name}.it.wav")
+    return {
+        "pitch_o": po, "pitch_r": pr,
+        "dur_o": len(lo) / sr, "dur_r": len(lr) / sr,
+        "rms_o": rms_db(mo), "rms_r": rms_db(mr),
+        "sides_o": sc.pearson(e_lo, e_ro), "sides_r": sc.pearson(e_lr, e_rr),
+        "vac_o": lo == ro, "vac_r": lr == rr,
+        "corr": best,
+    }
+
+
+def parse_table():
+    rows = []
+    for line in TABLE.strip().splitlines():
+        parts = line.split(None, 4)
+        name, judge, pin, bar = parts[0], parts[1], parts[2], parts[3]
+        note = parts[4] if len(parts) > 4 else ""
+        rows.append((name, judge, float(pin), float(bar), note))
+    return rows
+
+
+def judge_row(judge, pin, bar, m):
+    """-> (ours, unit, passed, drift, premise) for one row."""
+    premise = ""
+    rnd = judge.endswith("~")
+    judge = judge.rstrip("~")
+    tol = DRIFT_CORR_RANDOM if rnd else DRIFT_CORR
+    if judge == "sides":
+        ours = m["sides_o"]
+        # VACUOUS is about OUR render: identical channels make the judge
+        # unfailable. The ORACLE's being identical only means it passes
+        # its own file perfectly, which is the premise, not a problem.
+        if m["vac_o"]:
+            premise = "VACUOUS"
+        elif m["sides_r"] < 0.95:
+            premise = "ORACLE-MOVED"
+        return ours, "", ours >= bar, abs(ours - pin) > tol, premise
+    if judge == "pitch":
+        ours = m["pitch_o"]
+        if ours is None:
+            return 0.0, "c", False, False, "NO-PITCH"
+        if m["pitch_r"] is None or m["pitch_r"] > bar:
+            premise = "ORACLE-MOVED"
+        return ours, "c", ours <= bar, abs(ours - pin) > DRIFT_CENTS, premise
+    if judge == "corr":
+        ours = m["corr"]
+        return ours, "", ours >= bar, abs(ours - pin) > tol, premise
+    if judge == "silent":
+        ours = m["rms_o"]
+        want = round(m["rms_r"] + SILENCE_BAR_MARGIN, 1)
+        if abs(want - bar) > DRIFT_DB:
+            premise = "ORACLE-MOVED"
+        return ours, "dB", ours <= bar, abs(ours - pin) > DRIFT_DB, premise
+    if judge == "level":
+        ours = m["rms_o"] - m["rms_r"]
+        return ours, "dB", abs(ours) <= bar, abs(ours - pin) > DRIFT_DB, premise
+    return 0.0, "", None, False, premise
+
+
+def emit_pins(d, rows):
+    """THE TABLE again, with today's numbers in the pin and bar columns.
+
+    Re-pinning is a deliberate act: measure, read the diff row by row,
+    paste it back, and say in the commit which rows moved and why."""
+    for name, judge, pin, bar, note in rows:
+        j = judge.rstrip("~")
+        if not os.path.exists(f"{d}/{name}-ours.wav") or j in ("none", "swing"):
+            print(f"{name:<34}{judge:<8}{pin:>6.1f} {bar:>6.1f}  {note}")
+            continue
+        m = measure(d, name, j == "pitch")
+        ours, unit, _, _, _ = judge_row(judge, pin, bar, m)
+        nbar = bar
+        if j == "silent":
+            nbar = round(m["rms_r"] + SILENCE_BAR_MARGIN, 1)
+        if unit == "":
+            print(f"{name:<34}{judge:<8}{ours:+.3f} {nbar:>6.2f}  {note}")
+        else:
+            print(f"{name:<34}{judge:<8}{ours:+6.1f} {nbar:>6.1f}  {note}")
+
+
+def main():
+    d = sys.argv[1]
+    only_gaps = "--gaps" in sys.argv
+    csv = "--csv" in sys.argv
+    rows = parse_table()
+    if "--pins" in sys.argv:
+        emit_pins(d, rows)
+        return
+    npass = ngap = nnone = ndrift = nlen = 0
+    out = []
+    for name, judge, pin, bar, note in rows:
+        if not os.path.exists(f"{d}/{name}-ours.wav"):
+            out.append((name, judge, "", "", "MISSING", note))
+            continue
+        m = measure(d, name, judge.rstrip("~") == "pitch")
+        lendiff = abs(m["dur_o"] - m["dur_r"]) > max(
+            LEN_TOL_S, LEN_TOL_FRAC * max(m["dur_r"], 0.01))
+        if judge.rstrip("~") in ("none", "swing"):
+            nnone += 1
+            verdict = "n/a"
+            ours_s = "-"
+        else:
+            ours, unit, ok, drift, premise = judge_row(judge, pin, bar, m)
+            ours_s = f"{ours:+.3f}" if unit == "" else f"{ours:+.1f}"
+            verdict = "PASS" if ok else "GAP"
+            if lendiff:
+                verdict = "GAP"
+            if ok and not lendiff:
+                npass += 1
+            else:
+                ngap += 1
+            if drift:
+                verdict += " DRIFT"
+                ndrift += 1
+            if premise:
+                verdict += " " + premise
+        if lendiff:
+            verdict += " LEN-DIFF"
+            nlen += 1
+        out.append((name, judge, ours_s,
+                    f"{pin:+.3f}" if judge.rstrip("~") in ("sides", "corr")
+                    else (f"{pin:+.1f}"
+                          if judge.rstrip("~") in ("silent", "level", "pitch")
+                          else "-"),
+                    verdict, note))
+    if csv:
+        for r in out:
+            print(",".join(str(x).replace(",", ";") for x in r))
+        return
+    print(f"{'file':<34}{'judge':<7}{'ours':>8}{'pin':>8}  verdict")
+    for name, judge, ours_s, pin_s, verdict, note in out:
+        if only_gaps and verdict.startswith("PASS"):
+            continue
+        print(f"{name:<34}{judge:<7}{ours_s:>8}{pin_s:>8}  {verdict}")
+        if only_gaps and note:
+            print(f"{'':<34}{note}")
+    total = npass + ngap + nnone
+    print(f"-- {total} files: {npass} PASS, {ngap} GAP, {nnone} not scored"
+          f"  .  DRIFT {ndrift}  LEN-DIFF {nlen}")
+    if ndrift:
+        print("DRIFT: a row moved off its pin — our engine changed, "
+              "explain it or fix it")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

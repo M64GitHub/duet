@@ -10,6 +10,7 @@ for since I.2a.
 
   wav_pitch.py track file.wav [opts]          # per-window f0 + note names
   wav_pitch.py ab ours.wav ref.wav [opts]     # per-window cent diff + verdict
+  wav_pitch.py sides file.wav [opts]          # one render, L vs R, in cents
 
 Options:
   --from S / --to S    analyze only this time span (seconds)
@@ -45,7 +46,9 @@ NAMES = ("C-", "C#", "D-", "D#", "E-", "F-", "F#", "G-", "G#", "A-",
          "A#", "B-")
 
 
-def load_mono(path, t_from, t_to):
+def load_mono(path, t_from, t_to, chan=None):
+    """`chan` None downmixes; 0 takes the LEFT channel alone and 1 the
+    RIGHT, which is what the `sides` mode needs (s147, XXV.j)."""
     w = wave.open(path)
     n, ch, sr = w.getnframes(), w.getnchannels(), w.getframerate()
     assert w.getsampwidth() == 2, f"{path}: 16-bit PCM expected"
@@ -54,8 +57,11 @@ def load_mono(path, t_from, t_to):
     w.setpos(lo)
     a = array.array("h", w.readframes(hi - lo))
     if ch == 2:
-        a = array.array("h", [(a[i] + a[i + 1]) >> 1
-                              for i in range(0, len(a) - 1, 2)])
+        if chan is None:
+            a = array.array("h", [(a[i] + a[i + 1]) >> 1
+                                  for i in range(0, len(a) - 1, 2)])
+        else:
+            a = a[chan::2]
     x = array.array("d", a)
     for i in range(len(x)):
         x[i] /= 32768.0
@@ -199,8 +205,8 @@ def note_name(f):
     return "?"
 
 
-def track_file(path, opt):
-    x, sr = load_mono(path, opt["from"], opt["to"])
+def track_file(path, opt, chan=None):
+    x, sr = load_mono(path, opt["from"], opt["to"], chan)
     if opt["band"]:
         x = bandpass(x, sr, *opt["band"])
     wlen = int(sr * opt["win"] / 1000)
@@ -221,9 +227,25 @@ def track_file(path, opt):
     return out
 
 
+def ab_stats(ta, tb):
+    """Two pitch tracks -> (median, p90, max, both-voiced, windows) in
+    CENTS. Factored out of `ab` so tools/it-conform.py can reach it."""
+    n = min(len(ta), len(tb))
+    diffs = []
+    for w in range(n):
+        fa, fb = ta[w][1], tb[w][1]
+        if fa > 0 and fb > 0:
+            diffs.append(1200.0 * math.log2(fa / fb))
+    if not diffs:
+        return None
+    ad = sorted(abs(d) for d in diffs)
+    return (ad[len(ad) // 2], ad[min(len(ad) - 1, int(len(ad) * 0.9))],
+            ad[-1], len(diffs), n)
+
+
 def main():
     args = sys.argv[1:]
-    if not args or args[0] not in ("track", "ab"):
+    if not args or args[0] not in ("track", "ab", "sides"):
         print(__doc__)
         sys.exit(1)
     mode = args.pop(0)
@@ -259,8 +281,20 @@ def main():
                 print("%7.2fs         -" % t)
         return
 
-    ta = track_file(files[0], opt)
-    tb = track_file(files[1], opt)
+    if mode == "sides":
+        # THE FILE'S OWN ASSERTION, IN CENTS (s147, XXV.j). Channel 1 of
+        # an openmpt test module carries the effect under test hard
+        # LEFT, channel 2 the baked reference recording hard RIGHT. When
+        # the effect is a PITCH effect and the sample is a steady tone,
+        # the envelope correlation of the two sides is a proxy for pitch
+        # so sharp that a few cents of interpolation wobble sinks it
+        # (VibratoDouble.it reads +0.347 there with its pitch correct to
+        # 2.5 cents). This measures the pitch itself.
+        ta = track_file(files[0], opt, 0)
+        tb = track_file(files[0], opt, 1)
+    else:
+        ta = track_file(files[0], opt)
+        tb = track_file(files[1], opt)
     n = min(len(ta), len(tb))
     diffs, per_sec = [], {}
     for w in range(n):

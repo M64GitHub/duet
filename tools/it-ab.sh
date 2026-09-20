@@ -318,6 +318,15 @@ pan dpan-restore  tests/corpus/inst/dpan-restore.it  8
 pan panbrello     tests/corpus/inst/panbrello.it 7
 
 echo "== openmpt instrument tests =="
+# THE FIVE ROWS BELOW ARE NOT THE WHOLE SUITE ANY MORE (s147, XXV.j).
+# tests/corpus/openmpt-tests/ went 15 files to 140 — every IT player
+# test openmpt publishes — and `sh tools/it-conform.sh` scores ALL of
+# them with the judge each file's own construction calls for (most of
+# these modules put the effect under test hard LEFT and a baked
+# recording of the right answer hard RIGHT, which a mono correlation
+# cannot see). Read that board for the conformance question: 61 PASS,
+# 73 GAP at pinning. These five stay here because they are the M4
+# board's own history and the record cites them by these numbers.
 # EnvLoops +0.823 -> +0.825 and s77 +0.912 -> +0.999 in I.3d+ (s31):
 # the envelope counter went openmpt's 1-shifted IT law (advance FIRST,
 # apply at pos-1) and S7x became a PAUSE — the frozen value keeps
@@ -330,6 +339,35 @@ echo "== openmpt instrument tests =="
 corr EnvLoops tests/corpus/openmpt-tests/EnvLoops.it            +0.825
 corr s77      tests/corpus/openmpt-tests/s77.it                 +1.000
 corr dct      tests/corpus/openmpt-tests/dct_smp_note_test.it   +0.883
+# AND THE WARNING THAT ROW CARRIES (s147, XXV.j): +0.883 is NOT a near
+# miss. dct_smp_note_test.it is a CANCELLATION test — its two channels
+# are centred and phase-inverse, its song name is "Should remain
+# silent", and openmpt renders it at -45.4 dBFS. We render it at
+# -10.4 dBFS: 35 dB of notes that should not be there, the loudest
+# failure in the whole suite. A correlation is scale-invariant, so this
+# row reads +0.883 either way and has done since M4. The judge that can
+# see it is the `silent` row in tools/it-conform.sh.
+# THE WAVEFORM TABLES (s147, XXV.j — FINDINGS F47, un-shelved and
+# MEASURED). vibrato.it walks IT's four vibrato waveforms one per
+# pattern: sine, ramp down, square, random. The fourth is STOCHASTIC in
+# both engines (the module's own randomness, which --dither 0 cannot
+# touch), so this row stops at 11 s — the three deterministic patterns
+# — and that is what makes it a pin instead of a flapping cell.
+# +0.081 is a KNOWN-BAD number kept on the board on purpose, the shape
+# moog's old "missing filter" row had. What it measures, span by span:
+# the SINE matches (0-3 s reads +0.958, and tables.zig's sine_table was
+# measured identical to openmpt's in XXV.f); the RAMP span drags it to
+# +0.745 by 0-7 s; and the SQUARE takes it to +0.081, because
+# tables.zig's square_table is BIPOLAR (64 then -64) where IT's is
+# UNIPOLAR (64 then 0). Pointing waveValue at the panbrello pair — IT's
+# own tables, already in tables.zig since XXV.f — lifts this row to
+# +0.816 and tremolo.it's equivalent from +0.881 to +0.918. That fix is
+# NOT IN: it moves this file's render, which is a SOUND BASELINE move,
+# and m64 has ruled those batch after the block closes. See
+# internal_docs/BACKLOG.md § THE WAVEFORM TABLES for the rest of the
+# measurement, including the one that says vibrato and tremolo do NOT
+# read the ramp with the same sign.
+corr vibrato  tests/corpus/openmpt-tests/vibrato.it              +0.081 11
 
 echo "== the transport laws (I.3d+ — tests/corpus/patloop + the two openmpt loop tests) =="
 # Authored by mkit.py patloop-corpus; every position stream was traced

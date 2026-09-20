@@ -137,10 +137,53 @@ def opt(flag, default=None):
     return sys.argv[sys.argv.index(flag) + 1] if flag in sys.argv else default
 
 
+def load_sides(path):
+    """One stereo file -> (left, right, rate), and whether they are the
+    SAME SAMPLES. Identical channels make the --sides judge VACUOUS: it
+    would print +1.000 for any engine at all, which is worse than no row
+    (s147, XXV.j), so the caller is told."""
+    w = wave.open(path)
+    n, ch, sr = w.getnframes(), w.getnchannels(), w.getframerate()
+    assert ch == 2, f"{path}: stereo expected, got {ch} channel(s)"
+    a = array.array('h', w.readframes(n))
+    left, right = a[0::2], a[1::2]
+    return left, right, sr, left == right
+
+
+def sides(path, win_ms):
+    """THE FILE'S OWN ASSERTION (s147, XXV.j -- the conformance suite).
+
+    Most of openmpt's IT player tests are built the same way: channel 1
+    is panned hard LEFT and carries the effect under test, channel 2 is
+    panned hard RIGHT and plays a RECORDING of what the left should
+    sound like, baked into the module as a sample. The wiki's pass
+    criterion is then literally "the left and right channel should sound
+    identical" -- an assertion the file carries with it, needing NO
+    oracle and no second player. This mode is that assertion: the
+    envelope correlation of ONE render's own two channels, AT LAG 0,
+    because the two channels share a clock by construction and a lag
+    search would only hide a timing defect.
+    """
+    left, right, sr, identical = load_sides(path)
+    e1, e2 = envelope(left, sr, win_ms), envelope(right, sr, win_ms)
+    c = pearson(e1, e2)
+    name = path.split('/')[-1]
+    if identical:
+        print(f"sides correlation {c:+.3f}  VACUOUS (L and R are the same "
+              f"samples -- this file is not an L/R test)  {name}")
+    else:
+        print(f"sides correlation {c:+.3f}  ({len(e1) * win_ms / 1000:.1f}s, "
+              f"{win_ms} ms windows, lag 0)  {name}")
+
+
 def main():
-    ours_p, ref_p = sys.argv[1], sys.argv[2]
     lag_mode = '--per-quarter-lag' in sys.argv
     worst_mode = '--worst-window' in sys.argv
+    if '--sides' in sys.argv:
+        win = int(opt('--windows-ms', 50))
+        sides(sys.argv[1], win)
+        return
+    ours_p, ref_p = sys.argv[1], sys.argv[2]
     win_ms = 10 if lag_mode else 50
     if '--windows-ms' in sys.argv:
         win_ms = int(sys.argv[sys.argv.index('--windows-ms') + 1])

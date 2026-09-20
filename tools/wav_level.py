@@ -12,6 +12,7 @@ math; this tool speaks seconds.
 
   wav_level.py track file.wav [opts]        # per-window dBFS
   wav_level.py ab ours.wav ref.wav [opts]   # residual dB diff + verdict
+  wav_level.py silence file.wav --bar DB    # whole-render RMS vs a bar
 
 Options:
   --from S / --to S    analyze only this span (seconds)
@@ -68,9 +69,39 @@ def level_track(path, opt):
     return out
 
 
+def silence(path, bar):
+    """THE SILENCE JUDGE (s147, XXV.j -- the conformance suite).
+
+    A dozen of openmpt's IT player tests are built to CANCEL: two
+    centre-panned channels play the same thing through different
+    spellings, one of them phase-inverted, so a correct engine sums them
+    to nothing and the module's own song name says "Should remain
+    silent". An RMS-envelope CORRELATION cannot judge those at all -- it
+    is scale-invariant, so it reads the same +0.88 whether we cancel to
+    -45 dBFS or play the whole thing 35 dB loud (dct_smp_note_test.it
+    did exactly that behind a pinned +0.883 row for six sessions). The
+    assertion those files want is a LEVEL, absolute: how loud is what
+    is left. Prints the whole render's RMS and peak in dBFS and fails
+    when the RMS clears the bar.
+    """
+    x, sr = load_mono(path, 0.0, 0.0)
+    e = 0.0
+    pk = 0
+    for v in x:
+        e += (v / 32768.0) ** 2
+        if abs(v) > pk:
+            pk = abs(v)
+    rms = math.sqrt(e / len(x)) if len(x) else 0.0
+    rdb = 20.0 * math.log10(rms) if rms > 1e-9 else -999.0
+    pdb = 20.0 * math.log10(pk / 32768.0) if pk else -999.0
+    verdict = "OK" if rdb <= bar else "NOT-SILENT"
+    print("rms %7.1f dBFS   peak %7.1f dBFS   bar %7.1f   %s"
+          % (rdb, pdb, bar, verdict))
+
+
 def main():
     args = sys.argv[1:]
-    if not args or args[0] not in ("track", "ab"):
+    if not args or args[0] not in ("track", "ab", "silence"):
         print(__doc__)
         sys.exit(1)
     mode = args.pop(0)
@@ -89,6 +120,10 @@ def main():
         else:
             files.append(a)
             i += 1
+
+    if mode == "silence":
+        silence(files[0], opt["bar"])
+        return
 
     if mode == "track":
         for t, db in level_track(files[0], opt):

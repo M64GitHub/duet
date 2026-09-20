@@ -44,7 +44,14 @@ test "entire corpus loads" {
             total += 1;
         }
     }
-    try std.testing.expectEqual(@as(usize, 47), total); // 22 + 25 inst (I.2a + I.2e + I.3d + I.3d++ + s147 tick-residue, surround, play-backward, panbrello, dpan-restore)
+    // 7 classics + 140 openmpt-tests + 25 inst. The openmpt-tests
+    // directory went 15 -> 140 in s147 (XXV.j THE CONFORMANCE SUITE:
+    // the whole published set, tests/corpus/MANIFEST.md), which makes
+    // THIS the loader's widest third-party gate -- 140 modules written
+    // by other people's trackers, every one of which must parse. The
+    // inst half is I.2a + I.2e + I.3d + I.3d++ + s147's tick-residue,
+    // surround, play-backward, panbrello and dpan-restore.
+    try std.testing.expectEqual(@as(usize, 172), total);
 }
 
 test "semantics.it — the mkit cross-check: two implementations, one meaning" {

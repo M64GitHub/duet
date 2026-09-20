@@ -2950,7 +2950,16 @@ pub const Player = struct {
             },
             fxIdx('H'), fxIdx('U') => {
                 if (x != 0) ch.mem_vib_speed = @intCast(x);
-                if (y != 0) ch.mem_vib_depth = @intCast(y * 4);
+                // ONE memory, TWO commands (VibratoDouble.it): the volume
+                // column's Hx and the effect column's Hxy/Uxy share
+                // ch.mem_vib_depth, and IT evaluates the EFFECT column
+                // first and the VOLUME column second — DoubleSlide.it's
+                // order, one family over. So a non-zero volume-column
+                // parameter WINS on a row that carries both. Skipping the
+                // write here is exactly that order, because handleVolCol
+                // has already run this tick.
+                const vc_wins = cell.volcmd == .vibrato and cell.volparam != 0;
+                if (y != 0 and !vc_wins) ch.mem_vib_depth = @intCast(y * 4);
                 self.doVibrato(ch, tick0);
             },
             fxIdx('I') => { // tremor
@@ -3761,13 +3770,21 @@ pub const Player = struct {
             }
 
             // vibrato: temporary pitch delta
-            const uses_vib = ch.cell.fx == fxIdx('H') or ch.cell.fx == fxIdx('U') or
-                ch.cell.fx == fxIdx('K') or ch.cell.volcmd == .vibrato;
-            if (uses_vib and ch.mem_vib_depth != 0) {
+            const fx_vib = ch.cell.fx == fxIdx('H') or ch.cell.fx == fxIdx('U') or
+                ch.cell.fx == fxIdx('K');
+            const vc_vib = ch.cell.volcmd == .vibrato;
+            if ((fx_vib or vc_vib) and ch.mem_vib_depth != 0) {
                 const raw: i32 = waveValue(ch, ch.vib_waveform, ch.vib_pos); // -64..64
                 var delta: i32 = @divTrunc(raw * @as(i32, ch.mem_vib_depth), 64);
                 if (ch.cell.fx == fxIdx('U')) delta = @divTrunc(delta, 4); // fine vibrato
                 if (self.mod.flags.old_effects) delta = -delta;
+                // THEY ADD UP (VibratoDouble.it, measured s147 XXV.j): the
+                // two columns are SEPARATE vibrato commands reading one
+                // shared depth, so a row carrying both swings TWICE as
+                // far. The position already advances twice — doVibrato
+                // runs once per command — and the file's own baked
+                // reference channel says both halves are right.
+                if (fx_vib and vc_vib) delta *= 2;
                 f = slideFreq(self.mod.flags.linear_slides, @intCast(f), delta);
             }
 
@@ -6870,4 +6887,115 @@ test "s147: panbrello oscillates the pan, holds its last value, and keeps its ow
     p.updateVoices();
     try std.testing.expectEqual(-ch.v.tgt_r, ch.v.tgt_l); // still the fold-down
     try std.testing.expectEqual(@as(f32, 0.0), ch.v.tgt_l + ch.v.tgt_r);
+}
+
+test "s147: the volume column's vibrato wins the depth, and the two columns add up" {
+    // VibratoDouble.it, measured (XXV.j). The module's channel 2 plays
+    // a RECORDING of what channel 1 should sound like, so the file is
+    // its own oracle: with this law our left channel tracks that baked
+    // right channel to a median 2.5 cents (openmpt's own is 1.4),
+    // against 60.4 cents without it.
+    //
+    // ITTECH.TXT gives the effect column's half verbatim --
+    //     Hxy  if (x != 0) { speed = 4*x; }
+    //          if (y != 0) { depth = y * 4; if (OldEffects) depth <<= 1; }
+    // -- and :424 says the volume column's Hx shares that one memory
+    // ("Vibrato uses the same 'memory' as Hxx/Uxx"). What it does not
+    // say, and what the file measures, is the ORDER and the SUM: IT
+    // evaluates the effect column first and the volume column second
+    // (DoubleSlide.it's rule for the porta family, the same law one
+    // family over), so a non-zero volume-column parameter WINS; and
+    // the two are separate commands, so their swings ADD.
+    const gpa = std.testing.allocator;
+    var smp_data = [_]i16{0} ** 64;
+    var samples = [1]itf.Sample{.{ .length = 64, .data = &smp_data }};
+    var insts = [1]itf.Instrument{.{}};
+    for (&insts[0].note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 1 };
+    var mod = itf.Module{
+        .gpa = undefined, // never deinit'd: all storage is test-local
+        .arena = undefined,
+        .flags = .{ .instruments = true, .stereo = true, .linear_slides = true },
+        .samples = &samples,
+        .instruments = &insts,
+    };
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(&mod, 48000);
+    const ch = &p.channels[0];
+    const H = Player.fxIdx('H');
+
+    // one TICK of a row, the way processRowEffects orders it: the
+    // volume column first, then the effect column.
+    const tick = struct {
+        fn run(pl: *Player, c: *Channel, cell: itf.Cell) void {
+            c.cell = cell;
+            pl.handleVolCol(c, false);
+            pl.handleEffect(c, false);
+        }
+    }.run;
+
+    // ---- THE DEPTH. Each column alone latches its own parameter, on
+    // ITTECH's scale: y*4 from the effect column, x*4 from the volume
+    // column (IT.TXT:571 -- "Hx = vibrato with depth x").
+    tick(p, ch, .{ .fx = H, .fxparam = 0x1F });
+    try std.testing.expectEqual(@as(u8, 1), ch.mem_vib_speed);
+    try std.testing.expectEqual(@as(u8, 60), ch.mem_vib_depth);
+    tick(p, ch, .{ .volcmd = .vibrato, .volparam = 9 });
+    try std.testing.expectEqual(@as(u8, 36), ch.mem_vib_depth);
+
+    // ---- THE VOLUME COLUMN WINS when both sit on one row. This is
+    // the whole of VibratoDouble.it's first four rows: h01 beside H1F
+    // plays depth 4, not 60, and DUET played 60 until s147.
+    tick(p, ch, .{ .volcmd = .vibrato, .volparam = 1, .fx = H, .fxparam = 0x1F });
+    try std.testing.expectEqual(@as(u8, 4), ch.mem_vib_depth);
+    try std.testing.expectEqual(@as(u8, 1), ch.mem_vib_speed); // ... but not the speed
+    // and a ZERO volume-column parameter yields, because it means
+    // "keep the memory", not "set 0" (IT.TXT:616)
+    tick(p, ch, .{ .volcmd = .vibrato, .volparam = 0, .fx = H, .fxparam = 0x2A });
+    try std.testing.expectEqual(@as(u8, 40), ch.mem_vib_depth);
+    try std.testing.expectEqual(@as(u8, 2), ch.mem_vib_speed);
+
+    // ---- THE POSITION ADVANCES TWICE, because doVibrato runs once
+    // per command. One column steps speed*4; both step it twice, which
+    // is why the oracle's render cycles in 32 ticks where the nominal
+    // speed says 64.
+    ch.vib_pos = 0;
+    tick(p, ch, .{ .fx = H, .fxparam = 0x1F });
+    try std.testing.expectEqual(@as(u8, 4), ch.vib_pos);
+    ch.vib_pos = 0;
+    tick(p, ch, .{ .volcmd = .vibrato, .volparam = 1, .fx = H, .fxparam = 0x1F });
+    try std.testing.expectEqual(@as(u8, 8), ch.vib_pos);
+
+    // ---- AND THEY ADD UP. Park the position on the sine's peak
+    // (entry 64 = +64) and read the frequency updateVoices hands the
+    // mixer: one command slides by depth units, both slide by twice
+    // that, and 4 units of a 1/64-semitone vibrato is 12.5 cents --
+    // which is what the baked reference channel plays.
+    ch.v.active = true;
+    ch.v.freq = 100000;
+    ch.mem_vib_depth = 4;
+    ch.vib_pos = 64;
+    ch.cell = .{ .fx = H, .fxparam = 0x00 };
+    p.updateVoices();
+    const one = ch.v.out_freq;
+    ch.v.freq = 100000;
+    ch.vib_pos = 64;
+    ch.cell = .{ .volcmd = .vibrato, .volparam = 0, .fx = H, .fxparam = 0x00 };
+    p.updateVoices();
+    const two = ch.v.out_freq;
+    try std.testing.expect(one > 100000 and two > one);
+    // linear slides are exponential, so twice the delta is the square
+    // of the ratio: (one/f)^2 == two/f, to a rounding step
+    const r1 = @as(f64, @floatFromInt(one)) / 100000.0;
+    const r2 = @as(f64, @floatFromInt(two)) / 100000.0;
+    try std.testing.expect(@abs(r1 * r1 - r2) < 1e-4);
+    try std.testing.expect(@abs(1200.0 * @log2(r2) - 12.5) < 0.5); // cents
+
+    // ---- ONE COLUMN ALONE IS NEVER DOUBLED: the volume column's own
+    // vibrato swings exactly as far as the effect column's would.
+    ch.v.freq = 100000;
+    ch.vib_pos = 64;
+    ch.cell = .{ .volcmd = .vibrato, .volparam = 1 };
+    p.updateVoices();
+    try std.testing.expectEqual(one, ch.v.out_freq);
 }

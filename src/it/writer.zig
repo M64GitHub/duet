@@ -452,7 +452,13 @@ test "writer round-trips the entire corpus (semantic + byte idempotence)" {
             total += 1;
         }
     }
-    try std.testing.expectEqual(@as(usize, 52), total); // 23 corpus + 3 demos + 25 inst (s104: +bounce-voices; s112: +bam1; s147: +tick-residue, +surround, +play-backward, +panbrello, +dpan-restore)
+    // 23 corpus + 3 demos + 25 inst (s104: +bounce-voices; s112: +bam1;
+    // s147: +tick-residue, +surround, +play-backward, +panbrello,
+    // +dpan-restore), and +125 in s147's XXV.j when openmpt-tests went
+    // 15 -> 140. That is the widest the round trip has ever been: 140
+    // modules written by OTHER PEOPLE'"'"'S trackers, every one of them
+    // load -> write -> load -> write byte-identical.
+    try std.testing.expectEqual(@as(usize, 177), total);
 }
 
 test "a fresh createEmpty song round-trips through write + load" {
