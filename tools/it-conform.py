@@ -118,7 +118,7 @@ import wav_pitch as wp      # noqa: E402  (and its ONE pitch tracker)
 # 0.8.9+r25652; ten rows were re-pinned at s148 (XXVI.b), every one of
 # them named in its own note.
 TABLE = """
-Autovibrato-Reset                 sides   +0.499   0.95  the autovibrato sweep is not reset by a portamento. GAP: ours 0.499 against the oracle's 0.988
+Autovibrato-Reset                 pitch     +2.1   10.0  the autovibrato sweep is not reset by a portamento. JUDGE CHANGED s149 (XXVI.a): both channels are FLAT to 0.01 dB, so the `sides` ENVELOPE correlation on this file was pure noise (FINDINGS F51's trap, and it read +0.499 either way). The effect under test is a PITCH effect over a steady tone, so it gets VibratoDouble's judge
 Bidi-Loops                        corr    +1.000   0.95  IT's software mixer shortens a ping-pong loop by one sample
 BidiPrecision                     corr    +0.994   0.95  a ping-pong loop's length is exact: the two channels must not phase
 Carry0Vol                         corr    +1.000   0.95  envelope carry off a zero-volume envelope
