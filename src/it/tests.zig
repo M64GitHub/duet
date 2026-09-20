@@ -51,7 +51,7 @@ test "entire corpus loads" {
     // by other people's trackers, every one of which must parse. The
     // inst half is I.2a + I.2e + I.3d + I.3d++ + s147's tick-residue,
     // surround, play-backward, panbrello and dpan-restore.
-    try std.testing.expectEqual(@as(usize, 173), total); // +inst/order-oor s152
+    try std.testing.expectEqual(@as(usize, 175), total); // +inst/mono-flag{,-stereo} s153
 }
 
 test "semantics.it — the mkit cross-check: two implementations, one meaning" {

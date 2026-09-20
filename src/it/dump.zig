@@ -12,7 +12,7 @@ pub fn infoText(gpa: std.mem.Allocator, m: *const itf.Module) ![]u8 {
     try w.print("SONG    \"{s}\"\n", .{m.name});
     try w.print("VERSION cwtv={x:0>4} cmwt={x:0>4}\n", .{ m.cwtv, m.cmwt });
     try w.writeAll("FLAGS  ");
-    if (m.flags.stereo) try w.writeAll(" stereo");
+    if (m.flags.stereo) try w.writeAll(" stereo") else try w.writeAll(" mono");
     if (m.flags.instruments) try w.writeAll(" instruments") else try w.writeAll(" sample-mode");
     if (m.flags.linear_slides) try w.writeAll(" linear-slides") else try w.writeAll(" amiga-slides");
     if (m.flags.old_effects) try w.writeAll(" old-effects");

@@ -243,12 +243,23 @@ class Pattern:
 
 
 class Song:
-    def __init__(self, name, speed=6, tempo=125, gvol=128, mixvol=48):
+    def __init__(self, name, speed=6, tempo=125, gvol=128, mixvol=48,
+                 stereo=True, pan_sep=128):
         self.name = name.encode()[:25]
         self.speed = speed
         self.tempo = tempo
         self.gvol = gvol
         self.mixvol = mixvol
+        # THE HEADER'S STEREO FLAG (s153, C7). ITTECH, Flags: "Bit 0:
+        # On = Stereo, Off = Mono", and that is the WHOLE of what
+        # either document says about it. mkit hardcoded it ON for 152
+        # sessions, so tests/corpus/ had no mono-flagged file at all —
+        # which is how C7's defect survived. `stereo=False` clears it.
+        # THE PAN SEPARATION (0x34) is the other knob a pan probe
+        # wants: 128 is full (the default every tracker writes), 0
+        # collapses every channel to centre.
+        self.stereo = stereo
+        self.pan_sep = pan_sep
         # THE HEADER'S CHANNEL PAN (ITTECH, Chnl Pan): "0 (absolute
         # left) to 64 (absolute right). 32 = central pan, 100 =
         # Surround sound. +128 = disabled channel".
@@ -311,13 +322,13 @@ class Song:
         struct.pack_into("<HHHH", hdr, 0x20, n_ord, n_ins, n_smp, n_pat)
         struct.pack_into("<HH", hdr, 0x28, 0x0214, 0x0200)  # cwtv, cmwt (IT 2.14)
         # flags: stereo | linear slides; any instrument = instrument mode
-        flags = 0x0001 | 0x0008 | (0x0004 if n_ins else 0)
+        flags = 0x0008 | (0x0001 if self.stereo else 0) | (0x0004 if n_ins else 0)
         struct.pack_into("<HH", hdr, 0x2C, flags, 0)
         hdr[0x30] = self.gvol
         hdr[0x31] = self.mixvol
         hdr[0x32] = self.speed
         hdr[0x33] = self.tempo
-        hdr[0x34] = 128  # pan separation
+        hdr[0x34] = self.pan_sep  # pan separation
         for i in range(64):
             hdr[0x40 + i] = self.chan_pan[i]
             hdr[0x80 + i] = 64  # channel vol
@@ -2542,6 +2553,86 @@ def inst_corpus(dirpath):
     s.pattern(rows=64)  # pattern 3: DECLARED, and not one cell in it
     s.orders = [0, 5, 1, 3, 200, 2]
     emit(s, "order-oor.it")
+
+    # ---- mono-flag / mono-flag-stereo (s153, XXV C7) — THE HEADER'S
+    # STEREO FLAG, AND THE ONE BIT THAT IS THE WHOLE DIFFERENCE BETWEEN
+    # THE TWO FILES. ITTECH.TXT:49 gives the bit and nothing else
+    # ("Flags: Bit 0: On = Stereo, Off = Mono"), but IT.TXT's SONG
+    # VARIABLES page — the screen every other Flags bit comes from —
+    # says what it DOES: "Playback - Mono: When you select mono
+    # playback, all stereo commands are essentially ignored", and two
+    # entries above it, of the separation, "This value has no
+    # significance unless stereo playback is selected".
+    #
+    # So the law is: a mono-flagged song plays DEAD CENTRE, and every
+    # road to a pan goes with it. Eight blocks, eight roads, one per
+    # channel so nothing carries in:
+    #
+    #                                     mono    stereo twin
+    #   block 0 ch1  header pan 0           =         L
+    #   block 1 ch2  header pan 64          =         R
+    #   block 2 ch3  header pan 100         =         =   (SURROUND:
+    #                                                      equal RMS
+    #                                                      either way —
+    #                                                      only the mono
+    #                                                      SUM sees it)
+    #   block 3 ch4  X00, the fine pan      =         L
+    #   block 4 ch5  S8F, the coarse pan    =         R
+    #   block 5 ch6  the sample's DfP       =         L
+    #   block 6 ch7  Y8F over S52           =         R   (PANBRELLO:
+    #                                                      the unipolar
+    #                                                      square rides
+    #                                                      right of the
+    #                                                      base pan)
+    #   block 7 ch8  header pan 32          =         =   (the control)
+    #
+    # THE ORACLE CANNOT JUDGE THE MONO FILE. openmpt does not implement
+    # this flag at all — measured over ELEVEN tracker stamps including
+    # Impulse Tracker 1.01's own, the render byte-identical to the same
+    # file with the bit set — so it plays the mono file exactly as it
+    # plays the twin. That is why the pair exists: the TWIN is judged
+    # against openmpt the ordinary way and proves every one of the eight
+    # roads still pans, and the MONO file is judged against the written
+    # signature above (tools/it-ab.sh's `panruled` row) plus the unit
+    # test in player.zig.
+    #
+    # Blocks 2 and 6 are the ones a 152-session-old DUET got wrong: it
+    # forced the pan POSITION to centre and then let surround and
+    # panbrello past the override anyway.
+    #
+    # Speed 6, 16 rows a block: 96 ticks, which is exactly three cycles
+    # of the panbrello square at speed 8 (the table steps `speed`
+    # entries a tick over 256 entries), so block 6 is a whole number of
+    # cycles and its average is the square's own, not a phase accident.
+    def mono_flag(stereo, fname):
+        s = Song("mono flag", speed=6, tempo=125, stereo=stereo)
+        t = s.add_sample("tone", tone(), loop=LOOP)
+        left = s.add_sample("dfp L", tone(), loop=LOOP, dfp=0x80 | 0)
+        s.chan_pan[0] = 0     # block 0 — hard left from the header
+        s.chan_pan[1] = 64    # block 1 — hard right from the header
+        s.chan_pan[2] = 100   # block 2 — SURROUND from the header
+        s.chan_pan[6] = 32    # block 6 — panbrello rides a centred base
+        for blk, (ch, smp, head, rest) in enumerate([
+            (0, t, None, None),
+            (1, t, None, None),
+            (2, t, None, None),
+            (3, t, "X00", None),
+            (4, t, "S8F", None),
+            (5, left, None, None),
+            (6, t, "S52", "Y8F"),
+            (7, t, None, None),
+        ]):
+            q = s.pattern(rows=16)
+            q.set(0, ch, note="C-5", ins=smp, fx=head)
+            if rest:
+                for r in range(1, 15):
+                    q.set(r, ch, fx=rest)
+            q.set(15, ch, note="^^^")
+            s.orders.append(blk)
+        emit(s, fname)
+
+    mono_flag(False, "mono-flag.it")
+    mono_flag(True, "mono-flag-stereo.it")
 
 
 def patloop_corpus(dirpath):

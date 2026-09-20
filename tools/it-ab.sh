@@ -182,6 +182,34 @@ pan() { # pan <name> <file> [sections=3]  — stereo sections; PAN-DIFF
   printf "%-16s ref   %s  %s\n" "" "$r" "$flag"
 }
 
+panruled() { # panruled <name> <file> <sections> <signature>
+        # THE ROW WHOSE ORACLE DOES NOT IMPLEMENT THE LAW (s153, C7).
+        # Every other row here is judged against openmpt123. A
+        # mono-flagged song cannot be: openmpt ignores the header's
+        # stereo flag entirely (measured over eleven tracker stamps —
+        # its render of tests/corpus/inst/mono-flag.it is BYTE-
+        # IDENTICAL to its render of the twin with the bit set), so a
+        # comparison against it would measure the oracle's omission and
+        # nothing of ours. The pin is therefore the WRITTEN signature,
+        # the way tools/it-conform.py's `sides` judge lets a file be
+        # its own assertion, and the reference is printed beside it for
+        # information only. SETTLED.md, DUET PLAYS IMPULSE TRACKER'S
+        # LAW, is the ruling this row stands on.
+  name=$1 file=$2 secn=$3 want=$4
+  $BIN --render "$T/$name-ours.wav" "$file" >/dev/null 2>&1
+  cp "$file" "$T/$name.it"
+  $OMP "$T/$name.it" >/dev/null 2>&1
+  o=$(python3 tools/wav_lr.py "$T/$name-ours.wav" "$secn")
+  r=$(python3 tools/wav_lr.py "$T/$name.it.wav" "$secn")
+  osig=$(echo "$o" | grep -oE '[0-9]:[LR=]' | sed 's/^[0-9]://' | tr -d '\n')
+  wsig=$(echo "$want" | tr -d ' ')
+  flag=""
+  [ "$osig" = "$wsig" ] || flag="PAN-DIFF (want $wsig, got $osig)"
+  printf "%-16s ours  %s\n" "$name" "$o"
+  printf "%-16s pin   %s  %s\n" "" "$want" "$flag"
+  printf "%-16s omp   %s  (RULED: the oracle does not implement the flag)\n" "" "$r"
+}
+
 echo "== the instrument corpus (tests/corpus/inst) =="
 corr env-decay      tests/corpus/inst/env-decay.it      +1.000
 corr env-sustain    tests/corpus/inst/env-sustain.it    +1.000
@@ -257,6 +285,29 @@ corr play-backward  tests/corpus/inst/play-backward.it  +1.000
 # = = = R R L R R. Sample mode on purpose: the corpus is nearly all
 # instrument mode and the file that found this is not.
 corr dpan-restore   tests/corpus/inst/dpan-restore.it   +1.000
+# THE MONO-FLAGGED SONG (s153, C7) — the header's Flags bit 0 OFF, and
+# a PAIR of files that differ in exactly that one byte. IT.TXT's SONG
+# VARIABLES page, the screen every other Flags bit comes off, says what
+# the bit does: "Playback - Mono: When you select mono playback, all
+# stereo commands are essentially ignored", and of the separation two
+# entries above it, "This value has no significance unless stereo
+# playback is selected". So a mono-flagged song plays DEAD CENTRE and
+# every road to a pan goes with it — the channel pan, S8x, Xxx, the
+# default pan, SURROUND and PANBRELLO.
+#
+# THE TWIN IS THE ORACLE-JUDGED HALF and it carries both faces: it must
+# score +1.000 and its side signature must match openmpt's cell for
+# cell, which proves all eight pan roads still work. The MONO file's
+# pan face is the `panruled` row below; its CORRELATION row is pinned
+# at a DIVERGENCE, +0.510, and the whole of that divergence is block 2:
+# a SURROUND voice, which openmpt cancels in the mono sum (it plays the
+# file as if the flag were not there) and which IT plays at full in
+# both channels because in a mono mix there is no other side to invert
+# it into. DUET scored +1.000 here until s153 by cancelling it too —
+# the pan POSITION was forced to centre and surround and panbrello were
+# let past the override anyway.
+corr mono-stereo    tests/corpus/inst/mono-flag-stereo.it  +1.000
+corr mono-flag      tests/corpus/inst/mono-flag.it         +0.510
 
 echo "== the pitch rows (I.3d++ — tools/wav_pitch.py, cents not correlation) =="
 # pitch-scale.it is the UNIT-SCALE LADDER: plateaus of known envelope
@@ -330,6 +381,17 @@ pan dpan-restore  tests/corpus/inst/dpan-restore.it  8
 # 7 is RANDOM and therefore stochastic in BOTH engines: only its '='
 # is claimed, never its numbers.
 pan panbrello     tests/corpus/inst/panbrello.it 7
+# THE MONO FLAG (s153, C7) — the pair, both faces. The TWIN's row is
+# ordinary: eight blocks, eight roads to a pan, and ours must read what
+# openmpt reads. The MONO file's is `panruled` — see that function's
+# comment for why the oracle cannot judge it. Block 6 is the one a
+# 152-session-old DUET got wrong on this face: it read R, because
+# panbrello was added to the pan AFTER the centring override.
+#   the twin   L R = L R L R =   (ours and openmpt, cell for cell)
+#   the mono   = = = = = = = =   (ours; openmpt renders it as the twin)
+#   before s153 = = = = = = R =
+pan      mono-stereo  tests/corpus/inst/mono-flag-stereo.it 8
+panruled mono-flag    tests/corpus/inst/mono-flag.it        8  "= = = = = = = ="
 
 echo "== openmpt instrument tests =="
 # THE FIVE ROWS BELOW ARE NOT THE WHOLE SUITE ANY MORE (s147, XXV.j).

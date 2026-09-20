@@ -4068,6 +4068,38 @@ pub const Player = struct {
         amp *= @as(f32, @floatFromInt(std.math.clamp(chan_vol, 0, 64))) / 64.0;
         amp *= master;
 
+        // THE MONO-FLAGGED SONG (s153, C7) — the header's Flags bit 0
+        // OFF is IT's SONG VARIABLES page reading "Playback: Mono",
+        // and IT.TXT says what that does, twice: of the mode itself,
+        // "When you select mono playback, all stereo commands are
+        // essentially ignored", and of the separation two entries
+        // above it, "This value has no significance unless stereo
+        // playback is selected". So the branch comes FIRST and takes
+        // everything with it — the channel pan, the instrument pan,
+        // the pan envelope, S8x/Xxx, the default pan, random pan, the
+        // separation, SURROUND and PANBRELLO. schismtracker orders it
+        // exactly here, ahead of its own surround branch, under a flag
+        // it names "secret code for mono".
+        //
+        // THE LEVEL IS THE CENTRED ONE and not a fold: L = R = amp/2,
+        // bit-identical to what the panned branch below gives at p=32,
+        // so a mono-flagged song with no surround and no Yxy renders
+        // exactly as it did before this branch existed.
+        //
+        // openmpt does NOT implement this flag at all — measured, 11
+        // stamps including Impulse Tracker 1.01's own, the render
+        // byte-identical to the same file with the bit set — so the
+        // oracle cannot judge a mono-flagged file and the pin is the
+        // unit test below plus tests/corpus/inst/mono-flag.it's own
+        // written signature. SETTLED § DUET PLAYS IMPULSE TRACKER'S
+        // LAW is why we take IT's side of that.
+        if (!self.mod.flags.stereo) {
+            const half = amp * 0.5;
+            v.tgt_l = half;
+            v.tgt_r = half;
+            return;
+        }
+
         // IT SURROUND — the Dolby-style phase trick, not a pan
         // position: the voice sits dead centre and one side is
         // INVERTED, so a Pro Logic decoder steers it to the rear and a
@@ -4084,10 +4116,10 @@ pub const Player = struct {
             return;
         }
 
-        // pan separation; mono modules (header stereo flag clear) mix center
+        // pan separation (the header's Sep, 0..128): the mono branch
+        // above already left, so this line is the stereo song's alone
         const sep: i32 = self.mod.pan_sep;
-        var p2 = 32 + @divTrunc((pan - 32) * sep, 128);
-        if (!self.mod.flags.stereo) p2 = 32;
+        const p2 = 32 + @divTrunc((pan - 32) * sep, 128);
         // PANBRELLO (s147, XXV.f) rides IT's own 0..256 pan scale, so
         // the sum is taken there: our 0..64 position times four, plus
         // Yxy's offset, CLAMPED (never wrapped — measured: XFF + a
@@ -8271,4 +8303,98 @@ test "s149: the tremolo reads before it steps, and a new note does not rewind it
     p.noteOn(ch, 61, 1);
     try std.testing.expectEqual(@as(u8, 100), ch.trem_pos);
     try std.testing.expectEqual(@as(u8, 0), ch.vib_pos); // the VIBRATO does rewind
+}
+
+// s153, XXV C7 — THE MONO-FLAGGED SONG PLAYS DEAD CENTRE.
+// `ITTECH.TXT`:49 gives the bit and no more: "Flags: Bit 0: On =
+// Stereo, Off = Mono". `IT.TXT` says what it DOES, on the SONG
+// VARIABLES screen that every other Flags bit comes off — "Playback -
+// Mono: When you select mono playback, all stereo commands are
+// essentially ignored", and two entries above it, of the separation,
+// "This value has no significance unless stereo playback is selected".
+// schismtracker orders the branch exactly here, ahead of its own
+// surround branch, under a flag it names "secret code for mono".
+//
+// openmpt implements NONE of it — measured over eleven tracker stamps
+// including Impulse Tracker 1.01's own, its render of a mono-flagged
+// file byte-identical to its render of the same file with the bit set
+// — so THIS TEST AND THE FIXTURE'S OWN SIGNATURE ARE THE WHOLE PIN.
+// The corpus's half is the pair tests/corpus/inst/mono-flag.it and
+// mono-flag-stereo.it, which differ in that one byte and nothing else.
+test "s153: a mono-flagged song centres every pan, surround and panbrello included" {
+    const gpa = std.testing.allocator;
+    var smp_data = [_]i16{0} ** 16;
+    var samples = [1]itf.Sample{.{ .length = 16, .data = &smp_data }};
+    var insts = [1]itf.Instrument{.{}};
+    for (&insts[0].note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 1 };
+    var mod = itf.Module{
+        .gpa = undefined, // never deinit'd: all storage is test-local
+        .arena = undefined,
+        .flags = .{ .instruments = true, .stereo = false }, // PLAYBACK: MONO
+        .samples = &samples,
+        .instruments = &insts,
+    };
+    mod.chan_pan[0] = 0; // hard left
+    mod.chan_pan[1] = 30; // firestorm.it's own value: 1.09 dB left
+    mod.chan_pan[2] = 32; // the centred control
+    mod.chan_pan[3] = 100; // SURROUND
+
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(&mod, 48000);
+
+    for (0..4) |i| p.noteOn(&p.channels[i], 61, 1);
+    p.updateVoices();
+    const centre = p.channels[2].v.tgt_l;
+    try std.testing.expect(centre > 0.0);
+    for (0..4) |i| {
+        const v = &p.channels[i].v;
+        // EVERY channel is the centred one, to the bit — including the
+        // surround channel, whose right side is NOT inverted here: a
+        // mono mix has no other side to invert it into, which is why
+        // schism's mono branch comes before its surround branch.
+        try std.testing.expectEqual(centre, v.tgt_l);
+        try std.testing.expectEqual(centre, v.tgt_r);
+    }
+    // ... and the flag is still ARMED on channel 4 — the mono law
+    // silences surround at the MIX, it does not disarm it, so a save
+    // keeps the header's 100 and flipping the song back to stereo
+    // brings the effect back.
+    try std.testing.expect(p.channels[3].surround);
+
+    // PANBRELLO does not reach it either. Before s153 the override
+    // forced the pan POSITION to 32 and then added Yxy's offset to it
+    // two lines later, so a "mono" song still swung.
+    p.channels[2].pan_brello = 120;
+    p.updateVoices();
+    try std.testing.expectEqual(centre, p.channels[2].v.tgt_l);
+    try std.testing.expectEqual(centre, p.channels[2].v.tgt_r);
+
+    // NOR DOES THE SEPARATION: IT.TXT's own sentence, and the header
+    // field it names is read only on the stereo road.
+    mod.pan_sep = 64;
+    p.updateVoices();
+    try std.testing.expectEqual(centre, p.channels[0].v.tgt_l);
+    try std.testing.expectEqual(centre, p.channels[0].v.tgt_r);
+
+    // ---- THE SAME MODULE WITH THE BIT SET is the control, and it is
+    // the only thing that changes: the centred channel's gain must not
+    // move (the mono level IS the centred level, so a song with no
+    // surround and no Yxy renders identically either way), while the
+    // three panned ones take their positions back.
+    mod.pan_sep = 128;
+    mod.flags.stereo = true;
+    p.channels[2].pan_brello = 0;
+    p.updateVoices();
+    try std.testing.expectEqual(centre, p.channels[2].v.tgt_l);
+    try std.testing.expectEqual(centre, p.channels[2].v.tgt_r);
+    try std.testing.expectEqual(@as(f32, 0.0), p.channels[0].v.tgt_r); // hard left
+    try std.testing.expect(p.channels[1].v.tgt_l > p.channels[1].v.tgt_r); // pan 30
+    try std.testing.expectEqual(-p.channels[3].v.tgt_l, p.channels[3].v.tgt_r); // surround
+    // THE 1.09 dB ITSELF: left goes as 64-30, right as 30, and
+    // 20*log10(30/34) is the number local/jewels/firestorm.it reads
+    // off the standing board in every window of the song.
+    const l30 = p.channels[1].v.tgt_l;
+    const r30 = p.channels[1].v.tgt_r;
+    try std.testing.expectApproxEqAbs(@as(f32, 34.0 / 30.0), l30 / r30, 1e-5);
 }
