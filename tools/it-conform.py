@@ -134,7 +134,7 @@ FilterPortaSmpChange-InsMode      corr    +0.319   0.95  the same in instrument 
 FilterResetPatDelay               corr    +0.629   0.95  the filter reset under a pattern delay. GAP
 FineVolColSlide                   sides   +0.475   0.95  the volume column's fine slides. GAP: ours 0.475 against the oracle's 1.000
 GlobalVolFirstTick                corr    +1.000   0.95  Vxx applies on the row's first tick
-GlobalVolume-Macro                corr~   +0.555   0.95  the global/channel volume MIDI macros. GAP
+GlobalVolume-Macro                corr~   +0.650   0.95  the global/channel volume MIDI macros. GAP. RE-PINNED s147 XXV.k: OUR render never moved, the pin did -- +0.555 was one low roll of a `~` row whose oracle re-rolls a random MIDI macro every render. Six rolls measured +0.591 +0.654 +0.662 +0.666 +0.694 +0.695, so the CENTRE is +0.650 and every roll sits inside the 0.10 tolerance
 InitialNoteMemory                 silent   -21.5  -55.5  a channel's initial last-note memory is C-0. GAP: 34 dB over the oracle
 InitialNoteMemoryInstrMode        silent   -14.5  -51.7  the same in instrument mode. GAP: 37 dB over the oracle
 InstrAfterMultisamplePorta        silent   -24.5  -55.4  an instrument number after a portamento across a multisample map. GAP: 31 dB over the oracle
@@ -161,7 +161,7 @@ PanReset                          silent   -32.4  -61.6  only a NOTE resets pann
 PanResetInstr                     silent   -55.1  -51.7  the same through an instrument
 PanbrelloHold                     corr    -0.006   0.95  the panbrello offset is HELD on the rows after the command — the law XXV.f implemented. GAP: the oracle renders this one nearly silent and we do not
 PatternDelay-NoteDelay            sides   +0.332   0.95  SDx under SEx retriggers on every repetition. GAP: ours 0.332 against the oracle's 0.991 — the `corr` row in it-ab.sh reads +0.913 and called it borderline
-PatternDelays                     sides   +0.992   0.95  S6x adds up, only the FIRST SEx counts
+PatternDelays                     sides   +0.993   0.95  S6x adds up, only the FIRST SEx counts. +0.992 -> +0.993 with XXV.k/3 (the retrigger ramp)
 PatternDelaysRetrig               sides   +0.937   0.95  every multiple of speed+tickdelay is a first tick. GAP by 0.013 against the oracle's 0.986
 PitchPanReset                     silent   -18.6  -50.8  pitch/pan separation survives a note-off and yields to a pan command. GAP: 32 dB over the oracle
 PortaCutCompat                    level     +0.3    3.0  compat-Gxx does not apply when no note is playing. 0.34 s of audio
@@ -174,7 +174,7 @@ PortaSample                       corr    +0.310   0.95  a tone portamento must 
 PortaSampleCompat                 corr    +0.960   0.95  the same with compatible Gxx
 PortaSmpSwap                      sides   +0.918   0.95  the sample swap glitch. GAP by 0.032 against the oracle's 0.974
 RandomPan                         corr    +0.995   0.95  pan swing must not be overridden by instrument pan or a pan envelope
-RandomWaveform                    corr    +0.994   0.95  panbrello's random waveform HOLDS for `speed` ticks — vibrato and tremolo do not
+RandomWaveform                    corr    +0.995   0.95  panbrello's random waveform HOLDS for `speed` ticks — vibrato and tremolo do not. +0.994 -> +0.995 at XXV.k: the module's own randomness, re-rolled by the oracle (F68)
 ResetEnvNoteOffOldFx              sides   -0.280   0.95  envelopes on note-off with Old Effects ON. GAP: ours -0.280 against the oracle's 0.987
 ResetEnvNoteOffOldFx2             corr    +0.122   0.95  the second half of the same law. GAP
 S7B_StillAppliesFilter            silent   -19.7  -50.8  S7B before the filter envelope's first tick still applies the filter. GAP: 31 dB over the oracle
@@ -182,7 +182,7 @@ SCx-Reset                         silent   -22.8  -50.0  a lone instrument numbe
 SampleNumberChange                sides   +0.999   0.95  a bare sample number change mid-note
 SampleSustainAfterPorta           sides   +0.886   0.95  a sample's sustain loop after a portamento. GAP against the oracle's 0.993
 SampleSustainAfterPortaCompatGxx  sides   +0.711   0.95  the same with compatible Gxx. GAP against the oracle's 0.993
-SampleSustainAfterPortaInstrMode  sides   +0.825   0.95  the same in instrument mode. GAP against the oracle's 0.990
+SampleSustainAfterPortaInstrMode  sides   +0.826   0.95  the same in instrument mode. GAP against the oracle's 0.990. +0.825 -> +0.826 with XXV.k/3 (the retrigger ramp)
 SlideDelay                        silent   -18.4  -38.5  a slide under a tick delay. GAP: 20 dB over the oracle
 SmpInsPanSurround                 corr    +1.000   0.95  a sample's or instrument's pan turns SURROUND off — XXV.i's law, one clause over
 StoppedInstrSwap                  silent   -36.8  -52.7  swapping the instrument of a stopped note. GAP: 16 dB over the oracle
@@ -237,7 +237,7 @@ retrig                            sides   +0.868   0.95  Qxy retrigger. GAP agai
 retrig-short                      corr    +0.144   0.95  the first note of a Qxy does not retrigger. GAP
 s77                               sides   +1.000   0.95  S77/S79/S7B PAUSE the envelopes, they do not turn them off
 s7xinsnum                         sides   +0.962   0.95  S7x beside an instrument number
-sbx-priority                      sides   +0.993   0.95  Bxx left of SBx lets the loop win
+sbx-priority                      sides   +0.994   0.95  Bxx left of SBx lets the loop win. +0.993 -> +0.994 with XXV.k/3 (the retrigger ramp)
 scx                               silent   -37.7  -41.2  SCx beside an instrument number. GAP: 3.5 dB over the oracle
 smallest                          level     -1.2    3.0  the smallest playing .IT — a LOADER probe, 0.17 s of audio
 surround-pan                      sides   +1.000   0.95  pan swing, panbrello and pan envelopes have NO effect on a surround channel (the mono sum is blind to this file — it cancels)
@@ -249,9 +249,9 @@ swing4                            swing      0.0    0.0  the same, second shape
 swing5                            swing      0.0    0.0  the same, third shape
 test-notes1c                      corr    +1.000   0.95  schism's 2010 note tests. LEN-DIFF: our render ends at 8.0 s where the oracle plays past 60 s
 tickdelay                         sides   +0.998   0.95  a note delay against a tick delay
-tremolo                           corr~   +0.870   0.95  Rxy's waveform tables. GAP, and the sides numbers name it: ours +0.340 against the oracle's +0.884. This is F47 — tables.zig's ramp-down is one step ahead of IT's and its square is bipolar where IT's is unipolar
-vibrato                           corr~   +0.511   0.95  Hxy's waveform tables with Old Effects OFF. GAP, and F47 again: sides +0.993 vs the oracle's +0.961 does NOT see it, the correlation does
-vibrato-oldfx                     corr~   +0.095   0.95  the same tables with Old Effects ON, where IT plays the vibrato BACKWARDS. GAP
+tremolo                           corr~   +0.914   0.95  Rxy's waveform tables. +0.870 -> +0.914 with XXV.k/2 (IT's own tables: the SQUARE was the whole of it). Still a GAP, and what is left is NOT the tables: XXV.k measured that DUET resets the tremolo position on a new note where IT carries it, and that we advance-then-read where openmpt reads-then-advances (GOTCHAS § THE SIGN QUESTION). Both recorded, neither fixed
+vibrato                           corr~   +0.875   0.95  Hxy's waveform tables with Old Effects OFF. +0.511 -> +0.875 with XXV.k/2. Still a GAP: the fourth pattern is the RANDOM waveform, stochastic in both engines, which is why it-ab's own row cuts this file at 11 s
+vibrato-oldfx                     corr~   +0.918   0.95  the same tables with Old Effects ON, where IT plays the vibrato BACKWARDS and TWICE AS DEEP. +0.095 -> +0.880 with XXV.k/1 (ITTECH's `if (OldEffects) depth <<= 1`, never implemented until then) -> +0.918 with XXV.k/2's tables beside it. Still a GAP for the same random-waveform reason as `vibrato`
 vol-env-carry                     sides   +0.351   0.95  volume envelope carry. GAP against the oracle's 0.980
 weirdloop                         corr    +1.000   0.95  a pattern loop with a strange target
 """

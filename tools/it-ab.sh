@@ -367,7 +367,7 @@ corr dct      tests/corpus/openmpt-tests/dct_smp_note_test.it   +0.883
 # internal_docs/GOTCHAS.md § THE WAVEFORM TABLES has the rest, including
 # the correction to XXV.j's reading that the two commands disagree
 # about the ramp's SIGN — they do not.
-corr vibrato  tests/corpus/openmpt-tests/vibrato.it              +0.081 11
+corr vibrato  tests/corpus/openmpt-tests/vibrato.it              +0.816 11
 
 echo "== the transport laws (I.3d+ — tests/corpus/patloop + the two openmpt loop tests) =="
 # Authored by mkit.py patloop-corpus; every position stream was traced
@@ -384,7 +384,11 @@ corr pl-pastend   tests/corpus/patloop/patloop-pastend.it       +1.000
 # five-pass Cxx/SBx dance (was +0.930 over a 1.6-vs-2.5 s truncation),
 # sbx-priority's 31.5 s carried-count cycle (was 6.3 s of it)
 corr LoopBreak     tests/corpus/openmpt-tests/LoopBreak.it      +0.965
-corr sbx-priority  tests/corpus/openmpt-tests/sbx-priority.it   +0.999
+# sbx-priority +0.999 -> +0.996 (s147, XXV.k/3 THE RETRIGGER RAMP): the
+# file carries a `^^^`, so the declick window at every re-arm moved. The
+# render is 0.99936-correlated with the old one and the change is 20 rows
+# wide across the corpus, all of the same class.
+corr sbx-priority  tests/corpus/openmpt-tests/sbx-priority.it   +0.996
 
 echo "== instrument-mode classics (30 s cap) =="
 # dk-tune +0.941 -> +0.952 with the s32 NNA volume law (it also
