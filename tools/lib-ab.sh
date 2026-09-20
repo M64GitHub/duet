@@ -190,7 +190,24 @@ n=0; fail=0; skipped=0; known=0; newfiles=0
 # and `hybrid/hybrid-demo` (corr 0.9997 / 0.9989, per-second level
 # UNCHANGED to 0.1 dB). Nothing runs away and no third-party module is
 # in the list.
+# s149, XXVI.a/5 -- THE OLD EFFECTS NOTE-OFF, three clauses schism
+# carries and ITTECH.TXT does not: an instrument number on a NOTE-LESS
+# cell re-arms all three envelope positions and the fadeout (under OLD
+# EFFECTS, or under COMPATIBLE GXX on a porta row); `=== 01` then takes
+# the key-off straight back, so it is not a key-off at all, though the
+# SAMPLE's sustain loop stays released; and `=== 02` makes the playing
+# note take the OTHER sample's volume and pan and nothing else of it.
+# FIVE more renders moved, every one an openmpt player test: noteoff3
+# (+0.145 -> +0.988, PASSES), ins-xc (+0.569 -> +0.995, PASSES), ins-ox
+# (+0.739 -> +0.967, PASSES), ResetEnvNoteOffOldFx (-0.280 -> +0.816,
+# the worst row on the board) and ins-oc (+0.466 -> +0.677);
+# ResetEnvNoteOffOldFx2 (+0.076 -> +0.677) is already listed above.
 KNOWN_DIFF=" \
+render:tests/corpus/openmpt-tests/ResetEnvNoteOffOldFx.it \
+render:tests/corpus/openmpt-tests/noteoff3.it \
+render:tests/corpus/openmpt-tests/ins-oc.it \
+render:tests/corpus/openmpt-tests/ins-ox.it \
+render:tests/corpus/openmpt-tests/ins-xc.it \
 render:tests/corpus/coplay/co3-demo.it \
 render:tests/corpus/dusk/acid-demo.it \
 render:tests/corpus/dusk/acid-demo2.it \

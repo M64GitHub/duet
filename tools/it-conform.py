@@ -179,8 +179,8 @@ PortaSampleCompat                 corr    +0.960   0.95  the same with compatibl
 PortaSmpSwap                      sides   +0.918   0.95  the sample swap glitch. GAP by 0.032 against the oracle's 0.974
 RandomPan                         corr    +0.995   0.95  pan swing must not be overridden by instrument pan or a pan envelope
 RandomWaveform                    corr    +0.995   0.95  panbrello's random waveform HOLDS for `speed` ticks — vibrato and tremolo do not. +0.994 -> +0.995 at XXV.k: the module's own randomness, re-rolled by the oracle (F68)
-ResetEnvNoteOffOldFx              sides   -0.280   0.95  envelopes on note-off with Old Effects ON. GAP: ours -0.280 against the oracle's 0.987
-ResetEnvNoteOffOldFx2             corr    +0.076   0.95  the second half of the same law. GAP (+0.122 -> +0.076 with s149's note-fade law, XXVI.a/1 — this file's row 12 is a `~~~` and its envelope no longer releases there)
+ResetEnvNoteOffOldFx              sides   +0.816   0.95  envelopes on note-off with Old Effects ON. GAP against the oracle's 0.987, and the worst row on the board is now a fair way up it: -0.280 -> +0.816 with s149's three old-effects clauses (XXVI.a/5)
+ResetEnvNoteOffOldFx2             corr    +0.677   0.95  the second half of the same law. GAP: +0.122 -> +0.076 with s149's note-fade law (XXVI.a/1 — this file's row 12 is a `~~~` and its envelope no longer releases there), then -> +0.677 with the old-effects clauses (XXVI.a/5), most of it from splitting the SAMPLE's released sustain loop off the key-off flag
 S7B_StillAppliesFilter            silent   -19.7  -50.8  S7B before the filter envelope's first tick still applies the filter. GAP: 31 dB over the oracle
 SCx-Reset                         silent   -24.2  -50.0  a lone instrument number after SCx resets the pitch. GAP: 26 dB over the oracle (-22.8 -> -22.7 with s149's SCx law, XXVI.a/2, -> -24.2 with the bare instrument number, XXVI.a/3)
 SampleNumberChange                sides   +0.999   0.95  a bare sample number change mid-note
@@ -226,16 +226,16 @@ gxsmp2                            sides   +0.879   0.95  the same, second shape.
 gxxtest                           sides   +0.975   0.95  portamento plus a sample change
 gxxtest2temp                      corr    +1.000   0.95  the same, second shape
 ins-flt-porta-reset               corr    +0.498   0.95  an instrument's filter reset under a portamento. GAP
-ins-oc                            sides   +0.466   0.95  the instrument/note-map matrix, one of four. GAP against the oracle's 0.995
-ins-ox                            sides   +0.739   0.95  the second of four. GAP against the oracle's 0.995
-ins-xc                            sides   +0.569   0.95  the third of four. GAP against the oracle's 0.996
+ins-oc                            sides   +0.677   0.95  the instrument/note-map matrix, one of four. GAP against the oracle's 0.995 (+0.466 -> +0.677 with s149's old-effects clauses, XXVI.a/5)
+ins-ox                            sides   +0.967   0.95  the second of four. PASSES since s149 (XXVI.a/5 THE OLD EFFECTS NOTE-OFF). +0.739 -> +0.967
+ins-xc                            sides   +0.995   0.95  the third of four. PASSES since s149 (XXVI.a/5 THE OLD EFFECTS NOTE-OFF). +0.569 -> +0.995
 ins-xx                            sides   +0.999   0.95  the fourth of four
 last                              corr    +1.000   0.95  a real tune, "The Last Morning"
 macro-lastnote                    silent   -19.6  -50.7  the MIDI macro letter n sends the last TRIGGERED note. GAP: 31 dB over the oracle
 midipoop                          none       0.0    0.0  a 0.1 s MIDI-macro probe; both engines render digital silence
 multisample                       corr    +1.000   0.95  a multisample instrument's note map. Same reason as freqreset-noins: our channels are sample-identical, so `sides` would be vacuous
 noteoff2                          sides   +0.999   0.95  a note-off against an envelope
-noteoff3                          corr    +0.145   0.95  the third note-off shape. GAP
+noteoff3                          corr    +0.988   0.95  the third note-off shape. PASSES since s149 (XXVI.a/5 THE OLD EFFECTS NOTE-OFF). +0.145 -> +0.988, and it is the file that caught schism's position reset in that block: taking that one line put this row back to +0.214
 porta-offset                      sides   +0.549   0.95  the volume column's gx beside Oxx. GAP against the oracle's 0.999
 retrig                            sides   +0.868   0.95  Qxy retrigger. GAP against the oracle's 0.999
 retrig-short                      corr    +0.144   0.95  the first note of a Qxy does not retrigger. GAP

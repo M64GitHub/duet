@@ -131,6 +131,14 @@ const Voice = struct {
     /// dwOldFlags for the sustain check (EnvOffLength.it), so a note-off
     /// releases the sustain loop one tick later than the flag flips.
     keyoff_prev: bool = false,
+    /// THE SAMPLE'S SUSTAIN LOOP IS RELEASED, and it does not come back
+    /// (s149, XXVI.a/5). `activeLoop` used to read `keyoff` for this,
+    /// which was the same thing until OLD EFFECTS gave the key back:
+    /// `=== 01` on an old-effects file clears the key-off flag, and
+    /// schism's fx_key_off has by then REWRITTEN `loop_start`/
+    /// `loop_end` to the sample's normal loop — the flags come back,
+    /// the loop does not. Only a new note clears this (`ch.v = .{}`).
+    sus_off: bool = false,
     fading: bool = false,
     /// F8's kill (s83): fade at a FIXED brisk rate rather than at the
     /// instrument's own, so a voice with `fadeout` 0 — which never
@@ -2720,6 +2728,34 @@ pub const Player = struct {
                     ch.v.vol = smp.vol;
                 }
             }
+            // OLD EFFECTS RE-ARMS THE ENVELOPES FROM A NOTE-LESS CELL
+            // (s149, XXVI.a/5). An instrument number on a cell whose
+            // note column is empty OR carries `===`/`^^^`/`~~~` puts
+            // all three envelope positions back to 0 and the fadeout
+            // back to full — unconditionally, whatever is playing —
+            // when the file has OLD EFFECTS set, or under COMPATIBLE
+            // GXX when the row is a tone portamento. schism runs this
+            // ahead of everything else the cell does
+            // (`csf_process_effects`: `if (INSTRUMENTMODE && instr &&
+            // !NOTE_IS_NOTE(note)) ... csf_env_reset(porta, 1)`), which
+            // is why it is here and not in `noteOn`. ITTECH.TXT says
+            // nothing about it; openmpt's two ResetEnvNoteOffOldFx
+            // files are built to show it.
+            if (self.mod.flags.instruments and !real_note) {
+                const armed = if (ch.toneporta)
+                    self.mod.flags.compat_gxx
+                else
+                    self.mod.flags.old_effects;
+                if (armed) {
+                    if (ch.v.ins != null) {
+                        ch.v.env_vol.pos = 0;
+                        ch.v.env_pan.pos = 0;
+                        ch.v.env_pitch.pos = 0;
+                        ch.v.env_filt.pos = 0;
+                    }
+                    ch.v.fadeout_vol = 65536;
+                }
+            }
         }
 
         switch (cell.note) {
@@ -2786,6 +2822,56 @@ pub const Player = struct {
                 self.emit(.note_off, .it, chan_idx, cell.note, 0);
                 if (self.mod.flags.instruments) {
                     self.voiceKeyOff(&ch.v);
+                    // ... AND OLD EFFECTS TAKES IT STRAIGHT BACK
+                    // (s149, XXVI.a/5). schism's csf_note_change:
+                    // `case NOTE_OFF: fx_key_off(); if (!porta &&
+                    // ITOLDEFFECTS && chan->row_instr) chan->flags &=
+                    // ~(CHN_NOTEFADE | CHN_KEYOFF);`. So `=== 01` on an
+                    // old-effects file is not a key-off at all — with
+                    // the envelope re-arm above it RESTARTS the note's
+                    // envelopes and keeps the key down. The sustain
+                    // loop stays released: the flags come back, the
+                    // loop does not.
+                    if (!ch.toneporta and cell.ins != 0 and self.mod.flags.old_effects) {
+                        ch.v.keyoff = false;
+                        ch.v.fading = false;
+                    }
+                    // ... AND IF THE NUMBER NAMES A DIFFERENT SAMPLE,
+                    // THE PLAYING NOTE TAKES THAT SAMPLE'S VOLUME AND
+                    // PAN — and nothing else of it. schism's
+                    // csf_instrument_change ends a `===` cell with
+                    // `if (row_note == NOTE_OFF && ITOLDEFFECTS &&
+                    // psmp != oldsmp)` and then RETURNS, so the voice
+                    // keeps the OLD sample, the old pitch and the old
+                    // instrument volume; only `volume` and `panning`
+                    // come from the sample the number named.
+                    //
+                    // schism ALSO puts the position back to 0 there and
+                    // openmpt does NOT: measured on the step probe with
+                    // the flag set, `=== 02` over a playing `C-5 01`
+                    // renders BIT-IDENTICALLY to no cell at all, while
+                    // a sample volume of 16 drops the note by exactly
+                    // 12.0 dB and a hard-left default pan takes it hard
+                    // left. Taking schism's line put `noteoff3` from
+                    // +0.988 to +0.214, which is how the divergence was
+                    // noticed. The pan BORROWS, the way every other
+                    // default pan has since XXV.i: the probe's next
+                    // plain note gets the centre back.
+                    if (!ch.toneporta and cell.ins != 0 and self.mod.flags.old_effects) {
+                        const m = self.sampleForNote(cell.ins, ch.v.note);
+                        if (m.smp != 0 and m.smp <= self.mod.samples.len) {
+                            const smp = &self.mod.samples[m.smp - 1];
+                            if (ch.v.smp != smp) {
+                                if (smp.default_pan & 128 != 0) {
+                                    if (ch.saved_pan == null)
+                                        ch.saved_pan = .{ .pan = ch.pan, .surround = ch.surround };
+                                    ch.pan = @min(@as(i32, smp.default_pan & 127), 64);
+                                    ch.surround = false;
+                                }
+                                ch.v.vol = smp.vol;
+                            }
+                        }
+                    }
                 } else {
                     // IN SAMPLE MODE A KEY-OFF NEVER STOPS THE SAMPLE
                     // (s149, XXVI.a/4). schism's `fx_key_off` raises
@@ -4368,7 +4454,7 @@ pub const Player = struct {
 
     fn activeLoop(v: *const Voice) LoopInfo {
         const smp = v.smp.?;
-        if (smp.flags.sustain and !v.keyoff and
+        if (smp.flags.sustain and !v.sus_off and
             loopOk(smp, smp.sus_begin, smp.sus_end))
         {
             return .{
@@ -4431,6 +4517,7 @@ pub const Player = struct {
         if (v.smp) |s| {
             if (s.flags.sustain) v.reverse = false;
         }
+        v.sus_off = true;
     }
 
     /// Advance v.pos by inc (respecting loops). Returns false if the voice ended.
@@ -7850,4 +7937,129 @@ test "s149: a key-off never stops a sample, and a looping envelope fades" {
     ch.cell = .{ .note = itf.NOTE_CUT };
     p.triggerCell(ch);
     try std.testing.expect(!ch.v.active);
+}
+
+test "s149: OLD EFFECTS re-arms the envelopes from a note-less cell and takes the key-off back" {
+    // XXVI.a/5, three clauses schism carries and ITTECH.TXT does not.
+    //   (1) csf_process_effects, before anything else the cell does:
+    //       `if (INSTRUMENTMODE && instr && !NOTE_IS_NOTE(note)) { if
+    //       ((porta && COMPATGXX) || (!porta && ITOLDEFFECTS))
+    //       csf_env_reset(porta, 1); }` — all three envelope positions
+    //       to 0 and the fadeout back to full, whatever is playing.
+    //   (2) csf_note_change's NOTE_OFF arm: `fx_key_off(); if (!porta
+    //       && ITOLDEFFECTS && chan->row_instr) chan->flags &=
+    //       ~(CHN_NOTEFADE | CHN_KEYOFF);` — so `=== 01` on an
+    //       old-effects file is not a key-off at all. The SAMPLE's
+    //       sustain loop stays released all the same, which is why
+    //       `sus_off` had to stop being an alias for `keyoff`.
+    //   (3) csf_instrument_change's last block: a `===` whose
+    //       instrument number names a DIFFERENT sample takes that
+    //       sample's volume and pan and keeps everything else. schism
+    //       also zeroes the position there and openmpt does not —
+    //       measured, and the board agrees (taking that line cost
+    //       noteoff3 +0.988 -> +0.214).
+    const gpa = std.testing.allocator;
+    var smp_data = [_]i16{0} ** 64;
+    var samples = [2]itf.Sample{
+        .{
+            .length = 64,
+            .data = &smp_data,
+            .vol = 64,
+            .flags = .{ .loop = true, .sustain = true },
+            .loop_begin = 0,
+            .loop_end = 64,
+            .sus_begin = 8,
+            .sus_end = 16,
+        },
+        .{ .length = 64, .data = &smp_data, .vol = 16, .default_pan = 128 }, // hard left
+    };
+    var insts = [2]itf.Instrument{ itf.blankInstrument(), itf.blankInstrument() };
+    for (&insts[0].note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 1 };
+    for (&insts[1].note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 2 };
+    insts[0].fadeout = 256;
+    insts[0].vol_env = .{ .on = true, .nodes = 2 };
+    insts[0].vol_env.points[0] = .{ .value = 64, .tick = 0 };
+    insts[0].vol_env.points[1] = .{ .value = 0, .tick = 64 };
+    var mod = itf.Module{
+        .gpa = undefined, // never deinit'd: all storage is test-local
+        .arena = undefined,
+        .flags = .{ .instruments = true, .stereo = true, .old_effects = true },
+        .samples = &samples,
+        .instruments = &insts,
+    };
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(&mod, 48000);
+    const ch = &p.channels[0];
+
+    // ---- (1) A BARE INSTRUMENT NUMBER RE-ARMS THE ENVELOPES.
+    p.noteOn(ch, 61, 1);
+    ch.v.env_vol.pos = 30;
+    ch.v.env_pan.pos = 30;
+    ch.v.fadeout_vol = 1000;
+    ch.cell = .{ .ins = 1 };
+    p.triggerCell(ch);
+    try std.testing.expectEqual(@as(i32, 0), ch.v.env_vol.pos);
+    try std.testing.expectEqual(@as(i32, 0), ch.v.env_pan.pos);
+    try std.testing.expectEqual(@as(i32, 65536), ch.v.fadeout_vol);
+
+    // ---- ... and so does one beside a `^^^`, which is a note-less
+    // cell too. (The cut still happens; the re-arm is ahead of it.)
+    ch.v.env_vol.pos = 30;
+    ch.v.fadeout_vol = 1000;
+    ch.cell = .{ .note = itf.NOTE_CUT, .ins = 1 };
+    p.triggerCell(ch);
+    try std.testing.expectEqual(@as(i32, 0), ch.v.env_vol.pos);
+    try std.testing.expectEqual(@as(i32, 65536), ch.v.fadeout_vol);
+
+    // ---- WITHOUT THE FLAG, NOTHING. Not on a bare number, and not
+    // under a tone portamento either until COMPATIBLE GXX is set.
+    mod.flags.old_effects = false;
+    p.noteOn(ch, 61, 1);
+    ch.v.env_vol.pos = 30;
+    ch.v.fadeout_vol = 1000;
+    ch.cell = .{ .ins = 1 };
+    p.triggerCell(ch);
+    try std.testing.expectEqual(@as(i32, 30), ch.v.env_vol.pos);
+    try std.testing.expectEqual(@as(i32, 1000), ch.v.fadeout_vol);
+    ch.toneporta = true;
+    p.triggerCell(ch);
+    try std.testing.expectEqual(@as(i32, 30), ch.v.env_vol.pos);
+    mod.flags.compat_gxx = true;
+    p.triggerCell(ch);
+    try std.testing.expectEqual(@as(i32, 0), ch.v.env_vol.pos);
+    ch.toneporta = false;
+    mod.flags.compat_gxx = false;
+    mod.flags.old_effects = true;
+
+    // ---- (2) `=== 01` IS NOT A KEY-OFF, but the sustain loop still
+    // goes: the flags come back, the loop does not.
+    p.noteOn(ch, 61, 1);
+    try std.testing.expectEqual(@as(u32, 8), Player.activeLoop(&ch.v).begin);
+    ch.cell = .{ .note = itf.NOTE_OFF, .ins = 1 };
+    p.triggerCell(ch);
+    try std.testing.expect(!ch.v.keyoff);
+    try std.testing.expect(!ch.v.fading);
+    try std.testing.expectEqual(@as(u32, 0), Player.activeLoop(&ch.v).begin);
+
+    // ---- ... and a `===` with NO instrument number is still a
+    // key-off, flag and all.
+    p.noteOn(ch, 61, 1);
+    ch.cell = .{ .note = itf.NOTE_OFF };
+    p.triggerCell(ch);
+    try std.testing.expect(ch.v.keyoff);
+
+    // ---- (3) `=== 02` TAKES THE OTHER SAMPLE'S VOLUME AND PAN and
+    // keeps its own sample, pitch and position.
+    p.noteOn(ch, 61, 1);
+    ch.v.pos = @as(u64, 20) << 32;
+    ch.pan = 32;
+    ch.cell = .{ .note = itf.NOTE_OFF, .ins = 2 };
+    p.triggerCell(ch);
+    try std.testing.expectEqual(&samples[0], ch.v.smp.?); // the OLD sample
+    try std.testing.expectEqual(@as(u64, 20) << 32, ch.v.pos); // and its position
+    try std.testing.expectEqual(@as(i32, 16), ch.v.vol); // the NEW volume
+    try std.testing.expectEqual(@as(i32, 0), ch.pan); // and the NEW pan, borrowed
+    p.noteOn(ch, 61, 1); // ... which the next note takes back (XXV.i)
+    try std.testing.expectEqual(@as(i32, 32), ch.pan);
 }
