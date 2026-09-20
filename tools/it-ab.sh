@@ -425,7 +425,9 @@ corr razorbck tests/corpus/classics/razorbck.it       +0.999 30
 # voice to the sample default 64 — +12.04 dB — so phrase 1 blasted
 # (m64: "too loud"), phrase 2 drowned ("too silent"), and the
 # blasted voice's envelope death at ~row 0x43 read as an
-# interruption. Then **+0.899 -> +0.992 (s147, THE TICK TRUNCATES)**:
+# interruption. Then **+0.899 -> +0.992 (s147, THE TICK TRUNCATES)**
+# and **+0.992 -> +0.994 (s149 XXVI.a/6, THE CARRY IS THE INSTRUMENT'S
+# OWN — level p90 0.83 -> 0.68 dB with it)**:
 # the remaining 0.10 was never "un-attributed spectral/timing fine
 # structure" — it was the 0.12% clock offset this module's BPM 176
 # makes, and the paragraph below is kept as written because its
@@ -448,4 +450,4 @@ corr razorbck tests/corpus/classics/razorbck.it       +0.999 30
 # the carry and the row reads +0.992 with its level median at 0.26 dB.
 # What survives is ~0.008 of correlation and a 1216-frame transport-END
 # difference (3141632 vs 3142848), which is a lead, not a ceiling.
-corr moog     tests/corpus/classics/1_channel_moog.it +0.992 30
+corr moog     tests/corpus/classics/1_channel_moog.it +0.994 30

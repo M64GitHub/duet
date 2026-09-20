@@ -226,7 +226,7 @@ gxsmp2                            sides   +0.879   0.95  the same, second shape.
 gxxtest                           sides   +0.975   0.95  portamento plus a sample change
 gxxtest2temp                      corr    +1.000   0.95  the same, second shape
 ins-flt-porta-reset               corr    +0.498   0.95  an instrument's filter reset under a portamento. GAP
-ins-oc                            sides   +0.677   0.95  the instrument/note-map matrix, one of four. GAP against the oracle's 0.995 (+0.466 -> +0.677 with s149's old-effects clauses, XXVI.a/5)
+ins-oc                            sides   +0.994   0.95  the instrument/note-map matrix, one of four. PASSES since s149: +0.466 -> +0.677 (XXVI.a/5 the old-effects clauses) -> +0.994 (XXVI.a/6 the carry)
 ins-ox                            sides   +0.967   0.95  the second of four. PASSES since s149 (XXVI.a/5 THE OLD EFFECTS NOTE-OFF). +0.739 -> +0.967
 ins-xc                            sides   +0.995   0.95  the third of four. PASSES since s149 (XXVI.a/5 THE OLD EFFECTS NOTE-OFF). +0.569 -> +0.995
 ins-xx                            sides   +0.999   0.95  the fourth of four
@@ -256,7 +256,7 @@ tickdelay                         sides   +0.998   0.95  a note delay against a 
 tremolo                           corr~   +0.914   0.95  Rxy's waveform tables. +0.870 -> +0.914 with XXV.k/2 (IT's own tables: the SQUARE was the whole of it). Still a GAP, and what is left is NOT the tables: XXV.k measured that DUET resets the tremolo position on a new note where IT carries it, and that we advance-then-read where openmpt reads-then-advances (GOTCHAS § THE SIGN QUESTION). Both recorded, neither fixed
 vibrato                           corr~   +0.875   0.95  Hxy's waveform tables with Old Effects OFF. +0.511 -> +0.875 with XXV.k/2. Still a GAP: the fourth pattern is the RANDOM waveform, stochastic in both engines, which is why it-ab's own row cuts this file at 11 s
 vibrato-oldfx                     corr~   +0.918   0.95  the same tables with Old Effects ON, where IT plays the vibrato BACKWARDS and TWICE AS DEEP. +0.095 -> +0.880 with XXV.k/1 (ITTECH's `if (OldEffects) depth <<= 1`, never implemented until then) -> +0.918 with XXV.k/2's tables beside it. Still a GAP for the same random-waveform reason as `vibrato`
-vol-env-carry                     sides   +0.351   0.95  volume envelope carry. GAP against the oracle's 0.980
+vol-env-carry                     sides   +0.999   0.95  volume envelope carry. PASSES since s149 (XXVI.a/6 THE CARRY IS THE INSTRUMENT'S OWN): from its row 0x10 on the file switches instrument 01 for 03, both with carry set, and the envelope must RESTART. +0.351 -> +0.999
 weirdloop                         corr    +1.000   0.95  a pattern loop with a strange target
 """
 

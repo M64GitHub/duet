@@ -2986,7 +2986,9 @@ pub const Player = struct {
         }
         ch.nna_override = 255;
 
-        // envelope carry: keep positions from the previous voice
+        // envelope carry: keep positions from the previous voice —
+        // but only when it was THE SAME INSTRUMENT (s149, XXVI.a/6).
+        const old_ins = ch.v.ins;
         const old_env_vol = ch.v.env_vol;
         const old_env_pan = ch.v.env_pan;
         const old_env_pitch = ch.v.env_pitch;
@@ -3048,7 +3050,20 @@ pub const Player = struct {
             ch.v.env_vol.enabled = ip.vol_env.on;
             ch.v.env_pan.enabled = ip.pan_env.on;
             ch.v.env_pitch.enabled = ip.pitch_env.on and !ip.pitch_env.filter;
-            if (was_active) {
+            // THE CARRY IS THE INSTRUMENT'S OWN (s149, XXVI.a/6).
+            // "Carry" means this instrument's envelope continues where
+            // IT left off, so a new note under a DIFFERENT instrument
+            // starts from 0 however the carry flags are set. MEASURED:
+            // on a probe whose envelope is a long ramp and whose sample
+            // is flat, a second `C-5 01` continues the ramp (the render
+            // is identical to no second note at all) and a `C-5 02`
+            // with the same envelope and the same carry flag drops back
+            // to the bottom and ramps again. schism carries in BOTH
+            // cases, because the `inst_changed` half of its `always`
+            // only reaches `csf_env_reset` when the channel is silent;
+            // openmpt's vol-env-carry.it says otherwise from row 0x10
+            // on, and the probe says which.
+            if (was_active and old_ins == inst) {
                 if (ip.vol_env.carry) ch.v.env_vol.pos = old_env_vol.pos;
                 if (ip.pan_env.carry) ch.v.env_pan.pos = old_env_pan.pos;
                 if (ip.pitch_env.carry) ch.v.env_pitch.pos = old_env_pitch.pos;
@@ -8062,4 +8077,61 @@ test "s149: OLD EFFECTS re-arms the envelopes from a note-less cell and takes th
     try std.testing.expectEqual(@as(i32, 0), ch.pan); // and the NEW pan, borrowed
     p.noteOn(ch, 61, 1); // ... which the next note takes back (XXV.i)
     try std.testing.expectEqual(@as(i32, 32), ch.pan);
+}
+
+test "s149: the envelope carry is the instrument's own" {
+    // XXVI.a/6. "Carry" means THIS instrument's envelope continues
+    // where IT left off: a new note under a DIFFERENT instrument starts
+    // from 0 however the carry flags are set. MEASURED on a probe whose
+    // volume envelope is a long ramp and whose sample is flat, so the
+    // render's level IS the envelope: a second `C-5 01` continues the
+    // ramp (bit-identical to no second note at all) and a `C-5 02` with
+    // the same envelope and the same carry flag drops back to the
+    // bottom and ramps again.
+    //
+    // schism carries in BOTH cases — the `inst_changed` half of its
+    // `always` only reaches csf_env_reset when the channel is silent —
+    // and openmpt's vol-env-carry.it says otherwise from row 0x10 on,
+    // where it switches instrument 01 for 03. The probe says which.
+    const gpa = std.testing.allocator;
+    var smp_data = [_]i16{0} ** 64;
+    var samples = [1]itf.Sample{.{ .length = 64, .data = &smp_data }};
+    var insts = [2]itf.Instrument{ itf.blankInstrument(), itf.blankInstrument() };
+    for (&insts, 0..) |*ins, k| {
+        for (&ins.note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 1 };
+        ins.fadeout = 256;
+        ins.vol_env = .{ .on = true, .carry = true, .nodes = 2 };
+        ins.vol_env.points[0] = .{ .value = 0, .tick = 0 };
+        ins.vol_env.points[1] = .{ .value = 64, .tick = 96 };
+        _ = k;
+    }
+    var mod = itf.Module{
+        .gpa = undefined, // never deinit'd: all storage is test-local
+        .arena = undefined,
+        .flags = .{ .instruments = true, .stereo = true },
+        .samples = &samples,
+        .instruments = &insts,
+    };
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(&mod, 48000);
+    const ch = &p.channels[0];
+
+    // ---- THE SAME INSTRUMENT CARRIES.
+    p.noteOn(ch, 61, 1);
+    ch.v.env_vol.pos = 40;
+    p.noteOn(ch, 61, 1);
+    try std.testing.expectEqual(@as(i32, 40), ch.v.env_vol.pos);
+
+    // ---- A DIFFERENT ONE DOES NOT, carry flag or no carry flag.
+    ch.v.env_vol.pos = 40;
+    p.noteOn(ch, 61, 2);
+    try std.testing.expectEqual(@as(i32, 0), ch.v.env_vol.pos);
+
+    // ---- AND NEITHER DOES A CHANNEL WITH NOTHING PLAYING, which is
+    // the rule that was already there.
+    ch.v.env_vol.pos = 40;
+    ch.v.silence();
+    p.noteOn(ch, 61, 2);
+    try std.testing.expectEqual(@as(i32, 0), ch.v.env_vol.pos);
 }

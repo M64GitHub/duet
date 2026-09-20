@@ -202,7 +202,23 @@ n=0; fail=0; skipped=0; known=0; newfiles=0
 # (+0.739 -> +0.967, PASSES), ResetEnvNoteOffOldFx (-0.280 -> +0.816,
 # the worst row on the board) and ins-oc (+0.466 -> +0.677);
 # ResetEnvNoteOffOldFx2 (+0.076 -> +0.677) is already listed above.
+# s149, XXVI.a/6 -- THE CARRY IS THE INSTRUMENT'S OWN. "Carry" means
+# THIS instrument's envelope continues where IT left off, so a new note
+# under a DIFFERENT instrument starts from 0 however the carry flags are
+# set; DUET carried across any instrument. Measured on a ramp-envelope
+# probe (a second `C-5 01` continues the ramp bit-identically, a
+# `C-5 02` with the same envelope and the same carry flag drops back to
+# the bottom); schism carries in both cases and openmpt does not.
+# THREE renders moved: vol-env-carry (+0.351 -> +0.999, PASSES),
+# flt-env-carry (PASS both sides) -- AND ONE REAL MODULE,
+# `classics/1_channel_moog.it`, WHICH GOT BETTER: its worst 30 s window
+# against openmpt goes +0.992 -> +0.995 and its level residual p90
+# 0.85 -> 0.80 dB, which is also the it-ab `moog` corr row +0.992 ->
+# +0.994 and its level p90 0.83 -> 0.68 dB (both re-pinned).
 KNOWN_DIFF=" \
+render:tests/corpus/classics/1_channel_moog.it \
+render:tests/corpus/openmpt-tests/vol-env-carry.it \
+render:tests/corpus/openmpt-tests/flt-env-carry.it \
 render:tests/corpus/openmpt-tests/ResetEnvNoteOffOldFx.it \
 render:tests/corpus/openmpt-tests/noteoff3.it \
 render:tests/corpus/openmpt-tests/ins-oc.it \
