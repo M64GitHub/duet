@@ -10251,6 +10251,10 @@ fn swiSaveAction(
     if (st.ins_sel < base or st.ins_sel >= st.insCount()) return false;
     const i = st.ins_sel - base;
     if (i >= sess.song.swi_pool.insts.len) return false; // a W##: the .swm's job
+    // a BLANK slot has nothing to snapshot (s157): F10 there is the
+    // session's save, what it means everywhere else — it used to open
+    // SAVE INSTRUMENT and write the default body as `instrument.swi`
+    if (sess.song.swi_pool.insts[i].isBlank()) return false;
     openSwiSaveDialog(sess, st, dlg, cfg, i);
     return true;
 }
@@ -10274,6 +10278,15 @@ fn openSwiSaveDialog(
         if (wi >= sm.instruments.len) return;
         break :blk &sm.instruments[wi];
     };
+    // the [SAVE] button on a blank slot: say so, write nothing (s157)
+    if (inst.isBlank()) {
+        const pool_n = sess.song.swi_pool.insts.len;
+        var ebuf: [64]u8 = undefined;
+        st.setStatus(std.fmt.bufPrint(&ebuf, "{c}{X:0>2} is empty - nothing to save as a .swi", .{
+            @as(u8, if (i < pool_n) 'S' else 'W'), (if (i < pool_n) i else i - pool_n) + 1,
+        }) catch "this slot is empty - nothing to save as a .swi");
+        return;
+    }
     var stem: [16]u8 = undefined;
     const nm = inst.nameTrim();
     const n = @min(nm.len, stem.len);

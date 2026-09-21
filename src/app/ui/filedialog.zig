@@ -23,7 +23,8 @@
 //!   the fuzzy filter, so the one free typing-safe key is the space bar.
 //!   Shift+Up/Down nudge the jam octave the audition plays at, shown as
 //!   the OCT chip and in the hint. In SAVE mode the query line IS the
-//!   filename, so there SPACE stays a character.
+//!   filename, so there SPACE stays a character — and with no audition
+//!   there, Shift+Up/Down do nothing either.
 //! - the picked file's directory is remembered per context in the user
 //!   config, so each dialog kind reopens where it left off
 //! - THE FILE MODE NARROWS THE LISTING (m64, s46): a dialog does not
@@ -492,8 +493,10 @@ pub const FileDialog = struct {
                 self.drop_sel = 0;
             },
             // the audition octave: the jam piano's own, so leaving the
-            // dialog keeps the pitch you just picked
-            .ShiftUp, .ShiftDown => {
+            // dialog keeps the pitch you just picked. A SAVE has no
+            // audition (SPACE types, no OCT chip is drawn), so there the
+            // pair moved the piano's octave behind the user's back (s157)
+            .ShiftUp, .ShiftDown => if (!self.save_mode) {
                 st.jam_octave = if (k.type == .ShiftUp)
                     @min(st.jam_octave + 1, 7)
                 else
@@ -1030,6 +1033,30 @@ test "THE MODE STRIPS WHAT IT WOULD REFUSE from the listing (s46)" {
     // a buffer too small stops at a whole extension, never mid-word
     var tiny: [8]u8 = undefined;
     try std.testing.expectEqualStrings(".swm", d.extList(&tiny));
+}
+
+// s157 — THE OCTAVE IS THE AUDITION'S. A load dialog's Shift+Up/Down
+// nudge the octave SPACE auditions at; a save dialog has no audition,
+// and the pair used to move the piano's octave there unseen.
+test "save: Shift+Up/Down leave the jam octave alone" {
+    var d = FileDialog{ .gpa = std.testing.allocator };
+    defer d.deinit();
+    var cfg = config.Config{ .gpa = std.testing.allocator };
+    defer cfg.deinit();
+    var st = hud.State{};
+    const down = movy.input.Key{ .type = .ShiftDown, .sequence = "" };
+    const up = movy.input.Key{ .type = .ShiftUp, .sequence = "" };
+
+    d.save_mode = true;
+    _ = d.handleKey(down, &cfg, &st);
+    try std.testing.expectEqual(@as(u8, 3), st.jam_octave);
+    _ = d.handleKey(up, &cfg, &st);
+    try std.testing.expectEqual(@as(u8, 3), st.jam_octave);
+
+    // ... and a load dialog still owns the pair
+    d.save_mode = false;
+    _ = d.handleKey(down, &cfg, &st);
+    try std.testing.expectEqual(@as(u8, 2), st.jam_octave);
 }
 
 // X.7 (s59) — THE SW FAMILY'S FOUR NAMES. A `.swm` SAVE means "a
