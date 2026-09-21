@@ -142,7 +142,7 @@ test "fft finds a pure tone in its bin" {
 
 test "bar layout always fits the width" {
     for ([_]usize{ 1, 3, 8, 16, 32, 64 }) |n| {
-        for ([_]usize{ 80, 100, 120, 200 }) |w| {
+        for ([_]usize{ 80, 100, 120, 200, 300 }) |w| {
             const lay = barLayout(w, n, true);
             const right = lay.x0 + @as(i32, @intCast(lay.n)) * (lay.bw + lay.gap) - lay.gap;
             try std.testing.expect(right <= lay.mx - 2);

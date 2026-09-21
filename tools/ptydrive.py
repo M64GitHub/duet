@@ -43,6 +43,7 @@ import struct
 import sys
 import termios
 import fcntl
+import codecs
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -170,6 +171,9 @@ def keybytes(k):
 
 CUP = re.compile(r"\x1b\[(\d*);?(\d*)H")
 OTHER = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07|\x1b[()][B0]")
+# an escape the capture CUT OFF: the stream ends inside it, because the
+# last read landed while the tracker was mid-frame (s156)
+TORN = re.compile(r"\x1b(?:\[[0-9;?]*|\][^\x07]*|[()])?\Z")
 
 
 def run(args, keys, settle=1.5, per=0.35, cwd=None, env=None, kitty=False):
@@ -200,6 +204,10 @@ def run(args, keys, settle=1.5, per=0.35, cwd=None, env=None, kitty=False):
         os._exit(1)
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
     buf = []
+    # ONE decoder for the whole stream: a glyph (the grid's `·`, the
+    # pixel layer's `▄`) whose bytes straddle two reads decodes whole,
+    # where decoding each read alone turned both halves into U+FFFD
+    utf8 = codecs.getincrementaldecoder("utf-8")("replace")
 
     answered = [not kitty]
 
@@ -209,7 +217,7 @@ def run(args, keys, settle=1.5, per=0.35, cwd=None, env=None, kitty=False):
             r, _, _ = select.select([fd], [], [], 0.05)
             if r:
                 try:
-                    chunk = os.read(fd, 1 << 20).decode("utf-8", "replace")
+                    chunk = utf8.decode(os.read(fd, 1 << 20))
                 except OSError:
                     return
                 buf.append(chunk)
@@ -255,6 +263,10 @@ def screen(data):
         if m:
             i = m.end()
             continue
+        if TORN.match(data, i):
+            # the rest never arrived; its parameters are not text (they
+            # printed as a literal `[38;2;` over whatever cell came last)
+            break
         ch = data[i]
         i += 1
         if ch == "\n":

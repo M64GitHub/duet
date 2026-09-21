@@ -33,10 +33,11 @@ const movy = @import("movy");
 
 // The cell-grid bounds every layout decision is made against — shared
 // policy, not a terminal detail: the SDL window enforces the same 80x24
-// minimum (as a minimum window size) and the same 200-column cap.
+// minimum (as a minimum window size) and the same 300-column cap
+// (200 until s156 — m64's ruling: a wide window gets the width).
 pub const MIN_COLS: usize = 80;
 pub const MIN_ROWS: usize = 24;
-pub const MAX_COLS: usize = 200;
+pub const MAX_COLS: usize = 300;
 
 pub const Size = struct { cols: usize, rows: usize };
 
