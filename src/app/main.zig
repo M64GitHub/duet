@@ -10225,44 +10225,11 @@ fn pushPoolSet(
     sess.undo.closeRun();
 }
 
-/// ... and its inverse: the object verbatim back at its own slot.
-/// (Both `poolRemove` and `poolInsert` are GONE with VIII.3b — 143
-/// lines whose only job was to close and re-open a hole in the array.
-/// Under THE SLOT LAW a hole is a legal state of the pool, so the boot
-/// auto-import clears in place and the undo road sets in place.)
-/// ^S with the editor focused: write THIS instrument out as a `.swi`.
-///
-/// XVII — A SNAPSHOT, ALWAYS, so the dialog always opens (m64: *"it is
-/// like 'i want to have this as an SWI → I save it so i can open it in
-/// SID-Wizard'. Even when I later change the corresponding instrument in
-/// DUET, the saved SWI is just a snapshot."*). The slot lives in the
-/// project; there is no file behind it to write back to, and this road
-/// used to be exactly that write-back. A bank instrument belongs to the
-/// .swm, so it falls through to the session's own save.
-fn swiSaveAction(
-    allocator: std.mem.Allocator,
-    sess: *Session,
-    st: *hud.State,
-    dlg: *filedialog.FileDialog,
-    cfg: *configm.Config,
-) bool {
-    _ = allocator;
-    const base = st.sidBase();
-    if (st.ins_sel < base or st.ins_sel >= st.insCount()) return false;
-    const i = st.ins_sel - base;
-    if (i >= sess.song.swi_pool.insts.len) return false; // a W##: the .swm's job
-    // a BLANK slot has nothing to snapshot (s157): F10 there is the
-    // session's save, what it means everywhere else — it used to open
-    // SAVE INSTRUMENT and write the default body as `instrument.swi`
-    if (sess.song.swi_pool.insts[i].isBlank()) return false;
-    openSwiSaveDialog(sess, st, dlg, cfg, i);
-    return true;
-}
-
 /// Open the .swi save dialog TARGETING SID slot `i` (offset past
 /// sidBase — pool or bank), name prefilled with the instrument's own.
 /// The target rides `st.swi_save_idx`: the SAVE button lives on the
-/// rack's button row, where ins_sel cannot carry it (s37).
+/// rack's button row, where ins_sel cannot carry it (s37). That button
+/// is the ONLY road here since s157 — F10/^S always save the song.
 fn openSwiSaveDialog(
     sess: *Session,
     st: *hud.State,
@@ -10328,8 +10295,8 @@ fn applySwiSaveAs(
     st: *hud.State,
     path: []const u8,
 ) void {
-    // the dialog's target (the SAVE button / a pathless ^S) — falls
-    // back to the cursor for any older road
+    // the dialog's target (the slot's SAVE button) — falls back to
+    // the cursor for any older road
     const base = st.sidBase();
     const i: usize = if (st.swi_save_idx) |x|
         x
@@ -18831,8 +18798,16 @@ fn unpackSwRows(bytes: []const u8, out: *[swmod.ROWS_CAP]swmod.Row) ?[]const swm
     return out[0..n];
 }
 
-/// F10 / the SAVE button: save to the session's project path, or open
-/// the save dialog on a first save (name defaults to the .it's stem).
+/// F10 / ^S / the SAVE button: save to the session's project path, or
+/// open the save dialog on a first save (name defaults to the .it's stem).
+///
+/// F10 and ^S ALWAYS SAVE THE SONG (m64, s157) — wherever the cursor
+/// is. Inside the SWI editor they used to mean "this instrument as a
+/// .swi" (session 15), a rule no help line named: *"F10 shall be always:
+/// save song ... Saving instruments 'out' of a project is an action not
+/// often used ... the user should really do [it] conscious with the save
+/// button."* So the snapshot is the slot's [SAVE] button's alone
+/// (`openSwiSaveDialog`), and no key reaches it.
 fn saveAction(
     allocator: std.mem.Allocator,
     sess: *Session,
@@ -18840,11 +18815,6 @@ fn saveAction(
     dlg: *filedialog.FileDialog,
     cfg: *configm.Config,
 ) void {
-    // inside the SWI editor, SAVE means THIS instrument (session 15) —
-    // a local rule with a local cursor to justify it; W## entries fall
-    // through, because they belong to the .swm the session already saves
-    if (st.page() == .instruments and st.ins_focus == .editor and
-        swiSaveAction(allocator, sess, st, dlg, cfg)) return;
     if (sess.proj_path) |pp| {
         applySave(allocator, sess, st, pp);
         return;

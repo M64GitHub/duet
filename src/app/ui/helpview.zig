@@ -935,7 +935,8 @@ fn drawInstruments(
     y += 1;
     const save = km.labelAll(.project_save);
     // XVII — the instrument is IN the project, so the project's own
-    // save is what stores it; ^S here writes a .swi COPY for elsewhere
+    // save is what stores it. Since s157 that is all the key does here
+    // (SETTLED): a .swi COPY for elsewhere is the slot's [SAVE] button
     fixed(p, rx, y, if (save.len > 0) save else "F10", "save the project");
     y += 2;
     sec(p, rx, y, "THE SAMPLE EDITOR  (P##)");
