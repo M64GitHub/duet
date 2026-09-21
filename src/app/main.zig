@@ -17799,14 +17799,18 @@ fn applySave(
     target: []const u8,
 ) void {
     var buf: [160]u8 = undefined;
+    // ALWAYS A COPY (s157). On F10 `target` IS `sess.proj_path`, and
+    // the adopt below frees that slice and dupes the new one out of
+    // `zon_path` — so a `zon_path` that aliased it was duped out of
+    // freed memory: the second F10 saved, printed `SAVED ªªªª` (Debug's
+    // 0xAA fill) and left the session's path garbage, and the third
+    // wrote a `.it` named 0xAA bytes, which macOS refuses (EILSEQ).
     var zbuf: [std.fs.max_path_bytes]u8 = undefined;
-    const zon_path = if (std.ascii.endsWithIgnoreCase(target, ".zon"))
-        target
-    else
-        std.fmt.bufPrint(&zbuf, "{s}.zon", .{target}) catch {
-            st.setStatus("SAVE: path too long");
-            return;
-        };
+    const zon_ext = if (std.ascii.endsWithIgnoreCase(target, ".zon")) "" else ".zon";
+    const zon_path = std.fmt.bufPrint(&zbuf, "{s}{s}", .{ target, zon_ext }) catch {
+        st.setStatus("SAVE: path too long");
+        return;
+    };
     // XVII.A2 — THE MODULE IS ADOPTED, not written back. It goes beside
     // the `.zon` under the project's own name; the file it was opened
     // from is left exactly as it was. `adopted` names that file when
