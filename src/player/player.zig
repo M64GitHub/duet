@@ -3160,8 +3160,15 @@ pub const Player = struct {
                 ch.note_ok = false;
                 self.emit(.note_off, .it, chan_idx, cell.note, 0);
                 self.trace(.{ .kind = .cut, .chan = chan_idx, .note = ch.v.note, .ins = ch.v.ins_idx });
+                // THE CUT KEEPS THE VOLUME (s159, XXVII.b). It ends the
+                // voice and nothing else: the next note with no
+                // instrument number plays at the volume this one had —
+                // measured on openmpt and Schism alike, sample mode and
+                // instrument mode, `^^^` and `SCx` (a `C-5 01 v32`, a
+                // cut, a bare `C-5`: -26.2 dBFS, the v32 level, on both;
+                // DUET zeroed it and the note was silent). openmpt's
+                // StoppedInstrSwap.it is built on it.
                 ch.v.silence();
-                ch.v.vol = 0;
             },
             else => {
                 const ins_idx = if (cell.ins != 0) cell.ins else ch.pending_smp;
@@ -3798,8 +3805,7 @@ pub const Player = struct {
                 // does not happen on a row whose note is carried by the
                 // VOLUME COLUMN's tone portamento.
                 if (!(ch.cell.note >= 1 and ch.cell.note <= 120 and ch.cell.volcmd == .tone_porta)) {
-                    ch.v.silence();
-                    ch.v.vol = 0;
+                    ch.v.silence(); // and the volume survives, as for `^^^` (s159)
                 }
             },
             // 0xD note delay is handled in processRowEffects
@@ -8299,6 +8305,7 @@ test "s149: SCx is ^^^ — it ends the voice, and the volume column's porta stay
 
     // ---- SC2 ENDS THE VOICE at tick 2, exactly as `^^^` would.
     p.noteOn(ch, 61, 1);
+    ch.v.vol = 32;
     ch.cell = .{ .fx = S, .fxparam = 0xC2 };
     p.ticks_since_row = 1;
     p.handleEffect(ch, false);
@@ -8306,7 +8313,9 @@ test "s149: SCx is ^^^ — it ends the voice, and the volume column's porta stay
     p.ticks_since_row = 2;
     p.handleEffect(ch, false);
     try std.testing.expect(!ch.v.active); // ... and now it is over
-    try std.testing.expectEqual(@as(i32, 0), ch.v.vol);
+    // ... and the VOLUME survives the cut (s159, XXVII.b): the next
+    // instrument-less note plays at it, on openmpt and Schism alike
+    try std.testing.expectEqual(@as(i32, 32), ch.v.vol);
     try std.testing.expectEqual(@as(f32, 0), ch.v.cur_l); // silence() zeroes the ramp
 
     // ---- A NOTE CARRIED BY THE VOLUME COLUMN'S TONE PORTAMENTO IS
@@ -8674,6 +8683,39 @@ test "XXVII.b: an instrument swapped in under a tone portamento brings its own N
     ch.cell = .{ .note = 73, .ins = 2 };
     p.noteOn(ch, 73, 2);
     for (&p.bg) |*v| try std.testing.expect(!v.active);
+}
+
+test "XXVII.b: a ^^^ ends the voice and keeps its volume for the next instrument-less note" {
+    // openmpt's StoppedInstrSwap.it; measured on both players, sample
+    // mode and instrument mode: C-5 01 v32 · ^^^ · C-5 plays at 32.
+    var smp_data = [_]i16{0} ** 64;
+    var samples = [1]itf.Sample{.{ .length = 64, .data = &smp_data, .vol = 64 }};
+    var mod = itf.Module{
+        .gpa = undefined,
+        .arena = undefined,
+        .flags = .{ .stereo = true },
+        .samples = &samples,
+    };
+    const p = try std.testing.allocator.create(Player);
+    defer std.testing.allocator.destroy(p);
+    p.* = Player.init(&mod, 48000);
+    const ch = &p.channels[0];
+    ch.cell = .{ .note = 61, .ins = 1 };
+    p.triggerCell(ch);
+    ch.v.vol = 32;
+    ch.cell = .{ .note = itf.NOTE_CUT };
+    p.triggerCell(ch);
+    try std.testing.expect(!ch.v.active);
+    ch.cell = .{ .note = 61 };
+    p.triggerCell(ch);
+    try std.testing.expect(ch.v.active);
+    try std.testing.expectEqual(@as(i32, 32), ch.v.vol);
+    // ... and `^^^ 01` puts the sample's default back for it
+    ch.cell = .{ .note = itf.NOTE_CUT, .ins = 1 };
+    p.triggerCell(ch);
+    ch.cell = .{ .note = 61 };
+    p.triggerCell(ch);
+    try std.testing.expectEqual(@as(i32, 64), ch.v.vol);
 }
 
 test "XXVII.b: THE IT TRACE names a birth, the NNA move it causes, a duplicate-check hit, and survives a rewind" {

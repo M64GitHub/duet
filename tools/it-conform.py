@@ -173,7 +173,7 @@ NoSlide                           corr    +0.993   0.95  a slide command with no
 NoteFade                          corr    +0.999   0.95  the note-fade note in instrument mode
 NoteFade-InsMode                  corr    +1.000   0.95  a note fade must not reset the envelope
 NoteFade-SmpMode                  corr    +0.997   0.95  in SAMPLE mode a note-fade note does nothing and must not stop the sample. PASSES since s149 (XXVI.a/1): we stopped it. +0.033 -> +0.997
-NoteOffInstr                      silent   -29.5  -46.5  a note-off beside an instrument number. GAP: 17 dB over the oracle (-28.7 -> -29.5 with s149's SCx law, XXVI.a/2)
+NoteOffInstr                      silent   -62.8  -46.5  a note-off beside an instrument number. PASSES since s159 (XXVII.b, F12): its own paragraph — a cut "should stop the sample and not set its volume to 0" — was the StoppedInstrSwap law; -29.5 -> -62.8 dBFS (-28.7 -> -29.5 with s149's SCx law, XXVI.a/2). Schism fails it (-32.4)
 Off-Porta                         sides   +0.999   0.95  a note-off picked up by a portamento
 Off-Porta-CompatGxx               sides   +0.297   0.95  the same with compatible Gxx. GAP: ours 0.297 against the oracle's 0.969
 OffsetWithInstr                   silent   -58.5  -50.1  Oxx beside a lone instrument number. PASSES since s149: -31.8 -> -34.9 (XXVI.a/1 the note-fade law) -> -58.5 (XXVI.a/4 the sample-mode key-off, which is what its rows 0A-0B were asking for)
@@ -205,7 +205,7 @@ SampleSustainAfterPortaCompatGxx  sides   +0.798   0.95  the same with compatibl
 SampleSustainAfterPortaInstrMode  sides   +0.826   0.95  the same in instrument mode. GAP against the oracle's 0.990. +0.825 -> +0.826 with XXV.k/3 (the retrigger ramp)
 SlideDelay                        silent   -49.0  -38.5  a slide under a tick delay. PASSES since s158-d (XXVII.d/5, IT.TXT's SDx: nothing in the cell is "interpreted until x frames into the row"): -18.4 -> -49.0 — no slide or vibrato before the delay tick, and a delayed note beside vol-col g is a glide target, not a retrigger (the gate alone reached -20.1)
 SmpInsPanSurround                 corr    +1.000   0.95  a sample's or instrument's pan turns SURROUND off — XXV.i's law, one clause over
-StoppedInstrSwap                  silent   -36.8  -52.7  swapping the instrument of a stopped note. GAP: 16 dB over the oracle
+StoppedInstrSwap                  silent   -58.8  -52.7  swapping the instrument of a stopped note. PASSES since s159 (XXVII.b, F12): `^^^` and `SCx` end the voice and KEEP its volume, so the next instrument-less note plays at it (measured on both players, both modes) — -36.8 -> -58.8 dBFS (Schism -58.7)
 SusAfterLoop                      sides   +1.000   0.95  a sustain loop after the sample's own loop
 SwapNNA                           silent   -56.9  -51.0  an instrument swap under an NNA. PASSES since s159 (XXVII.b, F11): an instrument named on a tone-portamento glide gives the gliding voice ITS NNA, so the next note cuts it instead of fading it — -37.0 -> -56.9 dBFS (Schism -56.7)
 VibratoDouble                     pitch     +2.5   10.0  the volume column's Hx and the effect column's Hxy are SEPARATE commands sharing one depth memory: the volume column wins and the two ADD UP. IMPLEMENTED s147, XXV.j — was +0.347
