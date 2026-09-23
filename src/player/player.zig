@@ -3939,13 +3939,22 @@ pub const Player = struct {
     }
 
     fn doRetrig(self: *Player, ch: *Channel, param: u8, tick0: bool) void {
-        _ = self;
-        _ = tick0;
         var p = param;
         if (p != 0) ch.mem_retrig = p else p = ch.mem_retrig;
         const x = p >> 4;
         const y = p & 0xF;
         if (y == 0) return;
+        // A NOTE ROW LOADS THE COUNTDOWN (s158-d, XXVII.d/6). The row's
+        // own first tick is the note, not one of the y: openmpt and
+        // Schism restart a Q03 note on ticks 3, 6, 9 after it, and DUET
+        // restarted it on 2, 5, 8 (retrig-short.it's looping half,
+        // measured). `tick_was_new_row` is false on an SEx repetition,
+        // which counts like any later tick. Any note-column entry
+        // loads it, `===` and `^^^` included.
+        if (tick0 and self.tick_was_new_row and ch.cell.note != 0) {
+            ch.retrig_count = 0;
+            return;
+        }
         ch.retrig_count += 1;
         if (ch.retrig_count >= y) {
             ch.retrig_count = 0;
@@ -9205,4 +9214,33 @@ test "s158-d: nothing beside SDx runs before the delay — slides, fine slides a
     try std.testing.expectEqual(freq, ch.v.freq); // no retrigger, no slide
     try std.testing.expect(ch.target_freq > freq); // D#5 is the goal
     try std.testing.expectEqual(trig +% 1, r.trigs()); // a glide still counts
+}
+
+test "s158-d: Qxy's first retrigger comes y ticks after the note, not y-1" {
+    // IT.TXT, Qxy: "This will cause a sample to be replayed from it's
+    // beginning after every y frames." MEASURED on openmpt's
+    // retrig-short.it (a looping sample under Q03 at speed 6): openmpt
+    // and Schism restart it on ticks 3, 6, 9 ... after the note, DUET on
+    // ticks 2, 5, 8 — the note row's own first tick counted as one of
+    // the y. A row that carries a note LOADS the countdown on its first
+    // tick; every tick after it (the rows without a note included) counts.
+    const gpa = std.testing.allocator;
+    const r = try gpa.create(DelayRig);
+    defer gpa.destroy(r);
+    r.* = .{};
+    const Q = Player.fxIdx('Q');
+    r.cell(0).* = .{ .note = 61, .ins = 1, .fx = Q, .fxparam = 0x03 };
+    r.cell(1).* = .{ .fx = Q, .fxparam = 0x03 };
+    r.start(6);
+    const v = &r.p.channels[0].v;
+    const mark: u64 = 40 << 32;
+    var fired: [12]bool = undefined;
+    for (&fired) |*f| {
+        v.pos = mark;
+        r.p.processTick();
+        f.* = v.pos == 0;
+    }
+    // row 0 = ticks 0..5 (tick 0 is the note itself), row 1 = 6..11
+    const want = [12]bool{ true, false, false, true, false, false, true, false, false, true, false, false };
+    try std.testing.expectEqualSlices(bool, &want, &fired);
 }
