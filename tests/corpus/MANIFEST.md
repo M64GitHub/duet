@@ -29,7 +29,7 @@ name says "Should remain silent".
 
 `sh tools/it-conform.sh` scores every one of them, with the judge each
 file's construction calls for (`tools/it-conform.py`'s TABLE says which,
-and why). The board: **83 PASS, 51 GAP, 6 not scored** — 61/73 at s147's
+and why). The board: **90 PASS, 44 GAP, 6 not scored** — 83/51 at s155, 61/73 at s147's
 pinning, 65/69 after s148's XXVI.b, 83/51 after s149's XXVI.a. A GAP is a
 known, named, measured defect — that count is the honest statement of
 DUET's IT conformance, and nothing in this tree could state it before.

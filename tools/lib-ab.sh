@@ -41,7 +41,7 @@
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CACHE=${LIB_AB_CACHE:-$HOME/.cache/duet-lib-ab}
-TAG=${LIB_AB_TAG:-env-cluster}
+TAG=${LIB_AB_TAG:-second-witness}
 CAP=${LIB_AB_SECONDS:-20}
 OPT=${LIB_AB_OPT:-}                                # HEAD's mode: the default (Debug) unless told — one flag
 TAG_OPT=${LIB_AB_TAG_OPT:--Doptimize=ReleaseFast}  # the tag's: built once, so the fast one
@@ -79,7 +79,9 @@ n=0; fail=0; skipped=0; known=0; newfiles=0
 # cites the session that moved it; an entry nobody can explain is a
 # regression wearing a label.
 #
-# EMPTY AGAIN, AND THAT IS THE POINT. The tag is `env-cluster` (s149,
+# EMPTY AGAIN, AND THAT IS THE POINT. The tag is `second-witness` (s158,
+# XXVII: the S78 law + XXVII.d's seven tick-machine laws, THE THIRD BATCHED
+# MOVE, both rulings m64's); before it `env-cluster` (s149,
 # XXVI.a THE ENVELOPE CLUSTER — the second BATCHED BASELINE MOVE under
 # m64's ruling: seven fixes, seven commits against the old tag with
 # every moved row attributed to the fix that moved it, one tag step,
