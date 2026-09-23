@@ -471,8 +471,11 @@ echo "== openmpt instrument tests =="
 # ITSELF — see the warning under it.
 corr EnvLoops tests/corpus/openmpt-tests/EnvLoops.it            +0.994
 corr s77      tests/corpus/openmpt-tests/s77.it                 +1.000
-corr dct      tests/corpus/openmpt-tests/dct_smp_note_test.it   +0.883
-# AND THE WARNING THAT ROW CARRIES (s147, XXV.j): +0.883 is NOT a near
+corr dct      tests/corpus/openmpt-tests/dct_smp_note_test.it   +0.999
+# dct +0.883 -> +0.999 in s159 (XXVII.b, F10 — plans/XXVII.md): the
+# duplicate check pairs EVERY type with the instrument, and DCT note
+# compares the PATTERN note; the `silent` row went -10.4 -> -45.3 dBFS.
+# THE WARNING THAT ROW CARRIED (s147, XXV.j), kept for its lesson: +0.883 was NOT a near
 # miss. dct_smp_note_test.it is a CANCELLATION test — its two channels
 # are centred and phase-inverse, its song name is "Should remain
 # silent", and openmpt renders it at -45.4 dBFS. We render it at

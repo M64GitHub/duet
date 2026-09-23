@@ -188,7 +188,10 @@ const Voice = struct {
     smp: ?*const itf.Sample = null,
     ins: ?*const itf.Instrument = null,
     ins_idx: u8 = 0, // 1-based, for duplicate checks
-    note: u8 = 0, // internal 1..120, for duplicate checks
+    note: u8 = 0, // internal 1..120, the MAPPED note that sounds
+    /// The note the PATTERN spelled, before the instrument's note map —
+    /// what DCT "note" compares (s159, XXVII.b; dct_smp_note_test.it).
+    pat_note: u8 = 0,
     nna: u8 = 0, // action if a new note arrives while this voice plays
     host_chan: u8 = 255,
     muted: bool = false,
@@ -2892,10 +2895,21 @@ pub const Player = struct {
 
     fn dctHit(self: *Player, v: *const Voice, dct: u8, ins_idx: u8, note: u8, target_smp: ?*const itf.Sample) bool {
         _ = self;
+        // EVERY check type is a pair with the INSTRUMENT (s159, XXVII.b).
+        // IT.TXT's DCT: "repetitions of the same instrument&note/sample
+        // (or just repititions of the same instrument) pair in a
+        // particular channel will cause the previous occurence ... to be
+        // cut or faded", and on the guitar: "If a previous note of the
+        // same instrument has the same sample". The note compared is the
+        // PATTERN's, not the note map's (the text's example is all
+        // pattern notes; openmpt's dct_smp_note_test.it plays B-4 mapped
+        // to C-5 after a C-5 and cuts nothing): `note` here is the
+        // caller's `note_in`, `v.pat_note` the voice's own.
+        if (v.ins_idx != ins_idx) return false;
         return switch (dct) {
-            1 => v.ins_idx == ins_idx and v.note == note, // note
+            1 => v.pat_note == note, // note
             2 => target_smp != null and v.smp == target_smp, // sample
-            3 => v.ins_idx == ins_idx, // instrument
+            3 => true, // instrument
             else => false,
         };
     }
@@ -3186,6 +3200,7 @@ pub const Player = struct {
         if (ch.toneporta and ch.v.active and ch.v.smp == smp) {
             ch.target_freq = freq; // glide, no retrigger
             ch.v.note = mapped.note;
+            ch.v.pat_note = note_in;
             ch.note_ok = true;
             self.trace(.{ .kind = .glide, .chan = chan_idx, .note = mapped.note, .ins = ins_idx, .x = freq });
             // ... but a NOTE all the same, so the UI's flash counts it
@@ -3202,7 +3217,7 @@ pub const Player = struct {
 
         // ---- NNA: what happens to the currently playing voice
         if (self.mod.flags.instruments and ch.v.active) {
-            if (inst) |ip| self.duplicateCheck(ch, chan_idx, ip, ins_idx, mapped.note, mapped.smp);
+            if (inst) |ip| self.duplicateCheck(ch, chan_idx, ip, ins_idx, note_in, mapped.smp);
             if (ch.v.active) {
                 const nna = if (ch.nna_override != 255) ch.nna_override else ch.v.nna;
                 if (nna != 0) {
@@ -3231,6 +3246,7 @@ pub const Player = struct {
         ch.v.ins = inst;
         ch.v.ins_idx = ins_idx;
         ch.v.note = mapped.note;
+        ch.v.pat_note = note_in;
         ch.v.host_chan = chan_idx;
         ch.v.muted = ch.muted;
         ch.v.vol = if (cell.ins != 0) smp.vol else keep_vol;
@@ -8562,6 +8578,57 @@ test "s158: S78 turns on an envelope the instrument left OFF (and S7A, S7C alike
     ch.cell = .{ .fx = Player.fxIdx('S'), .fxparam = 0x78 };
     p.handleEffect(ch, true);
     try std.testing.expect(!ch.v.env_vol.enabled);
+}
+
+test "XXVII.b: the duplicate check pairs the INSTRUMENT with the sample, and compares the PATTERN note" {
+    // IT.TXT's DCT: "repetitions of the same instrument&note/sample ...
+    // pair in a particular channel". openmpt's dct_smp_note_test.it.
+    var smp_data = [_]i16{0} ** 64;
+    var samples = [1]itf.Sample{
+        .{ .length = 64, .data = &smp_data, .vol = 64, .flags = .{ .loop = true }, .loop_begin = 0, .loop_end = 64 },
+    };
+    var insts = [3]itf.Instrument{ itf.blankInstrument(), itf.blankInstrument(), itf.blankInstrument() };
+    for (&insts) |*ip| {
+        for (&ip.note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 1 };
+        ip.nna = 1; // continue
+        ip.dca = 0; // cut
+    }
+    insts[0].dct = 2; // SAMPLE
+    insts[1].dct = 2;
+    insts[2].dct = 1; // NOTE, and B-4 plays C-5
+    insts[2].note_map[59].note = 60;
+    var mod = itf.Module{
+        .gpa = undefined,
+        .arena = undefined,
+        .flags = .{ .instruments = true, .stereo = true },
+        .samples = &samples,
+        .instruments = &insts,
+    };
+    const p = try std.testing.allocator.create(Player);
+    defer std.testing.allocator.destroy(p);
+    p.* = Player.init(&mod, 48000);
+    const ch = &p.channels[0];
+
+    // the same sample under ANOTHER instrument is no duplicate: I01's
+    // voice goes on (NNA continue) beside I02's
+    p.noteOn(ch, 61, 1);
+    p.noteOn(ch, 61, 2);
+    try std.testing.expect(p.bg[0].active and p.bg[0].ins_idx == 1);
+    // ... and under the SAME instrument it is
+    p.noteOn(ch, 61, 2);
+    try std.testing.expect(p.bg[0].active);
+    try std.testing.expect(!p.bg[1].active);
+
+    // DCT note: C-5 then B-4, both playing C-5 through the map — the
+    // pattern notes differ, so nothing is cut
+    for (&p.bg) |*v| v.silence();
+    ch.v.silence();
+    p.noteOn(ch, 61, 3);
+    p.noteOn(ch, 60, 3);
+    try std.testing.expect(p.bg[0].active and p.bg[0].ins_idx == 3);
+    // ... and B-4 again is a duplicate of the playing B-4
+    p.noteOn(ch, 60, 3);
+    try std.testing.expect(!p.bg[1].active);
 }
 
 test "XXVII.b: THE IT TRACE names a birth, the NNA move it causes, a duplicate-check hit, and survives a rewind" {
