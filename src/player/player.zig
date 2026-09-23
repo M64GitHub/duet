@@ -209,7 +209,8 @@ const Voice = struct {
     /// cut, retriggered, faded or enveloped to nothing — but whose
     /// SOUND is still ramping to zero over the mixer's fall (952 us).
     /// A foreground voice leaves a copy of itself in the background
-    /// pool (`spawnTail`). Nothing reads it as a note — no NNA, no duplicate
+    /// pool (`spawnTail`); a background voice turns into one in place
+    /// (`endVoice`). Nothing reads it as a note — no NNA, no duplicate
     /// check, no `S7x`, no trace — its targets are 0, its waveform
     /// keeps running, and it frees itself when the ramp lands.
     ramp_out: bool = false,
@@ -322,8 +323,12 @@ const Voice = struct {
     /// A voice that stops here stops being mixed at once, so its gains
     /// are zeroed with it: the next voice on the channel must never
     /// ramp from a level nothing is emitting. Since s160 (THE DECLICK)
-    /// a cut or a retrigger of a SOUNDING note goes through `spawnTail`
-    /// first, which leaves its sound ramping out behind it.
+    /// the roads that end a SOUNDING note — a cut, a retrigger, a DCA
+    /// or NNA cut, a fade or an envelope that reached zero — go through
+    /// `Player.endVoice`/`cutVoice` first, which leave a TAIL ramping
+    /// out behind it; what still stops dead here is a sample that RAN
+    /// OUT (the four roads in `advance`), a voice already at zero gain,
+    /// and a note that never sounded.
     inline fn silence(v: *Voice) void {
         v.active = false;
         v.cur_l = 0;
@@ -2881,6 +2886,11 @@ pub const Player = struct {
         return null;
     }
 
+    fn isBg(self: *const Player, v: *const Voice) bool {
+        const a = @intFromPtr(v);
+        return a >= @intFromPtr(&self.bg[0]) and a <= @intFromPtr(&self.bg[BG_VOICES - 1]);
+    }
+
     /// Move the channel's foreground voice into the background pool with the
     /// given action (1 = continue, 2 = note off, 3 = fade). The copy keeps
     /// its gains and any ramp in flight: it goes on sounding exactly where
@@ -2920,13 +2930,30 @@ pub const Player = struct {
         tail.ramp_n = 0; // re-armed toward 0 at the next tick head
     }
 
-    /// `^^^` and `SCx`: the note ENDS now (s149 —
+    /// `^^^`, `SCx`, a DCA or `S70` cut: the note ENDS now (s149 —
     /// everything that asks "is something playing here?" hears no) and
     /// its SOUND ramps out (s160, THE DECLICK — `spawnTail`).
     /// EnvOffLength.it: a voice that stopped dead left a one-sided click
     /// where its phase-inverse twin ramped, -30.5 dBFS over the tick
     /// against -72 on openmpt and Schism.
     fn cutVoice(self: *Player, v: *Voice) void {
+        self.endVoice(v);
+    }
+
+    /// Every road that ends a sounding note, in the foreground or the
+    /// background: a foreground voice leaves a tail and is free at once,
+    /// a background one BECOMES its own tail in place.
+    fn endVoice(self: *Player, v: *Voice) void {
+        if (self.isBg(v)) {
+            if (v.sounding() and !v.ramp_out) {
+                v.ramp_out = true;
+                v.tgt_l = 0;
+                v.tgt_r = 0;
+                v.fast_ramp = true;
+                v.ramp_n = 0;
+            } else if (!v.ramp_out) v.silence();
+            return;
+        }
         self.spawnTail(v);
         v.silence();
     }
@@ -3000,7 +3027,7 @@ pub const Player = struct {
 
     fn applyDca(self: *Player, v: *Voice, dca: u8) void {
         switch (dca) {
-            0 => v.silence(), // cut
+            0 => self.endVoice(v), // cut — its sound ramps out (s160)
             1 => self.voiceKeyOff(v), // off
             2 => v.fading = true, // fade
             else => {},
@@ -3337,7 +3364,7 @@ pub const Player = struct {
 
         const mapped = self.sampleForNote(ins_idx, note_in);
         if (mapped.smp == 0 or mapped.smp > self.mod.samples.len) {
-            ch.v.silence();
+            self.cutVoice(&ch.v);
             return;
         }
         const smp = &self.mod.samples[mapped.smp - 1];
@@ -4003,7 +4030,7 @@ pub const Player = struct {
             if (!v.active or v.ramp_out or v.host_chan != chan_idx) continue;
             hit +|= 1;
             switch (action) {
-                0 => v.silence(),
+                0 => self.endVoice(v),
                 1 => self.voiceKeyOff(v),
                 2 => v.fading = true,
                 else => {},
@@ -4224,7 +4251,7 @@ pub const Player = struct {
         // IT cuts notes whose frequency slides out of range (DoubleSlide.it:
         // "the last few rows should stay silent")
         if (nf >= FREQ_CUT_HI or nf <= FREQ_CUT_LO) {
-            ch.v.silence();
+            self.cutVoice(&ch.v);
             return;
         }
         ch.v.freq = nf;
@@ -4362,8 +4389,9 @@ pub const Player = struct {
                 if (r.apply) env_vol = std.math.clamp(r.value, 0, 64);
                 if (r.ended) {
                     v.fading = true;
-                    // envelope ended at zero -> voice is done
-                    if (env_vol == 0) v.silence();
+                    // envelope ended at zero -> voice is done, and
+                    // its last step ramps out (s160, THE DECLICK)
+                    if (env_vol == 0) self.endVoice(v);
                 }
             } else if (v.keyoff) {
                 v.fading = true;
@@ -4424,7 +4452,7 @@ pub const Player = struct {
                     @as(i32, @intCast(@min(ip.fadeout << 1, 65536)));
                 if (v.fadeout_vol <= 0) {
                     v.fadeout_vol = 0;
-                    v.silence();
+                    self.endVoice(v); // the last step ramps out (s160)
                 }
             }
             // THE ENVELOPE DOT: the newest voice of the watched I##
@@ -4462,7 +4490,7 @@ pub const Player = struct {
             v.fadeout_vol -= 4096;
             if (v.fadeout_vol <= 0) {
                 v.fadeout_vol = 0;
-                v.silence();
+                self.endVoice(v); // the last step ramps out (s160)
             }
         }
 
@@ -4523,7 +4551,7 @@ pub const Player = struct {
         }
         v.keyoff_prev = v.keyoff;
 
-        if (!v.active or v.muted) {
+        if (!v.active or v.muted or v.ramp_out) {
             v.tgt_l = 0;
             v.tgt_r = 0;
             return;
