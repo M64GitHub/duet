@@ -264,6 +264,7 @@ corr d0f-first-tick tests/corpus/inst/d0f-first-tick.it +1.000   # s161 XXVII F2
 corr amiga-porta-top tests/corpus/inst/amiga-porta-top.it +1.000   # s161 XXVII: an Amiga glide past the ladder's top lands on its target (was +0.553)
 corr offset-past-end tests/corpus/inst/offset-past-end.it +1.000   # s161 XXVII: an Oxx past the end is ignored, the note plays (was +0.671)
 corr retrig-y0     tests/corpus/inst/retrig-y0.it     +1.000   # s161 XXVII: Qxy with y = 0 retriggers every tick (was +0.523)
+corr dxy-both      tests/corpus/inst/dxy-both.it      +1.000   # s161 XXVII: D35 matches none of Dx0/D0x/DxF/DFx and does nothing (was +0.916)
 corr env-sustain    tests/corpus/inst/env-sustain.it    +1.000
 corr env-loop       tests/corpus/inst/env-loop.it       +0.992
 corr env-carry      tests/corpus/inst/env-carry.it      +1.000

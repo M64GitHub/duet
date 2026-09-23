@@ -4056,6 +4056,14 @@ pub const Player = struct {
     fn volSlide(self: *Player, ch: *Channel, param: u8, tick0: bool) void {
         _ = self;
         const s = volSlideAmount(&ch.mem_vol_slide, param);
+        // ITTECH.TXT:835, "Order of testing: Dx0, D0x, DxF, DFx": a
+        // value with both nibbles set and neither F (D35, D53) matches
+        // none of the four and does NOTHING — measured on openmpt and
+        // Schism, a D00 recalling one included (s161, XXVII). DUET slid
+        // it up by x. N, P and W are left alone: N35 is contested
+        // (openmpt ignores it, Schism slides it down).
+        const m = ch.mem_vol_slide;
+        if (m >> 4 != 0 and m & 0xF != 0 and m >> 4 != 0xF and m & 0xF != 0xF) return;
         // ITTECH.TXT:838/841 (s161, XXVII F23): "Dx0 … If x = F, then
         // slide up volume by 15 straight away also (for S3M compat)",
         // and the mirror for D0x. DF0 and D0F are the only normal slides
@@ -9958,6 +9966,26 @@ test "s161: an Amiga-slides glide past the period ladder's top lands on its targ
     r.p.processTick();
     try std.testing.expect(r.p.channels[0].v.active);
     try std.testing.expectEqual(target, r.p.channels[0].v.freq);
+}
+
+test "s161: a Dxy with both nibbles set and neither F does nothing" {
+    // ITTECH.TXT:835: "Order of testing: Dx0, D0x, DxF, DFx" — D35 is
+    // none of them. Measured on openmpt and Schism (a DC probe, v32):
+    // D35, D53 and a D00 recalling D53 all hold 32.
+    const gpa = std.testing.allocator;
+    const r = try gpa.create(DelayRig);
+    defer gpa.destroy(r);
+    r.* = .{};
+    const D = Player.fxIdx('D');
+    r.cell(0).* = .{ .note = 60, .ins = 1, .volcmd = .vol, .volparam = 32 };
+    r.cell(1).* = .{ .fx = D, .fxparam = 0x35 };
+    r.cell(2).* = .{ .fx = D, .fxparam = 0x00 };
+    r.cell(3).* = .{ .fx = D, .fxparam = 0x3F }; // DxF still fine-slides
+    r.start(3);
+    r.untilRow(2);
+    try std.testing.expectEqual(@as(i32, 32), r.p.channels[0].v.vol);
+    r.untilRow(3);
+    try std.testing.expectEqual(@as(i32, 35), r.p.channels[0].v.vol);
 }
 
 test "s161: Qxy with y = 0 retriggers on every later tick" {

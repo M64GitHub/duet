@@ -1954,6 +1954,22 @@ def inst_corpus(dirpath):
     s.orders = [0]
     emit(s, "retrig-y0.it")
 
+    # dxy-both (s161, XXVII): A Dxy WITH BOTH NIBBLES SET AND NEITHER F
+    # DOES NOTHING. ITTECH.TXT:835, "Order of testing: Dx0, D0x, DxF,
+    # DFx" — D35 is none of them. Measured on openmpt and Schism: D35,
+    # D53 and a D00 recalling D53 all hold the volume; D30 and D05 slide
+    # (controls). Until s161 DUET slid a both-nibbles value up by x.
+    s, t = song("dxy both nibbles")
+    p = s.pattern(rows=64)
+    p.set(0, 0, note="C-5", ins=t, vol=32)
+    for r, vol, fx in [(4, 32, "D35"), (8, 32, "D53"), (12, 32, "D00"),
+                       (16, 32, "D30"), (20, 48, "D05"), (24, 32, "D35")]:
+        for k in range(3):
+            p.set(r + k, 0, vol=vol if k == 0 else None, fx=fx)
+    p.set(32, 0, note="^^^")
+    s.orders = [0]
+    emit(s, "dxy-both.it")
+
     # env-sustain: attack to a SUSTAIN-LOOP plateau, note off at row 32
     # (3.84 s) releases it down the 30->80-tick ramp (1.0 s).
     s, t = song("env sustain")
