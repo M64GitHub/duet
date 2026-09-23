@@ -2640,12 +2640,26 @@ pub const Player = struct {
             if (ch.note_delay != 0 and ch.note_delay == self.ticks_since_row) {
                 ch.note_delay = 0;
                 if (!self.isSidChan(ci)) {
+                    // the row start's flag, set here because the SDx
+                    // latch skipped it: a delayed note beside a Gxx /
+                    // vol-col g is a glide target, not a retrigger
+                    ch.toneporta = (ch.cell.fx == fxIdx('G') or ch.cell.fx == fxIdx('L') or
+                        ch.cell.volcmd == .tone_porta);
                     self.latchRowMemories(ch);
                     self.triggerCell(ch);
                     self.handleVolCol(ch, true); // cell's vol applies at trigger
                 }
                 continue;
             }
+            // ... AND BEFORE THE DELAY TICK THE CELL DOES NOTHING
+            // (s158-d, XXVII.d/5). IT.TXT, SDx: "Any data - note,
+            // sample/instrument or volume in the channel will not be
+            // interpreted until x frames into the row" — so no slide,
+            // no porta, no vibrato runs on the ticks before it, and a
+            // delay that never arrives (x >= speed) leaves the whole
+            // cell unread (SlideDelay.it). SID channels keep their own
+            // countdown in the hybrid driver.
+            if (ch.note_delay != 0 and !self.isSidChan(ci)) continue;
             // SD cells are dialect, not IT effects (see processRowEffects)
             if (self.isSidChan(ci) and !sdTimeFx(ch.cell.fx)) continue;
 
@@ -4411,7 +4425,9 @@ pub const Player = struct {
             // vibrato: temporary pitch delta
             const fx_vib = ch.cell.fx == fxIdx('H') or ch.cell.fx == fxIdx('U') or
                 ch.cell.fx == fxIdx('K');
-            const vc_vib = ch.cell.volcmd == .vibrato;
+            // a cell still waiting on its SDx has not been read yet
+            // (s158-d, XXVII.d/5): its volume-column vibrato waits too
+            const vc_vib = ch.cell.volcmd == .vibrato and ch.note_delay == 0;
             if ((fx_vib or vc_vib) and ch.mem_vib_depth != 0) {
                 const raw: i32 = waveValue(ch, ch.vib_waveform, ch.vib_pos); // -64..64
                 var delta: i32 = @divTrunc(raw * @as(i32, ch.mem_vib_depth), 64);
@@ -9132,4 +9148,61 @@ test "s158-d: SD0 is SD1 — a note under SDx never plays on the row's first tic
     try std.testing.expectEqual(@as(u8, 0), r.trigs());
     r.p.processTick(); // tick 1
     try std.testing.expectEqual(@as(u8, 1), r.trigs());
+}
+
+test "s158-d: nothing beside SDx runs before the delay — slides, fine slides and a porta note wait" {
+    // IT.TXT, SDx: "Any data - note, sample/instrument or volume in the
+    // channel will not be interpreted until x frames into the row." The
+    // wiki on openmpt's SlideDelay.it: "slide and vibrato commands in
+    // the volume column next to it should not start before the delay
+    // has finished. So if there's a fine volume slide next to a SD5
+    // effect should start on the 6th (one-based) tick. If this was a
+    // normal volume or pitch slide and the speed was 6 ticks per row,
+    // it would never execute, as the first non-zero tick would be the
+    // seventh tick." DUET ran the volume column on every tick BEFORE
+    // the delay tick as if the cell were already live.
+    const gpa = std.testing.allocator;
+    const r = try gpa.create(DelayRig);
+    defer gpa.destroy(r);
+    r.* = .{};
+    const S = Player.fxIdx('S');
+    r.cell(0).* = .{ .note = 61, .ins = 1 };
+    r.cell(1).* = .{ .volcmd = .vol_slide_down, .volparam = 4, .fx = S, .fxparam = 0xD2 };
+    r.cell(2).* = .{ .volcmd = .fine_vol_down, .volparam = 4, .fx = S, .fxparam = 0xD2 };
+    r.cell(3).* = .{ .volcmd = .vol_slide_down, .volparam = 4, .fx = S, .fxparam = 0xD3 };
+    r.cell(4).* = .{ .note = 63, .ins = 1, .volcmd = .tone_porta, .volparam = 9, .fx = S, .fxparam = 0xD3 };
+    r.start(4);
+    const ch = &r.p.channels[0];
+
+    // row 1, speed 4: ticks 0 1 hold, tick 2 is the start (a slide does
+    // not run there), tick 3 slides once
+    r.untilRow(1);
+    r.p.processTick(); // tick 1
+    try std.testing.expectEqual(@as(i32, 64), ch.v.vol);
+    r.p.processTick(); // tick 2, the delay tick
+    try std.testing.expectEqual(@as(i32, 64), ch.v.vol);
+    r.p.processTick(); // tick 3
+    try std.testing.expectEqual(@as(i32, 60), ch.v.vol);
+
+    // row 2: the FINE slide lands on the delay tick itself, once
+    r.p.processTick(); // row 2, tick 0
+    r.p.processTick(); // tick 1
+    try std.testing.expectEqual(@as(i32, 60), ch.v.vol);
+    r.p.processTick(); // tick 2
+    try std.testing.expectEqual(@as(i32, 56), ch.v.vol);
+
+    // row 3, SD3 at speed 4: the delay tick is the LAST tick, so a
+    // plain slide never runs at all
+    r.untilRow(4);
+    try std.testing.expectEqual(@as(i32, 56), ch.v.vol);
+
+    // row 4: a delayed note beside a volume-column portamento is a
+    // GLIDE target, never a retrigger — and with the delay on the last
+    // tick the glide never moves
+    const freq = ch.v.freq;
+    const trig = r.trigs();
+    r.untilRow(5);
+    try std.testing.expectEqual(freq, ch.v.freq); // no retrigger, no slide
+    try std.testing.expect(ch.target_freq > freq); // D#5 is the goal
+    try std.testing.expectEqual(trig +% 1, r.trigs()); // a glide still counts
 }

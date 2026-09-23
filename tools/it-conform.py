@@ -203,7 +203,7 @@ SampleNumberChange                sides   +0.999   0.95  a bare sample number ch
 SampleSustainAfterPorta           sides   +0.996   0.95  a sample's sustain loop after a portamento. PASSES since s149 (XXVI.a/4 THE SAMPLE-MODE KEY-OFF). +0.886 -> +0.996
 SampleSustainAfterPortaCompatGxx  sides   +0.798   0.95  the same with compatible Gxx. GAP against the oracle's 0.993 (+0.711 -> +0.798 with s149's sample-mode key-off, XXVI.a/4)
 SampleSustainAfterPortaInstrMode  sides   +0.826   0.95  the same in instrument mode. GAP against the oracle's 0.990. +0.825 -> +0.826 with XXV.k/3 (the retrigger ramp)
-SlideDelay                        silent   -18.4  -38.5  a slide under a tick delay. GAP: 20 dB over the oracle
+SlideDelay                        silent   -49.0  -38.5  a slide under a tick delay. PASSES since s158-d (XXVII.d/5, IT.TXT's SDx: nothing in the cell is "interpreted until x frames into the row"): -18.4 -> -49.0 — no slide or vibrato before the delay tick, and a delayed note beside vol-col g is a glide target, not a retrigger (the gate alone reached -20.1)
 SmpInsPanSurround                 corr    +1.000   0.95  a sample's or instrument's pan turns SURROUND off — XXV.i's law, one clause over
 StoppedInstrSwap                  silent   -36.8  -52.7  swapping the instrument of a stopped note. GAP: 16 dB over the oracle
 SusAfterLoop                      sides   +1.000   0.95  a sustain loop after the sample's own loop
