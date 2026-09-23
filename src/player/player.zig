@@ -4106,12 +4106,17 @@ pub const Player = struct {
     fn doTonePorta(self: *Player, ch: *Channel, rate: u8) void {
         if (!ch.v.active or ch.target_freq == 0 or rate == 0) return;
         const step: i32 = @as(i32, rate) * 4;
+        // A glide lands on its target and never cuts (s161, XXVII —
+        // `tangerine fascination`): an Amiga-slides step past the period
+        // ladder's top (1712*8363 - f*n <= 0, e.g. GF0 at G#6) is out of
+        // range for Fxx, which ends the note, but under Gxx the target is
+        // in range and both players go straight there — measured on
+        // openmpt and Schism, every GF0 in the song's lead channels.
+        const lin = self.mod.flags.linear_slides;
         if (ch.v.freq < ch.target_freq) {
-            self.freqSlide(ch, step);
-            if (ch.v.freq > ch.target_freq) ch.v.freq = ch.target_freq;
+            ch.v.freq = @min(slideFreq(lin, ch.v.freq, step), ch.target_freq);
         } else if (ch.v.freq > ch.target_freq) {
-            self.freqSlide(ch, -step);
-            if (ch.v.freq < ch.target_freq) ch.v.freq = ch.target_freq;
+            ch.v.freq = @max(slideFreq(lin, ch.v.freq, -step), ch.target_freq);
         }
     }
 
@@ -9920,6 +9925,32 @@ const DelayRig = struct {
         unreachable;
     }
 };
+
+test "s161: an Amiga-slides glide past the period ladder's top lands on its target, never cuts" {
+    // `tangerine fascination` (IT 2.03, Amiga slides): G#6 then `A-6
+    // GF0`. One step of 960 at f = 26,550 puts 1712*8363 - f*n below
+    // zero — out of range for Fxx, which ends the note — and DUET's
+    // glide went through that same road and cut the voice on the first
+    // later tick, five channels of lead line silent for a row or more
+    // at every GF0. openmpt and Schism both go straight to the target
+    // (measured: tests/corpus/inst/amiga-porta-top.it, +0.553 ->
+    // +1.000, the pitch after each glide matching on both players).
+    const gpa = std.testing.allocator;
+    const r = try gpa.create(DelayRig);
+    defer gpa.destroy(r);
+    r.* = .{};
+    const G = Player.fxIdx('G');
+    r.cell(0).* = .{ .note = 80, .ins = 1 }; // G#6
+    r.cell(1).* = .{ .note = 81, .ins = 1, .fx = G, .fxparam = 0xF0 }; // A-6
+    r.start(4);
+    r.mod.flags.linear_slides = false;
+    r.untilRow(1);
+    const target = r.p.channels[0].target_freq;
+    try std.testing.expect(target > r.p.channels[0].v.freq);
+    r.p.processTick();
+    try std.testing.expect(r.p.channels[0].v.active);
+    try std.testing.expectEqual(target, r.p.channels[0].v.freq);
+}
 
 test "s161: D0F and DF0 slide on the row's first tick too — D only, and every SEx repetition's" {
     // ITTECH.TXT:838/841: "Dx0 … If x = F, then slide up volume by 15

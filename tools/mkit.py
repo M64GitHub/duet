@@ -248,8 +248,12 @@ class Pattern:
 
 class Song:
     def __init__(self, name, speed=6, tempo=125, gvol=128, mixvol=48,
-                 stereo=True, pan_sep=128):
+                 stereo=True, pan_sep=128, linear=True):
         self.name = name.encode()[:25]
+        # THE HEADER'S LINEAR-SLIDES FLAG (s161, XXVII): ITTECH, Flags bit
+        # 3 "On = Linear slides, Off = Amiga slides". `linear=False` writes
+        # an Amiga-slides file; the default is what mkit always wrote.
+        self.linear = linear
         self.speed = speed
         self.tempo = tempo
         self.gvol = gvol
@@ -326,7 +330,8 @@ class Song:
         struct.pack_into("<HHHH", hdr, 0x20, n_ord, n_ins, n_smp, n_pat)
         struct.pack_into("<HH", hdr, 0x28, 0x0214, 0x0200)  # cwtv, cmwt (IT 2.14)
         # flags: stereo | linear slides; any instrument = instrument mode
-        flags = 0x0008 | (0x0001 if self.stereo else 0) | (0x0004 if n_ins else 0)
+        flags = ((0x0008 if self.linear else 0) | (0x0001 if self.stereo else 0)
+                 | (0x0004 if n_ins else 0))
         struct.pack_into("<HH", hdr, 0x2C, flags, 0)
         hdr[0x30] = self.gvol
         hdr[0x31] = self.mixvol
@@ -1880,6 +1885,30 @@ def inst_corpus(dirpath):
         p.set(48, 0, note="^^^")  # silence judges no end-of-song rounding
         s.orders.append(pi)
     emit(s, "d0f-first-tick.it")
+
+    # amiga-porta-top (s161, XXVII — `tangerine fascination`): A GLIDE
+    # PAST THE PERIOD LADDER'S TOP LANDS ON ITS TARGET. Amiga slides
+    # (header flag 3 off). One Gxx step is period-domain: f' = 1712*8363
+    # * f / (1712*8363 - f*n), and at G#6 (c5 8232) a GF0 step (n = 960)
+    # makes the divisor negative. Out of range for Fxx; under Gxx both
+    # players go straight to the target. Pairs: G#6 -> A-6 GF0, G#6 ->
+    # E-7 GF0, C-5 -> C-3 GF0 (down never leaves the ladder: a control),
+    # G#6 -> A-6 G20 (a step in range: a control), G#6 -> A-6 GF0 + G00
+    # (the memory). Until s161 DUET cut the voice on the glide's first
+    # later tick: +0.553 against openmpt, +1.000 with the law.
+    s = Song("amiga porta top", speed=4, tempo=125, linear=False)
+    t = s.add_sample("tone", tone(), c5speed=8232, loop=LOOP)
+    p = s.pattern(rows=64)
+    for r, n, fx in [(0, "G#6", None), (4, "A-6", "GF0"),
+                     (8, "G#6", None), (10, "E-7", "GF0"),
+                     (24, "C-5", None), (26, "C-3", "GF0"),
+                     (32, "G#6", None), (34, "A-6", "G20"),
+                     (40, "G#6", None), (42, "A-6", "GF0"), (44, None, "G00")]:
+        p.set(r, 0, note=n, ins=t if n else 0, fx=fx)
+    p.set(48, 0, note="^^^")
+    s.orders = [0]
+    emit(s, "amiga-porta-top.it")
+
 
     # env-sustain: attack to a SUSTAIN-LOOP plateau, note off at row 32
     # (3.84 s) releases it down the 30->80-tick ramp (1.0 s).
