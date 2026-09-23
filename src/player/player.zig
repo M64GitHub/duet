@@ -4193,8 +4193,13 @@ pub const Player = struct {
         var p = param;
         if (p != 0) ch.mem_retrig = p else p = ch.mem_retrig;
         const x = p >> 4;
+        // y = 0 RETRIGGERS EVERY TICK (s161, XXVII — `onslaught`'s Q60
+        // chops): the count re-arms at y and fires once it is reached,
+        // so a 0 fires on every later tick — Q60 at ×2/3 each tick, and
+        // a Q00 with no memory restarting the sample each tick, measured
+        // on openmpt and Schism alike. DUET returned early and never
+        // retriggered.
         const y = p & 0xF;
-        if (y == 0) return;
         // A NOTE ROW LOADS THE COUNTDOWN (s158-d, XXVII.d/6). The row's
         // own first tick is the note, not one of the y: openmpt and
         // Schism restart a Q03 note on ticks 3, 6, 9 after it, and DUET
@@ -9953,6 +9958,27 @@ test "s161: an Amiga-slides glide past the period ladder's top lands on its targ
     r.p.processTick();
     try std.testing.expect(r.p.channels[0].v.active);
     try std.testing.expectEqual(target, r.p.channels[0].v.freq);
+}
+
+test "s161: Qxy with y = 0 retriggers on every later tick" {
+    // Measured on openmpt and Schism with a position-ramp sample: `C-5
+    // v60 Q60` restarts the sample on ticks 1, 2, 3 … at ×2/3 each time
+    // (IT.TXT's Qxy table, x = 6); a Q00 with no memory restarts it on
+    // every tick at the same volume. DUET never retriggered a y = 0.
+    // tests/corpus/inst/retrig-y0.it is the audible half.
+    const gpa = std.testing.allocator;
+    const r = try gpa.create(DelayRig);
+    defer gpa.destroy(r);
+    r.* = .{};
+    const Q = Player.fxIdx('Q');
+    r.cell(0).* = .{ .note = 60, .ins = 1, .volcmd = .vol, .volparam = 60, .fx = Q, .fxparam = 0x60 };
+    r.start(3);
+    r.untilRow(0);
+    try std.testing.expectEqual(@as(i32, 60), r.p.channels[0].v.vol); // the note, untouched
+    r.p.processTick();
+    try std.testing.expectEqual(@as(i32, 40), r.p.channels[0].v.vol);
+    r.p.processTick();
+    try std.testing.expectEqual(@as(i32, 26), r.p.channels[0].v.vol);
 }
 
 test "s161: an Oxx past the sample's end is ignored — the note plays from its start" {

@@ -263,6 +263,7 @@ corr s78-env-on     tests/corpus/inst/s78-env-on.it     +1.000   # s158 XXVII.b:
 corr d0f-first-tick tests/corpus/inst/d0f-first-tick.it +1.000   # s161 XXVII F23: D0F/DF0 also slide on tick 0 (was +0.980)
 corr amiga-porta-top tests/corpus/inst/amiga-porta-top.it +1.000   # s161 XXVII: an Amiga glide past the ladder's top lands on its target (was +0.553)
 corr offset-past-end tests/corpus/inst/offset-past-end.it +1.000   # s161 XXVII: an Oxx past the end is ignored, the note plays (was +0.671)
+corr retrig-y0     tests/corpus/inst/retrig-y0.it     +1.000   # s161 XXVII: Qxy with y = 0 retriggers every tick (was +0.523)
 corr env-sustain    tests/corpus/inst/env-sustain.it    +1.000
 corr env-loop       tests/corpus/inst/env-loop.it       +0.992
 corr env-carry      tests/corpus/inst/env-carry.it      +1.000

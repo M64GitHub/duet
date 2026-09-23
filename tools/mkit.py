@@ -1936,6 +1936,24 @@ def inst_corpus(dirpath):
     s.orders = [0]
     emit(s, "offset-past-end.it")
 
+    # retrig-y0 (s161, XXVII — `onslaught`): Qxy WITH y = 0 RETRIGGERS
+    # ON EVERY LATER TICK. No text says so; measured on openmpt and
+    # Schism with a position-ramp probe: `Q60` restarts the note on
+    # ticks 1, 2, 3 … at x2/3 each time, and a Q00 with no memory
+    # restarts it every tick. On the looped sine, where a restart alone
+    # is inaudible, the volume ladders carry it: Q60 (x2/3), Q70 (1/2),
+    # QA0 (+2 up from v32), then Q03 and a Q00 recalling it as controls.
+    # Until s161 DUET returned early on y = 0 and every ladder read flat.
+    s, t = song("retrig y0")
+    p = s.pattern(rows=64)
+    for r, vol, fx in [(0, 64, "Q60"), (8, 64, "Q70"), (16, 32, "QA0"),
+                       (24, 64, "Q03"), (32, 64, "Q00")]:
+        p.set(r, 0, note="C-5", ins=t, vol=vol, fx=fx)
+        p.set(r + 1, 0, fx=fx)
+    p.set(40, 0, note="^^^")
+    s.orders = [0]
+    emit(s, "retrig-y0.it")
+
     # env-sustain: attack to a SUSTAIN-LOOP plateau, note off at row 32
     # (3.84 s) releases it down the 30->80-tick ramp (1.0 s).
     s, t = song("env sustain")
