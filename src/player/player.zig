@@ -3246,10 +3246,11 @@ pub const Player = struct {
             return;
         }
         const smp = &self.mod.samples[mapped.smp - 1];
-        if (smp.length == 0) {
-            ch.v.silence();
-            return;
-        }
+        // A SAMPLE WITH NO DATA IS STILL A NOTE (s159, XXVII.b): the
+        // voice it displaces gets its NNA first — below — and only then
+        // does the channel fall silent (NoMap.it's `D-5 02`: the old
+        // note fades out behind it on openmpt and Schism alike).
+        const empty = smp.length == 0;
         const inst = self.instrumentFor(ins_idx);
         const freq = frequencyFromNote(mapped.note, smp.c5speed);
 
@@ -3291,6 +3292,10 @@ pub const Player = struct {
             }
         }
         ch.nna_override = 255;
+        if (empty) {
+            ch.v.silence();
+            return;
+        }
 
         // envelope carry: keep positions from the previous voice —
         // but only when it was THE SAME INSTRUMENT (s149, XXVI.a/6).
@@ -8925,6 +8930,37 @@ test "XXVII.b: in instrument mode an instrument number that names no instrument 
     ch.cell = .{ .note = 61, .ins = 99 };
     p.triggerCell(ch);
     try std.testing.expect(!ch.v.active);
+}
+
+test "XXVII.b: a note on an EMPTY sample still gives the old voice its NNA" {
+    // openmpt's NoMap.it row 0x18: `D-5 02` maps to a sample with no
+    // data; the C-5 playing under I02 (NNA fade) fades out behind it on
+    // both players.
+    var smp_data = [_]i16{0} ** 64;
+    var samples = [2]itf.Sample{
+        .{ .length = 64, .data = &smp_data, .vol = 64, .flags = .{ .loop = true }, .loop_begin = 0, .loop_end = 64 },
+        .{},
+    };
+    var insts = [1]itf.Instrument{itf.blankInstrument()};
+    for (&insts[0].note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 1 };
+    insts[0].note_map[62].sample = 2; // D-5: the empty one
+    insts[0].nna = 3; // fade
+    insts[0].fadeout = 256;
+    var mod = itf.Module{
+        .gpa = undefined,
+        .arena = undefined,
+        .flags = .{ .instruments = true, .stereo = true },
+        .samples = &samples,
+        .instruments = &insts,
+    };
+    const p = try std.testing.allocator.create(Player);
+    defer std.testing.allocator.destroy(p);
+    p.* = Player.init(&mod, 48000);
+    const ch = &p.channels[0];
+    p.noteOn(ch, 61, 1);
+    p.noteOn(ch, 63, 1);
+    try std.testing.expect(!ch.v.active);
+    try std.testing.expect(p.bg[0].active and p.bg[0].fading);
 }
 
 test "XXVII.b: THE IT TRACE names a birth, the NNA move it causes, a duplicate-check hit, and survives a rewind" {
