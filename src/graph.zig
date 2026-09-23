@@ -2076,7 +2076,7 @@ test "host: setMute/setSolo by target recompose the four masks" {
 }
 
 /// Which family sounds in the chunk-law song below.
-const ChunkFamily = enum { sw, dust, dusk };
+const ChunkFamily = enum { sw, dust, dusk, pcm };
 
 /// A one-family song — SW: the default instrument on chip 0's first
 /// column with the beeps beside it; DUST: D01 on SYN1 (a reSID of its
@@ -2103,6 +2103,17 @@ fn chunkRatio(gpa: std.mem.Allocator, family: ChunkFamily, chunk: usize) !f64 {
             doc.rig.dusk[0] = .{ .on = true, .patch = 0 };
             m.patterns[0].cells[0 * itf.MAX_CHANNELS + sidrig.DUSK_BASE] = .{ .note = 49, .ins = 1 };
             m.patterns[0].cells[8 * itf.MAX_CHANNELS + sidrig.DUSK_BASE] = .{ .note = 61, .ins = 1 };
+        },
+        .pcm => {
+            // THE DECLICK (s160): every ramp shape inside 16384 frames
+            // (rows 0-2 at speed 6) — the notes' rise, a `D04` slide's
+            // tick-long ramps, a `Q02` retrigger's crossfade, a `^^^`
+            // tail, a note-on-note crossfade at v32 — so a ramp in
+            // flight crosses the host's buffer edges at every size
+            m.patterns[0].cells[1 * itf.MAX_CHANNELS + 0] = .{ .fx = 4, .fxparam = 0x04 }; // D04
+            m.patterns[0].cells[1 * itf.MAX_CHANNELS + 1] = .{ .fx = 17, .fxparam = 0x02 }; // Q02
+            m.patterns[0].cells[2 * itf.MAX_CHANNELS + 0] = .{ .note = itf.NOTE_CUT };
+            m.patterns[0].cells[2 * itf.MAX_CHANNELS + 1] = .{ .note = 57, .ins = 1, .volcmd = .vol, .volparam = 32 };
         },
     }
     const big = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000 });
@@ -2155,6 +2166,18 @@ test "host: THE CHUNK LAW at a DUST slot — the same chip, the same law (s135)"
     // three moved pins, first diff at frame 96). Exact now.
     const gpa = t.allocator;
     for (CHUNK_SIZES) |chunk| try t.expectEqual(@as(f64, 0), try chunkRatio(gpa, .dust, chunk));
+}
+
+test "host: THE CHUNK LAW at the IT side's own mixer — the declick's ramps and tails (s160)" {
+    // The PCM voices' gain ramps (s160, THE DECLICK: 17 samples up, 46
+    // down, a slide's ramp across the whole tick) and the tails a cut
+    // or a retrigger leaves are STATE IN THE VOICE, armed once at the
+    // tick head and walked a sample at a time — so a ramp that a buffer
+    // edge cuts in two resumes exactly where it stopped. Before s160
+    // the step was recomputed from the running gain at every mix call,
+    // which a ramp crossing an edge could feel.
+    const gpa = t.allocator;
+    for (CHUNK_SIZES) |chunk| try t.expectEqual(@as(f64, 0), try chunkRatio(gpa, .pcm, chunk));
 }
 
 test "host: THE CHUNK LAW at a DUSK slot — software, and pinned so the claim covers every family" {

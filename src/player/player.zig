@@ -211,6 +211,14 @@ const Voice = struct {
     /// note — it has no targets but 0, is not traced, and frees itself
     /// when the ramp lands (`mixVoice`).
     ramp_out: bool = false,
+    /// THE RAMP IN FLIGHT (s160, THE DECLICK): samples left before
+    /// `cur_*` reaches `tgt_*`, and the per-sample step. Armed ONCE a
+    /// tick (`armRamp`), then walked sample by sample in `mixVoice` —
+    /// the voice carries it across render calls, so the ramp does not
+    /// care where a buffer ends (THE CHUNK LAW).
+    ramp_n: u32 = 0,
+    step_l: f32 = 0,
+    step_r: f32 = 0,
     /// keyoff as the PREVIOUS tick's envelopes saw it — openmpt reads
     /// dwOldFlags for the sustain check (EnvOffLength.it), so a note-off
     /// releases the sustain loop one tick later than the flag flips.
@@ -321,6 +329,8 @@ const Voice = struct {
         v.active = false;
         v.cur_l = 0;
         v.cur_r = 0;
+        v.ramp_n = 0;
+        v.ramp_out = false;
     }
 };
 
@@ -1439,6 +1449,7 @@ pub const Player = struct {
                     if (!v.active or v.host_chan != JAM_HOST) continue;
                     v.out_freq = v.freq;
                     self.voiceTick(v, v.vol, v.chan_vol, v.pan);
+                    self.armRamp(v, tick_len);
                 }
                 self.jam_tick_left = tick_len;
             }
@@ -1643,6 +1654,7 @@ pub const Player = struct {
                 self.dustTick();
                 self.duskTick();
                 self.samples_until_tick = self.nextTickSamples();
+                self.armRamps(self.samples_until_tick);
                 if (self.swm_call_fn) |f| {
                     // SWM co-playback, call 0: the full player tick rides
                     // the tracker tick boundary (register writes land here,
@@ -4850,17 +4862,65 @@ pub const Player = struct {
         return std.math.clamp(x, -2.0, 2.0);
     }
 
+    /// THE DECLICK'S TWO LENGTHS (s160): a RISING gain slews over
+    /// 363 us and a FALLING one over 952 us, rounded to whole samples
+    /// at the output rate — 17 and 46 at 48 kHz, 16 and 42 at 44.1 kHz.
+    /// openmpt's MixerSettings defaults (VolumeRampUp/DownMicroseconds)
+    /// and Schism's VOLUMERAMPUPLEN/DOWNLEN carry the same two numbers,
+    /// and a DC probe reads them off both renders sample by sample
+    /// (Schism truncates where openmpt rounds: 45 samples down, not 46).
+    const RAMP_UP_US: u64 = 363;
+    const RAMP_DOWN_US: u64 = 952;
+
+    fn rampSamples(self: *const Player, us: u64) u32 {
+        return @intCast(@max((us * self.rate + 500_000) / 1_000_000, 1));
+    }
+
+    /// Arm this tick's gain ramp: from wherever the voice's gain IS
+    /// (a ramp still in flight included) to the targets `voiceTick`
+    /// just set. A gain that RISES (either side) takes 363 us, one that
+    /// falls 952 us — `rampSamples` (s160, measured on openmpt 0.8.9
+    /// and Schism with DC probes). `tick_len` is the tick just starting.
+    fn armRamp(self: *const Player, v: *Voice, tick_len: u32) void {
+        _ = tick_len;
+        if (v.cur_l == v.tgt_l and v.cur_r == v.tgt_r) {
+            v.ramp_n = 0;
+            return;
+        }
+        // |gain|: a SURROUND voice's right side is negative
+        const up = @abs(v.tgt_l) > @abs(v.cur_l) or @abs(v.tgt_r) > @abs(v.cur_r);
+        const n = self.rampSamples(if (up) RAMP_UP_US else RAMP_DOWN_US);
+        const nf: f32 = @floatFromInt(n);
+        v.ramp_n = n;
+        v.step_l = (v.tgt_l - v.cur_l) / nf;
+        v.step_r = (v.tgt_r - v.cur_r) / nf;
+    }
+
+    /// The tick head's pass over every voice (`render`, after
+    /// `updateVoices`).
+    fn armRamps(self: *Player, tick_len: u32) void {
+        for (&self.channels) |*ch| {
+            if (!ch.v.active) continue;
+            self.armRamp(&ch.v, tick_len);
+        }
+        for (&self.bg) |*v| {
+            if (!v.active) continue;
+            self.armRamp(v, tick_len);
+        }
+    }
+
     fn mixVoice(self: *Player, v: *Voice, out: []f32) void {
         if (!v.active) return;
         const smp = v.smp orelse return;
         if (smp.data.len == 0) return;
         const frames = out.len / 2;
 
-        if (v.tgt_l <= 0.0000001 and v.tgt_r <= 0.0000001 and
-            v.cur_l <= 0.0000001 and v.cur_r <= 0.0000001)
-        {
+        // a gain nobody armed (a target set off the tick) still ramps
+        if (v.ramp_n == 0 and (v.cur_l != v.tgt_l or v.cur_r != v.tgt_r))
+            self.armRamp(v, 0);
+        if (v.ramp_n == 0 and @abs(v.cur_l) <= 0.0000001 and @abs(v.cur_r) <= 0.0000001) {
             if (v.ramp_out) {
-                v.silence();
+                v.silence(); // the tail has landed
                 return;
             }
             self.advanceOnly(v, frames);
@@ -4870,12 +4930,13 @@ pub const Player = struct {
         const inc: u64 = (@as(u64, @intCast(@max(v.out_freq, 1))) << 32) / self.rate;
         const nch = smp.channels;
 
-        // ~1ms declick ramp from the previous gains to this tick's targets
-        const ramp_frames: f32 = @floatFromInt(@max(self.rate / 1000, 1));
-        const dl = (v.tgt_l - v.cur_l) / ramp_frames;
-        const dr = (v.tgt_r - v.cur_r) / ramp_frames;
+        // THE DECLICK (s160): walk the ramp `armRamp` set at the tick
+        // head, one step a sample, landing EXACTLY on the target
         var l = v.cur_l;
         var r = v.cur_r;
+        var n_left = v.ramp_n;
+        const step_l = v.step_l;
+        const step_r = v.step_r;
         var peak = v.src_peak; // VU: what the voice actually reads, not its gain
         // I.3d — the IT filter at M17's pinned spot: post-resample,
         // pre-amp/pan, per voice. Hoisted flag: an unfiltered voice's
@@ -4885,11 +4946,15 @@ pub const Player = struct {
 
         var i: usize = 0;
         while (i < frames) : (i += 1) {
-            if (l != v.tgt_l or r != v.tgt_r) {
-                l += dl;
-                r += dr;
-                if ((dl > 0 and l > v.tgt_l) or (dl < 0 and l < v.tgt_l)) l = v.tgt_l;
-                if ((dr > 0 and r > v.tgt_r) or (dr < 0 and r < v.tgt_r)) r = v.tgt_r;
+            if (n_left != 0) {
+                n_left -= 1;
+                if (n_left == 0) {
+                    l = v.tgt_l;
+                    r = v.tgt_r;
+                } else {
+                    l += step_l;
+                    r += step_r;
+                }
             }
             const idx: usize = @min(@as(usize, @intCast(v.pos >> 32)), smp.length - 1);
             const frac: f32 = @as(f32, @floatFromInt(@as(u32, @truncate(v.pos)))) /
@@ -4934,10 +4999,15 @@ pub const Player = struct {
             }
             if (!advance(v, inc)) break;
         }
+        v.src_peak = peak;
+        if (!v.active) return; // the sample ran out mid-span: silenced, gains zeroed
         v.cur_l = l;
         v.cur_r = r;
-        if (v.ramp_out and l == 0 and r == 0) v.silence(); // the tail is done
-        v.src_peak = peak;
+        v.ramp_n = n_left;
+        if (v.ramp_out and n_left == 0) {
+            v.silence(); // the tail has landed
+            return;
+        }
         if (flt) {
             // span-end denormal flush: a silent stretch's ring-down
             // must not park the delay line in denormal territory
@@ -9063,6 +9133,42 @@ test "XXVII.b: under Old Effects, `=== nn` naming another instrument hands the p
     try std.testing.expectEqual(@as(i32, 32), ch.v.vol); // its default volume
     try std.testing.expectEqual(@as(i32, 64), ch.v.sample_gvl); // not its global volume
     try std.testing.expectEqual(@as(i32, 128), ch.v.ins_gbv); // nor the instrument's
+}
+
+test "s160 THE DECLICK: a rise takes 363 us, a fall 952 us" {
+    // Both reference players (openmpt's MixerSettings, Schism's
+    // VOLUMERAMPUPLEN/DOWNLEN), read off DC probes sample by sample:
+    // 17 up / 46 down at 48 kHz, 16 / 42 at 44.1 kHz.
+    var smp_data = [_]i16{0} ** 64;
+    var samples = [1]itf.Sample{.{ .length = 64, .data = &smp_data }};
+    var mod = itf.Module{ .gpa = undefined, .arena = undefined, .samples = &samples };
+    const p = try std.testing.allocator.create(Player);
+    defer std.testing.allocator.destroy(p);
+    for ([_][3]u32{ .{ 48000, 17, 46 }, .{ 44100, 16, 42 } }) |c| {
+        p.* = Player.init(&mod, c[0]);
+        var v = Voice{ .active = true };
+        v.tgt_l = 0.5; // from silence: up
+        p.armRamp(&v, 960);
+        try std.testing.expectEqual(c[1], v.ramp_n);
+        v.cur_l = 0.5; // to silence: down, never the tick
+        v.tgt_l = 0;
+        p.armRamp(&v, 960);
+        try std.testing.expectEqual(c[2], v.ramp_n);
+    }
+    // and the mixer walks it to the target EXACTLY, across calls
+    p.* = Player.init(&mod, 48000);
+    var dc = [_]i16{16384} ** 64;
+    var dsmp = [1]itf.Sample{.{ .length = 64, .data = &dc, .flags = .{ .loop = true }, .loop_begin = 0, .loop_end = 64 }};
+    var w = Voice{ .active = true, .smp = &dsmp[0], .out_freq = 8363, .cur_l = 0.5, .tgt_l = 0.25 };
+    p.armRamp(&w, 960);
+    try std.testing.expectEqual(@as(u32, 46), w.ramp_n);
+    var buf = [_]f32{0} ** (2 * 100);
+    for (0..10) |_| {
+        @memset(&buf, 0);
+        p.mixVoice(&w, &buf);
+    }
+    try std.testing.expectEqual(@as(u32, 0), w.ramp_n); // landed
+    try std.testing.expectEqual(@as(f32, 0.25), w.cur_l);
 }
 
 test "XXVII.b: a cut RAMPS the sound out, though the voice ends at once" {
