@@ -106,6 +106,81 @@ const EnvState = struct {
     enabled: bool = false,
 };
 
+// ---------------------------------------------------------- the IT trace
+
+/// XXVII.b — THE IT TRACE: the note engine's DECISION stream, the trace
+/// the SWM player, DUST and DUSK have had for a long time and the IT
+/// player — the most scrutinised engine in the tree — never did. One
+/// event per line, in the render's own sample clock: a row entered, a
+/// cell dispatched, a voice born or glided, the NNA move of the voice it
+/// displaced, a duplicate-check hit and its action, a key-off / fade /
+/// cut from the note column, the S7x past-note sweep, and every voice
+/// that ENDED with the phase it ended in (`end`: between ticks = the
+/// sample ran out, at dispatch = a cell or command cut it, in the tick =
+/// its fadeout or envelope reached zero). Everything continuous is a
+/// function of these plus the file, and the WAV pin covers it — so a
+/// moved wav with an identical trace says "the audio side moved", and a
+/// moved trace names the cell. `state` is the one per-tick line, and it
+/// is emitted ONLY for the channels in `trace_state_mask` (the CLI's
+/// `--it-trace-chan`): a voice's frequency, note volume, fadeout,
+/// envelope position, flags and the gain it was mixed at, every tick —
+/// the view a defect on ONE channel of a real song needs (blue flame's
+/// CH01, the first case). Offline only; nothing live installs it.
+pub const TraceKind = enum(u8) {
+    /// a row entered: a = order, b = pattern, c = row (chan 255)
+    row,
+    /// a non-empty cell dispatched on tick 0 of its row: note, ins,
+    /// a = the volume command (`itf.VolCmd`), b = its byte, c = the
+    /// effect letter index, x = the effect byte
+    cell,
+    /// a voice born: note (as MAPPED), ins, a = sample, b = note vol,
+    /// c = the instrument's NNA, x = frequency
+    note,
+    /// a tone portamento CONTINUED the voice toward `note` (x = target Hz)
+    glide,
+    /// the displaced foreground voice went to the background: note/ins
+    /// are ITS, a = the action (1 continue, 2 off, 3 fade), b = the bg slot
+    nna,
+    /// a duplicate check HIT the voice in `slot`: a = the DCT kind
+    /// (1 note, 2 sample, 3 instrument), b = the DCA action (0 cut, 1 off, 2 fade)
+    dct,
+    /// `===` on the foreground voice
+    off,
+    /// `~~~` on the foreground voice
+    fade,
+    /// `^^^` on the foreground voice
+    cut,
+    /// S70/S71/S72 swept this channel's background: a = the action, b = voices hit
+    past,
+    /// a voice stopped: a = the phase (0 between ticks, 1 at dispatch, 2 in
+    /// the tick), note/ins are the voice's
+    end,
+    /// the per-tick line for a traced channel's voice: a = note vol,
+    /// b = fadeout >> 10 (0..64), c = flags (1 keyoff, 2 fading, 4 sustain
+    /// released, 8 muted), p = the volume envelope's position, x = the
+    /// frequency this tick, y = the mixed gain x 1e6
+    state,
+};
+
+pub const TraceEv = struct {
+    kind: TraceKind,
+    /// the channel (0-based), or 255 for the song itself
+    chan: u8 = 255,
+    /// 0 = the foreground voice, 1 + k = background voice k
+    slot: u8 = 0,
+    note: u8 = 0,
+    ins: u8 = 0,
+    a: u8 = 0,
+    b: u8 = 0,
+    c: u8 = 0,
+    p: u16 = 0,
+    x: i32 = 0,
+    y: i32 = 0,
+};
+
+/// The sink (offline only). `t` is the absolute sample of the tick.
+pub const TraceFn = *const fn (ctx: *anyopaque, t: u64, ev: TraceEv) void;
+
 /// One playing sound: a channel's foreground voice, or a background (NNA)
 /// voice whose envelopes/fade keep running after the channel moved on.
 const Voice = struct {
@@ -760,6 +835,15 @@ pub const Player = struct {
     channels: [64]Channel = @splat(.{}),
     bg: [BG_VOICES]Voice = @splat(.{}),
 
+    /// THE IT TRACE (XXVII.b) — see `TraceKind`. Null in every live
+    /// session; a render job's sink sets it between create and run.
+    /// `restart` keeps the three (a rewind must not lose the trace).
+    trace_fn: ?TraceFn = null,
+    trace_ctx: *anyopaque = undefined,
+    trace_state_mask: u64 = 0,
+    /// the voices that were active at the last look — `end` detection
+    trace_live: [64 + BG_VOICES]bool = @splat(false),
+
     /// Per-channel VU levels for the visualizer (0-255), written each
     /// tick on the audio thread: foreground voice amp with NNA background
     /// voices folded into their host channel, master mix scale removed so
@@ -1082,7 +1166,13 @@ pub const Player = struct {
         // SAVED mutes never showed it, because they ride the module's
         // `chan_pan` bit 7 and `loadChannelSetup` re-reads them.
         const glance = self.glance_mute.load(.monotonic);
+        const trace_fn = self.trace_fn; // XXVII.b: the trace survives a rewind
+        const trace_ctx = self.trace_ctx;
+        const trace_state_mask = self.trace_state_mask;
         self.* = Player.init(mod, rate);
+        self.trace_fn = trace_fn;
+        self.trace_ctx = trace_ctx;
+        self.trace_state_mask = trace_state_mask;
         // ... before anything reads it: `init` already ran
         // loadChannelSetup with a zero glance, so put the mask back and
         // derive `ch.muted` again from BOTH halves.
@@ -1389,6 +1479,53 @@ pub const Player = struct {
             self.pattern_request.load(.acquire) != 0;
     }
 
+    // ------------------------------------------------------ the IT trace
+
+    inline fn trace(self: *Player, ev: TraceEv) void {
+        if (self.trace_fn) |tf| tf(self.trace_ctx, self.frames_done, ev);
+    }
+
+    fn bgSlot(self: *const Player, v: *const Voice) u8 {
+        return @intCast(1 + (@intFromPtr(v) - @intFromPtr(&self.bg[0])) / @sizeOf(Voice));
+    }
+
+    /// Every voice that was active at the last look and is not now →
+    /// one `end` event with the phase; then the look is renewed.
+    fn traceEnds(self: *Player, phase: u8) void {
+        for (&self.channels, 0..) |*ch, i| {
+            if (self.trace_live[i] and !ch.v.active)
+                self.trace(.{ .kind = .end, .chan = @intCast(i), .slot = 0, .note = ch.v.note, .ins = ch.v.ins_idx, .a = phase });
+            self.trace_live[i] = ch.v.active;
+        }
+        for (&self.bg, 0..) |*v, k| {
+            if (self.trace_live[64 + k] and !v.active)
+                self.trace(.{ .kind = .end, .chan = v.host_chan, .slot = @intCast(1 + k), .note = v.note, .ins = v.ins_idx, .a = phase });
+            self.trace_live[64 + k] = v.active;
+        }
+    }
+
+    fn traceState(self: *Player, v: *const Voice, slot: u8) void {
+        const amp = (@abs(v.tgt_l) + @abs(v.tgt_r)) * 1.0e6;
+        var flags: u8 = 0;
+        if (v.keyoff) flags |= 1;
+        if (v.fading) flags |= 2;
+        if (v.sus_off) flags |= 4;
+        if (v.muted) flags |= 8;
+        self.trace(.{
+            .kind = .state,
+            .chan = v.host_chan,
+            .slot = slot,
+            .note = v.note,
+            .ins = v.ins_idx,
+            .a = @intCast(std.math.clamp(v.vol, 0, 255)),
+            .b = @intCast(std.math.clamp(v.fadeout_vol >> 10, 0, 255)),
+            .c = flags,
+            .p = @intCast(std.math.clamp(v.env_vol.pos, 0, 65535)),
+            .x = v.out_freq,
+            .y = @intFromFloat(@min(amp, 2.0e9)),
+        });
+    }
+
     pub fn render(self: *Player, out: []f32) void {
         // every exit republishes the audition handshake (voices only
         // change in here, so the UI's read is never stale by more than
@@ -1471,9 +1608,12 @@ pub const Player = struct {
         while (frame < total) {
             if (self.samples_until_tick == 0) {
                 self.tick_frame = frame; // the ring's stamp for this tick (XXI.d)
+                if (self.trace_fn != null) self.traceEnds(0); // ended while mixing
                 self.processTick();
                 if (self.ended) break;
+                if (self.trace_fn != null) self.traceEnds(1); // ended at dispatch
                 self.updateVoices();
+                if (self.trace_fn != null) self.traceEnds(2); // ended in the tick
                 self.sidTick();
                 self.dustTick();
                 self.duskTick();
@@ -1693,6 +1833,13 @@ pub const Player = struct {
                 }
                 self.emit(.row, .it, 0, 0, 0);
                 self.emitMarkers();
+                if (self.trace_fn != null) {
+                    self.trace(.{ .kind = .row, .a = @intCast(self.cur_order & 0xFF), .b = @intCast(self.cur_pattern & 0xFF), .c = @intCast(self.row & 0xFF) });
+                    for (&self.channels, 0..) |*ch, i| {
+                        if (ch.cell.isEmpty()) continue;
+                        self.trace(.{ .kind = .cell, .chan = @intCast(i), .note = ch.cell.note, .ins = ch.cell.ins, .a = @intFromEnum(ch.cell.volcmd), .b = ch.cell.volparam, .c = ch.cell.fx, .x = ch.cell.fxparam });
+                    }
+                }
                 self.processRowEffects(false);
             } else {
                 // -------- SEx pattern-delay repeat: same row again,
@@ -2655,8 +2802,8 @@ pub const Player = struct {
 
     /// Move the channel's foreground voice into the background pool with the
     /// given action (1 = continue, 2 = note off, 3 = fade).
-    fn moveToBackground(self: *Player, ch: *Channel, action: u8) void {
-        if (!ch.v.active) return;
+    fn moveToBackground(self: *Player, ch: *Channel, action: u8) ?*Voice {
+        if (!ch.v.active) return null;
         const bgv = self.allocBgVoice();
         bgv.* = ch.v;
         bgv.cur_l = ch.v.cur_l; // keep ramp state, no click at the handoff
@@ -2666,6 +2813,7 @@ pub const Player = struct {
             3 => bgv.fading = true,
             else => {},
         }
+        return bgv;
     }
 
     fn voiceKeyOff(self: *Player, v: *Voice) void {
@@ -2701,12 +2849,16 @@ pub const Player = struct {
             else
                 null;
 
-        if (ch.v.active and self.dctHit(&ch.v, ins.dct, ins_idx, note, target_smp))
+        if (ch.v.active and self.dctHit(&ch.v, ins.dct, ins_idx, note, target_smp)) {
+            self.trace(.{ .kind = .dct, .chan = chan_idx, .slot = 0, .note = ch.v.note, .ins = ch.v.ins_idx, .a = ins.dct, .b = ins.dca });
             self.applyDca(&ch.v, ins.dca);
+        }
         for (&self.bg) |*v| {
             if (!v.active or v.host_chan != chan_idx) continue;
-            if (self.dctHit(v, ins.dct, ins_idx, note, target_smp))
+            if (self.dctHit(v, ins.dct, ins_idx, note, target_smp)) {
+                self.trace(.{ .kind = .dct, .chan = chan_idx, .slot = self.bgSlot(v), .note = v.note, .ins = v.ins_idx, .a = ins.dct, .b = ins.dca });
                 self.applyDca(v, ins.dca);
+            }
         }
     }
 
@@ -2860,6 +3012,7 @@ pub const Player = struct {
             itf.NOTE_OFF => {
                 ch.note_ok = false;
                 self.emit(.note_off, .it, chan_idx, cell.note, 0);
+                self.trace(.{ .kind = .off, .chan = chan_idx, .note = ch.v.note, .ins = ch.v.ins_idx });
                 if (self.mod.flags.instruments) {
                     self.voiceKeyOff(&ch.v);
                     // ... AND OLD EFFECTS TAKES IT STRAIGHT BACK
@@ -2958,11 +3111,13 @@ pub const Player = struct {
                 // playing (NoteFade-SmpMode.it).
                 ch.note_ok = false;
                 self.emit(.note_off, .it, chan_idx, cell.note, 0);
+                self.trace(.{ .kind = .fade, .chan = chan_idx, .note = ch.v.note, .ins = ch.v.ins_idx });
                 if (self.mod.flags.instruments) ch.v.fading = true;
             },
             itf.NOTE_CUT => {
                 ch.note_ok = false;
                 self.emit(.note_off, .it, chan_idx, cell.note, 0);
+                self.trace(.{ .kind = .cut, .chan = chan_idx, .note = ch.v.note, .ins = ch.v.ins_idx });
                 ch.v.silence();
                 ch.v.vol = 0;
             },
@@ -3004,6 +3159,7 @@ pub const Player = struct {
             ch.target_freq = freq; // glide, no retrigger
             ch.v.note = mapped.note;
             ch.note_ok = true;
+            self.trace(.{ .kind = .glide, .chan = chan_idx, .note = mapped.note, .ins = ins_idx, .x = freq });
             // ... but a NOTE all the same, so the UI's flash counts it
             // (s117 — ONE law on both sides of the seam: the SW L= tie
             // and porta rows count too; s14's "glides don't count" was
@@ -3021,7 +3177,10 @@ pub const Player = struct {
             if (inst) |ip| self.duplicateCheck(ch, chan_idx, ip, ins_idx, mapped.note, mapped.smp);
             if (ch.v.active) {
                 const nna = if (ch.nna_override != 255) ch.nna_override else ch.v.nna;
-                if (nna != 0) self.moveToBackground(ch, nna);
+                if (nna != 0) {
+                    const moved = self.moveToBackground(ch, nna);
+                    if (moved) |bgv| self.trace(.{ .kind = .nna, .chan = chan_idx, .note = ch.v.note, .ins = ch.v.ins_idx, .a = nna, .b = self.bgSlot(bgv) });
+                }
             }
         }
         ch.nna_override = 255;
@@ -3070,6 +3229,7 @@ pub const Player = struct {
             t.store(t.load(.monotonic) +% 1, .monotonic);
             self.emit(.note_on, .it, chan_idx, mapped.note, ins_idx); // ... and the ring's (XXI.d)
         }
+        self.trace(.{ .kind = .note, .chan = chan_idx, .note = mapped.note, .ins = ins_idx, .a = mapped.smp, .b = @intCast(std.math.clamp(ch.v.vol, 0, 255)), .c = if (inst) |ip| ip.nna else 0, .x = freq });
 
         if (inst) |ip| {
             // I.3d: EVERY trigger re-seeds the ENABLED halves of the
@@ -3448,9 +3608,28 @@ pub const Player = struct {
                     5 => ch.nna_override = 2, // NNA off
                     6 => ch.nna_override = 3, // NNA fade
                     7 => ch.v.env_vol.enabled = false, // S77
-                    8 => ch.v.env_vol.enabled = if (ch.v.ins) |ip| ip.vol_env.on else false,
+                    // S78 / S7A / S7C TURN AN ENVELOPE ON THAT THE
+                    // INSTRUMENT LEFT OFF (s158, XXVII.b — blue flame's
+                    // CH01). IT.TXT on S78: "Sometimes, you'll decide that
+                    // it's better not to use the volume envelope for most
+                    // cases, but you may just want to use it a few times -
+                    // this is the command that lets you do that!" The
+                    // envelope DATA is always in the file (every IT
+                    // instrument stores its nodes; an instrument with none
+                    // drawn stores a flat 64,64), the instrument's flag
+                    // says whether notes use it by default, and S78 is the
+                    // per-note override. `blue flame`'s I01 carries a
+                    // pluck — 61, 64, 8, 0 over 100 ticks — with the flag
+                    // OFF and `S78` beside 26 of its bass notes; gating the
+                    // switch on the flag, as this did until s158, made
+                    // those notes ring flat and 2-4 dB louder than both
+                    // reference players for five seconds of every
+                    // pattern (the per-channel A/B found it: CH01 +0.66,
+                    // seventeen other channels +0.99). Instrument mode
+                    // only (IT.TXT's own note), which `v.ins` states.
+                    8 => ch.v.env_vol.enabled = ch.v.ins != null,
                     9 => ch.v.env_pan.enabled = false,
-                    0xA => ch.v.env_pan.enabled = if (ch.v.ins) |ip| ip.pan_env.on else false,
+                    0xA => ch.v.env_pan.enabled = ch.v.ins != null,
                     // "the pitch envelope" is ONE IT verb over both
                     // roles — S7B/S7C gate whichever one the flag picks
                     0xB => {
@@ -3458,8 +3637,8 @@ pub const Player = struct {
                         ch.v.env_filt.enabled = false;
                     },
                     0xC => {
-                        ch.v.env_pitch.enabled = if (ch.v.ins) |ip| ip.pitch_env.on and !ip.pitch_env.filter else false;
-                        ch.v.env_filt.enabled = if (ch.v.ins) |ip| ip.pitch_env.on and ip.pitch_env.filter else false;
+                        ch.v.env_pitch.enabled = if (ch.v.ins) |ip| !ip.pitch_env.filter else false;
+                        ch.v.env_filt.enabled = if (ch.v.ins) |ip| ip.pitch_env.filter else false;
                     },
                     else => {},
                 }
@@ -3562,8 +3741,10 @@ pub const Player = struct {
     }
 
     fn pastNote(self: *Player, chan_idx: u8, action: u8) void {
+        var hit: u8 = 0;
         for (&self.bg) |*v| {
             if (!v.active or v.host_chan != chan_idx) continue;
+            hit +|= 1;
             switch (action) {
                 0 => v.silence(),
                 1 => self.voiceKeyOff(v),
@@ -3571,6 +3752,7 @@ pub const Player = struct {
                 else => {},
             }
         }
+        self.trace(.{ .kind = .past, .chan = chan_idx, .a = action, .b = hit });
     }
 
     fn volSlideAmount(mem: *u8, param: u8) struct { fine: bool, delta: i32 } {
@@ -4232,12 +4414,18 @@ pub const Player = struct {
             ch.mod_vol = std.math.clamp(nv, 0, MAX_VOL);
 
             self.voiceTick(v, ch.mod_vol, ch.chan_vol, ch.pan);
+            if (self.trace_state_mask != 0 and v.active and v.host_chan < 64 and
+                (self.trace_state_mask >> @intCast(v.host_chan)) & 1 != 0)
+                self.traceState(v, 0);
         }
 
-        for (&self.bg) |*v| {
+        for (&self.bg, 0..) |*v, k| {
             if (!v.active) continue;
             v.out_freq = v.freq;
             self.voiceTick(v, v.vol, v.chan_vol, v.pan);
+            if (self.trace_state_mask != 0 and v.active and v.host_chan < 64 and
+                (self.trace_state_mask >> @intCast(v.host_chan)) & 1 != 0)
+                self.traceState(v, @intCast(1 + k));
         }
 
         // Per-channel VU for the visualizer. |tgt_l| + |tgt_r| is exactly
@@ -8239,6 +8427,180 @@ test "s149: a key-off never stops a sample, and a looping envelope fades" {
     ch.cell = .{ .note = itf.NOTE_CUT };
     p.triggerCell(ch);
     try std.testing.expect(!ch.v.active);
+}
+
+test "s158: S78 turns on an envelope the instrument left OFF (and S7A, S7C alike)" {
+    // IT.TXT, S78: "Sometimes, you'll decide that it's better not to use
+    // the volume envelope for most cases, but you may just want to use
+    // it a few times - this is the command that lets you do that!" The
+    // nodes are always in the file; the instrument's flag is the
+    // default, S78 the per-note override. blue flame's I01 is the case
+    // (a pluck drawn, flag off, S78 on 26 bass notes) — this pins the
+    // law on a two-node decay: after S78 the envelope ADVANCES and
+    // APPLIES; without it the note stays flat.
+    const gpa = std.testing.allocator;
+    var smp_data = [_]i16{16000} ** 64;
+    var samples = [1]itf.Sample{
+        .{ .length = 64, .data = &smp_data, .vol = 64, .flags = .{ .loop = true }, .loop_begin = 0, .loop_end = 64 },
+    };
+    var insts = [1]itf.Instrument{itf.blankInstrument()};
+    for (&insts[0].note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 1 };
+    insts[0].vol_env = .{ .on = false, .nodes = 2 }; // drawn, switched OFF
+    insts[0].vol_env.points[0] = .{ .value = 64, .tick = 0 };
+    insts[0].vol_env.points[1] = .{ .value = 0, .tick = 8 };
+    insts[0].pan_env = .{ .on = false, .nodes = 2 };
+    insts[0].pan_env.points[0] = .{ .value = 0, .tick = 0 };
+    insts[0].pan_env.points[1] = .{ .value = 32, .tick = 8 };
+    var mod = itf.Module{
+        .gpa = undefined,
+        .arena = undefined,
+        .flags = .{ .instruments = true, .stereo = true },
+        .samples = &samples,
+        .instruments = &insts,
+    };
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(&mod, 48000);
+    const ch = &p.channels[0];
+
+    // a plain note: flat — the envelope neither applies nor advances
+    p.noteOn(ch, 61, 1);
+    try std.testing.expect(!ch.v.env_vol.enabled);
+    for (0..6) |_| p.updateVoices();
+    const flat = @abs(ch.v.tgt_l) + @abs(ch.v.tgt_r);
+    try std.testing.expectEqual(@as(i32, 0), ch.v.env_vol.pos);
+
+    // S78 beside the next note: the switch lands AFTER the trigger (the
+    // row's order: cell, volume column, effect), turns the voice's flag
+    // on, and the decay runs — the gain falls below the flat note's
+    p.noteOn(ch, 61, 1);
+    ch.cell = .{ .note = 61, .ins = 1, .fx = Player.fxIdx('S'), .fxparam = 0x78 };
+    p.handleEffect(ch, true);
+    try std.testing.expect(ch.v.env_vol.enabled);
+    for (0..6) |_| p.updateVoices();
+    try std.testing.expect(ch.v.env_vol.pos > 0);
+    const plucked = @abs(ch.v.tgt_l) + @abs(ch.v.tgt_r);
+    try std.testing.expect(plucked < flat * 0.6);
+
+    // S7A the same for the pan envelope; S77 takes the volume one back off
+    ch.cell = .{ .fx = Player.fxIdx('S'), .fxparam = 0x7A };
+    p.handleEffect(ch, true);
+    try std.testing.expect(ch.v.env_pan.enabled);
+    ch.cell = .{ .fx = Player.fxIdx('S'), .fxparam = 0x77 };
+    p.handleEffect(ch, true);
+    try std.testing.expect(!ch.v.env_vol.enabled);
+
+    // ... and the NEXT plain note is flat again: the instrument's flag
+    // is the default, the override was the note's
+    p.noteOn(ch, 61, 1);
+    try std.testing.expect(!ch.v.env_vol.enabled);
+    try std.testing.expect(!ch.v.env_pan.enabled);
+
+    // in SAMPLE mode S78 does nothing (IT.TXT: instrument mode only)
+    mod.flags.instruments = false;
+    p.noteOn(ch, 61, 1);
+    ch.cell = .{ .fx = Player.fxIdx('S'), .fxparam = 0x78 };
+    p.handleEffect(ch, true);
+    try std.testing.expect(!ch.v.env_vol.enabled);
+}
+
+test "XXVII.b: THE IT TRACE names a birth, the NNA move it causes, a duplicate-check hit, and survives a rewind" {
+    // The trace is a decision stream over the note engine (TraceKind):
+    // this pins the three events every NNA story is made of, on a
+    // two-instrument module — I01 fades on NNA and cuts a duplicate NOTE,
+    // I02 has no NNA — and that `restart` (the rewind, which re-inits
+    // the whole Player) keeps the hook installed (Player.restart is an
+    // opt-in keep-list; a field left off it is wiped silently).
+    const gpa = std.testing.allocator;
+    var smp_data = [_]i16{0} ** 64;
+    var samples = [1]itf.Sample{
+        .{ .length = 64, .data = &smp_data, .vol = 64, .flags = .{ .loop = true }, .loop_begin = 0, .loop_end = 64 },
+    };
+    var insts = [2]itf.Instrument{ itf.blankInstrument(), itf.blankInstrument() };
+    for (&insts[0].note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 1 };
+    for (&insts[1].note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 1 };
+    insts[0].nna = 3; // fade
+    insts[0].dct = 1; // duplicate check: NOTE
+    insts[0].dca = 0; // ... action: cut
+    insts[0].fadeout = 256;
+    var mod = itf.Module{
+        .gpa = undefined,
+        .arena = undefined,
+        .flags = .{ .instruments = true, .stereo = true },
+        .samples = &samples,
+        .instruments = &insts,
+    };
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(&mod, 48000);
+
+    const Log = struct {
+        evs: std.ArrayList(TraceEv) = .{},
+        gpa: std.mem.Allocator,
+        fn hook(ctx: *anyopaque, t: u64, ev: TraceEv) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            _ = t;
+            self.evs.append(self.gpa, ev) catch unreachable;
+        }
+    };
+    var log = Log{ .gpa = gpa };
+    defer log.evs.deinit(gpa);
+    p.trace_fn = Log.hook;
+    p.trace_ctx = &log;
+    const ch = &p.channels[0];
+
+    // (1) a birth
+    p.noteOn(ch, 61, 1);
+    try std.testing.expectEqual(@as(usize, 1), log.evs.items.len);
+    try std.testing.expectEqual(TraceKind.note, log.evs.items[0].kind);
+    try std.testing.expectEqual(@as(u8, 61), log.evs.items[0].note);
+    try std.testing.expectEqual(@as(u8, 1), log.evs.items[0].ins);
+    try std.testing.expectEqual(@as(u8, 3), log.evs.items[0].c); // the instrument's NNA
+    try std.testing.expect(log.evs.items[0].x > 0); // a frequency
+
+    // (2) a second, DIFFERENT note on the same instrument: the first
+    //     voice goes to the background with the instrument's NNA (fade,
+    //     3) into bg slot 0 (spelled 1 + k), then the new voice is born
+    p.noteOn(ch, 63, 1);
+    try std.testing.expectEqual(@as(usize, 3), log.evs.items.len);
+    try std.testing.expectEqual(TraceKind.nna, log.evs.items[1].kind);
+    try std.testing.expectEqual(@as(u8, 61), log.evs.items[1].note);
+    try std.testing.expectEqual(@as(u8, 3), log.evs.items[1].a);
+    try std.testing.expectEqual(@as(u8, 1), log.evs.items[1].b);
+    try std.testing.expectEqual(TraceKind.note, log.evs.items[2].kind);
+    try std.testing.expect(p.bg[0].active and p.bg[0].fading);
+
+    // (3) the SAME note again: the duplicate check (by note) hits the
+    //     foreground voice (slot 0) and cuts it (dca 0) — no NNA move
+    //     follows, because the voice is gone — then the birth
+    p.noteOn(ch, 63, 1);
+    try std.testing.expectEqual(@as(usize, 5), log.evs.items.len);
+    try std.testing.expectEqual(TraceKind.dct, log.evs.items[3].kind);
+    try std.testing.expectEqual(@as(u8, 0), log.evs.items[3].slot);
+    try std.testing.expectEqual(@as(u8, 1), log.evs.items[3].a); // DCT note
+    try std.testing.expectEqual(@as(u8, 0), log.evs.items[3].b); // DCA cut
+    try std.testing.expectEqual(TraceKind.note, log.evs.items[4].kind);
+    // ... and the background voice from (2) was NOT a duplicate (note 61)
+    try std.testing.expect(p.bg[0].active);
+
+    // (4) a note on I02 displaces I01's voice (nna fade: one more `nna`),
+    //     then a second I02 note replaces the first with NO `nna` event —
+    //     I02's NNA is cut, and a cut voice is simply overwritten
+    p.noteOn(ch, 65, 2);
+    p.noteOn(ch, 67, 2);
+    try std.testing.expectEqual(@as(usize, 8), log.evs.items.len);
+    try std.testing.expectEqual(TraceKind.nna, log.evs.items[5].kind);
+    try std.testing.expectEqual(@as(u8, 63), log.evs.items[5].note);
+    try std.testing.expectEqual(TraceKind.note, log.evs.items[6].kind);
+    try std.testing.expectEqual(TraceKind.note, log.evs.items[7].kind);
+    try std.testing.expectEqual(@as(u8, 0), log.evs.items[7].c); // I02: nna cut
+
+    // (5) the rewind keeps the trace
+    p.trace_state_mask = 0b10;
+    p.restart();
+    try std.testing.expect(p.trace_fn != null);
+    try std.testing.expectEqual(@as(u64, 0b10), p.trace_state_mask);
+    try std.testing.expectEqual(@as(*anyopaque, @ptrCast(&log)), p.trace_ctx);
 }
 
 test "s149: OLD EFFECTS re-arms the envelopes from a note-less cell and takes the key-off back" {

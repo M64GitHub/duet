@@ -85,18 +85,22 @@ class Env:
     """
 
     def __init__(self, points=None, loop=None, sus=None, carry=False,
-                 filt=False):
+                 filt=False, on=None):
         self.points = list(points or [])
         assert len(self.points) <= 25
         self.loop = loop
         self.sus = sus
         self.carry = carry
         self.filt = filt
+        # `on=False` keeps the nodes and clears bit 0: an envelope DRAWN
+        # but switched off in the instrument, which `S78`/`S7A`/`S7C`
+        # turn on per note (s158, XXVII.b — the s78-env-on file)
+        self.on = (bool(self.points) if on is None else on)
 
     def pack(self):
         b = bytearray(82)
         flg = 0
-        if self.points:
+        if self.on:
             flg |= 1
         if self.loop is not None:
             flg |= 2
@@ -1829,6 +1833,27 @@ def inst_corpus(dirpath):
     p.set(0, 0, note="C-5", ins=1)
     s.orders = [0]
     emit(s, "env-decay.it")
+
+    # s78-env-on (s158, XXVII.b): THE ENVELOPE SWITCHED ON PER NOTE. The
+    # instrument carries a pluck — 64 for 3 ticks, 8 by tick 10, 0 at
+    # tick 100 — with its flag OFF, so a plain note plays FLAT; `S78`
+    # beside a note turns the envelope on for that note (IT.TXT: "you may
+    # just want to use it a few times - this is the command that lets you
+    # do that!"), and the next plain note is flat again. Four bars: flat,
+    # plucked, flat, plucked. Until s158 DUET's S78 only re-enabled an
+    # envelope the instrument already had on, so every note here read
+    # flat — the law `blue flame`'s bass (26 S78 cells, 2-4 dB loud for
+    # five seconds of every pattern) was asking for.
+    s, t = song("s78 envelope on")
+    s.add_instrument(Instrument("pluck off", sample=t, fadeout=64,
+        vol_env=Env([(0, 64), (3, 64), (10, 8), (100, 0)], on=False)))
+    p = s.pattern(rows=64)
+    p.set(0, 0, note="C-5", ins=1)
+    p.set(16, 0, note="C-5", ins=1, fx="S78")
+    p.set(32, 0, note="C-5", ins=1)
+    p.set(48, 0, note="C-5", ins=1, fx="S78")
+    s.orders = [0]
+    emit(s, "s78-env-on.it")
 
     # env-sustain: attack to a SUSTAIN-LOOP plateau, note off at row 32
     # (3.84 s) releases it down the 30->80-tick ramp (1.0 s).

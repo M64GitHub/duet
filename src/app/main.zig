@@ -190,6 +190,7 @@ const Mode = union(enum) {
     swm_trace: []const u8, // register-trace output path
     dust_trace, // XIII.f: DUST's attributed write stream (path rides dust_trace_path)
     dusk_trace, // XIV.g: DUSK's attributed event stream (path rides dusk_trace_path)
+    it_trace, // XXVII.b: the IT player's decision stream (path rides it_trace_path)
     resave: []const u8, // load the .it, write it back out (M8b save path)
     save_proj: []const u8, // write <out>.zon + <out>.it from the session (M9)
     export_swm: []const u8, // the duet's SD columns as a real .swm
@@ -421,6 +422,11 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     // --dusk-trace (XIV.g): the note engine's event stream, attributed —
     // the same two roads (render modifier / mode of its own).
     var dusk_trace_path: ?[]const u8 = null;
+    // --it-trace (XXVII.b): the IT player's decision stream — rows, cells,
+    // births, NNA moves, duplicate checks, ends — plus a per-tick `state`
+    // line for the channels --it-trace-chan names (decimal, 1-based)
+    var it_trace_path: ?[]const u8 = null;
+    var it_trace_chans: u64 = 0;
     var swi_dir: ?[]const u8 = null;
     var start_page: hud.Page = .pattern;
     // Did a FLAG name the first screen? A bare launch lands on the
@@ -589,6 +595,24 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             dusk_trace_path = args[i + 1];
             // same law as --dust-trace; both may ride one render
             if (mode == .run) mode = .dusk_trace;
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--it-trace")) {
+            if (i + 1 >= args.len) return usageError("--it-trace <out.trace>");
+            it_trace_path = args[i + 1];
+            // the same law again: alone it is the mode, beside --render a modifier
+            if (mode == .run) mode = .it_trace;
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--it-trace-chan")) {
+            if (i + 1 >= args.len)
+                return usageError("--it-trace-chan <c1[,c2...]> (1-based pattern channels whose voices get a per-tick state line)");
+            var it = std.mem.splitScalar(u8, args[i + 1], ',');
+            while (it.next()) |tok| {
+                if (tok.len == 0) continue;
+                const n = std.fmt.parseInt(u8, tok, 10) catch
+                    return usageError("--it-trace-chan: channels are decimal, 1-based (e.g. 1,14)");
+                if (n == 0 or n > 64) return usageError("--it-trace-chan: a channel is 1..64");
+                it_trace_chans |= @as(u64, 1) << @intCast(n - 1);
+            }
             i += 1;
         } else if (std.mem.eql(u8, a, "--export-state")) {
             // the popup twin's phase, for --page export dumps/shots
@@ -1102,8 +1126,8 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     // never reads it, both used to pass without a word
     if (bounce_tail_set and bounce_block_arg == null)
         return usageError("--tail needs --bounce-block (a whole-song render ends with --fade / --seconds)");
-    if (bounce_block_arg != null and mode != .render and mode != .dust_trace and mode != .dusk_trace)
-        return usageError("--bounce-block is a --render modifier (also --dust-trace / --dusk-trace) - the live twin is ^B on the pattern page");
+    if (bounce_block_arg != null and mode != .render and mode != .dust_trace and mode != .dusk_trace and mode != .it_trace)
+        return usageError("--bounce-block is a --render modifier (also --dust-trace / --dusk-trace / --it-trace) - the live twin is ^B on the pattern page");
 
     // where the CLI's own .swi args end — everything the PROJECT
     // references appends after this mark, and the two halves obey
@@ -1619,7 +1643,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
         .dust_test => |maybe_wav| try runDustTest(allocator, maybe_wav, sid_quality orelse .interpolate),
         .dusk_test => |maybe_wav| try runDuskTest(allocator, maybe_wav),
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &song.swi_pool, sid_model orelse .mos8580, sid_quality orelse .interpolate),
-        .render, .dust_trace, .dusk_trace => {
+        .render, .dust_trace, .dusk_trace, .it_trace => {
             // both loaded = M8 co-playback (IT is the timing master).
             // --bare is the honesty switch: the song files only, no
             // room, no saved SID mutes — exactly what a bare .it render
@@ -1671,12 +1695,12 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                     @as(f32, @floatFromInt(SAMPLE_RATE)));
                 spec.scope = sc;
             }
-            if (mode == .dust_trace or mode == .dusk_trace) {
+            if (mode == .dust_trace or mode == .dusk_trace or mode == .it_trace) {
                 // trace only: the same job renders the same samples —
                 // they are DROPPED (the library's discard sink, XXI.e)
                 // and the trace(s) are the artifact
                 spec.sink = render.discard;
-                try runTraceCli(allocator, spec, dust_trace_path, dusk_trace_path);
+                try runTraceCli(allocator, spec, dust_trace_path, dusk_trace_path, it_trace_path, it_trace_chans);
             } else try runRenderCli(
                 allocator,
                 spec,
@@ -1685,6 +1709,8 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 render_stems,
                 dust_trace_path,
                 dusk_trace_path,
+                it_trace_path,
+                it_trace_chans,
             );
         },
         .run => {
@@ -1960,6 +1986,8 @@ fn runRenderCli(
     stems: bool,
     dust_trace_path: ?[]const u8,
     dusk_trace_path: ?[]const u8,
+    it_trace_path: ?[]const u8,
+    it_trace_chans: u64,
 ) !void {
     var spec = spec_in;
     {
@@ -1969,6 +1997,8 @@ fn runRenderCli(
         // segfault was the sink freed one defer too early
         var sink = DustTraceSink{ .allocator = allocator };
         defer sink.deinit();
+        var isink = ItTraceSink{ .allocator = allocator };
+        defer isink.deinit();
         var ksink = DuskTraceSink{ .allocator = allocator };
         defer ksink.deinit();
         // THE WAV (XXI.e): the library renders to a FileSink the app
@@ -1979,6 +2009,7 @@ fn runRenderCli(
         defer job.destroy();
         if (dust_trace_path != null) try sink.install(job);
         if (dusk_trace_path != null) try ksink.install(job);
+        if (it_trace_path != null) try isink.install(job, it_trace_chans);
         const st = job.runToEnd() catch |e| {
             fs.abort();
             return e;
@@ -1992,6 +2023,7 @@ fn runRenderCli(
         // and would tell the same story once per file
         if (dust_trace_path) |tp| try sink.finish(&spec, st, tp);
         if (dusk_trace_path) |tp| try ksink.finish(&spec, st, tp);
+        if (it_trace_path) |tp| try isink.finish(&spec, st, tp);
     }
     if (!stems) return;
 
@@ -2385,6 +2417,8 @@ fn runTraceCli(
     spec: render.Spec,
     dust_path: ?[]const u8,
     dusk_path: ?[]const u8,
+    it_path: ?[]const u8,
+    it_chans: u64,
 ) !void {
     const job = try render.Job.create(allocator, spec);
     defer job.destroy();
@@ -2394,10 +2428,191 @@ fn runTraceCli(
     var ksink = DuskTraceSink{ .allocator = allocator };
     defer ksink.deinit();
     if (dusk_path != null) try ksink.install(job);
+    var isink = ItTraceSink{ .allocator = allocator };
+    defer isink.deinit();
+    if (it_path != null) try isink.install(job, it_chans);
     const st = try job.runToEnd();
     if (dust_path) |tp| try sink.finish(&job.spec, st, tp);
     if (dusk_path) |tp| try ksink.finish(&job.spec, st, tp);
+    if (it_path) |tp| try isink.finish(&job.spec, st, tp);
 }
+
+/// XXVII.b — THE IT TRACE's sink: one chronological stream (the NNA
+/// story of a channel is its foreground voice AND its background tails
+/// interleaved, so the file is not split per channel the way DUST's is
+/// per slot — grep `chNN` to read one channel). Every line: the absolute
+/// sample, the position as order:pattern:row, the channel, the event in
+/// the grid's own spellings. `pl.TraceKind` says what each carries.
+const ItTraceSink = struct {
+    allocator: std.mem.Allocator,
+    buf: std.ArrayList(u8) = .{},
+    counts: [KIND_COUNT]u64 = @splat(0),
+    oom: bool = false,
+    ord: u8 = 0,
+    pat: u8 = 0,
+    row: u8 = 0,
+    chans: u64 = 0,
+
+    const KIND_COUNT = @typeInfo(pl.TraceKind).@"enum".fields.len;
+    const legend = blk: {
+        var t: []const u8 = "# events:";
+        for (@typeInfo(pl.TraceKind).@"enum".fields) |f| t = t ++ " " ++ f.name;
+        break :blk t ++ "\n";
+    };
+
+    fn slotText(slot: u8, out: *[6]u8) []const u8 {
+        if (slot == 0) return "fg";
+        return std.fmt.bufPrint(out, "bg{d}", .{@as(u32, slot) - 1}) catch "bg?";
+    }
+
+    fn actionText(a: u8) []const u8 {
+        return switch (a) {
+            0 => "cut",
+            1 => "off",
+            2 => "fade",
+            else => "?",
+        };
+    }
+
+    fn nnaText(a: u8) []const u8 {
+        return switch (a) {
+            0 => "cut",
+            1 => "continue",
+            2 => "off",
+            3 => "fade",
+            else => "?",
+        };
+    }
+
+    fn hook(ctx: *anyopaque, t: u64, ev: pl.TraceEv) void {
+        const self: *ItTraceSink = @ptrCast(@alignCast(ctx));
+        var nb: [3]u8 = undefined;
+        var vb: [3]u8 = undefined;
+        var sb: [6]u8 = undefined;
+        var eb: [120]u8 = undefined;
+        if (ev.kind == .row) {
+            self.ord = ev.a;
+            self.pat = ev.b;
+            self.row = ev.c;
+        }
+        const etext = switch (ev.kind) {
+            .row => std.fmt.bufPrint(&eb, "row", .{}),
+            .cell => blk: {
+                var fb: [4]u8 = .{ '.', '.', '.', 0 };
+                if (ev.c >= 1 and ev.c <= 26) {
+                    fb[0] = 'A' + ev.c - 1;
+                    _ = std.fmt.bufPrint(fb[1..3], "{X:0>2}", .{@as(u8, @intCast(ev.x & 0xFF))}) catch {};
+                }
+                var ib: [2]u8 = .{ '-', '-' };
+                if (ev.ins != 0) _ = std.fmt.bufPrint(&ib, "{X:0>2}", .{ev.ins}) catch {};
+                break :blk std.fmt.bufPrint(&eb, "cell {s} {s} {s} {s}", .{
+                    if (ev.note == 0) @as([]const u8, "...") else itf.noteText(ev.note, &nb), ib[0..2],
+                    if (ev.a == 0) @as([]const u8, "...") else itf.volText(@enumFromInt(ev.a), ev.b, &vb),
+                    fb[0..3],
+                });
+            },
+            .note => std.fmt.bufPrint(&eb, "note {s} I{X:0>2} S{X:0>2} v{d} nna={s} f={d}", .{
+                itf.noteText(ev.note, &nb), ev.ins, ev.a, ev.b, nnaText(ev.c), ev.x,
+            }),
+            .glide => std.fmt.bufPrint(&eb, "glide {s} f={d}", .{ itf.noteText(ev.note, &nb), ev.x }),
+            .nna => std.fmt.bufPrint(&eb, "nna {s} {s} I{X:0>2} -> bg{d}", .{
+                nnaText(ev.a), itf.noteText(ev.note, &nb), ev.ins, @as(u32, ev.b) - 1,
+            }),
+            .dct => std.fmt.bufPrint(&eb, "dct {s} hit {s} {s} I{X:0>2} -> {s}", .{
+                switch (ev.a) {
+                    1 => @as([]const u8, "note"),
+                    2 => "sample",
+                    3 => "instrument",
+                    else => "?",
+                },
+                slotText(ev.slot, &sb), itf.noteText(ev.note, &nb), ev.ins, actionText(ev.b),
+            }),
+            .off => std.fmt.bufPrint(&eb, "=== {s} I{X:0>2}", .{ itf.noteText(ev.note, &nb), ev.ins }),
+            .fade => std.fmt.bufPrint(&eb, "~~~ {s} I{X:0>2}", .{ itf.noteText(ev.note, &nb), ev.ins }),
+            .cut => std.fmt.bufPrint(&eb, "^^^ {s} I{X:0>2}", .{ itf.noteText(ev.note, &nb), ev.ins }),
+            .past => std.fmt.bufPrint(&eb, "S7{d} past-{s} x{d}", .{ ev.a, actionText(ev.a), ev.b }),
+            .end => std.fmt.bufPrint(&eb, "end {s} {s} I{X:0>2} ({s})", .{
+                slotText(ev.slot, &sb), itf.noteText(ev.note, &nb), ev.ins,
+                switch (ev.a) {
+                    0 => @as([]const u8, "sample ran out"),
+                    1 => "cut at dispatch",
+                    else => "faded out",
+                },
+            }),
+            .state => std.fmt.bufPrint(&eb, "st {s} {s} I{X:0>2} f={d} v={d} fo={d} env={d} amp={d}.{d:0>6}{s}{s}{s}{s}", .{
+                slotText(ev.slot, &sb), itf.noteText(ev.note, &nb), ev.ins, ev.x, ev.a, ev.b, ev.p,
+                @divTrunc(ev.y, 1000000), @as(u32, @intCast(@mod(ev.y, 1000000))),
+                if (ev.c & 1 != 0) @as([]const u8, " keyoff") else "",
+                if (ev.c & 2 != 0) @as([]const u8, " fading") else "",
+                if (ev.c & 4 != 0) @as([]const u8, " sus-off") else "",
+                if (ev.c & 8 != 0) @as([]const u8, " muted") else "",
+            }),
+        } catch return;
+        var line: [200]u8 = undefined;
+        var cb: [4]u8 = undefined;
+        const ctext: []const u8 = if (ev.chan == 255) "----" else std.fmt.bufPrint(&cb, "ch{d:0>2}", .{@as(u32, ev.chan) + 1}) catch "ch??";
+        const l = std.fmt.bufPrint(&line, "{d:>9}  {d:0>3}:{d:0>3}:{d:0>2}  {s}  {s}\n", .{
+            t, self.ord, self.pat, self.row, ctext, etext,
+        }) catch return;
+        self.buf.appendSlice(self.allocator, l) catch {
+            self.oom = true;
+            return;
+        };
+        self.counts[@intFromEnum(ev.kind)] += 1;
+    }
+
+    /// Between Job.create and the stepping — offline only, like the others.
+    fn install(self: *ItTraceSink, job: *render.Job, chans: u64) !void {
+        const p = job.eng.?.player orelse {
+            std.debug.print("it-trace: the file has no IT module — nothing to trace\n", .{});
+            std.process.exit(1);
+        };
+        p.trace_fn = ItTraceSink.hook;
+        p.trace_ctx = self;
+        p.trace_state_mask = chans;
+        self.chans = chans;
+    }
+
+    fn finish(self: *ItTraceSink, spec: *const render.Spec, st: render.Stats, path: []const u8) !void {
+        if (self.oom) {
+            std.debug.print("it-trace: out of memory, trace incomplete — not written\n", .{});
+            std.process.exit(1);
+        }
+        const a = self.allocator;
+        const secs = @as(f64, @floatFromInt(st.frames)) / @as(f64, @floatFromInt(spec.sample_rate));
+        var out: std.ArrayList(u8) = .{};
+        defer out.deinit(a);
+        var buf: [200]u8 = undefined;
+        try out.appendSlice(a, "# duet --it-trace v1\n");
+        try out.appendSlice(a, try std.fmt.bufPrint(
+            &buf,
+            "# rendered {d:.2} s ({d} samples at {d} Hz); a line is: <sample>  <order:pattern:row>  <channel>  <event>\n",
+            .{ secs, st.frames, spec.sample_rate },
+        ));
+        try out.appendSlice(a, legend);
+        if (self.chans != 0) {
+            try out.appendSlice(a, "# state lines (per tick, per voice) for channels:");
+            for (0..64) |c| if ((self.chans >> @intCast(c)) & 1 != 0) {
+                try out.appendSlice(a, try std.fmt.bufPrint(&buf, " {d}", .{c + 1}));
+            };
+            try out.appendSlice(a, "\n");
+        }
+        try out.appendSlice(a, self.buf.items);
+        var total: u64 = 0;
+        try out.appendSlice(a, "#  ");
+        inline for (@typeInfo(pl.TraceKind).@"enum".fields, 0..) |f, ki| {
+            total += self.counts[ki];
+            if (self.counts[ki] > 0) try out.appendSlice(a, try std.fmt.bufPrint(&buf, "  {s} {d}", .{ f.name, self.counts[ki] }));
+        }
+        try out.appendSlice(a, try std.fmt.bufPrint(&buf, "\n# total: {d} events over {d:.2} s\n", .{ total, secs }));
+        try std.fs.cwd().writeFile(.{ .sub_path = path, .data = out.items });
+        std.debug.print("it-trace: {d} events, {d:.2}s -> {s}\n", .{ total, secs, path });
+    }
+
+    fn deinit(self: *ItTraceSink) void {
+        self.buf.deinit(self.allocator);
+    }
+};
 
 /// M39: the --bounce-block spec, parsed against the loaded module.
 /// Pattern + rows are HEX (the grid's own addresses, s48's law);
@@ -4033,6 +4248,10 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --tail <secs>        with --bounce-block: a note-off (===) on every
         \\                       column at the block's end, then this much release
         \\                       and effect ring-out (0 = exact cut)
+        \\  --it-trace <out>     the IT player's decision stream: rows, cells, notes,
+        \\                       NNA moves, duplicate checks, key-offs, ends (XXVII)
+        \\  --it-trace-chan <l>  ... plus a per-tick state line (freq, vol, fade,
+        \\                       envelope, gain) for these channels: 1,14 (1-based)
         \\  --swm-trace <out>    dump the SID-Wizard player's SID-register stream
         \\  --dust-trace <out>   DUST's register stream, every write attributed to
         \\                       its source (alone, or beside --render)

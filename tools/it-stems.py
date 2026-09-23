@@ -36,7 +36,10 @@ has none. Cells under the bar are marked `*` and ranked at the end.
 Both sides' stems are the strip ALONE: ours skip the master's nonlinear
 stages (the stems law), Schism's are its channels dry; neither carries
 the other's master chain, which is why the mix row and the cells are
-read separately.
+read separately. The cells are folded as (|L|+|R|)/2 (`--fold abs`),
+because a SURROUND channel's stem is L and -R and the plain mono sum
+cancels it — blue flame's CH14 read -1.000 that way with both players
+playing the same lead at -51 dB (s158).
 
 DISK. A 6-minute 18-channel song is ~36 stems of 70 MB each per side —
 2.5 GB — so the renders are deleted on the way out unless `--keep`, and
@@ -100,10 +103,15 @@ def silent(path):
     return max(abs(x) for x in a) < 8
 
 
-def windows(a, b, win, t0, t1):
-    """swm_compare --worst-window --table -> {window start: corr}."""
+def windows(a, b, win, t0, t1, fold="sum"):
+    """swm_compare --worst-window --table -> {window start: corr}.
+
+    The channel cells use `fold="abs"` ((|L|+|R|)/2): a SURROUND channel's
+    stem is L and -R and the plain mono sum cancels it to nothing, which
+    read blue flame's CH14 as -1.000 with both players playing the same
+    -51 dB lead (s158). The mix rows keep the sum, the board's fold."""
     cmd = [sys.executable, "tools/swm_compare.py", a, b, "--worst-window",
-           "-w", str(win), "--table", "--from", str(t0)]
+           "-w", str(win), "--table", "--from", str(t0), "--fold", fold]
     if t1 is not None:
         cmd += ["--to", str(t1)]
     p = run(cmd)
@@ -195,7 +203,7 @@ def main():
             if silent(f) and silent(g):
                 print(f"CH{ch:02d}  " + " ".join("     ." for _ in starts) + "   silent both")
                 continue
-            rows = windows(f, g, args.w, t0, t1)
+            rows = windows(f, g, args.w, t0, t1, fold="abs")
             worst = min(rows.values()) if rows else float("nan")
             line = f"CH{ch:02d}  "
             for t in starts:

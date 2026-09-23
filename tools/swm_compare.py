@@ -2,7 +2,7 @@
 """A/B a DUET .swm render against the libcRSID render of the same
 tune's .sid export (the M6b oracle).
 
-Usage: swm_compare.py ours.wav ref.wav [--windows-ms 50]
+Usage: swm_compare.py ours.wav ref.wav [--windows-ms 50] [--fold sum|abs]
        swm_compare.py ours.wav ref.wav --per-quarter-lag [--windows-ms 10]
        swm_compare.py ours.wav ref.wav --worst-window [-w 30] [--table]
 
@@ -34,12 +34,29 @@ down from 30 s to the bar.
 import sys, wave, array, math
 
 
+# THE FOLD (s158). A stereo wav is scored as ONE signal, and the default
+# fold is the plain mono sum (L+R)/2 — the same fold every board in this
+# tree has used, so a number here is comparable with every pinned one.
+# But a SURROUND voice is L and -R (IT's pseudo-panning, s147 XXV), and
+# the sum of a surround channel's STEM is exactly zero: the per-channel
+# A/B read blue flame's CH14 as -1.000 (one side silent) with both
+# players playing the same -51 dB lead there, because ours cancels to
+# the sample and Schism's surround is 0.6 dB off exact and did not
+# (GOTCHAS § THE SECOND WITNESS). `--fold abs` folds as (|L|+|R|)/2,
+# the magnitude the VU meter uses, which no pan law can cancel; the
+# stems tool passes it for its channel cells. The mix rows keep the sum.
+FOLD = 'sum'
+
+
 def load_mono(path):
     w = wave.open(path)
     n, ch, sr = w.getnframes(), w.getnchannels(), w.getframerate()
     a = array.array('h', w.readframes(n))
     if ch == 2:
-        a = array.array('h', [(a[i] + a[i + 1]) // 2 for i in range(0, len(a) - 1, 2)])
+        if FOLD == 'abs':
+            a = array.array('h', [(abs(a[i]) + abs(a[i + 1])) // 2 for i in range(0, len(a) - 1, 2)])
+        else:
+            a = array.array('h', [(a[i] + a[i + 1]) // 2 for i in range(0, len(a) - 1, 2)])
     return a, sr
 
 
@@ -177,6 +194,10 @@ def sides(path, win_ms):
 
 
 def main():
+    global FOLD
+    if '--fold' in sys.argv:
+        FOLD = sys.argv[sys.argv.index('--fold') + 1]
+        assert FOLD in ('sum', 'abs'), "--fold sum|abs"
     lag_mode = '--per-quarter-lag' in sys.argv
     worst_mode = '--worst-window' in sys.argv
     if '--sides' in sys.argv:
