@@ -253,8 +253,8 @@ multisample                       corr    +1.000   0.95  a multisample instrumen
 noteoff2                          sides   +0.999   0.95  a note-off against an envelope
 noteoff3                          corr    +0.988   0.95  the third note-off shape. PASSES since s149 (XXVI.a/5 THE OLD EFFECTS NOTE-OFF). +0.145 -> +0.988, and it is the file that caught schism's position reset in that block: taking that one line put this row back to +0.214
 porta-offset                      sides   +0.549   0.95  the volume column's gx beside Oxx. GAP against the oracle's 0.999
-retrig                            sides   +0.868   0.95  Qxy retrigger. GAP against the oracle's 0.999
-retrig-short                      corr    +0.119   0.95  the first note of a Qxy does not retrigger. GAP. +0.144 -> +0.119 with s158-d's XXVII.d/6 (Qxy's phase: the looped second half now matches the oracle quarter-tick for quarter-tick); the short first half is XXVII.d/7
+retrig                            sides   +0.998   0.95  Qxy retrigger against instrument envelopes. PASSES since s158-d (XXVII.d/7): +0.868 -> +0.998 — a Qxy never revives a voice that has stopped (its `^^^` rows: the cut voice stays cut). The oracle 0.999, Schism 0.998
+retrig-short                      corr    +1.000   0.95  a note shorter than the first retrigger is not retriggered. PASSES since s158-d: +0.144 -> +0.119 (XXVII.d/6, Qxy's phase — the looped half) -> +1.000 (XXVII.d/7, a stopped voice is never revived — the one-shot half)
 s77                               sides   +1.000   0.95  S77/S79/S7B PAUSE the envelopes, they do not turn them off
 s7xinsnum                         sides   +0.998   0.95  S7x beside an instrument number (+0.962 -> +0.998 with s149's bare instrument number, XXVI.a/3)
 sbx-priority                      sides   +0.994   0.95  Bxx left of SBx lets the loop win. +0.993 -> +0.994 with XXV.k/3 (the retrigger ramp)

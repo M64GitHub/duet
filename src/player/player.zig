@@ -3957,10 +3957,10 @@ pub const Player = struct {
         }
         ch.retrig_count += 1;
         if (ch.retrig_count >= y) {
+            if (!ch.v.active) return;
             ch.retrig_count = 0;
             ch.v.pos = 0;
             ch.v.reverse = false;
-            ch.v.active = ch.v.smp != null;
             ch.v.vol = switch (x) {
                 0, 8 => ch.v.vol,
                 1 => ch.v.vol - 1,
@@ -9243,4 +9243,32 @@ test "s158-d: Qxy's first retrigger comes y ticks after the note, not y-1" {
     // row 0 = ticks 0..5 (tick 0 is the note itself), row 1 = 6..11
     const want = [12]bool{ true, false, false, true, false, false, true, false, false, true, false, false };
     try std.testing.expectEqualSlices(bool, &want, &fired);
+}
+
+test "s158-d: Qxy never revives a voice that has already stopped" {
+    // Schism's source names the rule — "in Impulse Tracker, retrig only
+    // works if a sample is currently playing in the channel" — and
+    // openmpt's retrig-short.it proves it: a 645-frame one-shot (40 ms)
+    // under Q03 at speed 6 ends before its first retrigger on tick 3,
+    // and both players leave it silent for the rest of the row while
+    // DUET re-armed it every 3 ticks (`active = smp != null`). The rig
+    // does not mix, so the one-shot's end is what `advance` does when
+    // it runs off a sample: the voice goes inactive.
+    const gpa = std.testing.allocator;
+    const r = try gpa.create(DelayRig);
+    defer gpa.destroy(r);
+    r.* = .{};
+    r.cell(0).* = .{ .note = 61, .ins = 1, .fx = Player.fxIdx('Q'), .fxparam = 0x03 };
+    r.start(6);
+    const v = &r.p.channels[0].v;
+    r.p.processTick(); // tick 0: the note
+    try std.testing.expect(v.active);
+    v.active = false; // the one-shot ran out on tick 1
+    const at: u64 = 645 << 32;
+    v.pos = at;
+    for (0..5) |_| {
+        r.p.processTick(); // ticks 1..5, the retrigger due on tick 3
+        try std.testing.expect(!v.active);
+        try std.testing.expectEqual(at, v.pos);
+    }
 }
