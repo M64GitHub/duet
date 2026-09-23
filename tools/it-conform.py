@@ -156,7 +156,7 @@ FineVolColSlide                   corr    +0.985   0.95  the volume column's fin
 GlobalVolFirstTick                corr    +1.000   0.95  Vxx applies on the row's first tick
 GlobalVolume-Macro                corr~   +0.650   0.95  the global/channel volume MIDI macros. GAP. RE-PINNED s147 XXV.k: OUR render never moved, the pin did -- +0.555 was one low roll of a `~` row whose oracle re-rolls a random MIDI macro every render. Six rolls measured +0.591 +0.654 +0.662 +0.666 +0.694 +0.695, so the CENTRE is +0.650 and every roll sits inside the 0.10 tolerance
 InitialNoteMemory                 silent   -61.6  -55.5  a channel's initial last-note memory is C-0. PASSES since s159 (XXVII.b, F13): a lone instrument number re-plays the channel's last PATTERN note, which starts as C-0 — -21.5 -> -61.6 dBFS (Schism -58.4)
-InitialNoteMemoryInstrMode        silent   -14.5  -51.7  the same in instrument mode. GAP: 37 dB over the oracle
+InitialNoteMemoryInstrMode        silent   -57.9  -51.7  the same in instrument mode. PASSES since s159 (XXVII.b, F14): an instrument number that falls in an empty map slot leaves the channel's instrument volume where it was — none, on a fresh channel — so the instrument-less notes after it are silent; -14.5 -> -57.9 dBFS (Schism -57.6)
 InstrAfterMultisamplePorta        silent   -24.6  -55.4  an instrument number after a portamento across a multisample map. GAP: 31 dB over the oracle (-24.5 -> -24.6 with s149's bare instrument number, XXVI.a/3)
 InstrumentNumberChange            sides   +0.864   0.95  a lone instrument number on a playing note. GAP: ours 0.864 against the oracle's 0.996
 JxxTicks                          corr    +0.996   0.95  Jxx arpeggio tick assignment

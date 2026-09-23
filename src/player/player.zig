@@ -363,6 +363,16 @@ const Channel = struct {
     pending_smp: u8 = 0, // 1-based instrument/sample number for next trigger
     target_freq: i32 = 0, // tone portamento goal (fg voice)
     nna_override: u8 = 255, // S73-S76 (255 = none)
+    /// An instrument number fell in an empty note-map slot (the guard in
+    /// processRowEffects ate its cell): the instrument-less notes after
+    /// it play at `ins_vol`, the instrument volume the channel was LAST
+    /// given, until an instrument number finds a sample (s159, XXVII.b).
+    hole_ins: bool = false,
+    /// That volume: the sample's global volume and the instrument's, as
+    /// the last note that NAMED an instrument set them. A fresh channel
+    /// has none.
+    ins_vol_smp: i32 = 0,
+    ins_vol_ins: i32 = 0,
     /// The channel's last-note memory is a NOTE (not cut/off/fade). It
     /// starts TRUE with `last_note` at C-0 (s159, XXVII.b): IT seeds the
     /// memory with C-0, so a fresh channel's lone instrument number
@@ -2543,6 +2553,7 @@ pub const Player = struct {
                 if (mapped_smp == 0 and !ins.isBlank()) {
                     ch.last_note = want; // remembered, per the rule above
                     ch.pending_smp = cell.ins; // and so is the instrument
+                    ch.hole_ins = true; // ... with no sample (noteOn)
                     // Later ticks re-read `ch.cell`, so the columns are
                     // cleared here and not merely skipped — otherwise a
                     // multi-tick effect would run from tick 1 on.
@@ -3350,6 +3361,28 @@ pub const Player = struct {
             }
 
             self.armVoiceExtras(&ch.v, ip, smp, mapped.note, ins_idx);
+        }
+
+        // THE HOLE'S INSTRUMENT VOLUME (s159, XXVII.b). IT sets a
+        // channel's instrument volume (sample global volume x the
+        // instrument's) when it APPLIES an instrument number, from the
+        // sample the channel's remembered note maps to. An instrument
+        // number that fell in an empty slot finds no sample there and
+        // leaves the volume where it was, so every instrument-less note
+        // after it plays at the instrument volume the channel was LAST
+        // given — and on a fresh channel that is none: openmpt's
+        // InitialNoteMemoryInstrMode.it ("the lowest note of instrument
+        // 1 has no sample association, which will also cause subsequent
+        // notes without instrument number to not play"), silent on
+        // openmpt and Schism alike, while NoMap.it's C-6 after a hole
+        // plays on at its predecessor's level.
+        if (cell.ins != 0) {
+            ch.hole_ins = false;
+            ch.ins_vol_smp = ch.v.sample_gvl;
+            ch.ins_vol_ins = ch.v.ins_gbv;
+        } else if (ch.hole_ins) {
+            ch.v.sample_gvl = ch.ins_vol_smp;
+            ch.v.ins_gbv = ch.ins_vol_ins;
         }
 
         // I.3d: the trigger copies the channel filter into the voice
@@ -8770,6 +8803,55 @@ test "XXVII.b: a fresh channel's lone instrument number plays C-0, and the re-pl
     p.triggerCell(ch);
     try std.testing.expectEqual(@as(u8, 73), ch.v.note);
     try std.testing.expectEqual(&samples[1], ch.v.smp.?);
+}
+
+test "XXVII.b: an instrument number that fell in a map hole leaves the instrument-less notes after it silent" {
+    // openmpt's InitialNoteMemoryInstrMode.it: "The lowest note of
+    // instrument 1 has no sample association, which will also cause
+    // subsequent notes without instrument number to not play." Measured
+    // on both players; IT sets the channel's instrument volume when the
+    // instrument number is applied, from the REMEMBERED note's sample —
+    // none — and a note with no instrument number does not set it again.
+    var smp_data = [_]i16{0} ** 64;
+    var samples = [1]itf.Sample{.{ .length = 64, .data = &smp_data, .vol = 64 }};
+    var insts = [1]itf.Instrument{itf.blankInstrument()};
+    for (&insts[0].note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 1 };
+    insts[0].note_map[0].sample = 0; // C-0: the hole
+    var mod = itf.Module{
+        .gpa = undefined,
+        .arena = undefined,
+        .flags = .{ .instruments = true, .stereo = true },
+        .samples = &samples,
+        .instruments = &insts,
+    };
+    const p = try std.testing.allocator.create(Player);
+    defer std.testing.allocator.destroy(p);
+    p.* = Player.init(&mod, 48000);
+    const ch = &p.channels[0];
+    ch.cell = .{ .ins = 1 }; // lands on C-0, the channel's first memory
+    p.processRowEffects(false);
+    try std.testing.expect(!ch.v.active);
+    ch.cell = .{ .note = 61 };
+    p.processRowEffects(false);
+    try std.testing.expect(ch.v.active);
+    try std.testing.expectEqual(@as(i32, 0), ch.v.sample_gvl); // silent
+    ch.cell = .{ .note = 63 };
+    p.processRowEffects(false);
+    try std.testing.expectEqual(@as(i32, 0), ch.v.sample_gvl); // and stays so
+    ch.cell = .{ .note = 61, .ins = 1 }; // an instrument number with a sample
+    p.processRowEffects(false);
+    try std.testing.expectEqual(@as(i32, 64), ch.v.sample_gvl);
+    ch.cell = .{ .note = 63 };
+    p.processRowEffects(false);
+    try std.testing.expectEqual(@as(i32, 64), ch.v.sample_gvl);
+    // ... and on a channel that HAS an instrument volume, a hole leaves it
+    // where it was — it is not a zero (NoMap.it's C-6 plays on)
+    ch.cell = .{ .note = 1, .ins = 1 };
+    p.processRowEffects(false);
+    try std.testing.expect(ch.hole_ins);
+    ch.cell = .{ .note = 65 };
+    p.processRowEffects(false);
+    try std.testing.expectEqual(@as(i32, 64), ch.v.sample_gvl);
 }
 
 test "XXVII.b: THE IT TRACE names a birth, the NNA move it causes, a duplicate-check hit, and survives a rewind" {
