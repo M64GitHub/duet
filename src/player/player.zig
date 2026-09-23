@@ -219,6 +219,11 @@ const Voice = struct {
     ramp_n: u32 = 0,
     step_l: f32 = 0,
     step_r: f32 = 0,
+    /// This tick's gain change came from a command that SETS a level
+    /// (volume, channel volume, pan, a note) rather than one that
+    /// slides it, so it takes the short ramp, never the tick-long one
+    /// (openmpt's and Schism's CHN_FASTVOLRAMP). Consumed by `armRamp`.
+    fast_ramp: bool = false,
     /// keyoff as the PREVIOUS tick's envelopes saw it — openmpt reads
     /// dwOldFlags for the sustain check (EnvOffLength.it), so a note-off
     /// releases the sustain loop one tick later than the flag flips.
@@ -824,6 +829,9 @@ pub const Player = struct {
     frame_delay: u32 = 0, // S6x extra ticks on this row
     ticks_since_row: u32 = 0,
     samples_until_tick: u32 = 0,
+    /// the global volume the last tick's ramps were armed at (s160):
+    /// a change arms every voice's short ramp (`armRamps`)
+    ramp_gv: i32 = 128,
 
     // song position
     process_order: i32 = -1,
@@ -3040,6 +3048,7 @@ pub const Player = struct {
                 if (mapped.smp != 0 and mapped.smp <= self.mod.samples.len) {
                     const smp = &self.mod.samples[mapped.smp - 1];
                     ch.v.vol = smp.vol;
+                    ch.v.fast_ramp = true; // a SET, not a slide (s160)
                 }
             }
             // OLD EFFECTS RE-ARMS THE ENVELOPES FROM A NOTE-LESS CELL
@@ -3214,6 +3223,7 @@ pub const Player = struct {
                                     ch.surround = false;
                                 }
                                 ch.v.vol = smp.vol;
+                                ch.v.fast_ramp = true;
                             }
                         }
                     }
@@ -3396,6 +3406,7 @@ pub const Player = struct {
         // each).
         ch.v.cur_l = old_ramp_l;
         ch.v.cur_r = old_ramp_r;
+        ch.v.fast_ramp = true; // a note is a SET (s160)
         ch.target_freq = freq;
         ch.note_ok = true;
         if (chan_idx < itf.MAX_CHANNELS) { // the UI's note flash
@@ -3569,8 +3580,10 @@ pub const Player = struct {
             .none => {},
             .vol => if (start) {
                 ch.v.vol = @min(@as(i32, cell.volparam), MAX_VOL);
+                ch.v.fast_ramp = true; // a SET, not a slide (s160)
             },
             .pan => if (start) {
+                ch.v.fast_ramp = true;
                 ch.pan = @min(@as(i32, cell.volparam), 64);
                 ch.pan_brello = 0;
                 ch.surround = false;
@@ -3719,6 +3732,7 @@ pub const Player = struct {
                 self.volSlide(ch, param, tick0);
             },
             fxIdx('M') => if (tick0) {
+                ch.v.fast_ramp = true; // a SET, not a slide (s160)
                 ch.chan_vol = @min(@as(i32, param), 64);
             },
             fxIdx('N') => self.chanVolSlide(ch, param, tick0),
@@ -3752,6 +3766,7 @@ pub const Player = struct {
             },
             fxIdx('W') => self.globalVolSlide(param, tick0, ch),
             fxIdx('X') => if (tick0) {
+                ch.v.fast_ramp = true;
                 ch.pan = @as(i32, param) >> 2; // 0-255 -> 0-63
                 ch.pan_brello = 0; // a command that SETS a pan ends the hold
                 ch.surround = false; // IT.TXT, S91: "issuing either
@@ -3861,6 +3876,7 @@ pub const Player = struct {
                 }
             },
             0x8 => if (tick0) { // pan 0-15 -> 0-64
+                ch.v.fast_ramp = true;
                 ch.pan = @divTrunc(@as(i32, y) * 64 + 7, 15);
                 ch.pan_brello = 0; // and the panbrello hold with it
                 ch.surround = false; // IT.TXT's own reset rule (see Xxx)
@@ -3884,10 +3900,12 @@ pub const Player = struct {
             0x9 => if (tick0) {
                 switch (y) {
                     0 => {
+                        ch.v.fast_ramp = true;
                         ch.surround = false;
                         ch.saved_pan = null; // XXV.i
                     },
                     1 => {
+                        ch.v.fast_ramp = true;
                         ch.surround = true;
                         ch.pan = 32;
                         ch.saved_pan = null; // XXV.i
@@ -4871,6 +4889,10 @@ pub const Player = struct {
     /// (Schism truncates where openmpt rounds: 45 samples down, not 46).
     const RAMP_UP_US: u64 = 363;
     const RAMP_DOWN_US: u64 = 952;
+    /// A slide's ramp spans the whole tick, but never more than this
+    /// (measured at tempo 32, a 3750-sample tick: both players land at
+    /// sample 2048 and hold).
+    const RAMP_TICK_MAX: u32 = 2048;
 
     fn rampSamples(self: *const Player, us: u64) u32 {
         return @intCast(@max((us * self.rate + 500_000) / 1_000_000, 1));
@@ -4878,18 +4900,38 @@ pub const Player = struct {
 
     /// Arm this tick's gain ramp: from wherever the voice's gain IS
     /// (a ramp still in flight included) to the targets `voiceTick`
-    /// just set. A gain that RISES (either side) takes 363 us, one that
-    /// falls 952 us — `rampSamples` (s160, measured on openmpt 0.8.9
-    /// and Schism with DC probes). `tick_len` is the tick just starting.
+    /// just set. THE LAW, as both reference players mix it (s160,
+    /// measured on openmpt 0.8.9 and Schism with DC probes):
+    ///
+    /// - a gain that RISES (either side) takes 363 us, one that falls
+    ///   952 us — `rampSamples`;
+    /// - a change BETWEEN TWO AUDIBLE LEVELS that no command SET — a
+    ///   `Dxy`/`Nxy` slide, an envelope node, the fadeout, tremolo, a
+    ///   pan slide — spreads over the WHOLE TICK instead, never shorter
+    ///   than the direction's own length and never longer than 2048
+    ///   samples (`D08` on a 6144 DC: 5752 half a tick in, 5376 at its
+    ///   end, on both players);
+    /// - a change from or to SILENCE, or one a command set outright
+    ///   (`fast_ramp`: a note, a volume, `Mxx`, a pan, a global volume
+    ///   change), takes the short length.
+    ///
+    /// `tick_len` is the tick just starting, in samples; 0 (the
+    /// mixer's own fallback) means "not a tick head" and takes the
+    /// short length.
     fn armRamp(self: *const Player, v: *Voice, tick_len: u32) void {
-        _ = tick_len;
+        const fast = v.fast_ramp;
+        v.fast_ramp = false;
         if (v.cur_l == v.tgt_l and v.cur_r == v.tgt_r) {
             v.ramp_n = 0;
             return;
         }
         // |gain|: a SURROUND voice's right side is negative
         const up = @abs(v.tgt_l) > @abs(v.cur_l) or @abs(v.tgt_r) > @abs(v.cur_r);
-        const n = self.rampSamples(if (up) RAMP_UP_US else RAMP_DOWN_US);
+        var n = self.rampSamples(if (up) RAMP_UP_US else RAMP_DOWN_US);
+        const from_silence = v.cur_l == 0 and v.cur_r == 0;
+        const to_silence = v.tgt_l == 0 and v.tgt_r == 0;
+        if (!fast and !from_silence and !to_silence and tick_len != 0)
+            n = @max(n, @min(tick_len, RAMP_TICK_MAX));
         const nf: f32 = @floatFromInt(n);
         v.ramp_n = n;
         v.step_l = (v.tgt_l - v.cur_l) / nf;
@@ -4897,14 +4939,21 @@ pub const Player = struct {
     }
 
     /// The tick head's pass over every voice (`render`, after
-    /// `updateVoices`).
+    /// `updateVoices`). A GLOBAL volume change takes the short ramp on
+    /// every voice: openmpt applies it on the mix bus with its own
+    /// 17/46-sample ramp (`V40` on a 6144 DC: 46 samples down), and a
+    /// per-voice short ramp is that same shape.
     fn armRamps(self: *Player, tick_len: u32) void {
+        const gv_moved = self.global_vol != self.ramp_gv;
+        self.ramp_gv = self.global_vol;
         for (&self.channels) |*ch| {
             if (!ch.v.active) continue;
+            if (gv_moved) ch.v.fast_ramp = true;
             self.armRamp(&ch.v, tick_len);
         }
         for (&self.bg) |*v| {
             if (!v.active) continue;
+            if (gv_moved) v.fast_ramp = true;
             self.armRamp(v, tick_len);
         }
     }
@@ -9135,10 +9184,13 @@ test "XXVII.b: under Old Effects, `=== nn` naming another instrument hands the p
     try std.testing.expectEqual(@as(i32, 128), ch.v.ins_gbv); // nor the instrument's
 }
 
-test "s160 THE DECLICK: a rise takes 363 us, a fall 952 us" {
+test "s160 THE DECLICK: a rise takes 363 us, a fall 952 us, a slide the whole tick, a SET the short one" {
     // Both reference players (openmpt's MixerSettings, Schism's
     // VOLUMERAMPUPLEN/DOWNLEN), read off DC probes sample by sample:
-    // 17 up / 46 down at 48 kHz, 16 / 42 at 44.1 kHz.
+    // 17 up / 46 down at 48 kHz, 16 / 42 at 44.1 kHz; a change between
+    // two audible levels that no command SET spreads over the tick
+    // (D08: halfway at sample 480 of 960), never past 2048 samples
+    // (tempo 32: landed at 2048 of a 3750-sample tick).
     var smp_data = [_]i16{0} ** 64;
     var samples = [1]itf.Sample{.{ .length = 64, .data = &smp_data }};
     var mod = itf.Module{ .gpa = undefined, .arena = undefined, .samples = &samples };
@@ -9155,19 +9207,40 @@ test "s160 THE DECLICK: a rise takes 363 us, a fall 952 us" {
         p.armRamp(&v, 960);
         try std.testing.expectEqual(c[2], v.ramp_n);
     }
+    var v = Voice{ .active = true, .cur_l = 0.5, .cur_r = 0.5, .tgt_l = 0.25, .tgt_r = 0.25 };
+    p.armRamp(&v, 960); // a slide: the tick
+    try std.testing.expectEqual(@as(u32, 960), v.ramp_n);
+    try std.testing.expectEqual(@as(f32, -0.25 / 960.0), v.step_l);
+    p.armRamp(&v, 3750); // ... capped
+    try std.testing.expectEqual(@as(u32, 2048), v.ramp_n);
+    p.armRamp(&v, 20); // ... never shorter than the direction's own
+    try std.testing.expectEqual(@as(u32, 42), v.ramp_n);
+    v.fast_ramp = true; // a SET (volume, Mxx, a pan, a note)
+    p.armRamp(&v, 960);
+    try std.testing.expectEqual(@as(u32, 42), v.ramp_n);
+    try std.testing.expect(!v.fast_ramp); // consumed
+    v.tgt_l = 0.75; // EITHER side rising is a rise (openmpt's rampUp)
+    v.fast_ramp = true;
+    p.armRamp(&v, 960);
+    try std.testing.expectEqual(@as(u32, 16), v.ramp_n);
+    v.cur_l = -0.5; // |gain|: a surround side falling toward zero falls
+    v.tgt_l = -0.25;
+    v.tgt_r = 0.5;
+    v.fast_ramp = true;
+    p.armRamp(&v, 960);
+    try std.testing.expectEqual(@as(u32, 42), v.ramp_n);
     // and the mixer walks it to the target EXACTLY, across calls
     p.* = Player.init(&mod, 48000);
     var dc = [_]i16{16384} ** 64;
     var dsmp = [1]itf.Sample{.{ .length = 64, .data = &dc, .flags = .{ .loop = true }, .loop_begin = 0, .loop_end = 64 }};
     var w = Voice{ .active = true, .smp = &dsmp[0], .out_freq = 8363, .cur_l = 0.5, .tgt_l = 0.25 };
     p.armRamp(&w, 960);
-    try std.testing.expectEqual(@as(u32, 46), w.ramp_n);
     var buf = [_]f32{0} ** (2 * 100);
     for (0..10) |_| {
         @memset(&buf, 0);
         p.mixVoice(&w, &buf);
     }
-    try std.testing.expectEqual(@as(u32, 0), w.ramp_n); // landed
+    try std.testing.expectEqual(@as(u32, 0), w.ramp_n); // 1000 samples > 960: landed
     try std.testing.expectEqual(@as(f32, 0.25), w.cur_l);
 }
 
