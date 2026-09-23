@@ -205,11 +205,13 @@ const Voice = struct {
     /// nothing else touches it.
     reverse: bool = false,
     keyoff: bool = false,
-    /// A CUT'S TAIL (s159, XXVII.b): a copy of a voice that `^^^` or
-    /// `SCx` ended, living in the background pool only while the
-    /// mixer ramps its gain to zero (~1 ms). Nothing reads it as a
-    /// note — it has no targets but 0, is not traced, and frees itself
-    /// when the ramp lands (`mixVoice`).
+    /// A TAIL (s160, THE DECLICK): a voice that has ENDED as a note —
+    /// cut, retriggered, faded or enveloped to nothing — but whose
+    /// SOUND is still ramping to zero over the mixer's fall (952 us).
+    /// A foreground voice leaves a copy of itself in the background
+    /// pool (`spawnTail`). Nothing reads it as a note — no NNA, no duplicate
+    /// check, no `S7x`, no trace — its targets are 0, its waveform
+    /// keeps running, and it frees itself when the ramp lands.
     ramp_out: bool = false,
     /// THE RAMP IN FLIGHT (s160, THE DECLICK): samples left before
     /// `cur_*` reaches `tgt_*`, and the per-sample step. Armed ONCE a
@@ -317,25 +319,22 @@ const Voice = struct {
     src_peak: f32 = 0,
 
     /// STOP THIS VOICE, AND ZERO ITS RAMP (s147, XXV.k — FINDINGS F23).
-    /// A voice that ends stops being mixed WITHOUT ramping down, so
-    /// the moment `active` goes false the emitted output is already 0
-    /// while `cur_l`/`cur_r` still hold whatever gain it last put in
-    /// the buffer. `noteOn` then starts the channel's next voice from
-    /// those gains on purpose ("ramp from the old gain, no click") —
-    /// which is right while the previous voice was still SOUNDING and
-    /// wrong once it was cut, because it ramps from a level nothing
-    /// has emitted for however long the channel was quiet. Zeroing
-    /// here makes the carry mean what its comment says. Every road out
-    /// of a voice goes through this: a cut, a DCA/NNA cut, a note-off
-    /// with no sustain, an envelope that ended at zero, a fadeout that
-    /// reached zero, a frequency slid out of range, an offset past the
-    /// end, and the four sample-end roads in `advance`.
+    /// A voice that stops here stops being mixed at once, so its gains
+    /// are zeroed with it: the next voice on the channel must never
+    /// ramp from a level nothing is emitting. Since s160 (THE DECLICK)
+    /// a cut or a retrigger of a SOUNDING note goes through `spawnTail`
+    /// first, which leaves its sound ramping out behind it.
     inline fn silence(v: *Voice) void {
         v.active = false;
         v.cur_l = 0;
         v.cur_r = 0;
         v.ramp_n = 0;
         v.ramp_out = false;
+    }
+
+    /// Is anything still coming out of this voice?
+    inline fn sounding(v: *const Voice) bool {
+        return v.active and (v.cur_l != 0 or v.cur_r != 0);
     }
 };
 
@@ -2859,10 +2858,10 @@ pub const Player = struct {
     }
 
     fn allocBgVoice(self: *Player) *Voice {
+        if (self.freeBgVoice()) |v| return v;
         var quietest: *Voice = &self.bg[0];
         var quietest_gain: f32 = std.math.floatMax(f32);
         for (&self.bg) |*v| {
-            if (!v.active) return v;
             // |L| + |R|: a SURROUND voice's targets sum to zero, and
             // the quietest voice is the one that gets stolen
             const g = @abs(v.tgt_l) + @abs(v.tgt_r);
@@ -2874,14 +2873,22 @@ pub const Player = struct {
         return quietest; // steal the quietest
     }
 
+    /// An empty background slot, or else a TAIL (a note already over,
+    /// at most 952 us from silence) — never a note that is still one.
+    fn freeBgVoice(self: *Player) ?*Voice {
+        for (&self.bg) |*v| if (!v.active) return v;
+        for (&self.bg) |*v| if (v.ramp_out) return v;
+        return null;
+    }
+
     /// Move the channel's foreground voice into the background pool with the
-    /// given action (1 = continue, 2 = note off, 3 = fade).
+    /// given action (1 = continue, 2 = note off, 3 = fade). The copy keeps
+    /// its gains and any ramp in flight: it goes on sounding exactly where
+    /// it was, and the note that replaces it rises from zero beside it.
     fn moveToBackground(self: *Player, ch: *Channel, action: u8) ?*Voice {
         if (!ch.v.active) return null;
         const bgv = self.allocBgVoice();
         bgv.* = ch.v;
-        bgv.cur_l = ch.v.cur_l; // keep ramp state, no click at the handoff
-        bgv.cur_r = ch.v.cur_r;
         switch (action) {
             2 => self.voiceKeyOff(bgv),
             3 => bgv.fading = true,
@@ -2890,20 +2897,37 @@ pub const Player = struct {
         return bgv;
     }
 
-    /// `^^^` and `SCx`: the voice ENDS now (s149 — everything that asks
-    /// "is something playing here?" hears no), and its SOUND ramps out
-    /// over the mixer's ~1 ms from a tail in the background pool (s159,
-    /// XXVII.b). Both players ramp a cut; a voice that stopped dead left
-    /// a one-sided click where a phase-inverse twin ramped (EnvOffLength.it:
-    /// -30.5 dBFS over the tick, -72 on openmpt and Schism).
+    /// THE DECLICK'S TAIL (s160). A note that ENDS while it is sounding
+    /// does not stop its sound dead: both reference players keep mixing
+    /// it — its waveform still running — while its gain falls to zero
+    /// over 952 us (46 samples at 48 kHz), and only then let it go.
+    /// Measured with a DC probe and a 8 kHz square on openmpt 0.8.9 and
+    /// Schism: `^^^` 6144 -> 0 over 46 / 45 samples, the square still
+    /// alternating under the ramp; a retriggered note is the old voice's
+    /// tail UNDER the new note's 17-sample rise (the sum peaks at 6940
+    /// on a 6144 DC). A foreground voice leaves this copy in the
+    /// background pool and is free for the next note at once; when the
+    /// pool is full of notes the tail is dropped (a dead stop, the old
+    /// law) rather than steal one.
+    fn spawnTail(self: *Player, v: *const Voice) void {
+        if (!v.sounding()) return;
+        const tail = self.freeBgVoice() orelse return;
+        tail.* = v.*;
+        tail.ramp_out = true;
+        tail.tgt_l = 0;
+        tail.tgt_r = 0;
+        tail.fast_ramp = true;
+        tail.ramp_n = 0; // re-armed toward 0 at the next tick head
+    }
+
+    /// `^^^` and `SCx`: the note ENDS now (s149 —
+    /// everything that asks "is something playing here?" hears no) and
+    /// its SOUND ramps out (s160, THE DECLICK — `spawnTail`).
+    /// EnvOffLength.it: a voice that stopped dead left a one-sided click
+    /// where its phase-inverse twin ramped, -30.5 dBFS over the tick
+    /// against -72 on openmpt and Schism.
     fn cutVoice(self: *Player, v: *Voice) void {
-        if (v.active and (v.cur_l != 0 or v.cur_r != 0)) {
-            const tail = self.allocBgVoice();
-            tail.* = v.*;
-            tail.ramp_out = true;
-            tail.tgt_l = 0;
-            tail.tgt_r = 0;
-        }
+        self.spawnTail(v);
         v.silence();
     }
 
@@ -3352,17 +3376,25 @@ pub const Player = struct {
         }
 
         // ---- NNA: what happens to the currently playing voice
+        var moved_bg = false;
         if (self.mod.flags.instruments and ch.v.active) {
             if (inst) |ip| self.duplicateCheck(ch, chan_idx, ip, ins_idx, note_in, mapped.smp);
             if (ch.v.active) {
                 const nna = if (ch.nna_override != 255) ch.nna_override else ch.v.nna;
                 if (nna != 0) {
                     const moved = self.moveToBackground(ch, nna);
+                    moved_bg = moved != null;
                     if (moved) |bgv| self.trace(.{ .kind = .nna, .chan = chan_idx, .note = ch.v.note, .ins = ch.v.ins_idx, .a = nna, .b = self.bgSlot(bgv) });
                 }
             }
         }
         ch.nna_override = 255;
+        // ... and a note the new one CUTS (sample mode, NNA cut) goes
+        // out as a TAIL under the new note's rise (s160, THE DECLICK):
+        // the retrigger is a crossfade on both players, never a switch.
+        // `ch.v` itself is read below for the envelope carry, and then
+        // overwritten.
+        if (!moved_bg) self.spawnTail(&ch.v);
         if (empty) {
             ch.v.silence();
             return;
@@ -3376,8 +3408,6 @@ pub const Player = struct {
         const old_env_pitch = ch.v.env_pitch;
         const old_env_filt = ch.v.env_filt;
         const was_active = ch.v.active;
-        const old_ramp_l = ch.v.cur_l;
-        const old_ramp_r = ch.v.cur_r;
 
         const keep_vol = ch.v.vol; // possibly set by the ins column already
         ch.v = .{};
@@ -3392,21 +3422,14 @@ pub const Player = struct {
         ch.v.vol = if (cell.ins != 0) smp.vol else keep_vol;
         ch.v.sample_gvl = smp.global_vol;
         ch.v.freq = freq;
-        // RAMP FROM THE OLD GAIN, NO CLICK — and since XXV.k that
-        // gain is honest: a voice that ENDED zeroes its own ramp on
-        // the way out (Voice.silence, FINDINGS F23), so `old_ramp_*`
-        // is either the level the previous voice is still emitting or
-        // exactly 0. Before, a channel that was cut and then
-        // retriggered ramped from a level nothing had emitted since
-        // the cut — inaudible while every gain is positive, and
-        // visible on a SURROUND channel, where the right side ramped
-        // from a stale POSITIVE value through zero to its negative
-        // target and the fold-down failed to cancel for one 10 ms
-        // window (surround.it's blocks 5 and 7 carried exactly one
-        // each).
-        ch.v.cur_l = old_ramp_l;
-        ch.v.cur_r = old_ramp_r;
-        ch.v.fast_ramp = true; // a note is a SET (s160)
+        // EVERY NOTE RISES FROM ZERO (s160, THE DECLICK): over 363 us,
+        // 17 samples at 48 kHz, on openmpt and Schism alike, whatever
+        // the channel was playing — the old voice is a background note
+        // or a tail by now and ramps on beside it. Until s160 the new
+        // voice started from the old one's gain, which under NNA
+        // CONTINUE sounded the old level TWICE for 1 ms (12159 on a
+        // 6144 DC probe, both players 6508).
+        ch.v.fast_ramp = true;
         ch.target_freq = freq;
         ch.note_ok = true;
         if (chan_idx < itf.MAX_CHANNELS) { // the UI's note flash
@@ -4144,6 +4167,16 @@ pub const Player = struct {
         if (ch.retrig_count >= y) {
             if (!ch.v.active) return;
             ch.retrig_count = 0;
+            // THE RETRIGGER CROSSFADES (s160, THE DECLICK): the sound
+            // that was playing ramps out as a tail, its waveform still
+            // running, while the restarted voice rises from zero —
+            // measured on a position ramp, Q03: 4317 falling to 65 over
+            // 46 samples on openmpt (45 on Schism) under the new start.
+            self.spawnTail(&ch.v);
+            ch.v.cur_l = 0;
+            ch.v.cur_r = 0;
+            ch.v.ramp_n = 0;
+            ch.v.fast_ramp = true;
             ch.v.pos = 0;
             ch.v.reverse = false;
             ch.v.vol = switch (x) {
@@ -8284,19 +8317,19 @@ test "s147: the volume column's vibrato wins the depth, and the two columns add 
     try std.testing.expectEqual(one, ch.v.out_freq);
 }
 
-test "s147: a voice that ENDS zeroes its ramp, and a sounding one hands it on" {
-    // FINDINGS F23, taken in XXV.k. noteOn carries the previous
-    // voice's cur_l/cur_r into the new one so a retrigger ramps from
-    // the old gain instead of clicking up from zero. That is right
-    // while the old voice was still SOUNDING and wrong once it ended:
-    // a voice that is cut stops being mixed WITHOUT ramping down, so
-    // its stored gains describe output nothing has emitted since. The
-    // next note then ramps out of a level that is not there.
+test "s147/s160: a voice that ENDS zeroes its ramp, and a sounding one leaves a TAIL" {
+    // FINDINGS F23, taken in XXV.k: a voice that ends zeroes its own
+    // gains, so the next note never ramps out of a level nothing is
+    // emitting (a SURROUND channel's right side ramped from a stale
+    // positive value through zero, surround.it's blocks 5 and 7).
     //
-    // Invisible while every gain is positive; visible on a SURROUND
-    // channel, where the right side ramps from a stale POSITIVE value
-    // through zero to its negative target and the fold-down does not
-    // cancel for one 10 ms window (surround.it's blocks 5 and 7).
+    // s160 THE DECLICK replaced the other half. Until then a note that
+    // displaced a SOUNDING one started from its gain ("ramp from the
+    // old gain"); both reference players instead start every note from
+    // ZERO and let the old sound ramp out underneath as a tail — a
+    // crossfade, measured on a DC probe (the sum peaks at 6940 on a
+    // 6144 DC while the old voice falls over 46 samples and the new one
+    // rises over 17).
     const gpa = std.testing.allocator;
     var smp_data = [_]i16{0} ** 64;
     var samples = [1]itf.Sample{.{ .length = 64, .data = &smp_data }};
@@ -8314,13 +8347,17 @@ test "s147: a voice that ENDS zeroes its ramp, and a sounding one hands it on" {
     p.* = Player.init(&mod, 48000);
     const ch = &p.channels[0];
 
-    // ---- A SOUNDING VOICE HANDS ITS GAIN ON, exactly as before.
+    // ---- A SOUNDING VOICE LEAVES A TAIL, and the new note rises from 0.
     p.noteOn(ch, 61, 1);
     ch.v.cur_l = 0.25;
     ch.v.cur_r = -0.25; // a surround voice's right side is negative
     p.noteOn(ch, 61, 1);
-    try std.testing.expectEqual(@as(f32, 0.25), ch.v.cur_l);
-    try std.testing.expectEqual(@as(f32, -0.25), ch.v.cur_r);
+    try std.testing.expectEqual(@as(f32, 0), ch.v.cur_l);
+    try std.testing.expectEqual(@as(f32, 0), ch.v.cur_r);
+    try std.testing.expect(p.bg[0].active and p.bg[0].ramp_out);
+    try std.testing.expectEqual(@as(f32, 0.25), p.bg[0].cur_l);
+    try std.testing.expectEqual(@as(f32, -0.25), p.bg[0].cur_r);
+    p.bg[0].silence();
 
     // ---- A CUT VOICE HANDS ON NOTHING. The cut is what the row
     // `^^^` does (handleNote's NOTE_CUT arm); the gains go with it.
@@ -9242,6 +9279,48 @@ test "s160 THE DECLICK: a rise takes 363 us, a fall 952 us, a slide the whole ti
     }
     try std.testing.expectEqual(@as(u32, 0), w.ramp_n); // 1000 samples > 960: landed
     try std.testing.expectEqual(@as(f32, 0.25), w.cur_l);
+}
+
+test "s160 THE DECLICK: under NNA CONTINUE the new note rises from zero beside the old one" {
+    // Both players: the old voice keeps its level (6144) and the new
+    // v32 note climbs 6144 -> 9216 over 17 samples. DUET started the new
+    // voice at the OLD one's gain, so the channel sounded its level
+    // twice for a millisecond (12159).
+    var smp_data = [_]i16{0} ** 64;
+    var samples = [1]itf.Sample{.{ .length = 64, .data = &smp_data, .vol = 64, .flags = .{ .loop = true }, .loop_begin = 0, .loop_end = 64 }};
+    var insts = [1]itf.Instrument{itf.blankInstrument()};
+    for (&insts[0].note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 1 };
+    insts[0].nna = 1; // continue
+    var mod = itf.Module{
+        .gpa = undefined,
+        .arena = undefined,
+        .flags = .{ .instruments = true, .stereo = true },
+        .samples = &samples,
+        .instruments = &insts,
+    };
+    const p = try std.testing.allocator.create(Player);
+    defer std.testing.allocator.destroy(p);
+    p.* = Player.init(&mod, 48000);
+    const ch = &p.channels[0];
+    ch.cell = .{ .note = 61, .ins = 1 };
+    p.triggerCell(ch);
+    ch.v.cur_l = 0.3;
+    ch.v.cur_r = 0.3;
+    ch.cell = .{ .note = 63, .ins = 1 };
+    p.triggerCell(ch);
+    try std.testing.expectEqual(@as(f32, 0), ch.v.cur_l); // the new note: from zero
+    const old = &p.bg[0];
+    try std.testing.expect(old.active and !old.ramp_out); // a NOTE, not a tail
+    try std.testing.expectEqual(@as(f32, 0.3), old.cur_l);
+    // ... and a `Qxy` retrigger is a crossfade: the tail, then the rise
+    p.bg[0].silence();
+    ch.v.cur_l = 0.3;
+    ch.cell = .{ .fx = Player.fxIdx('Q'), .fxparam = 0x01 };
+    p.ticks_since_row = 1;
+    p.handleEffect(ch, false);
+    try std.testing.expectEqual(@as(f32, 0), ch.v.cur_l);
+    try std.testing.expect(p.bg[0].active and p.bg[0].ramp_out);
+    try std.testing.expectEqual(@as(f32, 0.3), p.bg[0].cur_l);
 }
 
 test "XXVII.b: a cut RAMPS the sound out, though the voice ends at once" {
