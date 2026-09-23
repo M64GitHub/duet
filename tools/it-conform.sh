@@ -6,6 +6,8 @@
 #   sh tools/it-conform.sh            # the board
 #   sh tools/it-conform.sh --gaps     # only the rows we fail, with the
 #                                     #   note that says what each tests
+#   sh tools/it-conform.sh --cross    # the three lists the SECOND WITNESS
+#                                     #   sorts our GAPs into (s158)
 #
 # WHAT THIS IS. tests/corpus/openmpt-tests/ holds all 140 modules
 # published at https://resources.openmpt.org/player_tests/it/ — the
@@ -70,11 +72,37 @@ command -v openmpt123 >/dev/null 2>&1 || {
 # change to the command above — a flag, a rate, the cap — would have
 # been scored against references the old command made, silently and for
 # as long as the directory survived. The stamp is the command itself.
-STAMP="$OMP --end-time $CAP"
+# ... AND WHO MADE IT (s158): brew upgrades libopenmpt silently, and a
+# board judged against a NEWER oracle than the one that pinned it would
+# blame the oracle's move on our engine. The version string is part of
+# the stamp, so an upgrade re-renders the references and says so, and
+# the header line below names both players every run.
+OMP_VER=$(openmpt123 --version 2>/dev/null | head -1 | sed 's/,.*//')
+STAMP="$OMP --end-time $CAP  [$OMP_VER]"
 if [ "$(cat "$T/.oracle-stamp" 2>/dev/null)" != "$STAMP" ]; then
+    if [ -f "$T/.oracle-stamp" ]; then
+        was=$(sed -n 's/.*\[\(.*\)\]$/\1/p' "$T/.oracle-stamp")
+        echo "it-conform: the oracle changed (${was:-a stamp from before s158, no version} -> $OMP_VER) — re-rendering every reference"
+    fi
     rm -f "$T"/*.it.wav
     printf '%s' "$STAMP" > "$T/.oracle-stamp"
 fi
+
+# THE SECOND WITNESS (s158). Every file is rendered a THIRD time, by
+# Schism Tracker through tools/schism-render.sh (headless, 48 kHz, never
+# resampled — that script carries the rate law), and it-conform.py judges
+# that render with the SAME judge the row gives ours. The column answers
+# one question per GAP: does a second Impulse-Tracker-law player get this
+# file right? 36 of our 51 GAPs it does (both players agree there is a
+# right answer we miss — the chaseable pool); 15 it fails too (contested
+# corners); and 16 files WE pass it fails, which is why it is a witness
+# and not an authority. IT_CONFORM_SCHISM=0 skips it; without a Schism
+# binary the column reads `-`. The cache is keyed on the Schism binary
+# AND the wrapper, the way ours is keyed on $BIN.
+SCHISM_BIN="${SCHISM:-/Applications/Schism Tracker.app/Contents/MacOS/schismtracker}"
+[ -x "$SCHISM_BIN" ] || SCHISM_BIN="$(command -v schismtracker 2>/dev/null || true)"
+[ "${IT_CONFORM_SCHISM:-1}" = "0" ] && SCHISM_BIN=""
+[ -n "$SCHISM_BIN" ] || echo "it-conform: no Schism Tracker — the schism column reads -"
 
 n=0
 for f in "$CORPUS"/*.it; do
@@ -86,6 +114,14 @@ for f in "$CORPUS"/*.it; do
         cp "$f" "$T/$name.it"
         $OMP --end-time "$CAP" "$T/$name.it" >/dev/null 2>&1
     fi
+    if [ -n "$SCHISM_BIN" ]; then
+        if ! { [ -f "$T/$name-schism.wav" ] && [ "$T/$name-schism.wav" -nt "$SCHISM_BIN" ] \
+               && [ "$T/$name-schism.wav" -nt tools/schism-render.sh ]; }; then
+            SCHISM="$SCHISM_BIN" sh tools/schism-render.sh "$T/$name-schism.wav" "$f" \
+                || rm -f "$T/$name-schism.wav"
+        fi
+    fi
 done
-echo "== THE CONFORMANCE SUITE — $n openmpt IT player tests, both engines =="
+SCH_VER=""; [ -n "$SCHISM_BIN" ] && SCH_VER=$(SCHISM="$SCHISM_BIN" sh tools/schism-render.sh --version)
+echo "== THE CONFORMANCE SUITE — $n openmpt IT player tests  .  oracle $OMP_VER$([ -n "$SCH_VER" ] && echo "  .  witness $SCH_VER") =="
 python3 tools/it-conform.py "$T" "$@"

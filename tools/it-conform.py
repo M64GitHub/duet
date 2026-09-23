@@ -89,8 +89,24 @@ TWO NUMBERS PER ROW, AND THEY ANSWER DIFFERENT QUESTIONS.
     That is the point: a scored known-bad row is worth more than an
     unscored one, and until XXV.j these 125 files had no row at all.
 
+THE SECOND WITNESS (s158). When the directory also holds
+`<name>-schism.wav` — Schism Tracker's render, made by
+tools/schism-render.sh at 48 kHz — every row is judged a SECOND time,
+with the same judge and the same bar, on that render, and the result
+is the `schism` column: PASS, GAP, or `-` when there is no render.
+Schism plays Impulse Tracker's law with no tracker-stamp branch,
+exactly as DUET does, so the column sorts our GAPs into two pools:
+the files a second IT-law player gets RIGHT (both players agree there
+is a right answer we miss — chase these) and the files it fails too
+(a contested corner, or an openmpt-ism). It also lists the files WE
+pass and Schism fails, which is why it is a witness and never the
+oracle: the `pin`, DRIFT and LEN-DIFF stay OURS, and the schism column
+carries no pin at all — it is re-measured every run and moves when
+Schism does. `--cross` prints the three lists in full.
+
   it-conform.py <dir>            # the board
   it-conform.py <dir> --gaps     # the GAP rows only
+  it-conform.py <dir> --cross    # the second witness's three lists
   it-conform.py <dir> --csv      # raw rows
   it-conform.py <dir> --pins     # THE TABLE with today's numbers in the
                                  #   pin and bar columns, to paste back
@@ -331,31 +347,56 @@ def pitch_sides(path):
     return None if st is None else st[0]
 
 
-def measure(d, name, want_pitch=False):
-    """Everything any judge could want, for one file, both engines."""
-    lo, ro, sr = read_stereo(f"{d}/{name}-ours.wav")
-    lr, rr, _ = read_stereo(f"{d}/{name}.it.wav")
-    mo, mr = mono(lo, ro), mono(lr, rr)
-    e_lo, e_ro = sc.envelope(lo, sr, 50), sc.envelope(ro, sr, 50)
-    e_lr, e_rr = sc.envelope(lr, sr, 50), sc.envelope(rr, sr, 50)
-    e1, e2 = sc.envelope(mo, sr, 50), sc.envelope(mr, sr, 50)
+def lag_corr(e1, e2):
+    """The envelope correlation with it-ab's +-1 s lag search."""
     best = -2.0
     for lag in range(-20, 21):
         c = sc.pearson(e1[max(0, -lag):], e2[max(0, lag):])
         if c > best:
             best = c
+    return best
+
+
+def one_render(path, sr_want=None):
+    """One stereo wav -> its two channels, mono, envelopes, sides, rms."""
+    l, r, sr = read_stereo(path)
+    if sr_want is not None and sr != sr_want:
+        raise RuntimeError(f"{path}: {sr} Hz against {sr_want} — never resample "
+                           "(GOTCHAS § THE SECOND WITNESS)")
+    m = mono(l, r)
+    return {"sr": sr, "dur": len(l) / sr, "rms": rms_db(m),
+            "env": sc.envelope(m, sr, 50),
+            "sides": sc.pearson(sc.envelope(l, sr, 50), sc.envelope(r, sr, 50)),
+            "vac": l == r}
+
+
+def measure(d, name, want_pitch=False):
+    """Everything any judge could want, for one file, both engines —
+    and, when `<name>-schism.wav` is there, THE SECOND WITNESS's numbers
+    under the `_s` keys (s158)."""
+    o = one_render(f"{d}/{name}-ours.wav")
+    r = one_render(f"{d}/{name}.it.wav", o["sr"])
     po = pr = None
     if want_pitch:
         po = pitch_sides(f"{d}/{name}-ours.wav")
         pr = pitch_sides(f"{d}/{name}.it.wav")
-    return {
+    m = {
         "pitch_o": po, "pitch_r": pr,
-        "dur_o": len(lo) / sr, "dur_r": len(lr) / sr,
-        "rms_o": rms_db(mo), "rms_r": rms_db(mr),
-        "sides_o": sc.pearson(e_lo, e_ro), "sides_r": sc.pearson(e_lr, e_rr),
-        "vac_o": lo == ro, "vac_r": lr == rr,
-        "corr": best,
+        "dur_o": o["dur"], "dur_r": r["dur"],
+        "rms_o": o["rms"], "rms_r": r["rms"],
+        "sides_o": o["sides"], "sides_r": r["sides"],
+        "vac_o": o["vac"], "vac_r": r["vac"],
+        "corr": lag_corr(o["env"], r["env"]),
+        "schism": False,
     }
+    sp = f"{d}/{name}-schism.wav"
+    if os.path.exists(sp):
+        w = one_render(sp, o["sr"])
+        m.update({"schism": True, "dur_s": w["dur"], "rms_s": w["rms"],
+                  "sides_s": w["sides"], "vac_s": w["vac"],
+                  "corr_s": lag_corr(w["env"], r["env"]),
+                  "pitch_s": pitch_sides(sp) if want_pitch else None})
+    return m
 
 
 def parse_table():
@@ -368,41 +409,47 @@ def parse_table():
     return rows
 
 
-def judge_row(judge, pin, bar, m):
-    """-> (ours, unit, passed, drift, premise) for one row."""
+def judge_row(judge, pin, bar, m, who="o"):
+    """-> (value, unit, passed, drift, premise) for one row.
+
+    `who` picks the render the judge reads: "o" is OURS (the pinned
+    engine — DRIFT means something), "s" is THE SECOND WITNESS (s158:
+    the same judge and bar on Schism's render, no pin, so `drift` is
+    always False there)."""
     premise = ""
     rnd = judge.endswith("~")
     judge = judge.rstrip("~")
     tol = DRIFT_CORR_RANDOM if rnd else DRIFT_CORR
+    pinned = who == "o"
     if judge == "sides":
-        ours = m["sides_o"]
+        ours = m["sides_" + who]
         # VACUOUS is about OUR render: identical channels make the judge
         # unfailable. The ORACLE's being identical only means it passes
         # its own file perfectly, which is the premise, not a problem.
-        if m["vac_o"]:
+        if m["vac_" + who]:
             premise = "VACUOUS"
         elif m["sides_r"] < 0.95:
             premise = "ORACLE-MOVED"
-        return ours, "", ours >= bar, abs(ours - pin) > tol, premise
+        return ours, "", ours >= bar, pinned and abs(ours - pin) > tol, premise
     if judge == "pitch":
-        ours = m["pitch_o"]
+        ours = m["pitch_" + who]
         if ours is None:
             return 0.0, "c", False, False, "NO-PITCH"
         if m["pitch_r"] is None or m["pitch_r"] > bar:
             premise = "ORACLE-MOVED"
-        return ours, "c", ours <= bar, abs(ours - pin) > DRIFT_CENTS, premise
+        return ours, "c", ours <= bar, pinned and abs(ours - pin) > DRIFT_CENTS, premise
     if judge == "corr":
-        ours = m["corr"]
-        return ours, "", ours >= bar, abs(ours - pin) > tol, premise
+        ours = m["corr" if pinned else "corr_s"]
+        return ours, "", ours >= bar, pinned and abs(ours - pin) > tol, premise
     if judge == "silent":
-        ours = m["rms_o"]
+        ours = m["rms_" + who]
         want = round(m["rms_r"] + SILENCE_BAR_MARGIN, 1)
         if abs(want - bar) > DRIFT_DB:
             premise = "ORACLE-MOVED"
-        return ours, "dB", ours <= bar, abs(ours - pin) > DRIFT_DB, premise
+        return ours, "dB", ours <= bar, pinned and abs(ours - pin) > DRIFT_DB, premise
     if judge == "level":
-        ours = m["rms_o"] - m["rms_r"]
-        return ours, "dB", abs(ours) <= bar, abs(ours - pin) > DRIFT_DB, premise
+        ours = m["rms_" + who] - m["rms_r"]
+        return ours, "dB", abs(ours) <= bar, pinned and abs(ours - pin) > DRIFT_DB, premise
     return 0.0, "", None, False, premise
 
 
@@ -427,19 +474,37 @@ def emit_pins(d, rows):
             print(f"{name:<34}{judge:<8}{ours:+6.1f} {nbar:>6.1f}  {note}")
 
 
+def witness(judge, bar, m):
+    """THE SECOND WITNESS's cell: (verdict word, value string). The same
+    judge and bar as ours, on Schism's render; `-` when there is none.
+    A length disagreement is APPENDED, never folded into the verdict:
+    Schism's disk writer stops at the song's end where openmpt123 plays
+    to the cap, so its length is information, not a judgement."""
+    if not m.get("schism") or judge.rstrip("~") in ("none", "swing"):
+        return "-", ""
+    v, unit, ok, _, _ = judge_row(judge, 0.0, bar, m, who="s")
+    vs = f"{v:+.3f}" if unit == "" else f"{v:+.1f}"
+    word = "PASS" if ok else "GAP"
+    if abs(m["dur_s"] - m["dur_r"]) > max(LEN_TOL_S, LEN_TOL_FRAC * max(m["dur_r"], 0.01)):
+        word += " LEN"
+    return word, vs
+
+
 def main():
     d = sys.argv[1]
     only_gaps = "--gaps" in sys.argv
+    cross = "--cross" in sys.argv
     csv = "--csv" in sys.argv
     rows = parse_table()
     if "--pins" in sys.argv:
         emit_pins(d, rows)
         return
     npass = ngap = nnone = ndrift = nlen = nruled = 0
+    ws_pass = ws_gap = 0
     out = []
     for name, judge, pin, bar, note in rows:
         if not os.path.exists(f"{d}/{name}-ours.wav"):
-            out.append((name, judge, "", "", "MISSING", note))
+            out.append((name, judge, "", "", "MISSING", note, "-", ""))
             continue
         m = measure(d, name, judge.rstrip("~") == "pitch")
         lendiff = abs(m["dur_o"] - m["dur_r"]) > max(
@@ -472,27 +537,60 @@ def main():
         elif ruled:
             verdict += " LEN-RULED"
             nruled += 1
+        w_word, w_val = witness(judge, bar, m)
+        if w_word.startswith("PASS"):
+            ws_pass += 1
+        elif w_word.startswith("GAP"):
+            ws_gap += 1
         out.append((name, judge, ours_s,
                     f"{pin:+.3f}" if judge.rstrip("~") in ("sides", "corr")
                     else (f"{pin:+.1f}"
                           if judge.rstrip("~") in ("silent", "level", "pitch")
                           else "-"),
-                    verdict, note))
+                    verdict, note, w_word, w_val))
     if csv:
         for r in out:
             print(",".join(str(x).replace(",", ";") for x in r))
         return
-    print(f"{'file':<34}{'judge':<7}{'ours':>8}{'pin':>8}  verdict")
-    for name, judge, ours_s, pin_s, verdict, note in out:
-        if only_gaps and verdict.startswith("PASS"):
-            continue
-        print(f"{name:<34}{judge:<7}{ours_s:>8}{pin_s:>8}  {verdict}")
-        if only_gaps and note:
-            print(f"{'':<34}{note}")
+    have_w = any(r[6] != "-" for r in out)
+    # THE CROSS: our verdict against the witness's, per file
+    chase = [r for r in out if r[4].startswith("GAP") and r[6].startswith("PASS")]
+    both = [r for r in out if r[4].startswith("GAP") and r[6].startswith("GAP")]
+    theirs = [r for r in out if r[4].startswith("PASS") and r[6].startswith("GAP")]
+    if cross:
+        for title, rs in (("OUR GAP, SCHISM PASS — both players agree there is a "
+                           "right answer we miss: THE CHASEABLE POOL", chase),
+                          ("BOTH GAP — a contested corner, or an openmpt-ism", both),
+                          ("WE PASS, SCHISM GAP — why the witness is not the oracle", theirs)):
+            print(f"\n== {title} ({len(rs)})")
+            print(f"   {'file':<34}{'judge':<7}{'ours':>8}{'schism':>8}")
+            for name, judge, ours_s, _, verdict, note, w_word, w_val in rs:
+                print(f"   {name:<34}{judge:<7}{ours_s:>8}{w_val:>8}")
+        print()
+    if not cross or only_gaps:
+        head = f"{'file':<34}{'judge':<7}{'ours':>8}{'pin':>8}  verdict"
+        if have_w:
+            head += f"{'':<{max(1, 30 - 8)}}schism"
+        print(head)
+        for name, judge, ours_s, pin_s, verdict, note, w_word, w_val in out:
+            if only_gaps and verdict.startswith("PASS"):
+                continue
+            line = f"{name:<34}{judge:<7}{ours_s:>8}{pin_s:>8}  {verdict}"
+            if have_w and w_word != "-":
+                line = f"{line:<87} {w_word} {w_val}"
+            print(line)
+            if only_gaps and note:
+                print(f"{'':<34}{note}")
     total = npass + ngap + nnone
     print(f"-- {total} files: {npass} PASS, {ngap} GAP, {nnone} not scored"
           f"  .  DRIFT {ndrift}  LEN-DIFF {nlen}"
           + (f"  LEN-RULED {nruled}" if nruled else ""))
+    if have_w:
+        # worded so that battery-check's conformance facts ("83 PASS",
+        # "51 GAP" — OUR numbers) never read the witness's as ours
+        print(f"-- the second witness passes {ws_pass}, fails {ws_gap}  .  "
+              f"our GAP + schism PASS {len(chase)}  .  both GAP {len(both)}  .  "
+              f"we PASS + schism GAP {len(theirs)}")
     for name in sorted(n for n in LEN_RULED if any(r[0] == n for r in out)):
         if only_gaps:
             print(f"   LEN-RULED {name}: {LEN_RULED[name]}")
