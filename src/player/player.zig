@@ -4053,7 +4053,15 @@ pub const Player = struct {
     fn volSlide(self: *Player, ch: *Channel, param: u8, tick0: bool) void {
         _ = self;
         const s = volSlideAmount(&ch.mem_vol_slide, param);
-        if (s.fine == tick0) ch.v.vol = std.math.clamp(ch.v.vol + s.delta, 0, MAX_VOL);
+        // ITTECH.TXT:838/841 (s161, XXVII F23): "Dx0 … If x = F, then
+        // slide up volume by 15 straight away also (for S3M compat)",
+        // and the mirror for D0x. DF0 and D0F are the only normal slides
+        // with |delta| 15, so they ALSO run on tick 0. D only (K and L
+        // are D here, measured on both players); N, P and W carry no
+        // such clause.
+        const s3m = !s.fine and (s.delta == 15 or s.delta == -15);
+        if (s.fine == tick0 or (tick0 and s3m))
+            ch.v.vol = std.math.clamp(ch.v.vol + s.delta, 0, MAX_VOL);
     }
 
     fn chanVolSlide(self: *Player, ch: *Channel, param: u8, tick0: bool) void {
@@ -9912,6 +9920,48 @@ const DelayRig = struct {
         unreachable;
     }
 };
+
+test "s161: D0F and DF0 slide on the row's first tick too — D only, and every SEx repetition's" {
+    // ITTECH.TXT:838/841: "Dx0 … If x = F, then slide up volume by 15
+    // straight away also (for S3M compat)", and "D0x … If x = F, then
+    // slide down volume by 15 straight away also". Measured on openmpt
+    // and Schism with a DC probe at speed 3: v64 D0F reads 64 -> 49 on
+    // tick 0, then 34, 19; K0F and LF0 do the same, N0F does not.
+    // tests/corpus/inst/d0f-first-tick.it is the audible half.
+    const gpa = std.testing.allocator;
+    const r = try gpa.create(DelayRig);
+    defer gpa.destroy(r);
+    r.* = .{};
+    const D = Player.fxIdx('D');
+    r.cell(0).* = .{ .note = 61, .ins = 1, .volcmd = .vol, .volparam = 64 };
+    r.cell(1).* = .{ .fx = D, .fxparam = 0x0F };
+    r.cell(2).* = .{ .volcmd = .vol, .volparam = 20, .fx = D, .fxparam = 0xF0 };
+    r.cell(3).* = .{ .volcmd = .vol, .volparam = 10, .fx = D, .fxparam = 0x00 }; // recalls F0
+    r.cell(4).* = .{ .volcmd = .vol, .volparam = 64, .fx = D, .fxparam = 0x0E };
+    r.cell(5).* = .{ .volcmd = .vol, .volparam = 64, .fx = Player.fxIdx('N'), .fxparam = 0x0F };
+    r.cell(6).* = .{ .volcmd = .vol, .volparam = 64, .fx = D, .fxparam = 0x0F };
+    r.cell2(6).* = .{ .fx = Player.fxIdx('S'), .fxparam = 0xE1 };
+    r.start(3);
+    r.untilRow(1);
+    try std.testing.expectEqual(@as(i32, 49), r.p.channels[0].v.vol); // tick 0 of D0F
+    r.untilRow(2);
+    try std.testing.expectEqual(@as(i32, 35), r.p.channels[0].v.vol); // 19, then v20 + 15
+    r.untilRow(3);
+    try std.testing.expectEqual(@as(i32, 25), r.p.channels[0].v.vol); // 64 clipped; v10 + 15
+    r.untilRow(4);
+    try std.testing.expectEqual(@as(i32, 64), r.p.channels[0].v.vol); // D0E: tick 0 is flat
+    r.untilRow(5);
+    try std.testing.expectEqual(@as(i32, 64), r.p.channels[0].v.vol); // N0F: the channel's, later
+    try std.testing.expectEqual(@as(i32, 64), r.p.channels[0].chan_vol);
+    r.untilRow(6);
+    try std.testing.expectEqual(@as(i32, 49), r.p.channels[0].v.vol);
+    r.p.processTick();
+    r.p.processTick();
+    try std.testing.expectEqual(@as(i32, 19), r.p.channels[0].v.vol);
+    // D0F under SE1: the repetition's tick 0 slides too (both players)
+    r.p.processTick();
+    try std.testing.expectEqual(@as(i32, 4), r.p.channels[0].v.vol);
+}
 
 test "s158-d: a row delay's repetition is not a note start — the volume column's fine slide runs ONCE" {
     // ITTECH.TXT's flow chart (the "Effect Info" section): when the

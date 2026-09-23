@@ -1855,6 +1855,32 @@ def inst_corpus(dirpath):
     s.orders = [0]
     emit(s, "s78-env-on.it")
 
+    # d0f-first-tick (s161, XXVII F23): D0F AND DF0 ALSO SLIDE ON TICK 0.
+    # ITTECH.TXT:838/841 — "Dx0 … If x = F, then slide up volume by 15
+    # straight away also (for S3M compat)", the mirror for D0x — so the
+    # two are a normal slide PLUS a fine one. One sequence at speed 3,
+    # then again at speed 6 (A06): D0F from v64, DF0 up into the clip,
+    # D0F down into the floor on tick 0 itself, DF0 from v08, D00
+    # recalling D0F, K0F and LF0 (both are D here: measured on openmpt
+    # and Schism), and two controls, D0E (tick 0 flat) and DFF (fine up,
+    # tick 0 only). Until s161 DUET ran D0F one tick late all row
+    # (`aciddreams`' v64 D0F chopper, CH05/CH06).
+    s, t = song("d0f first tick")
+    s.speed = 3
+    for pi, head in enumerate((None, "A06")):
+        p = s.pattern(rows=64)
+        for r, vol, fx in [(0, 64, head), (4, None, "D0F"), (8, 40, "DF0"),
+                           (12, 64, "D0F"), (16, 10, "D0F"),
+                           (20, 8, "DF0"), (24, 64, "D0F"), (26, None, "D00"),
+                           (28, 64, "K0F"), (32, 20, "LF0"),
+                           (36, 64, "D0E"), (40, 40, "DFF"),
+                           (44, 64, None)]:
+            p.set(r, 0, note="C-5" if r == 0 else None,
+                  ins=t if r == 0 else 0, vol=vol, fx=fx)
+        p.set(48, 0, note="^^^")  # silence judges no end-of-song rounding
+        s.orders.append(pi)
+    emit(s, "d0f-first-tick.it")
+
     # env-sustain: attack to a SUSTAIN-LOOP plateau, note off at row 32
     # (3.84 s) releases it down the 30->80-tick ramp (1.0 s).
     s, t = song("env sustain")

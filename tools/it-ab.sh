@@ -260,6 +260,7 @@ panruled() { # panruled <name> <file> <sections> <signature>
 echo "== the instrument corpus (tests/corpus/inst) =="
 corr env-decay      tests/corpus/inst/env-decay.it      +1.000
 corr s78-env-on     tests/corpus/inst/s78-env-on.it     +1.000   # s158 XXVII.b: S78 turns a switched-off envelope ON for the note
+corr d0f-first-tick tests/corpus/inst/d0f-first-tick.it +1.000   # s161 XXVII F23: D0F/DF0 also slide on tick 0 (was +0.980)
 corr env-sustain    tests/corpus/inst/env-sustain.it    +1.000
 corr env-loop       tests/corpus/inst/env-loop.it       +0.992
 corr env-carry      tests/corpus/inst/env-carry.it      +1.000

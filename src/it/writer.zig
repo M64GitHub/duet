@@ -473,7 +473,7 @@ test "writer round-trips the entire corpus (semantic + byte idempotence)" {
     // 15 -> 140. That is the widest the round trip has ever been: 140
     // modules written by OTHER PEOPLE'"'"'S trackers, every one of them
     // load -> write -> load -> write byte-identical.
-    try std.testing.expectEqual(@as(usize, 181), total); // +s78-env-on s158; +mono-flag{,-stereo} s153
+    try std.testing.expectEqual(@as(usize, 182), total); // +d0f-first-tick s161; +s78-env-on s158; +mono-flag{,-stereo} s153
 }
 
 test "a fresh createEmpty song round-trips through write + load" {
