@@ -363,7 +363,11 @@ const Channel = struct {
     pending_smp: u8 = 0, // 1-based instrument/sample number for next trigger
     target_freq: i32 = 0, // tone portamento goal (fg voice)
     nna_override: u8 = 255, // S73-S76 (255 = none)
-    note_ok: bool = false, // last trigger was a real note (not cut/off/fade)
+    /// The channel's last-note memory is a NOTE (not cut/off/fade). It
+    /// starts TRUE with `last_note` at C-0 (s159, XXVII.b): IT seeds the
+    /// memory with C-0, so a fresh channel's lone instrument number
+    /// plays C-0 (openmpt's InitialNoteMemory.it).
+    note_ok: bool = true,
     /// THE CHANNEL'S LAST NOTE, as the PATTERN spelled it (s148,
     /// XXVI.b) — not `v.note`, which is the note-map's translation and
     /// belongs to the voice. It exists for one reader: the empty-map
@@ -3037,18 +3041,24 @@ pub const Player = struct {
                 // notes"), so a cell that ended a note leaves nothing
                 // for an instrument number to re-play — OffsetWithInstr
                 // rows 03, 04 and 0B are exactly that, `Oxx` included.
+                //
+                // WHAT IS RE-PLAYED IS THE CHANNEL'S LAST-NOTE MEMORY
+                // (s159, XXVII.b): the note the PATTERN spelled, C-0 on
+                // a fresh channel. It was `ch.v.note` — the note the map
+                // had already translated, translated again by noteOn,
+                // and 0 on a channel that had never played.
                 if (cell.ins != 0 and ch.note_ok and
-                    ch.v.note >= 1 and ch.v.note <= 120)
+                    ch.last_note >= 1 and ch.last_note <= 120)
                 {
                     const same = ch.v.active and if (self.mod.flags.instruments)
                         self.instrumentFor(cell.ins) == ch.v.ins
                     else blk: {
-                        const m = self.sampleForNote(cell.ins, ch.v.note);
+                        const m = self.sampleForNote(cell.ins, ch.last_note);
                         break :blk m.smp != 0 and m.smp <= self.mod.samples.len and
                             &self.mod.samples[m.smp - 1] == ch.v.smp;
                     };
                     if (!same or cell.fx == fxIdx('O'))
-                        self.noteOn(ch, ch.v.note, cell.ins);
+                        self.noteOn(ch, ch.last_note, cell.ins);
                 }
             },
             itf.NOTE_OFF => {
@@ -8716,6 +8726,50 @@ test "XXVII.b: a ^^^ ends the voice and keeps its volume for the next instrument
     ch.cell = .{ .note = 61 };
     p.triggerCell(ch);
     try std.testing.expectEqual(@as(i32, 64), ch.v.vol);
+}
+
+test "XXVII.b: a fresh channel's lone instrument number plays C-0, and the re-play is the PATTERN note" {
+    // openmpt's InitialNoteMemory.it: "The initial last note memory of
+    // each channel in Impulse Tracker is initialized to C-0. So the
+    // first lone instrument number without any note next to it will
+    // play a C-0 of that instrument."
+    var smp_data = [_]i16{0} ** 64;
+    var samples = [2]itf.Sample{
+        .{ .length = 64, .data = &smp_data, .vol = 64 },
+        .{ .length = 64, .data = &smp_data, .vol = 64 },
+    };
+    var mod = itf.Module{
+        .gpa = undefined,
+        .arena = undefined,
+        .flags = .{ .stereo = true },
+        .samples = &samples,
+    };
+    const p = try std.testing.allocator.create(Player);
+    defer std.testing.allocator.destroy(p);
+    p.* = Player.init(&mod, 48000);
+    const ch = &p.channels[0];
+    ch.cell = .{ .ins = 1 };
+    p.triggerCell(ch);
+    try std.testing.expect(ch.v.active);
+    try std.testing.expectEqual(@as(u8, 1), ch.v.note); // C-0
+
+    // instrument mode, a map that transposes: the re-play is the note the
+    // PATTERN spelled, mapped once — not the mapped note mapped again
+    var insts = [2]itf.Instrument{ itf.blankInstrument(), itf.blankInstrument() };
+    for (&insts) |*ip| {
+        for (&ip.note_map, 0..) |*e, n| e.* = .{ .note = @intCast(@min(n + 12, 119)), .sample = 1 };
+    }
+    insts[1].note_map[60].sample = 2;
+    mod.flags.instruments = true;
+    mod.instruments = &insts;
+    p.* = Player.init(&mod, 48000);
+    ch.cell = .{ .note = 61, .ins = 1 };
+    p.triggerCell(ch);
+    try std.testing.expectEqual(@as(u8, 73), ch.v.note); // C-6 sounds
+    ch.cell = .{ .ins = 2 }; // a different instrument re-plays C-5
+    p.triggerCell(ch);
+    try std.testing.expectEqual(@as(u8, 73), ch.v.note);
+    try std.testing.expectEqual(&samples[1], ch.v.smp.?);
 }
 
 test "XXVII.b: THE IT TRACE names a birth, the NNA move it causes, a duplicate-check hit, and survives a rewind" {
