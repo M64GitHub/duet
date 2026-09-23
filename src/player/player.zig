@@ -2547,8 +2547,14 @@ pub const Player = struct {
                 }
             }
 
-            // SDx note delay: defer everything about this cell
-            if (cell.fx == fxIdx('S') and cell.fxparam >> 4 == 0xD and !repeat) {
+            // SDx note delay: defer everything about this cell — and on
+            // EVERY play of the row, SEx's repetitions included (s158-d,
+            // XXVII.d/3). IT.TXT: "Any data - note, sample/instrument or
+            // volume in the channel will not be interpreted until x
+            // frames into the row", and a repetition is a play of the
+            // row, so a delayed note is re-triggered x frames into each
+            // one while an undelayed note is not (PatternDelay-NoteDelay).
+            if (cell.fx == fxIdx('S') and cell.fxparam >> 4 == 0xD) {
                 const d = cell.fxparam & 0xF;
                 if (d != 0) {
                     ch.note_delay = d;
@@ -9011,6 +9017,16 @@ const DelayRig = struct {
         return &self.cells[row * itf.MAX_CHANNELS];
     }
 
+    /// Channel 2's cell: SEx is a ROW's, whichever channel carries it,
+    /// so the probes put it beside the cell under test.
+    fn cell2(self: *DelayRig, row: usize) *itf.Cell {
+        return &self.cells[row * itf.MAX_CHANNELS + 1];
+    }
+
+    fn trigs(self: *DelayRig) u8 {
+        return self.p.note_trig[0].load(.monotonic);
+    }
+
     /// Wire and start. The rig is heap-allocated by the caller so the
     /// module's slices stay put.
     fn start(self: *DelayRig, speed: u8) void {
@@ -9070,4 +9086,29 @@ test "s158-d: a row delay's repetition is not a note start — the volume column
     // out 20 ms before openmpt and Schism)
     r.untilRow(5);
     try std.testing.expectEqual(@as(i32, 54), r.p.channels[0].v.vol);
+}
+
+test "s158-d: under SEx a note WITH SDx is re-triggered on every repetition, a note without it is not" {
+    // IT.TXT, SDx: "this command works like 'interpretation' delay for
+    // x frames. Any data - note, sample/instrument or volume in the
+    // channel will not be interpreted until x frames into the row" —
+    // and a repetition is a play of the row (ITTECH's chart), so the
+    // delayed cell is interpreted again x frames into each one. A cell
+    // with no delay is interpreted at the row's start and never again.
+    // openmpt's PatternDelay-NoteDelay.it, whose wiki text is exactly
+    // this pair of sentences.
+    const gpa = std.testing.allocator;
+    const r = try gpa.create(DelayRig);
+    defer gpa.destroy(r);
+    r.* = .{};
+    const S = Player.fxIdx('S');
+    r.cell(0).* = .{ .note = 61, .ins = 1, .fx = S, .fxparam = 0xD1 };
+    r.cell2(0).* = .{ .fx = S, .fxparam = 0xE3 };
+    r.cell(2).* = .{ .note = 61, .ins = 1 };
+    r.cell2(2).* = .{ .fx = S, .fxparam = 0xE3 };
+    r.start(3);
+    r.untilRow(1);
+    try std.testing.expectEqual(@as(u8, 4), r.trigs()); // once per play
+    r.untilRow(3);
+    try std.testing.expectEqual(@as(u8, 5), r.trigs()); // once per row
 }

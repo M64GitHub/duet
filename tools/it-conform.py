@@ -151,7 +151,7 @@ Fade-Porta                        corr    +1.000   0.95  a fading note picked up
 FilterEnvReset                    corr    +0.969   0.95  the filter envelope resets with the note
 FilterPortaSmpChange              corr    +0.753   0.95  a filter reset when a portamento changes the sample. GAP
 FilterPortaSmpChange-InsMode      corr    +0.319   0.95  the same in instrument mode. GAP
-FilterResetPatDelay               corr    +0.629   0.95  the filter reset under a pattern delay. GAP
+FilterResetPatDelay               corr    +0.999   0.95  the filter reset under a pattern delay. PASSES since s158-d (XXVII.d/3): +0.629 -> +0.999 — its own wiki text defers to PatternDelay-NoteDelay (a delayed note is re-triggered on every SEx repetition, so its filter resets on each), and that law was the whole gap
 FineVolColSlide                   corr    +0.985   0.95  the volume column's fine slides run once per ROW, never on SEx's repetitions. PASSES since s158-d (XXVII.d/2, ITTECH's chart: a repetition is "update-effects", not a row start). Was `sides` +0.475; with the fix our two channels come out SAMPLE-IDENTICAL — the file's own assertion met exactly — which makes `sides` vacuous, so the row is judged against the oracle like freqreset-noins (the tag's render read corr 0.776 and 4.5 dB quiet, so this judge sees the defect too; level now within 0.02 dB)
 GlobalVolFirstTick                corr    +1.000   0.95  Vxx applies on the row's first tick
 GlobalVolume-Macro                corr~   +0.650   0.95  the global/channel volume MIDI macros. GAP. RE-PINNED s147 XXV.k: OUR render never moved, the pin did -- +0.555 was one low roll of a `~` row whose oracle re-rolls a random MIDI macro every render. Six rolls measured +0.591 +0.654 +0.662 +0.666 +0.694 +0.695, so the CENTRE is +0.650 and every roll sits inside the 0.10 tolerance
@@ -180,7 +180,7 @@ OffsetWithInstr                   silent   -58.5  -50.1  Oxx beside a lone instr
 PanReset                          silent   -68.1  -61.6  only a NOTE resets panning. PASSES since s149 (XXVI.a/3 THE BARE INSTRUMENT NUMBER): its row 04 is a bare sample number, and re-playing the note re-applied the sample's default pan. -32.4 -> -68.1 dBFS
 PanResetInstr                     silent   -55.1  -51.7  the same through an instrument
 PanbrelloHold                     corr    +0.692   0.95  the panbrello offset is HELD on the rows after the command — the law XXV.f implemented. GAP: the oracle renders this one nearly silent and we do not (-0.006 -> +0.692 with s149's bare instrument number, XXVI.a/3)
-PatternDelay-NoteDelay            sides   +0.332   0.95  SDx under SEx retriggers on every repetition. GAP: ours 0.332 against the oracle's 0.991 — the `corr` row in it-ab.sh reads +0.913 and called it borderline
+PatternDelay-NoteDelay            sides   +0.586   0.95  SDx under SEx retriggers on every repetition. GAP: +0.332 -> +0.586 with s158-d's XXVII.d/3 (the re-arm); row 3's SD0 is the rest
 PatternDelays                     sides   +0.993   0.95  S6x adds up, only the FIRST SEx counts. +0.992 -> +0.993 with XXV.k/3 (the retrigger ramp)
 PatternDelaysRetrig               sides   +0.937   0.95  every multiple of speed+tickdelay is a first tick. GAP by 0.013 against the oracle's 0.986
 PitchPanReset                     silent   -56.8  -50.8  pitch/pan separation survives a note-off and yields to a pan command. PASSES since s149 (XXVI.a/3 THE BARE INSTRUMENT NUMBER). -18.6 -> -56.8 dBFS
