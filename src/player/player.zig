@@ -205,6 +205,12 @@ const Voice = struct {
     /// nothing else touches it.
     reverse: bool = false,
     keyoff: bool = false,
+    /// A CUT'S TAIL (s159, XXVII.b): a copy of a voice that `^^^` or
+    /// `SCx` ended, living in the background pool only while the
+    /// mixer ramps its gain to zero (~1 ms). Nothing reads it as a
+    /// note — it has no targets but 0, is not traced, and frees itself
+    /// when the ramp lands (`mixVoice`).
+    ramp_out: bool = false,
     /// keyoff as the PREVIOUS tick's envelopes saw it — openmpt reads
     /// dwOldFlags for the sustain check (EnvOffLength.it), so a note-off
     /// releases the sustain loop one tick later than the flag flips.
@@ -1515,9 +1521,11 @@ pub const Player = struct {
             self.trace_live[i] = ch.v.active;
         }
         for (&self.bg, 0..) |*v, k| {
-            if (self.trace_live[64 + k] and !v.active)
+            // a cut's tail (ramp_out) is sound, not a note: never traced
+            const live = v.active and !v.ramp_out;
+            if (self.trace_live[64 + k] and !live)
                 self.trace(.{ .kind = .end, .chan = v.host_chan, .slot = @intCast(1 + k), .note = v.note, .ins = v.ins_idx, .a = phase });
-            self.trace_live[64 + k] = v.active;
+            self.trace_live[64 + k] = live;
         }
     }
 
@@ -2862,6 +2870,23 @@ pub const Player = struct {
         return bgv;
     }
 
+    /// `^^^` and `SCx`: the voice ENDS now (s149 — everything that asks
+    /// "is something playing here?" hears no), and its SOUND ramps out
+    /// over the mixer's ~1 ms from a tail in the background pool (s159,
+    /// XXVII.b). Both players ramp a cut; a voice that stopped dead left
+    /// a one-sided click where a phase-inverse twin ramped (EnvOffLength.it:
+    /// -30.5 dBFS over the tick, -72 on openmpt and Schism).
+    fn cutVoice(self: *Player, v: *Voice) void {
+        if (v.active and (v.cur_l != 0 or v.cur_r != 0)) {
+            const tail = self.allocBgVoice();
+            tail.* = v.*;
+            tail.ramp_out = true;
+            tail.tgt_l = 0;
+            tail.tgt_r = 0;
+        }
+        v.silence();
+    }
+
     fn voiceKeyOff(self: *Player, v: *Voice) void {
         _ = self;
         v.keyoff = true;
@@ -2900,7 +2925,7 @@ pub const Player = struct {
             self.applyDca(&ch.v, ins.dca);
         }
         for (&self.bg) |*v| {
-            if (!v.active or v.host_chan != chan_idx) continue;
+            if (!v.active or v.ramp_out or v.host_chan != chan_idx) continue;
             if (self.dctHit(v, ins.dct, ins_idx, note, target_smp)) {
                 self.trace(.{ .kind = .dct, .chan = chan_idx, .slot = self.bgSlot(v), .note = v.note, .ins = v.ins_idx, .a = ins.dct, .b = ins.dca });
                 self.applyDca(v, ins.dca);
@@ -3241,7 +3266,7 @@ pub const Player = struct {
                 // cut, a bare `C-5`: -26.2 dBFS, the v32 level, on both;
                 // DUET zeroed it and the note was silent). openmpt's
                 // StoppedInstrSwap.it is built on it.
-                ch.v.silence();
+                self.cutVoice(&ch.v);
             },
             else => {
                 const ins_idx = if (cell.ins != 0) cell.ins else ch.pending_smp;
@@ -3905,7 +3930,7 @@ pub const Player = struct {
                 // does not happen on a row whose note is carried by the
                 // VOLUME COLUMN's tone portamento.
                 if (!(ch.cell.note >= 1 and ch.cell.note <= 120 and ch.cell.volcmd == .tone_porta)) {
-                    ch.v.silence(); // and the volume survives, as for `^^^` (s159)
+                    self.cutVoice(&ch.v); // and the volume survives, as for `^^^` (s159)
                 }
             },
             // 0xD note delay is handled in processRowEffects
@@ -3922,7 +3947,7 @@ pub const Player = struct {
     fn pastNote(self: *Player, chan_idx: u8, action: u8) void {
         var hit: u8 = 0;
         for (&self.bg) |*v| {
-            if (!v.active or v.host_chan != chan_idx) continue;
+            if (!v.active or v.ramp_out or v.host_chan != chan_idx) continue;
             hit +|= 1;
             switch (action) {
                 0 => v.silence(),
@@ -4246,6 +4271,11 @@ pub const Player = struct {
     /// voices, frozen from the voice itself for bg voices.
     fn voiceTick(self: *Player, v: *Voice, note_vol: i32, chan_vol: i32, pan_in: i32) void {
         if (!v.active) return;
+        if (v.ramp_out) { // a cut's tail: nothing but the ramp to zero
+            v.tgt_l = 0;
+            v.tgt_r = 0;
+            return;
+        }
 
         var env_vol: i32 = 64;
         // the trigger-drawn pan offset (PPS + random pan) rides ON TOP
@@ -4613,7 +4643,7 @@ pub const Player = struct {
             if (!v.active) continue;
             v.out_freq = v.freq;
             self.voiceTick(v, v.vol, v.chan_vol, v.pan);
-            if (self.trace_state_mask != 0 and v.active and v.host_chan < 64 and
+            if (self.trace_state_mask != 0 and v.active and !v.ramp_out and v.host_chan < 64 and
                 (self.trace_state_mask >> @intCast(v.host_chan)) & 1 != 0)
                 self.traceState(v, @intCast(1 + k));
         }
@@ -4829,6 +4859,10 @@ pub const Player = struct {
         if (v.tgt_l <= 0.0000001 and v.tgt_r <= 0.0000001 and
             v.cur_l <= 0.0000001 and v.cur_r <= 0.0000001)
         {
+            if (v.ramp_out) {
+                v.silence();
+                return;
+            }
             self.advanceOnly(v, frames);
             return;
         }
@@ -4902,6 +4936,7 @@ pub const Player = struct {
         }
         v.cur_l = l;
         v.cur_r = r;
+        if (v.ramp_out and l == 0 and r == 0) v.silence(); // the tail is done
         v.src_peak = peak;
         if (flt) {
             // span-end denormal flush: a silent stretch's ring-down
@@ -9028,6 +9063,51 @@ test "XXVII.b: under Old Effects, `=== nn` naming another instrument hands the p
     try std.testing.expectEqual(@as(i32, 32), ch.v.vol); // its default volume
     try std.testing.expectEqual(@as(i32, 64), ch.v.sample_gvl); // not its global volume
     try std.testing.expectEqual(@as(i32, 128), ch.v.ins_gbv); // nor the instrument's
+}
+
+test "XXVII.b: a cut RAMPS the sound out, though the voice ends at once" {
+    // openmpt's EnvOffLength.it tick 14: channel 1's envelope reaches 0
+    // (a gain change, ramped over the mixer's ~1 ms) on the tick
+    // channel 2's `^^^` lands; the two are phase-inverse and cancel to
+    // -72 dBFS on openmpt and Schism, while a cut that stopped dead
+    // left -30.5 dBFS of one-sided ramp.
+    var smp_data = [_]i16{16384} ** 64;
+    var samples = [1]itf.Sample{.{ .length = 64, .data = &smp_data, .vol = 64, .flags = .{ .loop = true }, .loop_begin = 0, .loop_end = 64 }};
+    var mod = itf.Module{
+        .gpa = undefined,
+        .arena = undefined,
+        .flags = .{ .stereo = true },
+        .samples = &samples,
+    };
+    const p = try std.testing.allocator.create(Player);
+    defer std.testing.allocator.destroy(p);
+    p.* = Player.init(&mod, 48000);
+    const ch = &p.channels[0];
+    ch.cell = .{ .note = 61, .ins = 1 };
+    p.triggerCell(ch);
+    ch.v.cur_l = 0.5;
+    ch.v.cur_r = 0.5;
+    ch.cell = .{ .note = itf.NOTE_CUT };
+    p.triggerCell(ch);
+    try std.testing.expect(!ch.v.active); // the voice is over
+    const tail = &p.bg[0];
+    try std.testing.expect(tail.active and tail.ramp_out);
+    try std.testing.expectEqual(@as(f32, 0.5), tail.cur_l);
+    p.updateVoices();
+    try std.testing.expectEqual(@as(f32, 0), tail.tgt_l);
+    var buf = [_]f32{0} ** 256;
+    p.mixVoice(tail, &buf);
+    try std.testing.expect(buf[0] > 0); // it sounds while it ramps
+    try std.testing.expect(!tail.active); // ... and is gone when it is done
+    // SCx the same
+    ch.cell = .{ .note = 61, .ins = 1 };
+    p.triggerCell(ch);
+    ch.v.cur_l = 0.5;
+    ch.cell = .{ .fx = Player.fxIdx('S'), .fxparam = 0xC1 };
+    p.ticks_since_row = 1;
+    p.handleEffect(ch, false);
+    try std.testing.expect(!ch.v.active);
+    try std.testing.expect(p.bg[0].active and p.bg[0].ramp_out);
 }
 
 test "XXVII.b: THE IT TRACE names a birth, the NNA move it causes, a duplicate-check hit, and survives a rewind" {
