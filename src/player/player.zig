@@ -3141,6 +3141,30 @@ pub const Player = struct {
                     // noticed. The pan BORROWS, the way every other
                     // default pan has since XXV.i: the probe's next
                     // plain note gets the centre back.
+                    // ... AND A DIFFERENT INSTRUMENT HANDS THE NOTE ITS
+                    // ENVELOPES (s159, XXVII.b). openmpt's
+                    // ResetEnvNoteOffOldFx.it: "If the instrument is
+                    // different from the currently playing instrument,
+                    // the new instrument's envelope and default sample
+                    // settings (default volume, panning, but not global
+                    // volume) are loaded, but the old sample waveform
+                    // keeps playing." Measured per tick on both players:
+                    // I02's volume envelope (64 to tick 9) carries the
+                    // note on past I01's drop at tick 4, at the sample's
+                    // default volume and at the OLD global volume. The
+                    // positions are already back at 0 (the re-arm above).
+                    if (!ch.toneporta and cell.ins != 0 and self.mod.flags.old_effects) {
+                        if (self.instrumentFor(cell.ins)) |ip| {
+                            if (ch.v.ins != ip) {
+                                ch.v.ins = ip;
+                                ch.v.ins_idx = cell.ins;
+                                ch.v.env_vol.enabled = ip.vol_env.on;
+                                ch.v.env_pan.enabled = ip.pan_env.on;
+                                ch.v.env_pitch.enabled = ip.pitch_env.on and !ip.pitch_env.filter;
+                                ch.v.env_filt.enabled = ip.pitch_env.on and ip.pitch_env.filter;
+                            }
+                        }
+                    }
                     if (!ch.toneporta and cell.ins != 0 and self.mod.flags.old_effects) {
                         const m = self.sampleForNote(cell.ins, ch.v.note);
                         if (m.smp != 0 and m.smp <= self.mod.samples.len) {
@@ -8961,6 +8985,49 @@ test "XXVII.b: a note on an EMPTY sample still gives the old voice its NNA" {
     p.noteOn(ch, 63, 1);
     try std.testing.expect(!ch.v.active);
     try std.testing.expect(p.bg[0].active and p.bg[0].fading);
+}
+
+test "XXVII.b: under Old Effects, `=== nn` naming another instrument hands the playing note THAT instrument's envelopes" {
+    // openmpt's ResetEnvNoteOffOldFx.it: "If the instrument is different
+    // from the currently playing instrument, the new instrument's
+    // envelope and default sample settings (default volume, panning,
+    // but not global volume) are loaded, but the old sample waveform
+    // keeps playing."
+    var smp_data = [_]i16{0} ** 64;
+    var samples = [2]itf.Sample{
+        .{ .length = 64, .data = &smp_data, .vol = 64, .flags = .{ .loop = true }, .loop_begin = 0, .loop_end = 64 },
+        .{ .length = 64, .data = &smp_data, .vol = 32, .global_vol = 3, .flags = .{ .loop = true }, .loop_begin = 0, .loop_end = 64 },
+    };
+    var insts = [2]itf.Instrument{ itf.blankInstrument(), itf.blankInstrument() };
+    for (&insts[0].note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 1 };
+    for (&insts[1].note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 2 };
+    insts[0].vol_env.on = true;
+    insts[1].vol_env.on = true;
+    insts[1].pitch_env.on = true;
+    insts[1].global_vol = 10;
+    var mod = itf.Module{
+        .gpa = undefined,
+        .arena = undefined,
+        .flags = .{ .instruments = true, .stereo = true, .old_effects = true },
+        .samples = &samples,
+        .instruments = &insts,
+    };
+    const p = try std.testing.allocator.create(Player);
+    defer std.testing.allocator.destroy(p);
+    p.* = Player.init(&mod, 48000);
+    const ch = &p.channels[0];
+    ch.cell = .{ .note = 61, .ins = 1 };
+    p.triggerCell(ch);
+    ch.v.env_vol.pos = 5;
+    ch.cell = .{ .note = itf.NOTE_OFF, .ins = 2 };
+    p.triggerCell(ch);
+    try std.testing.expectEqual(&insts[1], ch.v.ins.?); // its envelopes
+    try std.testing.expect(ch.v.env_pitch.enabled);
+    try std.testing.expectEqual(@as(i32, 0), ch.v.env_vol.pos);
+    try std.testing.expectEqual(&samples[0], ch.v.smp.?); // the old waveform
+    try std.testing.expectEqual(@as(i32, 32), ch.v.vol); // its default volume
+    try std.testing.expectEqual(@as(i32, 64), ch.v.sample_gvl); // not its global volume
+    try std.testing.expectEqual(@as(i32, 128), ch.v.ins_gbv); // nor the instrument's
 }
 
 test "XXVII.b: THE IT TRACE names a birth, the NNA move it causes, a duplicate-check hit, and survives a rewind" {
