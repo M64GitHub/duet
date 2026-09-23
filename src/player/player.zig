@@ -2555,11 +2555,11 @@ pub const Player = struct {
             // row, so a delayed note is re-triggered x frames into each
             // one while an undelayed note is not (PatternDelay-NoteDelay).
             if (cell.fx == fxIdx('S') and cell.fxparam >> 4 == 0xD) {
-                const d = cell.fxparam & 0xF;
-                if (d != 0) {
-                    ch.note_delay = d;
-                    continue;
-                }
+                // SD0 IS SD1 (s158-d, XXVII.d/4): no text says so;
+                // openmpt and Schism both start an SD0 note one tick
+                // into the row, measured with and without SEx around it
+                ch.note_delay = @max(cell.fxparam & 0xF, 1);
+                continue;
             }
 
             // SD columns store the SW-in-IT dialect: the hybrid driver
@@ -9111,4 +9111,25 @@ test "s158-d: under SEx a note WITH SDx is re-triggered on every repetition, a n
     try std.testing.expectEqual(@as(u8, 4), r.trigs()); // once per play
     r.untilRow(3);
     try std.testing.expectEqual(@as(u8, 5), r.trigs()); // once per row
+}
+
+test "s158-d: SD0 is SD1 — a note under SDx never plays on the row's first tick" {
+    // Neither text says what SD0 does: IT.TXT gives SDx as "Note delay
+    // for x frames" and no more. Measured on a probe (a note alone, then
+    // SD0, SD1, SD2, SD0 again, each cut two rows later; speed 12):
+    // openmpt123 AND Schism Tracker both start the SD0 notes ONE TICK
+    // into the row, exactly like the SD1 note, with and without a row
+    // delay around them, where DUET started them on tick 0.
+    // PatternDelay-NoteDelay.it's row 3 is an SD0 under SE3.
+    const gpa = std.testing.allocator;
+    const r = try gpa.create(DelayRig);
+    defer gpa.destroy(r);
+    r.* = .{};
+    r.cell(0).* = .{ .note = 61, .ins = 1, .fx = Player.fxIdx('S'), .fxparam = 0xD0 };
+    r.start(3);
+    r.p.processTick(); // row 0, tick 0
+    try std.testing.expect(r.p.tick_was_new_row);
+    try std.testing.expectEqual(@as(u8, 0), r.trigs());
+    r.p.processTick(); // tick 1
+    try std.testing.expectEqual(@as(u8, 1), r.trigs());
 }

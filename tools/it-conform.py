@@ -180,7 +180,7 @@ OffsetWithInstr                   silent   -58.5  -50.1  Oxx beside a lone instr
 PanReset                          silent   -68.1  -61.6  only a NOTE resets panning. PASSES since s149 (XXVI.a/3 THE BARE INSTRUMENT NUMBER): its row 04 is a bare sample number, and re-playing the note re-applied the sample's default pan. -32.4 -> -68.1 dBFS
 PanResetInstr                     silent   -55.1  -51.7  the same through an instrument
 PanbrelloHold                     corr    +0.692   0.95  the panbrello offset is HELD on the rows after the command — the law XXV.f implemented. GAP: the oracle renders this one nearly silent and we do not (-0.006 -> +0.692 with s149's bare instrument number, XXVI.a/3)
-PatternDelay-NoteDelay            sides   +0.586   0.95  SDx under SEx retriggers on every repetition. GAP: +0.332 -> +0.586 with s158-d's XXVII.d/3 (the re-arm); row 3's SD0 is the rest
+PatternDelay-NoteDelay            sides   +0.982   0.95  SDx under SEx retriggers on every repetition, and SD0 is SD1. PASSES since s158-d: +0.332 -> +0.586 (XXVII.d/3, the re-arm) -> +0.982 (XXVII.d/4, SD0 = one tick, measured on both players). A steady ~0.8 dB per-note residual remains (our L below its recording at each note's tail; openmpt 0.991)
 PatternDelays                     sides   +0.993   0.95  S6x adds up, only the FIRST SEx counts. +0.992 -> +0.993 with XXV.k/3 (the retrigger ramp)
 PatternDelaysRetrig               sides   +0.937   0.95  every multiple of speed+tickdelay is a first tick. GAP by 0.013 against the oracle's 0.986
 PitchPanReset                     silent   -56.8  -50.8  pitch/pan separation survives a note-off and yields to a pan command. PASSES since s149 (XXVI.a/3 THE BARE INSTRUMENT NUMBER). -18.6 -> -56.8 dBFS
