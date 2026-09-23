@@ -3570,10 +3570,13 @@ pub const Player = struct {
                 if (self.mod.flags.old_effects) {
                     start = if (smp.length > 0) smp.length - 1 else 0;
                 } else {
-                    // new-effects IT: offset past the end -> note not played
-                    // (OffsetWithInstr.it "should remain silent")
-                    ch.v.silence();
-                    return;
+                    // ITTECH.TXT:489: "Oxx past the sample end will be
+                    // ignored" — the OFFSET, not the note: it plays from
+                    // its start (s161, XXVII — `tangerine fascination`;
+                    // measured on openmpt and Schism with
+                    // inst/offset-past-end.it). An M4 rule silenced the
+                    // note; OffsetWithInstr.it never reaches this road.
+                    start = 0;
                 }
             }
         }
@@ -9950,6 +9953,28 @@ test "s161: an Amiga-slides glide past the period ladder's top lands on its targ
     r.p.processTick();
     try std.testing.expect(r.p.channels[0].v.active);
     try std.testing.expectEqual(target, r.p.channels[0].v.freq);
+}
+
+test "s161: an Oxx past the sample's end is ignored — the note plays from its start" {
+    // ITTECH.TXT:489: "Oxx past the sample end will be ignored, unless
+    // 'Old Effects' is ON, in which case the Oxx will play from the end
+    // of the sample". Measured on openmpt and Schism
+    // (tests/corpus/inst/offset-past-end.it): the note sounds, whole.
+    const gpa = std.testing.allocator;
+    const r = try gpa.create(DelayRig);
+    defer gpa.destroy(r);
+    r.* = .{};
+    const O = Player.fxIdx('O');
+    r.cell(0).* = .{ .note = 60, .ins = 1, .fx = O, .fxparam = 0x01 }; // 256 > 64
+    r.cell(1).* = .{ .note = 60, .ins = 1, .fx = O, .fxparam = 0x01 };
+    r.start(3);
+    r.untilRow(0);
+    try std.testing.expect(r.p.channels[0].v.active);
+    try std.testing.expectEqual(@as(u64, 0), r.p.channels[0].v.pos);
+    // Old Effects: from the end (the last frame), as before
+    r.mod.flags.old_effects = true;
+    r.untilRow(1);
+    try std.testing.expectEqual(@as(u64, 63) << 32, r.p.channels[0].v.pos);
 }
 
 test "s161: D0F and DF0 slide on the row's first tick too — D only, and every SEx repetition's" {

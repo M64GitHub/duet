@@ -1909,6 +1909,32 @@ def inst_corpus(dirpath):
     s.orders = [0]
     emit(s, "amiga-porta-top.it")
 
+    # offset-past-end (s161, XXVII — `tangerine fascination`): AN Oxx PAST
+    # THE SAMPLE'S END IS IGNORED — THE NOTE PLAYS FROM ITS START.
+    # ITTECH.TXT:489: "Oxx past the sample end will be ignored, unless
+    # 'Old Effects' is ON, in which case the Oxx will play from the end
+    # of the sample"; IT.TXT:1688 the same. Instrument mode, two unlooped
+    # tones (A 28,800 samples, B 1,920 at v40): a note on another
+    # instrument past its end (`C-5 02 O50`), the same instrument past
+    # its end (`C-5 01 O90`), an offset in range (`C-5 02 O05`, a
+    # control), and past the end after the note had ended. openmpt and
+    # Schism play all three past-end notes whole; until s161 DUET
+    # silenced them (an M4 rule no test ever reached).
+    s, t = song("offset past end")
+    s.speed = 4
+    a = s.add_sample("long", tone(cycles=900))
+    b = s.add_sample("short", tone(cycles=60), vol=40)
+    ia = s.add_instrument(Instrument("A", sample=a))
+    ib = s.add_instrument(Instrument("B", sample=b))
+    p = s.pattern(rows=64)
+    for r, n, i, fx in [(0, "C-5", ia, None), (4, "C-5", ib, "O50"),
+                        (12, "C-5", ia, None), (16, "C-5", ia, "O90"),
+                        (24, "C-5", ia, None), (28, "C-5", ib, "O05"),
+                        (36, "C-5", ib, None), (40, "C-5", ib, "O50")]:
+        p.set(r, 0, note=n, ins=i, fx=fx)
+    p.set(48, 0, note="^^^")
+    s.orders = [0]
+    emit(s, "offset-past-end.it")
 
     # env-sustain: attack to a SUSTAIN-LOOP plateau, note off at row 32
     # (3.84 s) releases it down the 30->80-tick ramp (1.0 s).
