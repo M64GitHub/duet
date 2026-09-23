@@ -158,7 +158,7 @@ GlobalVolume-Macro                corr~   +0.650   0.95  the global/channel volu
 InitialNoteMemory                 silent   -61.6  -55.5  a channel's initial last-note memory is C-0. PASSES since s159 (XXVII.b, F13): a lone instrument number re-plays the channel's last PATTERN note, which starts as C-0 — -21.5 -> -61.6 dBFS (Schism -58.4)
 InitialNoteMemoryInstrMode        silent   -57.9  -51.7  the same in instrument mode. PASSES since s159 (XXVII.b, F14): an instrument number that falls in an empty map slot leaves the channel's instrument volume where it was — none, on a fresh channel — so the instrument-less notes after it are silent; -14.5 -> -57.9 dBFS (Schism -57.6)
 InstrAfterMultisamplePorta        silent   -24.6  -55.4  an instrument number after a portamento across a multisample map. GAP: 31 dB over the oracle (-24.5 -> -24.6 with s149's bare instrument number, XXVI.a/3)
-InstrumentNumberChange            sides   +0.864   0.95  a lone instrument number on a playing note. GAP: ours 0.864 against the oracle's 0.996
+InstrumentNumberChange            sides   +0.995   0.95  a lone instrument number on a playing note. PASSES since s159 (XXVII.b, F15): in instrument mode a number that names no instrument (past the end, or a blank slot) is ignored with its note, and so is a later note that leans on it — +0.864 -> +0.995 (Schism +0.995, the oracle 0.996)
 JxxTicks                          corr    +0.996   0.95  Jxx arpeggio tick assignment
 LinearSlides                      sides   +0.999   0.95  IT slides frequencies, not periods, so fine slides converge
 LoopBreak                         sides   +1.000   0.95  Cxx and Bxx against the end of an SBx loop

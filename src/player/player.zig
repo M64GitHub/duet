@@ -2942,6 +2942,34 @@ pub const Player = struct {
         const cell = ch.cell;
         const chan_idx: u8 = @intCast((@intFromPtr(ch) - @intFromPtr(&self.channels[0])) / @sizeOf(Channel));
 
+        // AN INSTRUMENT NUMBER THAT NAMES NO INSTRUMENT IS IGNORED — in
+        // instrument mode (s159, XXVII.b). openmpt's
+        // InstrumentNumberChange.it: "While Impulse Tracker cuts playing
+        // samples if it encounters an invalid sample number in sample
+        // mode, the same does not happen if we are in instrument mode."
+        // The cell's note and instrument both go, and the number stays
+        // the channel's, so a note with no instrument number of its own
+        // leans on it and goes too (the file's row 4). A control note
+        // is not affected. "Names no instrument" is past the end, or a
+        // slot nobody filled in (THE SLOT LAW's blank, schism's NULL) —
+        // asked only when the map already found no sample, because
+        // `isBlank` is a scan.
+        if (self.mod.flags.instruments and cell.note <= 120) {
+            const chk = if (cell.ins != 0) cell.ins else ch.pending_smp;
+            if (chk != 0) {
+                const absent = chk > self.mod.instruments.len or blk: {
+                    const ip = &self.mod.instruments[chk - 1];
+                    const n = if (cell.note != 0) cell.note else ch.last_note;
+                    const mapped = if (n >= 1 and n <= 120) ip.note_map[n - 1].sample else 0;
+                    break :blk mapped == 0 and ip.isBlank();
+                };
+                if (absent) {
+                    if (cell.ins != 0) ch.pending_smp = cell.ins;
+                    return;
+                }
+            }
+        }
+
         // PANBRELLO's HELD offset ends at the next NOTE (s147, XXV.f —
         // openmpt's own wording, measured). Here and not in noteOn
         // because a TONE PORTAMENTO note clears it too, and noteOn
@@ -8852,6 +8880,51 @@ test "XXVII.b: an instrument number that fell in a map hole leaves the instrumen
     ch.cell = .{ .note = 65 };
     p.processRowEffects(false);
     try std.testing.expectEqual(@as(i32, 64), ch.v.sample_gvl);
+}
+
+test "XXVII.b: in instrument mode an instrument number that names no instrument is ignored, and so are the notes that lean on it" {
+    // openmpt's InstrumentNumberChange.it: "While Impulse Tracker cuts
+    // playing samples if it encounters an invalid sample number in
+    // sample mode, the same does not happen if we are in instrument
+    // mode."
+    var smp_data = [_]i16{0} ** 64;
+    var samples = [1]itf.Sample{.{ .length = 64, .data = &smp_data, .vol = 64, .flags = .{ .loop = true }, .loop_begin = 0, .loop_end = 64 }};
+    var insts = [2]itf.Instrument{ itf.blankInstrument(), itf.blankInstrument() };
+    for (&insts[0].note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 1 };
+    var mod = itf.Module{
+        .gpa = undefined,
+        .arena = undefined,
+        .flags = .{ .instruments = true, .stereo = true },
+        .samples = &samples,
+        .instruments = &insts,
+    };
+    const p = try std.testing.allocator.create(Player);
+    defer std.testing.allocator.destroy(p);
+    p.* = Player.init(&mod, 48000);
+    const ch = &p.channels[0];
+    ch.cell = .{ .note = 61, .ins = 1 };
+    p.triggerCell(ch);
+    const pos = ch.v.pos;
+    for ([_]itf.Cell{
+        .{ .ins = 99 }, // out of range
+        .{ .note = 61 }, // leans on it
+        .{ .note = 61, .ins = 99 },
+        .{ .note = 61, .ins = 2 }, // a slot nobody filled in
+        .{ .ins = 2 },
+    }) |c| {
+        ch.cell = c;
+        p.triggerCell(ch);
+        try std.testing.expect(ch.v.active);
+        try std.testing.expectEqual(pos, ch.v.pos); // not re-triggered
+        try std.testing.expectEqual(@as(u8, 1), ch.v.ins_idx);
+    }
+    // in SAMPLE mode the same number cuts the sample
+    mod.flags.instruments = false;
+    ch.cell = .{ .note = 61, .ins = 1 };
+    p.triggerCell(ch);
+    ch.cell = .{ .note = 61, .ins = 99 };
+    p.triggerCell(ch);
+    try std.testing.expect(!ch.v.active);
 }
 
 test "XXVII.b: THE IT TRACE names a birth, the NNA move it causes, a duplicate-check hit, and survives a rewind" {
