@@ -152,7 +152,7 @@ FilterEnvReset                    corr    +0.969   0.95  the filter envelope res
 FilterPortaSmpChange              corr    +0.753   0.95  a filter reset when a portamento changes the sample. GAP
 FilterPortaSmpChange-InsMode      corr    +0.319   0.95  the same in instrument mode. GAP
 FilterResetPatDelay               corr    +0.629   0.95  the filter reset under a pattern delay. GAP
-FineVolColSlide                   sides   +0.475   0.95  the volume column's fine slides. GAP: ours 0.475 against the oracle's 1.000
+FineVolColSlide                   corr    +0.985   0.95  the volume column's fine slides run once per ROW, never on SEx's repetitions. PASSES since s158-d (XXVII.d/2, ITTECH's chart: a repetition is "update-effects", not a row start). Was `sides` +0.475; with the fix our two channels come out SAMPLE-IDENTICAL — the file's own assertion met exactly — which makes `sides` vacuous, so the row is judged against the oracle like freqreset-noins (the tag's render read corr 0.776 and 4.5 dB quiet, so this judge sees the defect too; level now within 0.02 dB)
 GlobalVolFirstTick                corr    +1.000   0.95  Vxx applies on the row's first tick
 GlobalVolume-Macro                corr~   +0.650   0.95  the global/channel volume MIDI macros. GAP. RE-PINNED s147 XXV.k: OUR render never moved, the pin did -- +0.555 was one low roll of a `~` row whose oracle re-rolls a random MIDI macro every render. Six rolls measured +0.591 +0.654 +0.662 +0.666 +0.694 +0.695, so the CENTRE is +0.650 and every roll sits inside the 0.10 tolerance
 InitialNoteMemory                 silent   -21.5  -55.5  a channel's initial last-note memory is C-0. GAP: 34 dB over the oracle

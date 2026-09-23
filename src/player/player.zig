@@ -2578,7 +2578,15 @@ pub const Player = struct {
             self.latchRowMemories(ch);
             // SID channels: notes belong to the hybrid driver (sidTick)
             if (!repeat and !self.isSidChan(ci)) self.triggerCell(ch);
-            self.handleVolCol(ch, true);
+            // AN SEx REPETITION IS NOT A NOTE START (s158-d, XXVII.d/2).
+            // ITTECH's flow chart sends a repetition — tick counter out,
+            // row counter not yet 0 — to "Call update-effects for each
+            // channel", the box a non-row tick takes. The volume column
+            // is the note start's (its set / pan / FINE slides run at
+            // the start, its slides after it), so on a repetition it
+            // runs as a later tick: a fine slide once per row, never
+            // on SEx's extra "first ticks" (FineVolColSlide.it).
+            self.handleVolColAt(ch, true, !repeat);
             self.handleEffect(ch, true);
         }
 
@@ -3348,25 +3356,43 @@ pub const Player = struct {
     }
 
     fn handleVolCol(self: *Player, ch: *Channel, tick0: bool) void {
+        self.handleVolColAt(ch, tick0, tick0);
+    }
+
+    /// The volume column on one tick. TWO questions, not one (s158-d,
+    /// XXVII.d/2): `tick0` is "the first tick of a PLAY of this row" —
+    /// a row's own tick 0 AND each SEx repetition's — and `start` is
+    /// "the NOTE START", the row's own tick 0 or an SDx cell's delay
+    /// tick, never a repetition. ITTECH's flow chart sends a repetition
+    /// to "update-effects" and not to the row's own road, so what
+    /// belongs to the note start (set, pan, the FINE slides) waits for
+    /// the next row, while every SLIDE — volume and pitch alike — still
+    /// sees a first tick and holds. Both halves measured against
+    /// openmpt and Schism: a vol-col `e09` that also slid there put
+    /// DoubleSlide.it 26.6 cents off its own recording (both players
+    /// ~3), and a vol-col `d09` that did faded PatternDelay-NoteDelay's
+    /// row 1 out 20 ms before both players. On every other tick the two
+    /// flags are equal, which is `handleVolCol`.
+    fn handleVolColAt(self: *Player, ch: *Channel, tick0: bool, start: bool) void {
         const cell = ch.cell;
-        if (tick0 and cell.volcmd != .none)
+        if (start and cell.volcmd != .none)
             self.emit(.volcol, .it, @intCast(self.chanIndexOf(ch)), @intFromEnum(cell.volcmd), cell.volparam);
         switch (cell.volcmd) {
             .none => {},
-            .vol => if (tick0) {
+            .vol => if (start) {
                 ch.v.vol = @min(@as(i32, cell.volparam), MAX_VOL);
             },
-            .pan => if (tick0) {
+            .pan => if (start) {
                 ch.pan = @min(@as(i32, cell.volparam), 64);
                 ch.pan_brello = 0;
                 ch.surround = false;
                 ch.saved_pan = null; // XXV.i: this IS the channel's pan now
             },
             // memories latched at row start (latchRowMemories)
-            .fine_vol_up => if (tick0) {
+            .fine_vol_up => if (start) {
                 ch.v.vol = @min(ch.v.vol + @as(i32, ch.mem_vc_vol), MAX_VOL);
             },
-            .fine_vol_down => if (tick0) {
+            .fine_vol_down => if (start) {
                 ch.v.vol = @max(ch.v.vol - @as(i32, ch.mem_vc_vol), 0);
             },
             .vol_slide_up => if (!tick0) {
@@ -8966,4 +8992,82 @@ test "s158-d: Vxx above 80h leaves the global volume alone" {
     ch.cell = .{ .fx = V, .fxparam = 0xFF };
     p.handleEffect(ch, true);
     try std.testing.expectEqual(@as(i32, 64), p.global_vol);
+}
+
+// ---- s158-d, XXVII.d — THE DELAY ROAD. A one-channel, sample-mode
+// rig: one looping sample, one pattern the test writes, stepped a tick
+// at a time with the real `processTick` so the row counter, SEx's
+// repetitions and SDx's countdown are the engine's own.
+const DelayRig = struct {
+    smp_data: [64]i16 = @splat(1000),
+    samples: [1]itf.Sample = undefined,
+    cells: [8 * itf.MAX_CHANNELS]itf.Cell = @splat(.{}),
+    pats: [1]itf.Pattern = undefined,
+    orders: [1]u8 = .{0},
+    mod: itf.Module = undefined,
+    p: Player = undefined,
+
+    fn cell(self: *DelayRig, row: usize) *itf.Cell {
+        return &self.cells[row * itf.MAX_CHANNELS];
+    }
+
+    /// Wire and start. The rig is heap-allocated by the caller so the
+    /// module's slices stay put.
+    fn start(self: *DelayRig, speed: u8) void {
+        self.samples = .{.{ .length = 64, .data = &self.smp_data, .loop_begin = 0, .loop_end = 64, .flags = .{ .loop = true } }};
+        self.pats = .{.{ .rows = 8, .cells = &self.cells }};
+        self.mod = .{
+            .gpa = undefined, // never deinit'd: all storage is the rig's
+            .arena = undefined,
+            .orders = &self.orders,
+            .patterns = &self.pats,
+            .samples = &self.samples,
+            .speed = speed,
+        };
+        self.p = Player.init(&self.mod, 48000);
+        self.p.playing.store(true, .release);
+    }
+
+    /// Run until the row counter has entered `row` and every tick of
+    /// the row before it (repetitions included) has run.
+    fn untilRow(self: *DelayRig, row: u32) void {
+        var guard: usize = 0;
+        while (guard < 4096) : (guard += 1) {
+            self.p.processTick();
+            if (self.p.tick_was_new_row and self.p.row == row) return;
+        }
+        unreachable;
+    }
+};
+
+test "s158-d: a row delay's repetition is not a note start — the volume column's fine slide runs ONCE" {
+    // ITTECH.TXT's flow chart (the "Effect Info" section): when the
+    // tick counter runs out and the ROW counter is not yet 0 — an SEx
+    // repetition — the road is "Call update-effects for each channel",
+    // the same box a non-row tick takes, and not the row's own
+    // "Update Pattern Variables". So the volume column, whose fine
+    // slides belong to the row start, runs them once per ROW, never on
+    // SEx's extra "first ticks". openmpt's FineVolColSlide.it: channel
+    // 1 `b04` under channel 2's `SEF` must fall 4 per row, not 64.
+    const gpa = std.testing.allocator;
+    const r = try gpa.create(DelayRig);
+    defer gpa.destroy(r);
+    r.* = .{};
+    const S = Player.fxIdx('S');
+    r.cell(0).* = .{ .note = 61, .ins = 1, .volcmd = .fine_vol_down, .volparam = 4, .fx = S, .fxparam = 0xE3 };
+    r.cell(2).* = .{ .volcmd = .fine_vol_up, .volparam = 2, .fx = S, .fxparam = 0xE3 };
+    r.cell(4).* = .{ .volcmd = .vol_slide_down, .volparam = 2, .fx = S, .fxparam = 0xE1 };
+    r.start(3);
+    // (untilRow returns with the new row's own tick 0 already run, so
+    // every probe row is followed by an empty one)
+    r.untilRow(1);
+    try std.testing.expectEqual(@as(i32, 60), r.p.channels[0].v.vol); // 64 - 4, once
+    r.untilRow(3);
+    try std.testing.expectEqual(@as(i32, 62), r.p.channels[0].v.vol); // + 2, once
+    // ... and a SLIDE holds on the repetition's first tick like on the
+    // row's own: two plays of speed 3 = 2 + 2 slides of 2, not 2 + 3
+    // (measured: sliding there faded PatternDelay-NoteDelay's row 1
+    // out 20 ms before openmpt and Schism)
+    r.untilRow(5);
+    try std.testing.expectEqual(@as(i32, 54), r.p.channels[0].v.vol);
 }
