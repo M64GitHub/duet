@@ -3530,8 +3530,11 @@ pub const Player = struct {
                     self.tempo = @intCast(std.math.clamp(t, 32, 255));
                 }
             },
-            fxIdx('V') => if (tick0) {
-                self.global_vol = @min(@as(i32, param), 128);
+            // IT.TXT:1010, Vxx: "Valid ranges are between 0 and 80h ...
+            // Values greater than 80h are ignored at playtime" — ignored,
+            // not clamped (globalvol-invalid.it, s158-d)
+            fxIdx('V') => if (tick0 and param <= 0x80) {
+                self.global_vol = param;
             },
             fxIdx('W') => self.globalVolSlide(param, tick0, ch),
             fxIdx('X') => if (tick0) {
@@ -8923,4 +8926,44 @@ test "s153: a mono-flagged song centres every pan, surround and panbrello includ
     const l30 = p.channels[1].v.tgt_l;
     const r30 = p.channels[1].v.tgt_r;
     try std.testing.expectApproxEqAbs(@as(f32, 34.0 / 30.0), l30 / r30, 1e-5);
+}
+
+// s158-d, XXVII.d — Vxx PAST 80h IS IGNORED. IT.TXT:1008-1012, the
+// command's own entry: "Vxx Set Global volume — Valid ranges are
+// between 0 and 80h. All notes playing are affected by this change.
+// Values greater than 80h are ignored at playtime." DUET clamped them
+// to 128 instead, so openmpt's globalvol-invalid.it — header GV 0,
+// then V81 / V82 / VFF, "should remain silent" — played at full
+// volume (-15.0 dBFS where the oracle renders digital zero).
+test "s158-d: Vxx above 80h leaves the global volume alone" {
+    const gpa = std.testing.allocator;
+    var smp_data = [_]i16{0} ** 16;
+    var samples = [1]itf.Sample{.{ .length = 16, .data = &smp_data }};
+    var mod = itf.Module{
+        .gpa = undefined, // never deinit'd: all storage is test-local
+        .arena = undefined,
+        .samples = &samples,
+    };
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(&mod, 48000);
+    const ch = &p.channels[0];
+    const V = Player.fxIdx('V');
+
+    p.global_vol = 0;
+    for ([_]u8{ 0x81, 0x82, 0xC0, 0xFF }) |bad| {
+        ch.cell = .{ .fx = V, .fxparam = bad };
+        p.handleEffect(ch, true);
+        try std.testing.expectEqual(@as(i32, 0), p.global_vol);
+    }
+    // the top of the valid range is 80h itself, inclusive
+    ch.cell = .{ .fx = V, .fxparam = 0x80 };
+    p.handleEffect(ch, true);
+    try std.testing.expectEqual(@as(i32, 128), p.global_vol);
+    ch.cell = .{ .fx = V, .fxparam = 0x40 };
+    p.handleEffect(ch, true);
+    try std.testing.expectEqual(@as(i32, 64), p.global_vol);
+    ch.cell = .{ .fx = V, .fxparam = 0xFF };
+    p.handleEffect(ch, true);
+    try std.testing.expectEqual(@as(i32, 64), p.global_vol);
 }

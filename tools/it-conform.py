@@ -235,7 +235,7 @@ flt-env-carry                     sides   +0.995   0.95  filter envelope carry
 fltmacro                          sides   +0.998   0.95  the filter MIDI macros
 freqreset-noins                   corr    +0.999   0.95  a sample frequency change with no instrument number. OUR two channels come out sample-identical, which makes `sides` unfailable, so the row is judged against the oracle
 glissando                         corr    +0.985   0.95  S1x glissando — UNIMPLEMENTED here (XXV's T6 audit), and the oracle's own render is close enough that this row cannot see it
-globalvol-invalid                 silent   -15.0 -993.0  V81..VFF must not change the global volume; the module must be COMPLETELY silent. GAP: the oracle renders digital zero and we render -15 dBFS
+globalvol-invalid                 silent  -999.0 -993.0  V81..VFF must not change the global volume; the module must be COMPLETELY silent. PASSES since s158-d (XXVII.d/1): IT.TXT's Vxx, "values greater than 80h are ignored at playtime" — we clamped them to 128 and rendered -15.0 dBFS; now digital zero, like the oracle
 gm-trippy01                       corr    +0.962   0.95  a real tune over the pattern-loop laws
 gxsmp                             sides   +0.996   0.95  Gxx across a sample change. PASSES since s148's empty-map guard (XXVI.b): +0.699 -> +0.996
 gxsmp2                            sides   +0.879   0.95  the same, second shape. +0.582 -> +0.879 with s148's guard; level residual 12 bad windows -> 5. Still a GAP against the oracle's 0.993
