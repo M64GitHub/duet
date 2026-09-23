@@ -3201,6 +3201,14 @@ pub const Player = struct {
             ch.target_freq = freq; // glide, no retrigger
             ch.v.note = mapped.note;
             ch.v.pat_note = note_in;
+            // AN INSTRUMENT SWAPPED IN UNDER THE GLIDE BRINGS ITS OWN
+            // NNA (s159, XXVII.b; openmpt's SwapNNA.it: "the NNA action
+            // should be reset when doing an instrument swap with
+            // portamento"). The glide keeps the voice, but the next
+            // note decides its fate by the instrument the row named.
+            if (cell.ins != 0) {
+                if (inst) |ip| ch.v.nna = ip.nna;
+            }
             ch.note_ok = true;
             self.trace(.{ .kind = .glide, .chan = chan_idx, .note = mapped.note, .ins = ins_idx, .x = freq });
             // ... but a NOTE all the same, so the UI's flash counts it
@@ -8629,6 +8637,43 @@ test "XXVII.b: the duplicate check pairs the INSTRUMENT with the sample, and com
     // ... and B-4 again is a duplicate of the playing B-4
     p.noteOn(ch, 60, 3);
     try std.testing.expect(!p.bg[1].active);
+}
+
+test "XXVII.b: an instrument swapped in under a tone portamento brings its own NNA" {
+    // openmpt's SwapNNA.it: C-5 01 (NNA fade), C-5 02 g09 (I02, NNA
+    // cut, the same sample: a glide), C-6 02 — the old voice is CUT.
+    var smp_data = [_]i16{0} ** 64;
+    var samples = [1]itf.Sample{
+        .{ .length = 64, .data = &smp_data, .vol = 64, .flags = .{ .loop = true }, .loop_begin = 0, .loop_end = 64 },
+    };
+    var insts = [2]itf.Instrument{ itf.blankInstrument(), itf.blankInstrument() };
+    for (&insts) |*ip| {
+        for (&ip.note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 1 };
+    }
+    insts[0].nna = 3; // fade
+    insts[0].fadeout = 256;
+    insts[1].nna = 0; // cut
+    var mod = itf.Module{
+        .gpa = undefined,
+        .arena = undefined,
+        .flags = .{ .instruments = true, .stereo = true },
+        .samples = &samples,
+        .instruments = &insts,
+    };
+    const p = try std.testing.allocator.create(Player);
+    defer std.testing.allocator.destroy(p);
+    p.* = Player.init(&mod, 48000);
+    const ch = &p.channels[0];
+
+    p.noteOn(ch, 61, 1);
+    ch.cell = .{ .note = 61, .ins = 2 };
+    ch.toneporta = true;
+    p.noteOn(ch, 61, 2); // the glide
+    ch.toneporta = false;
+    try std.testing.expectEqual(@as(u8, 0), ch.v.nna);
+    ch.cell = .{ .note = 73, .ins = 2 };
+    p.noteOn(ch, 73, 2);
+    for (&p.bg) |*v| try std.testing.expect(!v.active);
 }
 
 test "XXVII.b: THE IT TRACE names a birth, the NNA move it causes, a duplicate-check hit, and survives a rewind" {

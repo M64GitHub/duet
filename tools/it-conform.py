@@ -207,7 +207,7 @@ SlideDelay                        silent   -49.0  -38.5  a slide under a tick de
 SmpInsPanSurround                 corr    +1.000   0.95  a sample's or instrument's pan turns SURROUND off — XXV.i's law, one clause over
 StoppedInstrSwap                  silent   -36.8  -52.7  swapping the instrument of a stopped note. GAP: 16 dB over the oracle
 SusAfterLoop                      sides   +1.000   0.95  a sustain loop after the sample's own loop
-SwapNNA                           silent   -37.0  -51.0  an instrument swap under an NNA. GAP: 14 dB over the oracle
+SwapNNA                           silent   -56.9  -51.0  an instrument swap under an NNA. PASSES since s159 (XXVII.b, F11): an instrument named on a tone-portamento glide gives the gliding voice ITS NNA, so the next note cuts it instead of fading it — -37.0 -> -56.9 dBFS (Schism -56.7)
 VibratoDouble                     pitch     +2.5   10.0  the volume column's Hx and the effect column's Hxy are SEPARATE commands sharing one depth memory: the volume column wins and the two ADD UP. IMPLEMENTED s147, XXV.j — was +0.347
 VibratoSweep0                     silent   -57.0  -50.8  a zero autovibrato sweep rate
 VolColMemory                      silent   -66.8  -60.3  the volume column's a/b/c/d share one memory, separate from Dxy
