@@ -4790,6 +4790,16 @@ pub const Player = struct {
                 if (r.apply) {
                     const m = envEvalScaled(&ip.pitch_env, v.env_filt.pos - 1);
                     self.voiceFilterSetup(v, false, !v.flt_on, m);
+                } else {
+                    // S7B BEFORE THE ENVELOPE'S FIRST TICK STILL FILTERS
+                    // (s164, XXVII.e — S7B_StillAppliesFilter.it: "the
+                    // filter should still be applied. In this case, a
+                    // filter cutoff equivalent to the midway envelope
+                    // value is applied"): an envelope stopped at position
+                    // 0 applies modifier 0, cutoff x1 — half the no-
+                    // envelope neutral — every tick it stays there
+                    // (openmpt's ProcessPitchFilterEnvelope, read).
+                    self.voiceFilterSetup(v, false, !v.flt_on, 0);
                 }
             }
             if (v.fading) {
@@ -10713,6 +10723,35 @@ test "s164: a Z7F next to a note switches the filter off; anywhere else the runn
     r.untilRow(3);
     try std.testing.expect(ch.v.flt_on); // alone: the 20h filter runs on
     try std.testing.expectEqual(a0, ch.v.flt_a0);
+}
+
+test "s164: a filter envelope stopped before its first tick filters at the midway" {
+    // S7B_StillAppliesFilter.it: "Even when the filter envelope is turned
+    // off before its first tick is even processed through command S7B,
+    // the filter should still be applied. In this case, a filter cutoff
+    // equivalent to the midway envelope value is applied." A cutoff of
+    // 7F with no resonance is NO filter at the envelope's top (+32, the
+    // neutral) and a real one at its midway (modifier 0, cutoff x1).
+    const gpa = std.testing.allocator;
+    const r = try gpa.create(PortaMapRig);
+    defer gpa.destroy(r);
+    r.* = .{};
+    r.start(false);
+    for (&r.insts) |*ip| {
+        ip.pitch_env.on = true;
+        ip.pitch_env.filter = true;
+        ip.pitch_env.points[0] = .{ .value = 32, .tick = 0 };
+        ip.pitch_env.points[1] = .{ .value = 32, .tick = 10 };
+    }
+    const ch = &r.p.channels[0];
+    r.play(.{ .note = 60, .ins = 1 }, false);
+    r.p.updateVoices();
+    try std.testing.expect(!ch.v.flt_on); // running: the top, no filter
+    r.play(.{ .note = 60, .ins = 1 }, false);
+    ch.v.env_filt.enabled = false; // S7B on the note's own row
+    r.p.updateVoices();
+    try std.testing.expect(ch.v.flt_on); // stopped at 0: the midway
+    try std.testing.expectEqual(@as(i32, 0), ch.v.env_filt.pos);
 }
 
 test "s162: a non-portamento note resets the glide target, and a glide that arrives clears it" {
