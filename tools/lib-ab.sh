@@ -41,7 +41,7 @@
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CACHE=${LIB_AB_CACHE:-$HOME/.cache/duet-lib-ab}
-TAG=${LIB_AB_TAG:-declick}
+TAG=${LIB_AB_TAG:-porta-cluster}
 CAP=${LIB_AB_SECONDS:-20}
 OPT=${LIB_AB_OPT:-}                                # HEAD's mode: the default (Debug) unless told — one flag
 TAG_OPT=${LIB_AB_TAG_OPT:--Doptimize=ReleaseFast}  # the tag's: built once, so the fast one
@@ -79,7 +79,10 @@ n=0; fail=0; skipped=0; known=0; newfiles=0
 # cites the session that moved it; an entry nobody can explain is a
 # regression wearing a label.
 #
-# EMPTY AGAIN, AND THAT IS THE POINT. The tag is `declick` (s160, THE
+# EMPTY AGAIN, AND THAT IS THE POINT. The tag is `porta-cluster` (s163,
+# XXVII.c: eight glide laws, 25 rows — drmgreen toward both players and 24
+# conformance renders — THE SIXTH BATCHED MOVE, m64's ruling); before it
+# `declick` (s160, THE
 # DECLICK: the mixer's ramp law, 208 PCM renders, every classic and demo,
 # THE FIFTH BATCHED MOVE, m64's ruling); before it `nna-cluster` (s159,
 # XXVII.b: eight NNA / duplicate-check laws, eleven conformance rows, THE
