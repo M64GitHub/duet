@@ -277,6 +277,11 @@ const Voice = struct {
     /// whole ModChannel for NNA the same way.
     autovib_pos: u8 = 0,
     autovib_depth: i32 = 0,
+    /// This tick's computed volume (14-bit: note volume x envelope x
+    /// fadeout) and final pan, for the MIDI macro letters `u`/`y`
+    /// (s164) — the channel keeps the foreground voice's.
+    calc_vol: i32 = 0,
+    calc_pan: i32 = 32,
 
     /// I.3d — the IT per-voice resonant lowpass (schism-verified).
     /// cutoff/resonance are copied from the CHANNEL at trigger (an
@@ -379,10 +384,21 @@ const Channel = struct {
     /// trigger copies it into the voice.
     cutoff: u8 = 127,
     resonance: u8 = 0,
-    /// SFx — which parameterized macro Zxx (param < $80) drives.
-    /// DUET implements the default SF0 = filter cutoff; any other
-    /// selection makes Zxx a no-op (no MIDI out to talk to).
+    /// SFx — which parameterized macro Zxx (param < $80) sends; the
+    /// strings are the module's (`Module.midiMacro`, s164).
     active_macro: u8 = 0,
+    /// THE MACRO LETTER `u` (s164, XXVII.e): the foreground voice's
+    /// computed volume on the last tick it SOUNDED — 14-bit (note
+    /// volume with tremolo x envelope x fadeout) x global x channel x
+    /// instrument volume, all as they stood on that tick, on openmpt's
+    /// 2^26 scale — and its final pan (0..64) for `y`. A voice that
+    /// ends leaves it where it was: fltmacro.it's `u` right after a
+    /// `^^^` reads the cut note's level WITH ITS OLD INSTRUMENT'S
+    /// VOLUME (0x40 on the oracle, measured by pinning SF1 to fixed
+    /// values; 0x01 or 0x7F would each be 6 dB off it), and a channel
+    /// that never played reads 0, which the letter sends as 1.
+    calc_u: i64 = 0,
+    calc_pan: i32 = 32,
 
     v: Voice = .{}, // foreground voice
     pending_smp: u8 = 0, // 1-based instrument/sample number for next trigger
@@ -3972,32 +3988,178 @@ pub const Player = struct {
                 self.doPanbrello(ch);
             },
             fxIdx('Z') => if (tick0) {
-                // I.3d — Zxx through IT's DEFAULT macro config, the
-                // filter-control subset (schism midi-core defaults +
-                // csf_midi_send's F0F000/F0F001 handler): param < $80
-                // rides the selected SFx macro — SF0 = set cutoff,
-                // any other selection has no macro DUET can run — and
-                // $80.. are the fixed macros, Z80..Z8F = resonance
-                // 0..120 in steps of 8 (Z90+ produce bytes >= $80
-                // that IT's own handler refuses). No effect memory:
-                // Z00 means cutoff 0, not "repeat".
-                if (param < 0x80) {
-                    if (ch.active_macro == 0) {
-                        ch.cutoff = param;
-                        ch.v.cutoff = param;
-                        self.voiceFilterSetup(&ch.v, false, !ch.v.flt_on, 256);
-                    }
-                } else {
-                    const rv: u32 = (@as(u32, param) - 0x80) * 8;
-                    if (rv < 0x80) {
-                        ch.resonance = @intCast(rv);
-                        ch.v.resonance = @intCast(rv);
-                        self.voiceFilterSetup(&ch.v, false, !ch.v.flt_on, 256);
-                    }
-                }
+                // THE MIDI MACRO (s164, XXVII.e; I.3d before it). The
+                // string comes from the MODULE's table — its embedded
+                // configuration, or ITMIDI.CFG's default (SF0 = cutoff,
+                // Z80..Z8F = resonance 00..78, nothing else): param <
+                // $80 sends the channel's selected SFx, $80.. the fixed
+                // Zxx. No effect memory: Z00 means Z00, not "repeat".
+                const kind: itf.MidiMacroKind = if (param < 0x80) .sfx else .zxx;
+                const sel: u8 = if (param < 0x80) ch.active_macro else param & 0x7F;
+                self.runMacro(ch, self.mod.midiMacro(kind, sel), param);
             },
             else => {},
         }
+    }
+
+    /// THE MIDI MACRO (s164, XXVII.e): a macro string evaluated into
+    /// bytes and sent as MIDI messages, the way IT's MIDI.TXT spells it
+    /// and openmpt's MIDIMacroParser (BSD) reads it. Hex digits are
+    /// nibbles, two to a byte; the lowercase letters are variables
+    /// (MIDI.TXT's c n v u x y a b z p, and the three IT kept quiet —
+    /// ZxxSecrets.it: h the host channel, o the last Oxx, m the loop
+    /// direction); anything else is skipped. A letter after a lone
+    /// nibble finishes that byte first ("'9n' is exactly the same as
+    /// '09 n'"). `z` is the raw parameter, in a fixed macro too
+    /// (MacroExtendedParam.it: ZF0 = "zz0060 zz0160" builds two
+    /// messages out of its own F0). Every message the string holds is
+    /// sent (MultiZxx.it).
+    fn runMacro(self: *Player, ch: *Channel, macro: []const u8, param: u8) void {
+        var out: [32]u8 = undefined;
+        var n: usize = 0;
+        var first = true;
+        const ip = ch.v.ins;
+        for (macro) |c| {
+            if (n >= out.len) break;
+            var nibble = false;
+            const data: u8 = switch (c) {
+                '0'...'9' => blk: {
+                    nibble = true;
+                    break :blk c - '0';
+                },
+                'A'...'F' => blk: {
+                    nibble = true;
+                    break :blk c - 'A' + 10;
+                },
+                'c' => blk: { // the instrument's MIDI channel, 0 without one
+                    nibble = true;
+                    const mc: u8 = if (ip) |i| i.midi_chan else 0;
+                    break :blk if (mc >= 1 and mc <= 16) mc - 1 else 0;
+                },
+                // the last TRIGGERED note: the pattern note, never a cut
+                // or an off (macro-lastnote.it), C-0 before the first
+                'n' => if (ch.last_note >= 1 and ch.last_note <= 120) ch.last_note - 1 else 0,
+                // velocity: the note volume x global x channel x the
+                // instrument volume (sample gvl x instrument gvl), at
+                // least 1 (Volume-Macro-Letters.it: "v00 corresponds to
+                // Z01") — openmpt's scale, 0..128 halved
+                'v' => blk: {
+                    const ins_vol: i64 = @divTrunc(@as(i64, ch.v.sample_gvl) * ch.v.ins_gbv, 128);
+                    break :blk macroLevel((@as(i64, ch.v.vol) * 4 * @as(i64, self.global_vol) * 2 *
+                        std.math.clamp(ch.chan_vol, 0, 64) * ins_vol) >> 20);
+                },
+                // the computed volume of the last tick the channel
+                // sounded (`calc_u`, the same terms, 2^26)
+                'u' => macroLevel(ch.calc_u >> 26),
+                'x' => @intCast(@min(ch.pan * 2, 127)),
+                'y' => @intCast(@min(ch.calc_pan * 2, 127)),
+                'a' => if (ip) |i| (if (i.midi_bank < 0x4000) @as(u8, @intCast((i.midi_bank >> 7) & 0x7F)) else 0) else 0,
+                'b' => if (ip) |i| (if (i.midi_bank < 0x4000) @as(u8, @intCast(i.midi_bank & 0x7F)) else 0) else 0,
+                'p' => if (ip) |i| (if (i.midi_prog < 0x80) i.midi_prog else 0) else 0,
+                'z' => param,
+                'h' => @intCast(self.chanIndexOf(ch) & 0x7F),
+                // the Oxx byte, unclamped and without SAx: O90 makes a
+                // byte a MIDI status would be (ZxxSecrets.it)
+                'o' => ch.mem_offset,
+                // the loop direction, where IT keeps the MIDI note
+                'm' => @intFromBool(ch.v.reverse),
+                else => continue,
+            };
+            if (nibble) {
+                if (first) out[n] = data else {
+                    out[n] = (out[n] << 4) | data;
+                    n += 1;
+                }
+                first = !first;
+            } else {
+                if (!first) n += 1;
+                if (n >= out.len) break;
+                out[n] = data;
+                n += 1;
+                first = true;
+            }
+        }
+        if (!first and n < out.len) n += 1;
+
+        // split into messages (openmpt MIDIMacroParser::NextMessage)
+        var pos: usize = 0;
+        var running: u8 = 0;
+        while (pos < n) {
+            const b = out[pos];
+            var len: usize = 0;
+            if (b == 0xF0) {
+                if (n - pos >= 4 and (out[pos + 1] == 0xF0 or out[pos + 1] == 0xF1)) {
+                    len = 4; // IT's internal device, always four bytes
+                } else {
+                    len = n - pos; // a SysEx runs to its F7
+                    for (pos + 1..n) |i| if (out[i] == 0xF7) {
+                        len = i - pos + 1;
+                        break;
+                    };
+                }
+            } else if (b & 0x80 == 0) {
+                if (running == 0) {
+                    pos += 1; // a data byte with no status to borrow
+                    continue;
+                }
+                len = @min(midiEventLen(running) - 1, n - pos);
+            } else len = @min(midiEventLen(b), n - pos);
+            if (len == 0) break;
+            if (b < 0xF0) running = b;
+            self.sendMidi(ch, out[pos..][0..len]);
+            pos += len;
+        }
+    }
+
+    /// `v`/`u`'s level: openmpt's 0..256 scale, halved and held to
+    /// 1..127 ("v00 corresponds to Z01").
+    fn macroLevel(vol: i64) u8 {
+        return @intCast(std.math.clamp(@divTrunc(vol, 2), 1, 127));
+    }
+
+    fn midiEventLen(status: u8) usize {
+        return switch (status >> 4) {
+            0xC, 0xD => 2,
+            0xF => switch (status) {
+                0xF1, 0xF3 => 2,
+                0xF2 => 3,
+                else => 1,
+            },
+            else => 3,
+        };
+    }
+
+    /// One MIDI message into IT's own driver — FILTERS.TXT: "F0 F0 00
+    /// <value> - Set filter cutoff frequency", "F0 F0 01 <value> - Set
+    /// Q factor (resonance)", "<value> is between 00 and 7Fh. Values
+    /// above 7Fh are ignored"; everything else is MIDI out, which DUET
+    /// has none of. Start (FA), Stop (FC) and Reset (FF) put EVERY
+    /// channel's cutoff back to 7F and resonance to 0 and leave the
+    /// running coefficients alone until something recomputes them
+    /// (ZxxSecrets.it; openmpt's SendMIDIData and schism's
+    /// csf_midi_send agree).
+    fn sendMidi(self: *Player, ch: *Channel, msg: []const u8) void {
+        if (msg[0] == 0xFA or msg[0] == 0xFC or msg[0] == 0xFF) {
+            for (&self.channels) |*c| {
+                c.cutoff = 127;
+                c.resonance = 0;
+                c.v.cutoff = 127;
+                c.v.resonance = 0;
+            }
+        }
+        if (msg.len != 4 or msg[0] != 0xF0 or msg[1] != 0xF0 or msg[3] >= 0x80) return;
+        switch (msg[2]) {
+            0x00 => {
+                ch.cutoff = msg[3];
+                ch.v.cutoff = msg[3];
+            },
+            0x01 => {
+                ch.resonance = msg[3];
+                ch.v.resonance = msg[3];
+            },
+            else => return,
+        }
+        self.voiceFilterSetup(&ch.v, false, !ch.v.flt_on, 256);
     }
 
     fn doSpecial(self: *Player, ch: *Channel, raw_param: u8, tick0: bool) void {
@@ -4723,6 +4885,8 @@ pub const Player = struct {
             }
         }
         v.keyoff_prev = v.keyoff;
+        v.calc_vol = if (v.active) @intCast(@divTrunc(@as(i64, std.math.clamp(note_vol, 0, 64)) * 256 * env_vol * v.fadeout_vol, 64 * 65536)) else 0;
+        v.calc_pan = pan;
 
         if (!v.active or v.muted or v.ramp_out) {
             v.tgt_l = 0;
@@ -4898,6 +5062,12 @@ pub const Player = struct {
             ch.mod_vol = std.math.clamp(nv, 0, MAX_VOL);
 
             self.voiceTick(v, ch.mod_vol, ch.chan_vol, ch.pan);
+            if (v.active and !v.ramp_out) {
+                const ins_vol: i64 = @divTrunc(@as(i64, v.sample_gvl) * v.ins_gbv, 128);
+                ch.calc_u = @as(i64, v.calc_vol) * @as(i64, self.global_vol) * 2 *
+                    std.math.clamp(ch.chan_vol, 0, 64) * ins_vol;
+                ch.calc_pan = v.calc_pan;
+            }
             if (self.trace_state_mask != 0 and v.active and v.host_chan < 64 and
                 (self.trace_state_mask >> @intCast(v.host_chan)) & 1 != 0)
                 self.traceState(v, 0);
@@ -10407,6 +10577,96 @@ test "s158-d: Qxy never revives a voice that has already stopped" {
         try std.testing.expect(!v.active);
         try std.testing.expectEqual(at, v.pos);
     }
+}
+
+fn setMacro(cfg: []u8, kind: itf.MidiMacroKind, x: u8, s: []const u8) void {
+    const slot: usize = switch (kind) {
+        .sfx => 9 + @as(usize, x),
+        .zxx => 25 + @as(usize, x),
+    };
+    @memset(cfg[slot * 32 ..][0..32], 0);
+    @memcpy(cfg[slot * 32 ..][0..s.len], s);
+}
+
+test "s164: Zxx sends the MODULE's macro — its letters, every message it holds, and IT's three resets" {
+    // XXVII.e THE MIDI MACRO. Until s164 the player ran IT's default
+    // table hard-coded (SF0 = cutoff, Z80..Z8F = resonance) for every
+    // file; the eight real modules that carry their own table, and the
+    // four openmpt tests built on one (MultiZxx, MacroExtendedParam,
+    // macro-lastnote, ZxxSecrets), played something else.
+    const gpa = std.testing.allocator;
+    const r = try gpa.create(DelayRig);
+    defer gpa.destroy(r);
+    r.* = .{};
+    var cfg: [itf.MIDI_CFG_LEN]u8 = @splat(0);
+    setMacro(&cfg, .sfx, 0, "F0F000z");
+    setMacro(&cfg, .sfx, 1, "F0F000n"); // the last TRIGGERED note
+    setMacro(&cfg, .sfx, 2, "F0F000o"); // the last Oxx, note or no note
+    setMacro(&cfg, .zxx, 0x00, "F0F0007F F0F00108"); // two messages (MultiZxx)
+    setMacro(&cfg, .zxx, 0x70, "zz0060 zz0160"); // ZF0: z builds its own F0s
+    setMacro(&cfg, .zxx, 0x7F, "FF"); // MIDI reset: every channel 7F / 0
+    const S = Player.fxIdx('S');
+    const O = Player.fxIdx('O');
+    const Z = Player.fxIdx('Z');
+    r.cell(0).* = .{ .note = 60, .ins = 1, .fx = Z, .fxparam = 0x20 };
+    r.cell(1).* = .{ .fx = Z, .fxparam = 0x80 };
+    r.cell(2).* = .{ .fx = Z, .fxparam = 0xF0 };
+    r.cell(3).* = .{ .note = 62, .fx = S, .fxparam = 0xF1 };
+    r.cell(4).* = .{ .note = itf.NOTE_CUT, .fx = Z, .fxparam = 0x00 };
+    r.cell(5).* = .{ .fx = O, .fxparam = 0x08 };
+    r.cell(6).* = .{ .fx = S, .fxparam = 0xF2 };
+    r.cell2(6).* = .{ .fx = Z, .fxparam = 0xFF }; // on the OTHER channel
+    r.cell(7).* = .{ .fx = Z, .fxparam = 0x00 };
+    r.start(2);
+    r.mod.midi_cfg = &cfg;
+    const ch = &r.p.channels[0];
+    r.untilRow(0);
+    try std.testing.expectEqual(@as(u8, 0x20), ch.cutoff);
+    try std.testing.expect(ch.v.flt_on);
+    r.untilRow(1);
+    try std.testing.expectEqual(@as(u8, 0x7F), ch.cutoff);
+    try std.testing.expectEqual(@as(u8, 0x08), ch.resonance);
+    r.untilRow(2);
+    try std.testing.expectEqual(@as(u8, 0x60), ch.cutoff);
+    try std.testing.expectEqual(@as(u8, 0x60), ch.resonance);
+    r.untilRow(4); // `n` beside a cut reads the D-5 before it, not the cut
+    try std.testing.expectEqual(@as(u8, 62 - 1), ch.cutoff);
+    r.untilRow(6); // another channel's FF resets this one too
+    try std.testing.expectEqual(@as(u8, 0x7F), ch.cutoff);
+    try std.testing.expectEqual(@as(u8, 0x00), ch.resonance);
+}
+
+test "s164: the letter `u` reads the last tick the channel SOUNDED — a cut leaves it standing" {
+    // fltmacro.it: `C-5 01` rings, `^^^`, then `C-5 02 Z00` under SF1 =
+    // `F0F000u`; the oracle's cutoff there is the CUT note's level (0x40
+    // with instrument 01's volume) — pinning SF1 to 01 or 7F puts the
+    // row 6 dB off it either way. A channel that never sounded sends 1.
+    const gpa = std.testing.allocator;
+    const r = try gpa.create(DelayRig);
+    defer gpa.destroy(r);
+    r.* = .{};
+    var cfg: [itf.MIDI_CFG_LEN]u8 = @splat(0);
+    setMacro(&cfg, .sfx, 0, "F0F000u");
+    const Z = Player.fxIdx('Z');
+    r.cell(0).* = .{ .note = 60, .ins = 1, .volcmd = .vol, .volparam = 32, .fx = Z, .fxparam = 0 };
+    r.cell(2).* = .{ .note = itf.NOTE_CUT };
+    r.cell(3).* = .{ .note = 60, .ins = 1, .fx = Z, .fxparam = 0 };
+    r.start(2);
+    r.mod.midi_cfg = &cfg;
+    const ch = &r.p.channels[0];
+    // the render's own order: dispatch the tick, then update the voices
+    // (`u` is written there — untilRow alone never mixes)
+    var guard: usize = 0;
+    while (guard < 4096) : (guard += 1) {
+        r.p.processTick();
+        if (r.p.tick_was_new_row and r.p.row == 0)
+            try std.testing.expectEqual(@as(u8, 1), ch.cutoff);
+        if (r.p.tick_was_new_row and r.p.row == 3) break;
+        r.p.updateVoices();
+    }
+    // v32: 32 x 4 << 6 = 8192, x global 256 x channel 64 x instrument
+    // volume 64, / 2^26 = 128, halved — the CUT note's, not the new one's
+    try std.testing.expectEqual(@as(u8, 0x40), ch.cutoff);
 }
 
 test "s162: a non-portamento note resets the glide target, and a glide that arrives clears it" {
