@@ -3945,7 +3945,12 @@ pub const Player = struct {
                 ch.chan_vol = @min(@as(i32, param), 64);
             },
             fxIdx('N') => self.chanVolSlide(ch, param, tick0),
-            fxIdx('O') => {}, // handled at trigger
+            // the start is the trigger's (offsetStart); the MEMORY is
+            // the effect's, note or no note — ZxxSecrets.it's `o` macro
+            // letter reads an Oxx that stood alone on its row (s164)
+            fxIdx('O') => if (tick0 and param != 0) {
+                ch.mem_offset = param;
+            },
             fxIdx('P') => self.panSlide(ch, param, tick0),
             fxIdx('Q') => self.doRetrig(ch, param, tick0),
             fxIdx('R') => {
@@ -10634,6 +10639,8 @@ test "s164: Zxx sends the MODULE's macro — its letters, every message it holds
     r.untilRow(6); // another channel's FF resets this one too
     try std.testing.expectEqual(@as(u8, 0x7F), ch.cutoff);
     try std.testing.expectEqual(@as(u8, 0x00), ch.resonance);
+    r.untilRow(7); // `o` reads the O08 that stood alone on row 5
+    try std.testing.expectEqual(@as(u8, 0x08), ch.cutoff);
 }
 
 test "s164: the letter `u` reads the last tick the channel SOUNDED — a cut leaves it standing" {
