@@ -3393,9 +3393,69 @@ pub const Player = struct {
         // PortaInsNumCompat.it: "With compatible Gxx, portamento between
         // different samples should keep playing the old sample"; both
         // files' rows 0A-11 for the bare glide; both players +1.000).
-        const keep = ch.toneporta and ch.v.active and
-            (ch.v.smp == smp or cell.ins == 0 or self.mod.flags.compat_gxx);
-        if (keep) {
+        //
+        // ... AND WITHOUT THE FLAG AN INSTRUMENT NUMBER SWAPS THE SAMPLE IN
+        // UNDER THE GLIDE (s162, XXVII.c). PortaInsNum.it: "Without
+        // compatible Gxx, portamento between different samples should play
+        // the new sample"; IT.TXT, the S3M differences (f): "In Impulse
+        // Tracker, the sample will be played from it's start." The pitch
+        // glides on from where it was, toward the note at the NEW sample's
+        // C-5 speed; the key-off and the fade are taken back; the new
+        // instrument's envelope switches apply, the positions run on. The
+        // new sample's sustain loop is used only in instrument mode on a
+        // note that had not been keyed off (SampleSustainAfterPortaInstrMode
+        // .it: "The first time, the sustain loop remains disabled, but for
+        // the subsequent note, the sustain loop is used again"; in sample
+        // mode never — SampleSustainAfterPorta.it). Schism's source, read.
+        const glide = ch.toneporta and ch.v.active and (ch.v.smp == smp or cell.ins == 0 or
+            self.mod.flags.compat_gxx or !empty);
+        if (glide) {
+            // what the voice was, before this cell changes it
+            const ins_changed = cell.ins != 0 and inst != null and inst != ch.v.ins;
+            const faded_out = ch.v.fadeout_vol == 0;
+            if (ch.v.smp != smp and cell.ins != 0 and !self.mod.flags.compat_gxx) {
+                ch.v.sus_off = !self.mod.flags.instruments or ch.v.keyoff;
+                ch.v.smp = smp;
+                ch.v.pos = 0;
+                ch.v.reverse = false;
+                ch.v.keyoff = false;
+                ch.v.fading = false;
+                // ... and the fade that key-off started is undone, not
+                // frozen: both players play the swapped-in sample at full
+                // fadeout (SampleSustainAfterPortaInstrMode.it's row 2 —
+                // a frozen 45/64 read -3.1 dB under both from 1.0 s).
+                ch.v.fadeout_vol = 65536;
+                ch.v.autovib_pos = 0;
+                ch.v.autovib_depth = 0;
+                ch.v.sample_gvl = smp.global_vol;
+                if (inst) |ip| {
+                    ch.v.ins = ip;
+                    ch.v.ins_idx = ins_idx;
+                    ch.v.ins_gbv = ip.global_vol;
+                    ch.v.env_vol.enabled = ip.vol_env.on;
+                    ch.v.env_pan.enabled = ip.pan_env.on;
+                    ch.v.env_pitch.enabled = ip.pitch_env.on and !ip.pitch_env.filter;
+                    ch.v.env_filt.enabled = ip.pitch_env.on and ip.pitch_env.filter;
+                }
+                ch.hole_ins = false;
+                ch.ins_vol_smp = ch.v.sample_gvl;
+                ch.ins_vol_ins = ch.v.ins_gbv;
+            } else if (ins_changed) {
+                // ... and a DIFFERENT INSTRUMENT on the sample already
+                // playing takes the key back the same way
+                // (SampleSustainAfterPortaInstrMode.it's row 7: I02 maps
+                // D#5 to the S1 that is sounding; both players leave the
+                // fade there and play on at full). The voice is that
+                // instrument's from here on, so the next glide naming it
+                // is not a change.
+                const ip = inst.?;
+                ch.v.ins = ip;
+                ch.v.ins_idx = ins_idx;
+                ch.v.ins_gbv = ip.global_vol;
+                ch.v.keyoff = false;
+                ch.v.fading = false;
+                ch.v.fadeout_vol = 65536;
+            }
             const cur = ch.v.smp.?;
             ch.target_freq = frequencyFromNote(mapped.note, cur.c5speed); // glide, no retrigger
             ch.v.note = mapped.note;
@@ -3421,14 +3481,14 @@ pub const Player = struct {
             // key-off (the file's row 4, on both players).
             if (cell.ins != 0 and self.mod.flags.compat_gxx) {
                 if (ch.v.ins) |ip| {
-                    const always = inst != ch.v.ins or ch.v.fadeout_vol == 0;
+                    const always = ins_changed or faded_out;
                     if (always or !ip.vol_env.carry) ch.v.env_vol.pos = 0;
                     if (always or !ip.pan_env.carry) ch.v.env_pan.pos = 0;
                     if (always or !ip.pitch_env.carry) {
                         ch.v.env_pitch.pos = 0;
                         ch.v.env_filt.pos = 0;
                     }
-                    if (inst != ch.v.ins) ch.v.fading = false;
+                    if (ins_changed) ch.v.fading = false;
                     ch.v.fadeout_vol = 65536;
                 }
                 ch.v.keyoff = false;
@@ -10598,4 +10658,63 @@ test "s162: a note with no instrument number that lands in an empty map slot is 
     r.play(.{ .note = 65, .fx = Player.fxIdx('G'), .fxparam = 0x10 }, true);
     try std.testing.expect(ch.v.active);
     try std.testing.expectEqual(f0, ch.v.freq);
+}
+
+test "s162: without Compatible Gxx an instrument number swaps the sample in under the glide" {
+    // openmpt's PortaInsNum.it: "Without compatible Gxx, portamento
+    // between different samples should play the new sample." IT.TXT, the
+    // S3M differences (f): "If you use the portamento to command (Gxx) to
+    // a different sample in ST3, the sample offset is undetermined. In
+    // Impulse Tracker, the sample will be played from it's start." The
+    // pitch keeps gliding from where it was; the target is the note at
+    // the NEW sample's C-5 speed. SampleSustainAfterPortaInstrMode.it:
+    // after a note-off "the first time, the sustain loop remains
+    // disabled, but for the subsequent note, the sustain loop is used
+    // again" — the swap takes the key-off back. DUET retriggered.
+    const gpa = std.testing.allocator;
+    const r = try gpa.create(PortaMapRig);
+    defer gpa.destroy(r);
+    r.* = .{};
+    r.start(false);
+    r.samples[1].flags.sustain = true;
+    r.samples[1].sus_begin = 8;
+    r.samples[1].sus_end = 16;
+    const ch = &r.p.channels[0];
+    const G = Player.fxIdx('G');
+    r.play(.{ .note = 61, .ins = 1 }, false); // C-5 -> S1
+    const f0 = ch.v.freq;
+    ch.v.pos = @as(u64, 100) << 32;
+    r.play(.{ .note = itf.NOTE_OFF }, false);
+    try std.testing.expect(ch.v.keyoff);
+    ch.v.fadeout_vol = 45 * 1024; // the fade has been running
+    r.play(.{ .note = 62, .ins = 1, .fx = G, .fxparam = 2 }, true); // C#5 -> S2
+    try std.testing.expect(ch.v.active);
+    try std.testing.expect(ch.v.smp == &r.samples[1]);
+    try std.testing.expectEqual(f0, ch.v.freq);
+    try std.testing.expectEqual(@as(u64, 0), ch.v.pos);
+    try std.testing.expectEqual(frequencyFromNote(62, 11025), ch.target_freq);
+    try std.testing.expectEqual(@as(i32, 48), ch.v.vol);
+    try std.testing.expect(!ch.v.keyoff);
+    try std.testing.expectEqual(@as(i32, 65536), ch.v.fadeout_vol);
+    try std.testing.expect(ch.v.sus_off); // keyed off before: stays released
+    // the second switch after the note-off: the key is down, so the
+    // next sample's sustain loop is used again
+    r.play(.{ .note = 61, .ins = 1, .fx = G, .fxparam = 2 }, true); // back to S1
+    r.play(.{ .note = 62, .ins = 1, .fx = G, .fxparam = 2 }, true); // S2 again
+    try std.testing.expect(!ch.v.sus_off);
+    // A DIFFERENT INSTRUMENT ON THE SAME SAMPLE takes the key back too
+    // (the file's row 7: I02 maps D#5 to the S1 already playing).
+    r.play(.{ .note = 61, .ins = 1 }, false);
+    r.play(.{ .note = itf.NOTE_OFF }, false);
+    ch.v.fadeout_vol = 45 * 1024;
+    r.play(.{ .note = 61, .ins = 2, .fx = G, .fxparam = 2 }, true);
+    try std.testing.expect(ch.v.smp == &r.samples[0]);
+    try std.testing.expect(!ch.v.keyoff and !ch.v.fading);
+    try std.testing.expectEqual(@as(i32, 65536), ch.v.fadeout_vol);
+    // ... and the SAME instrument does not
+    r.play(.{ .note = itf.NOTE_OFF }, false);
+    ch.v.fadeout_vol = 45 * 1024;
+    r.play(.{ .note = 61, .ins = 2, .fx = G, .fxparam = 2 }, true);
+    try std.testing.expect(ch.v.keyoff);
+    try std.testing.expectEqual(@as(i32, 45 * 1024), ch.v.fadeout_vol);
 }
