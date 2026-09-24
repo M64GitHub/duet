@@ -7,12 +7,19 @@ song, on three axes at once.
     python3 tools/it-board.py --force FILE    # re-measure rows already on the board
     python3 tools/it-board.py --jobs 4        # this many modules at once (default:
                                               #   half the cores, at most 8)
+    python3 tools/it-board.py --check         # THE BOARD PIN (s163): every row
+                                              #   against tools/it-board-pins.tsv —
+                                              #   DRIFT up or down, a moved bad
+                                              #   count, a missing row; read-only,
+                                              #   refuses a board older than the binary
+    python3 tools/it-board.py --pins          # the pin table with today's numbers,
+                                              #   to redirect over the .tsv on purpose
 
 WHY A FOURTH TOOL. `tools/it-audition.sh` detects, `tools/it-locate.sh`
 classifies and `tools/it-worst.sh` says WHERE — but all three render a
 30 s head or one file at a time, and all three are MONO. The ranking the
-correction pass picks its next target from (`local/LEADS.md`, and
-CORRECTIONS F69's worst-window board) was measured BEFORE twelve engine
+correction pass picks its next target from (the old `local/LEADS.md`,
+retired at s163, and CORRECTIONS F69's worst-window board) was measured BEFORE twelve engine
 fixes landed, over 30 s of each file, on an axis that cannot see a pan
 defect at all (F44) and never once checked a render's LENGTH. This tool
 is the standing answer to "where does the engine stand on real music
@@ -60,7 +67,8 @@ THE THREE AXES, one row per file:
 
 NOTHING HERE IS A SECOND IMPLEMENTATION (CORRECTIONS F58's law: one
 instrument per axis, never a clone). The correlation is swm_compare's,
-the balance is wav_lr's, the stochastic mark is leads-table's, the
+the balance is wav_lr's, the stochastic mark is `stochastic()` below (it
+was leads-table's until s163, when that table went), the
 duration is openmpt123's. This file renders, calls them, and tabulates.
 
 THE ORACLE'S TWO TRAPS, both of which silently compare a song against
@@ -116,6 +124,26 @@ that only DUET's mixer reads — cannot be judged by another player: the
 sends would be silent there and the render is not the song. Such a file
 is listed under its section as EXCLUDED, never scored. The three sets
 below hold none today; the rule is here so that stays true.
+
+THE BOARD PIN (s163, m64: "when a file now is 0.95 and we implement a
+fix, it could go up to 0.97 without us noticing"). Until s163 this board
+had no pin: local/ is git-ignored, so BOARD.md was never versioned, and a
+move in a real module's score was seen only when a sitting kept a copy of
+the previous board and diffed it. Now tools/it-board-pins.tsv (COMMITTED,
+numbers only — the songs stay where their licences keep them) holds every
+row's worst window, its position, its bad count and the witness's number,
+keyed by the module's FILE NAME so a file moved between local/'s folders
+keeps its pin. `--check` reads the board and prints DRIFT-UP / DRIFT-DOWN
+(more than 0.03 off the pin, 0.10 on a `~` row, the conformance board's
+own tolerances), BAD-MOVED, NEW and MISSING, and exits non-zero on any but
+NEW; the witness's cell is information, never a verdict. A rise is
+re-pinned on purpose (`--pins > tools/it-board-pins.tsv`, the reason in the
+commit); a fall is a finding. AND THE BOARD KNOWS ITS BINARY: the header
+carries the mtime of the duet that measured it; a FULL run on a newer
+binary re-measures every row (the it-conform rule, "ours re-renders when
+the binary is newer"), a partial run re-measures only what it was asked
+for and leaves the stamp alone, and `--check` / `--pins` REFUSE a board
+that is older than the binary or was never stamped.
 
 Needs a built ./zig-out/bin/duet ($DUET_BIN overrides), openmpt123
 (brew) and, for the WITNESS axis, Schism Tracker (the app in
@@ -186,14 +214,27 @@ SECTIONS = [
 ]
 
 
-def leads_table():
-    """tools/leads-table.py, loaded by path — its name has a hyphen, so
-    `import` cannot reach it (the same dance it does for it-features)."""
-    spec = importlib.util.spec_from_file_location(
-        "leads_table", os.path.join(ROOT, "tools", "leads-table.py"))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+def stochastic(files):
+    """The files whose OWN BYTES make the reference render irreproducible
+    (leads-table's, moved here at s163 when that table went).
+
+    RV (random volume) and RP (random panning) are re-rolled by openmpt
+    on EVERY render — measured at s147 T3/F15: `1_channel_moog.it` still
+    differs run to run with `--dither 0` because instrument 3 carries
+    RP 12, and zeroing every RV/RP byte in a copy makes it byte-identical
+    twice over. So a row whose file carries either is a row whose score
+    moves a little each time nobody touched anything: it is marked `~`
+    and judged with the wider tolerance."""
+    itf = it_features()
+    out = set()
+    for f in files:
+        try:
+            t = itf.tokens_of(itf.scan(f))
+        except Exception:               # noqa: BLE001 - unreadable = not marked
+            continue
+        if "ins:rand_vol" in t or "ins:rand_pan" in t:
+            out.add(f)
+    return out
 
 
 def it_files(d):
@@ -477,9 +518,13 @@ machine that is real music, scored over its WHOLE duration against
 `openmpt123`. Edit the tool, not this file. `local/` is git-ignored, so
 this board is local like the songs it scores.
 
-**THE LENS, and how it differs from `local/LEADS.md`.** That table is the
-first 30 s of each lead with a per-quarter best-fit lag search — a
-DETECTOR, built to say whether a file is worth opening. This one is the
+**MEASURED WITH** `zig-out/bin/duet` built {built} (stamp {stamp}). A full
+run on a newer binary re-measures every row; `--check` and `--pins` refuse a
+board older than the binary. The pin is `tools/it-board-pins.tsv` (s163).
+
+**THE LENS, and how it differs from the old `local/LEADS.md`** (retired s163).
+That table was the first 30 s of each lead with a per-quarter best-fit lag
+search — a DETECTOR, built to say whether a file is worth opening. This one is the
 whole song in fixed {mono} s windows at lag 0, which is the same window
 and the same scorer as `tools/it-worst.sh` (CORRECTIONS F69's board), plus
 two axes that ranking never had:
@@ -617,8 +662,8 @@ def measured(r):
 
 def read_board(path):
     """The board is its own state file: every row already measured, read
-    back into the same dict `measured` produces (the trick leads-table
-    plays on the LEADS.md it replaces, one step further — these rows are
+    back into the same dict `measured` produces (the trick the old
+    leads-table played on its LEADS.md, one step further — these rows are
     DATA again, so the table can grow a column without a re-measure)."""
     rows = {}
     if not os.path.exists(path):
@@ -669,7 +714,8 @@ def write_board(path, order, rendered):
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(HEAD.format(mono=MONO_WIN, stereo=STEREO_WIN, bar=BAR,
                              tol=LEN_TOL, cost=SWEEP_MINUTES, agree=AGREE,
-                             floor=DISK_FLOOR_GB))
+                             floor=DISK_FLOOR_GB, stamp=STAMP,
+                             built=(iso(STAMP) if STAMP else "never")))
         for (title, _, blurb), files in order:
             have = [rendered[f] for f in files if f in rendered]
             fh.write(f"\n## THE {len(files)} {title}\n\n{blurb}.\n\n")
@@ -705,13 +751,129 @@ def write_board(path, order, rendered):
                 fh.write(fmt_row(r, STOCH))
 
 
+PINS = os.path.join(ROOT, "tools", "it-board-pins.tsv")
+STAMP = 0                       # the mtime of the duet the board was measured with
+DRIFT_TOL, DRIFT_TOL_STOCH = 0.03, 0.10   # it-conform's own two tolerances
+STAMP_RE = re.compile(r"\*\*MEASURED WITH\*\* .*?\(stamp (\d+)\)")
+
+
+def iso(t):
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))
+
+
+def bin_stamp():
+    return int(os.path.getmtime(BIN))
+
+
+def read_stamp(path):
+    """The mtime of the binary that measured this board, or 0 (unstamped:
+    a board from before s163, or none)."""
+    if not os.path.exists(path):
+        return 0
+    for line in open(path, encoding="utf-8", errors="replace"):
+        m = STAMP_RE.search(line)
+        if m:
+            return int(m.group(1))
+    return 0
+
+
+def stale(path):
+    """Why this board cannot be pinned or checked, or None."""
+    st = read_stamp(path)
+    if not st:
+        return "the board is not stamped (measured before s163, or missing)"
+    if bin_stamp() > st:
+        return (f"the binary ({iso(bin_stamp())}) is newer than the board "
+                f"({iso(st)})")
+    return None
+
+
+def read_pins():
+    pins = {}
+    if not os.path.exists(PINS):
+        return pins
+    for line in open(PINS, encoding="utf-8"):
+        if not line.strip() or line.startswith("#"):
+            continue
+        name, st, worst, at, bad, sch = line.rstrip("\n").split("\t")
+        pins[name] = {"st": st, "worst": float(worst), "at": at,
+                      "bad": int(bad), "sch": sch}
+    return pins
+
+
+def emit_pins(rendered, stoch):
+    """THE PIN TABLE with today's numbers, one row per measured module,
+    keyed by FILE NAME (never by path: a file moved between local/'s
+    folders keeps its pin). Redirect it over tools/it-board-pins.tsv on
+    purpose, and say in the commit which rows moved and why."""
+    print("# tools/it-board-pins.tsv — THE BOARD PIN (s163): every real module's")
+    print("# worst 30 s window against openmpt123, where it sits, its bad-window")
+    print("# count and the witness's number. GENERATED by `python3 tools/it-board.py")
+    print("# --pins` from a board the current binary measured; `--check` reads it.")
+    print("# name\t~\tworst\tat\tbad\twitness")
+    for f in sorted(rendered, key=lambda f: os.path.basename(f).lower()):
+        r = rendered[f]
+        if "worst" not in r:
+            continue
+        sch = r.get("sch")
+        sch = f"{sch:+.3f}" if isinstance(sch, float) and not math.isnan(sch) else "-"
+        print("\t".join([os.path.basename(f), "~" if f in stoch else "",
+                         f"{r['worst']:+.3f}", r["at"], str(r["bad"]), sch]))
+
+
+def check(rendered, stoch):
+    """Every board row against its pin. Returns the exit code."""
+    pins = read_pins()
+    if not pins:
+        print(f"it-board --check: no pins at {os.path.relpath(PINS, ROOT)} — "
+              "make them with --pins")
+        return 2
+    by_name = {os.path.basename(f): (f, r) for f, r in rendered.items() if "worst" in r}
+    up = down = badm = missing = 0
+    lines = []
+    for name, p in sorted(pins.items(), key=lambda kv: kv[0].lower()):
+        if name not in by_name:
+            missing += 1
+            lines.append(f"MISSING     pinned {p['worst']:+.3f} at {p['at']}, not on the board  {name}")
+            continue
+        f, r = by_name[name]
+        tol = DRIFT_TOL_STOCH if (f in stoch or p["st"] == "~") else DRIFT_TOL
+        d = r["worst"] - p["worst"]
+        sch = r.get("sch")
+        sch = f"{sch:+.3f}" if isinstance(sch, float) and not math.isnan(sch) else "-"
+        tag = None
+        if d > tol:
+            up += 1
+            tag = "DRIFT-UP  "
+        elif d < -tol:
+            down += 1
+            tag = "DRIFT-DOWN"
+        if r["bad"] != p["bad"]:
+            badm += 1
+            tag = tag or "BAD-MOVED "
+        if tag:
+            lines.append(f"{tag}  {p['worst']:+.3f} -> {r['worst']:+.3f} at {p['at']} -> {r['at']}"
+                         f"  bad {p['bad']} -> {r['bad']}  witness {p['sch']} -> {sch}  {f}")
+    new = [f for n, (f, r) in by_name.items() if n not in pins]
+    for f in sorted(new):
+        r = rendered[f]
+        lines.append(f"NEW         {r['worst']:+.3f} at {r['at']} bad {r['bad']} — not pinned yet  {f}")
+    for l in lines:
+        print(l)
+    print(f"it-board --check: {len(pins)} pinned · {len(by_name)} on the board · "
+          f"DRIFT {up + down} (up {up}, down {down}) · BAD-MOVED {badm} · "
+          f"NEW {len(new)} · MISSING {missing}  ({iso(read_stamp(BOARD))}, "
+          f"tolerance {DRIFT_TOL} / {DRIFT_TOL_STOCH} on ~)")
+    return 1 if (up or down or badm or missing) else 0
+
+
 def sort_key(r):
     """Worst first; a row that failed to measure sorts above every score."""
     return (1, r["worst"]) if "worst" in r else (0, 0.0)
 
 
 def main():
-    global STOCH
+    global STOCH, STAMP
     ap = argparse.ArgumentParser()
     ap.add_argument("files", nargs="*", help="measure these instead of the pool")
     ap.add_argument("--force", action="store_true",
@@ -720,7 +882,23 @@ def main():
     ap.add_argument("--out", default=BOARD)
     ap.add_argument("--jobs", type=int, default=0,
                     help="modules rendered at once (default: half the cores, at most 8)")
+    ap.add_argument("--check", action="store_true",
+                    help="THE BOARD PIN: every row against tools/it-board-pins.tsv (read-only)")
+    ap.add_argument("--pins", action="store_true",
+                    help="print the pin table with today's numbers (read-only)")
     args = ap.parse_args()
+    if args.check or args.pins:
+        why = stale(args.out)
+        if why:
+            sys.exit(f"it-board: {why} — run `python3 tools/it-board.py --jobs 4` "
+                     "(a full run on a newer binary re-measures every row) first")
+        rendered = read_board(args.out)
+        st = stochastic([os.path.join(ROOT, f) for f in rendered])
+        st = {os.path.relpath(f, ROOT) for f in st}
+        if args.pins:
+            emit_pins(rendered, st)
+            return
+        sys.exit(check(rendered, st))
 
     os.makedirs(WORK, exist_ok=True)
     if not os.path.exists(BIN):
@@ -742,13 +920,29 @@ def main():
         todo = [f for f in todo if args.only in f]
 
     rendered = read_board(args.out)
+    board_stamp = read_stamp(args.out)
+    full = not args.files and not args.only
+    if bin_stamp() > board_stamp and rendered and not args.force:
+        if full:
+            print(f"it-board: the binary ({iso(bin_stamp())}) is newer than the board "
+                  f"({iso(board_stamp) if board_stamp else 'never stamped'}) — "
+                  "re-measuring every row")
+            rendered = {}
+        else:
+            print("it-board: the binary is newer than the board — re-measuring the rows "
+                  "asked for; the rest stay STALE until a full run")
+            for f in todo:
+                rendered.pop(f, None)
     if args.force:
         for f in todo:
             rendered.pop(f, None)
+    # A FULL run stamps the board with the binary that measured it; a
+    # partial one leaves the stamp alone, so --check keeps refusing until
+    # every row has been measured by this binary.
+    STAMP = bin_stamp() if full else board_stamp
     # The `~` mark is for every row on the board, not only the ones this
     # run measures — a re-render must not drop it from the rest.
-    stoch = leads_table().stochastic(
-        [os.path.join(ROOT, f) for f in set(todo) | set(rendered)])
+    stoch = stochastic([os.path.join(ROOT, f) for f in set(todo) | set(rendered)])
     STOCH = {os.path.relpath(f, ROOT) for f in stoch}
     left = [f for f in todo if f not in rendered]
     free = shutil.disk_usage(WORK).free / 2**30
