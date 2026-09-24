@@ -163,8 +163,8 @@ JxxTicks                          corr    +0.996   0.95  Jxx arpeggio tick assig
 LinearSlides                      sides   +0.999   0.95  IT slides frequencies, not periods, so fine slides converge
 LoopBreak                         sides   +1.000   0.95  Cxx and Bxx against the end of an SBx loop
 LoopStartAfterPatternEnd          corr    +0.999   0.95  an SB0 target carried past the pattern's end
-LxxWith0Portamento-Amiga          corr    +0.831   0.95  Lxx with a zero tone-portamento memory, Amiga slides. GAP
-LxxWith0Portamento-Linear         corr    +0.677   0.95  the same with linear slides. GAP. s160 THE DECLICK moved it +0.675 -> +0.677 inside the tolerance (the mixer's ramp shapes, F19)
+LxxWith0Portamento-Amiga          corr    +0.997   0.95  Lxx with a zero tone-portamento memory, Amiga slides. PASSES since s162 (XXVII.c: Lxx at memory 0 only glides down -- a jump when below the target): +0.831 -> +0.997
+LxxWith0Portamento-Linear         corr    +0.997   0.95  the same with linear slides. PASSES since s162 (XXVII.c: ... and 1 Hz a tick down under linear slides): +0.677 -> +0.997
 MacroExtendedParam                silent   -24.5  -50.1  the extended MIDI macro parameter. GAP: 26 dB over the oracle
 MultiZxx                          silent   -24.2  -55.1  several Zxx on one row. GAP: 31 dB over the oracle
 NoMap                             sides   +0.999   0.95  an instrument's empty note-map slots. +0.286 -> +0.900 with s148's empty-map guard (XXVI.b), and its level residual against the oracle's own left channel goes median 107.22 dB -> 0.07, 51 bad windows -> 14.; PASSES since s159 (XXVII.b, F16): a note that maps to a sample with NO DATA still gives the voice it displaces its NNA before the channel falls silent (row 0x18's `D-5 02`, I02 NNA fade) — +0.900 -> +0.998 (Schism +0.999). s160 THE DECLICK moved it +0.998 -> +0.999 inside the tolerance (the mixer's ramp shapes, F19)

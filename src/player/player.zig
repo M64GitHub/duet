@@ -3785,7 +3785,28 @@ pub const Player = struct {
                 self.volSlide(ch, param, tick0);
             },
             fxIdx('L') => {
-                if (!tick0) self.doTonePorta(ch, self.gParam(ch, 0));
+                if (!tick0) {
+                    const rate = self.gParam(ch, 0);
+                    if (rate != 0) {
+                        self.doTonePorta(ch, rate);
+                    } else if (ch.v.active and ch.target_freq != 0) {
+                        // Lxx AT A ZERO PORTAMENTO MEMORY ONLY EVER GLIDES
+                        // DOWN (s162, XXVII.c — openmpt's LxxWith0Portamento
+                        // pair: "it always assume[s] that it's trying to
+                        // execute a portamento down. If the current note
+                        // is below the note to which the tone portamento
+                        // would lead, this causes the note to immediately
+                        // jump to the target note", and under linear slides
+                        // "the frequency is decremented by 1 Hz on every
+                        // tick"). Both players, both files, +1.000. Lxx
+                        // only: a G00 at memory 0 does nothing.
+                        if (self.mod.flags.linear_slides and ch.v.freq > 1) ch.v.freq -= 1;
+                        if (ch.v.freq < ch.target_freq) {
+                            ch.v.freq = ch.target_freq;
+                            ch.target_freq = 0;
+                        }
+                    }
+                }
                 self.volSlide(ch, param, tick0);
             },
             fxIdx('M') => if (tick0) {
@@ -10302,4 +10323,47 @@ test "s162: a non-portamento note resets the glide target, and a glide that arri
     const away = r.p.channels[0].v.freq;
     r.untilRow(6);
     try std.testing.expectEqual(away, r.p.channels[0].v.freq);
+}
+
+test "s162: Lxx with a zero portamento memory glides DOWN only — a jump up, 1 Hz a tick down under linear slides" {
+    // openmpt's LxxWith0Portamento-{Amiga,Linear}.it: "The tone
+    // portamento command is not initialized properly in this case,
+    // causing it always to assume that it's trying to execute a
+    // portamento down. If the current note is below the note to which
+    // the tone portamento would lead, this causes the note to
+    // immediately jump to the target note. If the current note is above
+    // the target note, nothing happens" — and under linear slides "the
+    // frequency is decremented by 1 Hz on every tick". Both players pass
+    // both files (+1.000). A G00 at memory 0 still does nothing.
+    const gpa = std.testing.allocator;
+    const L = Player.fxIdx('L');
+    const G = Player.fxIdx('G');
+    for ([_]bool{ true, false }) |linear| {
+        const r = try gpa.create(DelayRig);
+        defer gpa.destroy(r);
+        r.* = .{};
+        r.cell(0).* = .{ .note = 60, .ins = 1 };
+        r.cell(1).* = .{ .note = 72, .ins = 1, .fx = L, .fxparam = 0x01 }; // below: jump
+        r.cell(2).* = .{ .note = 72, .ins = 1 };
+        r.cell(3).* = .{ .note = 60, .ins = 1, .fx = L, .fxparam = 0x01 }; // above
+        r.cell(4).* = .{ .note = 60, .ins = 1 };
+        r.cell(5).* = .{ .note = 72, .ins = 1, .fx = G, .fxparam = 0x00 }; // G00: nothing
+        r.start(4);
+        r.mod.flags.linear_slides = linear;
+        r.untilRow(1);
+        const c5 = r.p.channels[0].v.freq;
+        r.p.processTick(); // row 1, tick 1
+        const c6 = r.p.channels[0].target_freq;
+        try std.testing.expect(r.p.channels[0].v.freq > c5);
+        try std.testing.expectEqual(@as(i32, 0), c6); // arrived: cleared
+        r.untilRow(3);
+        const hi = r.p.channels[0].v.freq;
+        for (0..3) |_| r.p.processTick(); // row 3's three later ticks
+        const down: i32 = if (linear) 3 else 0;
+        try std.testing.expectEqual(hi - down, r.p.channels[0].v.freq);
+        r.untilRow(5);
+        const lo = r.p.channels[0].v.freq;
+        r.untilRow(6);
+        try std.testing.expectEqual(lo, r.p.channels[0].v.freq);
+    }
 }
