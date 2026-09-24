@@ -3485,6 +3485,22 @@ pub const Player = struct {
                 ch.hole_ins = false;
                 ch.ins_vol_smp = ch.v.sample_gvl;
                 ch.ins_vol_ins = ch.v.ins_gbv;
+                // IN SAMPLE MODE THE SWAP IS A NOTE FOR THE FILTER (s164,
+                // XXVII.e — FilterPortaSmpChange.it: "Normally Impulse
+                // Tracker does not disable the filter on portamento if
+                // cutoff was previously at 127 and resonance at 0, but in
+                // sample mode that is not the case when the new note plays
+                // a different sample"). The channel's filter goes in anew,
+                // a 7F with no resonance switches it off, and a Zxx beside
+                // it counts as next to a note. Instrument mode keeps the
+                // running filter (the -InsMode twin: "the cutoff should
+                // never be reset on portamento").
+                if (!self.mod.flags.instruments) {
+                    ch.trigger_note = true;
+                    ch.v.cutoff = ch.cutoff;
+                    ch.v.resonance = ch.resonance;
+                    self.voiceFilterSetup(&ch.v, true, true, 256);
+                }
             } else if (ins_changed) {
                 // ... and a DIFFERENT INSTRUMENT on the sample already
                 // playing takes the key back the same way
@@ -10752,6 +10768,34 @@ test "s164: a filter envelope stopped before its first tick filters at the midwa
     r.p.updateVoices();
     try std.testing.expect(ch.v.flt_on); // stopped at 0: the midway
     try std.testing.expectEqual(@as(i32, 0), ch.v.env_filt.pos);
+}
+
+test "s164: in sample mode a glide that changes the sample puts the channel's filter in anew" {
+    // FilterPortaSmpChange.it: "Normally Impulse Tracker does not disable
+    // the filter on portamento if cutoff was previously at 127 and
+    // resonance at 0, but in sample mode that is not the case when the
+    // new note plays a different sample" — and the -InsMode twin: "Here
+    // the cutoff should never be reset on portamento."
+    const gpa = std.testing.allocator;
+    for ([_]bool{ false, true }) |ins_mode| {
+        for ([_]u8{ 2, 1 }) |to| {
+            const r = try gpa.create(PortaMapRig);
+            defer gpa.destroy(r);
+            r.* = .{};
+            r.start(false);
+            r.mod.flags.instruments = ins_mode;
+            const ch = &r.p.channels[0];
+            r.play(.{ .note = 60, .ins = 1 }, false);
+            ch.cutoff = 0x20; // Z20 ...
+            ch.v.cutoff = 0x20;
+            r.p.voiceFilterSetup(&ch.v, false, true, 256);
+            ch.cutoff = 0x7F; // ... then Z7F on its own: the 20h runs on
+            try std.testing.expect(ch.v.flt_on);
+            r.play(.{ .note = 60, .ins = to, .fx = Player.fxIdx('G'), .fxparam = 9 }, true);
+            const swapped = !ins_mode and to == 2;
+            try std.testing.expectEqual(!swapped, ch.v.flt_on);
+        }
+    }
 }
 
 test "s162: a non-portamento note resets the glide target, and a glide that arrives clears it" {
