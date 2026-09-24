@@ -3363,6 +3363,15 @@ pub const Player = struct {
         const chan_idx: u8 = @intCast((@intFromPtr(ch) - @intFromPtr(&self.channels[0])) / @sizeOf(Channel));
 
         const mapped = self.sampleForNote(ins_idx, note_in);
+        // A NOTE IN AN EMPTY MAP SLOT IS IGNORED (s162, XXVII.c). In
+        // instrument mode a note whose slot names no sample does nothing
+        // to the voice playing — plain or beside a Gxx, measured on
+        // openmpt and Schism with an authored probe (the old note plays
+        // on at its level); PortaInsNum.it's `E-5 -- G10`. A cell whose
+        // instrument number lands there never gets this far (s148's
+        // guard eats it whole); sample mode and a missing instrument
+        // still cut.
+        if (mapped.smp == 0 and self.instrumentFor(ins_idx) != null) return;
         if (mapped.smp == 0 or mapped.smp > self.mod.samples.len) {
             self.cutVoice(&ch.v);
             return;
@@ -10566,4 +10575,27 @@ test "s162: a glide with no instrument number, or under Compatible Gxx, keeps th
             try std.testing.expectEqual(frequencyFromNote(62, 8363), ch.target_freq);
         }
     }
+}
+
+test "s162: a note with no instrument number that lands in an empty map slot is ignored, not a cut" {
+    // Measured on openmpt and Schism (an authored probe, instrument
+    // mode, E-5 mapped to no sample): a C-5 playing, then a bare `E-5`
+    // — plain, beside a Gxx, and after an `E-5 01` the s148 guard eats —
+    // and the C-5 plays on at its level through every one. PortaInsNum's
+    // rows 0C and 11 (`E-5 -- G10`, `E-5 -- GFF`) are the same cell.
+    // DUET's noteOn cut the voice for want of a sample.
+    const gpa = std.testing.allocator;
+    const r = try gpa.create(PortaMapRig);
+    defer gpa.destroy(r);
+    r.* = .{};
+    r.start(false);
+    const ch = &r.p.channels[0];
+    r.play(.{ .note = 61, .ins = 1 }, false);
+    const f0 = ch.v.freq;
+    r.play(.{ .note = 65 }, false); // E-5, no instrument number
+    try std.testing.expect(ch.v.active);
+    try std.testing.expectEqual(f0, ch.v.freq);
+    r.play(.{ .note = 65, .fx = Player.fxIdx('G'), .fxparam = 0x10 }, true);
+    try std.testing.expect(ch.v.active);
+    try std.testing.expectEqual(f0, ch.v.freq);
 }
