@@ -399,6 +399,14 @@ const Channel = struct {
     /// that never played reads 0, which the letter sends as 1.
     calc_u: i64 = 0,
     calc_pan: i32 = 32,
+    /// A note TRIGGERED on this channel on this tick — not a glide
+    /// (openmpt's `triggerNote`; cleared at every tick's start). A
+    /// cutoff of 7F with no resonance set beside it switches the filter
+    /// OFF; anywhere else it leaves the running filter alone (s164,
+    /// filter-reset.it: "When a Z7F command is found next to a note and
+    /// no portamento is applied, it disables the filter, however in
+    /// other cases this should not happen").
+    trigger_note: bool = false,
 
     v: Voice = .{}, // foreground voice
     pending_smp: u8 = 0, // 1-based instrument/sample number for next trigger
@@ -1820,6 +1828,7 @@ pub const Player = struct {
             // again. render()'s frame loop counts the tail down.
             return;
         };
+        for (&self.channels) |*c| c.trigger_note = false;
         self.tick_count -= 1;
         if (self.tick_count == 0) {
             // every play of a row (original or SEx repeat) starts from base
@@ -3609,6 +3618,7 @@ pub const Player = struct {
         // A later G00 has nowhere to go; doTonePorta clears it on arrival.
         ch.target_freq = 0;
         ch.note_ok = true;
+        ch.trigger_note = true;
         if (chan_idx < itf.MAX_CHANNELS) { // the UI's note flash
             const t = &self.note_trig[chan_idx];
             t.store(t.load(.monotonic) +% 1, .monotonic);
@@ -4164,7 +4174,7 @@ pub const Player = struct {
             },
             else => return,
         }
-        self.voiceFilterSetup(&ch.v, false, !ch.v.flt_on, 256);
+        self.voiceFilterSetup(&ch.v, ch.trigger_note, !ch.v.flt_on, 256);
     }
 
     fn doSpecial(self: *Player, ch: *Channel, raw_param: u8, tick0: bool) void {
@@ -10674,6 +10684,35 @@ test "s164: the letter `u` reads the last tick the channel SOUNDED — a cut lea
     // v32: 32 x 4 << 6 = 8192, x global 256 x channel 64 x instrument
     // volume 64, / 2^26 = 128, halved — the CUT note's, not the new one's
     try std.testing.expectEqual(@as(u8, 0x40), ch.cutoff);
+}
+
+test "s164: a Z7F next to a note switches the filter off; anywhere else the running filter stays" {
+    // filter-reset.it: "When a Z7F command is found next to a note and
+    // no portamento is applied, it disables the filter, however in other
+    // cases this should not happen." DUET's Zxx never knew it stood
+    // beside a note: the note engaged the old cutoff and the Z7F after
+    // it kept those coefficients running.
+    const gpa = std.testing.allocator;
+    const r = try gpa.create(DelayRig);
+    defer gpa.destroy(r);
+    r.* = .{};
+    const Z = Player.fxIdx('Z');
+    r.cell(0).* = .{ .note = 60, .ins = 1, .fx = Z, .fxparam = 0x20 };
+    r.cell(1).* = .{ .note = 60, .fx = Z, .fxparam = 0x7F };
+    r.cell(2).* = .{ .fx = Z, .fxparam = 0x20 };
+    r.cell(3).* = .{ .fx = Z, .fxparam = 0x7F };
+    r.start(2);
+    const ch = &r.p.channels[0];
+    r.untilRow(0);
+    try std.testing.expect(ch.v.flt_on);
+    r.untilRow(1);
+    try std.testing.expect(!ch.v.flt_on); // beside a note: off
+    r.untilRow(2);
+    try std.testing.expect(ch.v.flt_on);
+    const a0 = ch.v.flt_a0;
+    r.untilRow(3);
+    try std.testing.expect(ch.v.flt_on); // alone: the 20h filter runs on
+    try std.testing.expectEqual(a0, ch.v.flt_a0);
 }
 
 test "s162: a non-portamento note resets the glide target, and a glide that arrives clears it" {
