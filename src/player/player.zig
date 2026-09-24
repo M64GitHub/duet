@@ -4210,6 +4210,14 @@ pub const Player = struct {
                 // waveform keeps whatever it had (S55 does not select
                 // the ramp the way `& 3` would make it).
                 if (y < 4) ch.pan_waveform = @intCast(y);
+                // ... and the waveform starts again from its top (s164,
+                // XXVII.e — PanbrelloHold.it's `S50` then `Y66`: both
+                // players pick the sine up at position 0; DUET ran on
+                // from where the last Y66 left it and the held offset
+                // put the square 3284 RMS out of phase with the file's
+                // own recording where both read ~570). openmpt's S5x
+                // clears nPanbrelloPos, read.
+                ch.pan_pos = 0;
             },
             0x6 => if (tick0) { // tick delay: extend this row
                 self.frame_delay += y;
@@ -10796,6 +10804,21 @@ test "s164: in sample mode a glide that changes the sample puts the channel's fi
             try std.testing.expectEqual(!swapped, ch.v.flt_on);
         }
     }
+}
+
+test "s164: S5x starts the panbrello waveform again from its top" {
+    // PanbrelloHold.it's `S50` then `Y66`: both players take the sine up
+    // at position 0 (openmpt's S5x clears nPanbrelloPos); DUET ran on
+    // from where the last Y66 left it.
+    const gpa = std.testing.allocator;
+    const r = try gpa.create(DelayRig);
+    defer gpa.destroy(r);
+    r.* = .{};
+    r.cell(0).* = .{ .note = 60, .ins = 1, .fx = Player.fxIdx('Y'), .fxparam = 0x66 };
+    r.cell(1).* = .{ .fx = Player.fxIdx('S'), .fxparam = 0x50 };
+    r.start(4);
+    r.untilRow(1);
+    try std.testing.expectEqual(@as(u8, 0), r.p.channels[0].pan_pos);
 }
 
 test "s162: a non-portamento note resets the glide target, and a glide that arrives clears it" {

@@ -27,7 +27,7 @@ instrument every other row in this tree is judged with — cannot see:
 
 So the judge is chosen per file, by how the file is built, and the
 choice is DATA in the table below rather than a rule re-derived at run
-time. The seven judges:
+time. The eight judges:
 
   sides   the file's own assertion: the envelope correlation of OUR
           render's own two channels, at lag 0 (they share a clock by
@@ -61,6 +61,13 @@ time. The seven judges:
   level   the whole render's RMS against the oracle's, in dB. For the
           files under ~0.6 s, where 50 ms windows leave too few
           samples for a correlation to mean anything.
+  side    the SIDE signal's RMS, (L-R)/2, against the oracle's, in dB
+          (s164, XXVII.e). For a PAN test whose two channels cancel in
+          the mono fold whatever the pan does -- every judge above reads
+          the mono mix or the two sides' envelopes, and "a mono mix
+          cannot see a pan bug" (CLAUDE.md). PanbrelloHold.it: the
+          porta-cluster tag's render reads +17.3 dB and FAILS, HEAD +0.1,
+          Schism -0.1. Bar in dB.
   swing   RANDOM by design ("you are not supposed to produce the same
           sequence of random numbers" — the wiki, swing3.it). Only the
           per-note level SPREAD can agree; tools/wav_swing.py is the
@@ -187,7 +194,7 @@ Off-Porta-CompatGxx               sides   +0.989   0.95  the same with compatibl
 OffsetWithInstr                   silent   -58.5  -50.1  Oxx beside a lone instrument number. PASSES since s149: -31.8 -> -34.9 (XXVI.a/1 the note-fade law) -> -58.5 (XXVI.a/4 the sample-mode key-off, which is what its rows 0A-0B were asking for)
 PanReset                          silent   -68.1  -61.6  only a NOTE resets panning. PASSES since s149 (XXVI.a/3 THE BARE INSTRUMENT NUMBER): its row 04 is a bare sample number, and re-playing the note re-applied the sample's default pan. -32.4 -> -68.1 dBFS
 PanResetInstr                     silent   -57.7  -51.7  the same through an instrument. THE DECLICK (s160, F19): its cut pairs with its twin's RETRIGGER, which both players crossfade (the old voice's 46-sample tail under the new note's 17-sample rise), and so do we now. -55.1 -> -57.7 dBFS, Schism -57.7
-PanbrelloHold                     corr    +0.691   0.95  the panbrello offset is HELD on the rows after the command — the law XXV.f implemented. GAP: the oracle renders this one nearly silent and we do not (-0.006 -> +0.692 with s149's bare instrument number, XXVI.a/3). s160 THE DECLICK moved it +0.692 -> +0.691 inside the tolerance (the mixer's ramp shapes, F19)
+PanbrelloHold                     side      +0.1    3.0  the panbrello offset is HELD on the rows after the command -- the law XXV.f implemented. PASSES since s164 (XXVII.e): `S5x` puts the panbrello waveform back to its top (openmpt's S5x clears nPanbrelloPos), so the file's `S50` then `Y66` picks the sine up at 0 on both players; DUET ran on, and the held offset put the square out of phase with the file's own recording from row 14. JUDGE CHANGED s164, corr -> side: its two channels cancel in the MONO fold whatever the pan does, so `corr` read +0.691 on the right render AND the wrong one (the `porta-cluster` tag's: +0.691; to the song's end both +1.000 -- the rest is openmpt123's 100 ms fade past the end). The side signal: tag -30.9 dBFS (+17.3 dB, FAILS), HEAD -48.0 (+0.1 on the whole render), openmpt -48.1, Schism -48.3
 PatternDelay-NoteDelay            sides   +0.990   0.95  SDx under SEx retriggers on every repetition, and SD0 is SD1. PASSES since s158-d: +0.332 -> +0.586 (XXVII.d/3, the re-arm) -> +0.982 (XXVII.d/4, SD0 = one tick, measured on both players). A steady ~0.8 dB per-note residual remains (our L below its recording at each note's tail; openmpt 0.991). s160 THE DECLICK moved it +0.982 -> +0.990 inside the tolerance (the mixer's ramp shapes, F19)
 PatternDelays                     sides   +0.994   0.95  S6x adds up, only the FIRST SEx counts. +0.992 -> +0.993 with XXV.k/3 (the retrigger ramp). s160 THE DECLICK moved it +0.993 -> +0.994 inside the tolerance (the mixer's ramp shapes, F19)
 PatternDelaysRetrig               sides   +0.683   0.95  every multiple of speed+tickdelay is a first tick. GAP by 0.013 against the oracle's 0.986. MOVED BY THE JUDGE, NOT THE FILE (s160, THE DECLICK): only the note's first 47 samples changed (its rise is 17 samples now, 722 vs openmpt 722 at sample 0 -- was 253), and the L side is a constant-level square whose 50 ms envelope has a standard deviation of 3.6, so the old slow rise WAS the correlation. From the third window on, the tag and the branch read the same +0.698; +0.937 -> +0.683, exactly Schism's +0.683. The gap is openmpt's L level moving (envelope sd 667) where ours and Schism's hold
@@ -377,7 +384,8 @@ def one_render(path, sr_want=None):
         raise RuntimeError(f"{path}: {sr} Hz against {sr_want} — never resample "
                            "(GOTCHAS § THE SECOND WITNESS)")
     m = mono(l, r)
-    return {"sr": sr, "dur": len(l) / sr, "rms": rms_db(m),
+    side = array.array("h", [(a - b) // 2 for a, b in zip(l, r)])
+    return {"sr": sr, "dur": len(l) / sr, "rms": rms_db(m), "side": rms_db(side),
             "env": sc.envelope(m, sr, 50),
             "sides": sc.pearson(sc.envelope(l, sr, 50), sc.envelope(r, sr, 50)),
             "vac": l == r}
@@ -398,6 +406,7 @@ def measure(d, name, want_pitch=False):
         "pitch90_o": po and po[1], "pitch90_r": pr and pr[1],
         "dur_o": o["dur"], "dur_r": r["dur"],
         "rms_o": o["rms"], "rms_r": r["rms"],
+        "side_o": o["side"], "side_r": r["side"],
         "sides_o": o["sides"], "sides_r": r["sides"],
         "vac_o": o["vac"], "vac_r": r["vac"],
         "corr": lag_corr(o["env"], r["env"]),
@@ -406,7 +415,7 @@ def measure(d, name, want_pitch=False):
     sp = f"{d}/{name}-schism.wav"
     if os.path.exists(sp):
         w = one_render(sp, o["sr"])
-        m.update({"schism": True, "dur_s": w["dur"], "rms_s": w["rms"],
+        m.update({"schism": True, "dur_s": w["dur"], "rms_s": w["rms"], "side_s": w["side"],
                   "sides_s": w["sides"], "vac_s": w["vac"],
                   "corr_s": lag_corr(w["env"], r["env"]),
                   })
@@ -463,6 +472,9 @@ def judge_row(judge, pin, bar, m, who="o"):
         if abs(want - bar) > DRIFT_DB:
             premise = "ORACLE-MOVED"
         return ours, "dB", ours <= bar, pinned and abs(ours - pin) > DRIFT_DB, premise
+    if judge == "side":
+        ours = m["side_" + who] - m["side_r"]
+        return ours, "dB", abs(ours) <= bar, pinned and abs(ours - pin) > DRIFT_DB, premise
     if judge == "level":
         ours = m["rms_" + who] - m["rms_r"]
         return ours, "dB", abs(ours) <= bar, pinned and abs(ours - pin) > DRIFT_DB, premise
@@ -561,7 +573,7 @@ def main():
         out.append((name, judge, ours_s,
                     f"{pin:+.3f}" if judge.rstrip("~") in ("sides", "corr")
                     else (f"{pin:+.1f}"
-                          if judge.rstrip("~") in ("silent", "level", "pitch", "pitch90")
+                          if judge.rstrip("~") in ("silent", "level", "side", "pitch", "pitch90")
                           else "-"),
                     verdict, note, w_word, w_val))
     if csv:
