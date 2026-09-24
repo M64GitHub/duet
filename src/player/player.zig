@@ -3388,6 +3388,31 @@ pub const Player = struct {
             if (cell.ins != 0) {
                 if (inst) |ip| ch.v.nna = ip.nna;
             }
+            // UNDER COMPATIBLE GXX A GLIDE WITH AN INSTRUMENT NUMBER IS A
+            // NOTE START FOR THE ENVELOPES AND THE KEY (s162, XXVII.c).
+            // ITTECH.TXT, the header's Flags bit 5: "Gxx with an
+            // instrument present will cause the envelopes to be
+            // retriggered"; openmpt's Off-Porta-CompatGxx.it: "the key-off
+            // flag should also be removed when continuing a note using a
+            // portamento command". The envelopes restart the way a note's
+            // do (a carrying one carries, unless the instrument changed or
+            // the fade had run out), the fadeout is full again, and the
+            // key is down. A glide with no instrument number keeps its
+            // key-off (the file's row 4, on both players).
+            if (cell.ins != 0 and self.mod.flags.compat_gxx) {
+                if (ch.v.ins) |ip| {
+                    const always = inst != ch.v.ins or ch.v.fadeout_vol == 0;
+                    if (always or !ip.vol_env.carry) ch.v.env_vol.pos = 0;
+                    if (always or !ip.pan_env.carry) ch.v.env_pan.pos = 0;
+                    if (always or !ip.pitch_env.carry) {
+                        ch.v.env_pitch.pos = 0;
+                        ch.v.env_filt.pos = 0;
+                    }
+                    if (inst != ch.v.ins) ch.v.fading = false;
+                    ch.v.fadeout_vol = 65536;
+                }
+                ch.v.keyoff = false;
+            }
             ch.note_ok = true;
             self.trace(.{ .kind = .glide, .chan = chan_idx, .note = mapped.note, .ins = ins_idx, .x = freq });
             // ... but a NOTE all the same, so the UI's flash counts it
@@ -10365,5 +10390,56 @@ test "s162: Lxx with a zero portamento memory glides DOWN only — a jump up, 1 
         const lo = r.p.channels[0].v.freq;
         r.untilRow(6);
         try std.testing.expectEqual(lo, r.p.channels[0].v.freq);
+    }
+}
+
+test "s162: under Compatible Gxx a glide with an instrument number re-arms the envelopes and takes the key-off back" {
+    // ITTECH.TXT's header, Flags bit 5: "Link Effect G's memory with
+    // Effect E/F. Also Gxx with an instrument present will cause the
+    // envelopes to be retriggered." openmpt's Off-Porta-CompatGxx.it:
+    // "When "Compatible Gxx" is enabled, the key-off flag should also be
+    // removed when continuing a note using a portamento command" — and
+    // its row 4 (`C-4 .. g05`, no instrument number) is the control:
+    // Schism keeps the key-off there and passes the file (+0.992).
+    const gpa = std.testing.allocator;
+    var smp_data: [64]i16 = @splat(1000);
+    var samples = [1]itf.Sample{.{ .length = 64, .data = &smp_data, .vol = 64, .flags = .{ .loop = true }, .loop_begin = 0, .loop_end = 64 }};
+    var insts = [1]itf.Instrument{itf.blankInstrument()};
+    for (&insts[0].note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 1 };
+    insts[0].fadeout = 256;
+    insts[0].vol_env = .{ .on = true, .nodes = 2, .sustain = true };
+    insts[0].vol_env.points[0] = .{ .value = 64, .tick = 0 };
+    insts[0].vol_env.points[1] = .{ .value = 0, .tick = 64 };
+    var mod = itf.Module{
+        .gpa = undefined,
+        .arena = undefined,
+        .flags = .{ .instruments = true, .stereo = true, .compat_gxx = true },
+        .samples = &samples,
+        .instruments = &insts,
+    };
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(&mod, 48000);
+    const ch = &p.channels[0];
+    for ([_]bool{ true, false }) |compat| {
+        for ([_]u8{ 1, 0 }) |ins| {
+            mod.flags.compat_gxx = compat;
+            ch.toneporta = false;
+            ch.cell = .{ .note = 61, .ins = 1 };
+            p.triggerCell(ch);
+            ch.cell = .{ .note = itf.NOTE_OFF };
+            p.triggerCell(ch);
+            ch.v.env_vol.pos = 30;
+            ch.v.fadeout_vol = 1000;
+            ch.cell = .{ .note = 49, .ins = ins, .volcmd = .tone_porta, .volparam = 5 };
+            ch.toneporta = true;
+            p.triggerCell(ch);
+            ch.toneporta = false;
+            const armed = compat and ins != 0;
+            try std.testing.expect(ch.v.active);
+            try std.testing.expectEqual(!armed, ch.v.keyoff);
+            try std.testing.expectEqual(@as(i32, if (armed) 0 else 30), ch.v.env_vol.pos);
+            try std.testing.expectEqual(@as(i32, if (armed) 65536 else 1000), ch.v.fadeout_vol);
+        }
     }
 }
