@@ -425,8 +425,8 @@ const Channel = struct {
     // effect memories (shared families, per IT)
     mem_vol_slide: u8 = 0, // Dxy, K, L
     mem_vc_vol: u8 = 0, // vol column a/b/c/d — own memory (VolColMemory.it)
-    mem_porta: u8 = 0, // Exx/Fxx (+ Gxx when not compat_gxx, vol-col e/f)
-    mem_g: u8 = 0, // Gxx when compat_gxx
+    mem_porta: u8 = 0, // Exx/Fxx and vol-col e/f (IT's pitch-slide memory)
+    mem_g: u8 = 0, // Gxx / vol-col g / Lxx (the glide's), linked below
     mem_vib_speed: u8 = 0,
     mem_vib_depth: u8 = 0,
     mem_offset: u8 = 0, // Oxx
@@ -2724,13 +2724,33 @@ pub const Player = struct {
     /// are stored as x*4 — that is why e01 ≡ E04 (VolColMemory.it).
     fn latchRowMemories(self: *Player, ch: *Channel) void {
         const cell = ch.cell;
-        if (cell.fx == fxIdx('G')) _ = self.gParam(ch, cell.fxparam);
-        if (cell.volcmd == .tone_porta)
-            _ = self.gParam(ch, tables.vc_portamento[@min(cell.volparam, 9)]);
-        if (cell.volcmd == .porta_down or cell.volcmd == .porta_up)
-            _ = self.portaParam(ch, cell.volparam * 4);
-        if (cell.fx == fxIdx('E') or cell.fx == fxIdx('F'))
-            _ = self.portaParam(ch, cell.fxparam);
+        // TWO MEMORIES, LINKED (s162, XXVII.c — DoubleSlide.it's rows
+        // 09-13). The glide's (`mem_g`) and the slides' (`mem_porta`)
+        // are separate; without Compatible Gxx each write is COPIED into
+        // the other, in this order — except that a volume-column e/f does
+        // not rewrite the glide's when the effect column is a G or L on
+        // the same row (`f01 G00` glides at G's rate and slides at 4).
+        // Schism's source (read), both players on the file. One shared
+        // memory had `f01` replace G's rate, 70-230 cents flat there.
+        const link = !self.mod.flags.compat_gxx;
+        const fx_glide = cell.fx == fxIdx('G') or cell.fx == fxIdx('L');
+        if (fx_glide) {
+            const p: u8 = if (cell.fx == fxIdx('G')) cell.fxparam else 0;
+            if (p != 0) ch.mem_g = p else if (link) ch.mem_g = ch.mem_porta;
+            if (link) ch.mem_porta = ch.mem_g;
+        }
+        if (cell.volcmd == .tone_porta) {
+            if (cell.volparam != 0) ch.mem_g = tables.vc_portamento[@min(cell.volparam, 9)];
+            if (link) ch.mem_porta = ch.mem_g;
+        }
+        if ((cell.volcmd == .porta_down or cell.volcmd == .porta_up) and cell.volparam != 0) {
+            ch.mem_porta = cell.volparam * 4;
+            if (link and !fx_glide) ch.mem_g = ch.mem_porta;
+        }
+        if ((cell.fx == fxIdx('E') or cell.fx == fxIdx('F')) and cell.fxparam != 0) {
+            ch.mem_porta = cell.fxparam;
+            if (link) ch.mem_g = ch.mem_porta;
+        }
         // vol-col a/b/c/d share one memory, separate from Dxy; it latches
         // even when the slide can't run this row (e.g. speed 1)
         switch (cell.volcmd) {
@@ -3776,7 +3796,7 @@ pub const Player = struct {
                 self.freqSlide(ch, @as(i32, ch.mem_porta) * 4);
             },
             .tone_porta => if (!tick0) {
-                self.doTonePorta(ch, self.gParam(ch, 0));
+                self.doTonePorta(ch, ch.mem_g);
             },
             .vibrato => {
                 // THE DEPTH DOUBLES UNDER OLD EFFECTS, FROM EITHER
@@ -3796,21 +3816,6 @@ pub const Player = struct {
                 self.doVibrato(ch, tick0);
             },
         }
-    }
-
-    fn portaParam(self: *Player, ch: *Channel, p: u8) u8 {
-        _ = self;
-        if (p != 0) ch.mem_porta = p;
-        return ch.mem_porta;
-    }
-
-    fn gParam(self: *Player, ch: *Channel, p: u8) u8 {
-        if (self.mod.flags.compat_gxx) {
-            if (p != 0) ch.mem_g = p;
-            return ch.mem_g;
-        }
-        if (p != 0) ch.mem_porta = p;
-        return ch.mem_porta;
     }
 
     fn handleEffect(self: *Player, ch: *Channel, tick0: bool) void {
@@ -3851,7 +3856,7 @@ pub const Player = struct {
             fxIdx('F') => self.portaEffect(ch, tick0, true),
             fxIdx('G') => if (!tick0) {
                 // memory latched in row order by latchPortaMemories
-                self.doTonePorta(ch, self.gParam(ch, 0));
+                self.doTonePorta(ch, ch.mem_g);
             },
             fxIdx('H'), fxIdx('U') => {
                 if (x != 0) ch.mem_vib_speed = @intCast(x);
@@ -3896,7 +3901,7 @@ pub const Player = struct {
             },
             fxIdx('L') => {
                 if (!tick0) {
-                    const rate = self.gParam(ch, 0);
+                    const rate = ch.mem_g;
                     if (rate != 0) {
                         self.doTonePorta(ch, rate);
                     } else if (ch.v.active and ch.target_freq != 0) {
@@ -10717,4 +10722,30 @@ test "s162: without Compatible Gxx an instrument number swaps the sample in unde
     r.play(.{ .note = 61, .ins = 2, .fx = G, .fxparam = 2 }, true);
     try std.testing.expect(ch.v.keyoff);
     try std.testing.expectEqual(@as(i32, 45 * 1024), ch.v.fadeout_vol);
+}
+
+test "s162: a volume-column e/f beside an effect-column G or L does not rewrite the glide's memory" {
+    // openmpt's DoubleSlide.it, rows 09-13 (`f01 G00`, `f01 G01`, `f01
+    // G04`, `f01 LF1`): the glide and the slides keep TWO memories that
+    // copy into each other without Compatible Gxx — except that the
+    // volume column's e/f leaves the glide's alone when the effect column
+    // is a tone portamento. Both players hold those rows' pitch (Schism
+    // 0 windows off openmpt); DUET's one shared memory let `f01` (4)
+    // replace G's rate (1), and the rows sat 70-230 cents flat.
+    const gpa = std.testing.allocator;
+    const r = try gpa.create(DelayRig);
+    defer gpa.destroy(r);
+    r.* = .{};
+    const G = Player.fxIdx('G');
+    r.cell(0).* = .{ .note = 61, .ins = 1 };
+    r.cell(1).* = .{ .note = 13, .ins = 1, .fx = G, .fxparam = 0x01 }; // glide far down, rate 1
+    r.cell(2).* = .{ .volcmd = .porta_up, .volparam = 1, .fx = G, .fxparam = 0x00 };
+    r.start(4);
+    r.mod.flags.linear_slides = true;
+    r.untilRow(2);
+    const f0 = r.p.channels[0].v.freq;
+    for (0..3) |_| r.p.processTick();
+    // up 16 a tick from f01 (4*4), down 4 from G at rate 1: net up
+    const f1 = r.p.channels[0].v.freq;
+    try std.testing.expectEqual(slideFreq(true, slideFreq(true, slideFreq(true, slideFreq(true, slideFreq(true, slideFreq(true, f0, 16), -4), 16), -4), 16), -4), f1);
 }
