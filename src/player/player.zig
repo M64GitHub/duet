@@ -3376,8 +3376,19 @@ pub const Player = struct {
         const inst = self.instrumentFor(ins_idx);
         const freq = frequencyFromNote(mapped.note, smp.c5speed);
 
-        if (ch.toneporta and ch.v.active and ch.v.smp == smp) {
-            ch.target_freq = freq; // glide, no retrigger
+        // A GLIDE KEEPS THE PLAYING SAMPLE unless an instrument number
+        // swaps it (s162, XXVII.c). With no instrument number on the cell,
+        // or under Compatible Gxx whatever the cell says, the note the map
+        // chose is only a PITCH: the voice glides there on the sample it
+        // is playing, at that sample's C-5 speed (openmpt's
+        // PortaInsNumCompat.it: "With compatible Gxx, portamento between
+        // different samples should keep playing the old sample"; both
+        // files' rows 0A-11 for the bare glide; both players +1.000).
+        const keep = ch.toneporta and ch.v.active and
+            (ch.v.smp == smp or cell.ins == 0 or self.mod.flags.compat_gxx);
+        if (keep) {
+            const cur = ch.v.smp.?;
+            ch.target_freq = frequencyFromNote(mapped.note, cur.c5speed); // glide, no retrigger
             ch.v.note = mapped.note;
             ch.v.pat_note = note_in;
             // AN INSTRUMENT SWAPPED IN UNDER THE GLIDE BRINGS ITS OWN
@@ -3417,7 +3428,7 @@ pub const Player = struct {
             // openmpt's porta-offset.it: "Unlike Fasttracker 2, Impulse
             // Tracker does not ignore offset commands next to portamentos
             // and executes them both"; Schism +1.000).
-            if (self.offsetStart(ch, smp)) |start| ch.v.pos = start << 32;
+            if (self.offsetStart(ch, cur)) |start| ch.v.pos = start << 32;
             ch.note_ok = true;
             self.trace(.{ .kind = .glide, .chan = chan_idx, .note = mapped.note, .ins = ins_idx, .x = freq });
             // ... but a NOTE all the same, so the UI's flash counts it
@@ -10487,4 +10498,72 @@ test "s162: an Oxx beside a tone-portamento glide moves the gliding voice's samp
     ch.cell.fx = 0;
     p.triggerCell(ch);
     try std.testing.expectEqual(@as(u64, 100) << 32, ch.v.pos);
+}
+
+/// Two samples, two instruments whose maps send C-5 to S1 and C#5 to S2
+/// (openmpt's PortaInsNum "funny sample maps"), and E-5 nowhere.
+const PortaMapRig = struct {
+    smp_data: [256]i16 = @splat(1000),
+    samples: [2]itf.Sample = undefined,
+    insts: [2]itf.Instrument = undefined,
+    mod: itf.Module = undefined,
+    p: Player = undefined,
+
+    fn start(self: *PortaMapRig, compat: bool) void {
+        self.samples = .{
+            .{ .length = 256, .data = &self.smp_data, .vol = 64, .c5speed = 8363, .flags = .{ .loop = true }, .loop_begin = 0, .loop_end = 256 },
+            .{ .length = 256, .data = &self.smp_data, .vol = 48, .c5speed = 11025, .flags = .{ .loop = true }, .loop_begin = 0, .loop_end = 256 },
+        };
+        self.insts = .{ itf.blankInstrument(), itf.blankInstrument() };
+        for (&self.insts) |*ip| {
+            for (&ip.note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 1 };
+            ip.note_map[61].sample = 2; // C#5
+            ip.note_map[64].sample = 0; // E-5: nothing
+        }
+        self.mod = .{
+            .gpa = undefined,
+            .arena = undefined,
+            .flags = .{ .instruments = true, .stereo = true, .linear_slides = true, .compat_gxx = compat },
+            .samples = &self.samples,
+            .instruments = &self.insts,
+        };
+        self.p = Player.init(&self.mod, 48000);
+    }
+
+    fn play(self: *PortaMapRig, cell: itf.Cell, porta: bool) void {
+        const ch = &self.p.channels[0];
+        ch.cell = cell;
+        ch.toneporta = porta;
+        self.p.triggerCell(ch);
+        ch.toneporta = false;
+    }
+};
+
+test "s162: a glide with no instrument number, or under Compatible Gxx, keeps the playing sample" {
+    // openmpt's PortaInsNumCompat.it: "With compatible Gxx, portamento
+    // between different samples should keep playing the old sample" —
+    // and in both files a glide with NO instrument number keeps it too
+    // (rows 0A-11). The target is the new note at the OLD sample's C-5
+    // speed. Both players pass both files (+1.000); DUET retriggered on
+    // the new sample, at the new pitch, whenever the map changed sample.
+    const gpa = std.testing.allocator;
+    for ([_]bool{ true, false }) |compat| {
+        for ([_]u8{ 1, 0 }) |ins| {
+            if (!compat and ins != 0) continue; // the swap: the next law
+            const r = try gpa.create(PortaMapRig);
+            defer gpa.destroy(r);
+            r.* = .{};
+            r.start(compat);
+            const ch = &r.p.channels[0];
+            r.play(.{ .note = 61, .ins = 1 }, false); // C-5 -> S1
+            const s1 = ch.v.smp;
+            const f0 = ch.v.freq;
+            ch.v.pos = @as(u64, 100) << 32;
+            r.play(.{ .note = 62, .ins = ins, .fx = Player.fxIdx('G'), .fxparam = 2 }, true); // C#5 -> S2
+            try std.testing.expect(ch.v.smp == s1);
+            try std.testing.expectEqual(f0, ch.v.freq);
+            try std.testing.expectEqual(@as(u64, 100) << 32, ch.v.pos);
+            try std.testing.expectEqual(frequencyFromNote(62, 8363), ch.target_freq);
+        }
+    }
 }
