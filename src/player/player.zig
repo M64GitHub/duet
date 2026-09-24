@@ -3457,7 +3457,11 @@ pub const Player = struct {
         // CONTINUE sounded the old level TWICE for 1 ms (12159 on a
         // 6144 DC probe, both players 6508).
         ch.v.fast_ramp = true;
-        ch.target_freq = freq;
+        // A NON-PORTAMENTO NOTE LEAVES NO GLIDE TARGET (s162, XXVII.c —
+        // openmpt's PortaReset.it: "Impulse Tracker completely resets
+        // the tone portamento target on every new non-portamento note").
+        // A later G00 has nowhere to go; doTonePorta clears it on arrival.
+        ch.target_freq = 0;
         ch.note_ok = true;
         if (chan_idx < itf.MAX_CHANNELS) { // the UI's note flash
             const t = &self.note_trig[chan_idx];
@@ -4129,6 +4133,10 @@ pub const Player = struct {
         } else if (ch.v.freq > ch.target_freq) {
             ch.v.freq = @max(slideFreq(lin, ch.v.freq, -step), ch.target_freq);
         }
+        // ... and a glide that ARRIVES leaves no target behind (s162,
+        // PortaReset.it's row 5): an Fxx away from the note and a later
+        // G00 stay where the Fxx left them, on openmpt and Schism alike.
+        if (ch.v.freq == ch.target_freq) ch.target_freq = 0;
     }
 
     fn doVibrato(self: *Player, ch: *Channel, tick0: bool) void {
@@ -10263,4 +10271,35 @@ test "s158-d: Qxy never revives a voice that has already stopped" {
         try std.testing.expect(!v.active);
         try std.testing.expectEqual(at, v.pos);
     }
+}
+
+test "s162: a non-portamento note resets the glide target, and a glide that arrives clears it" {
+    // openmpt's PortaReset.it: "Impulse Tracker completely resets the
+    // tone portamento target on every new non-portamento note, i.e. a
+    // follow-up Gxx effect should not slide back to the previously
+    // triggered note." Its row 5 is the other half: a glide that has
+    // reached its note leaves no target behind, so an `Fxx` away from
+    // it and a later `G00` stay where the `Fxx` left them. Both players
+    // pass the file (Schism +0.999); DUET slid back both times.
+    const gpa = std.testing.allocator;
+    const r = try gpa.create(DelayRig);
+    defer gpa.destroy(r);
+    r.* = .{};
+    const G = Player.fxIdx('G');
+    const F = Player.fxIdx('F');
+    r.cell(0).* = .{ .note = 60, .ins = 1 };
+    r.cell(1).* = .{ .fx = F, .fxparam = 0x18 };
+    r.cell(2).* = .{ .fx = G, .fxparam = 0x00 }; // no target: nothing
+    r.cell(3).* = .{ .note = 72, .ins = 1, .fx = G, .fxparam = 0x7F }; // arrives
+    r.cell(4).* = .{ .fx = F, .fxparam = 0x08 };
+    r.cell(5).* = .{ .fx = G, .fxparam = 0x00 }; // arrived: nothing
+    r.start(4);
+    r.untilRow(2);
+    const slid = r.p.channels[0].v.freq;
+    r.untilRow(3);
+    try std.testing.expectEqual(slid, r.p.channels[0].v.freq);
+    r.untilRow(5);
+    const away = r.p.channels[0].v.freq;
+    r.untilRow(6);
+    try std.testing.expectEqual(away, r.p.channels[0].v.freq);
 }
