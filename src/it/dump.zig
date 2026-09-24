@@ -18,6 +18,15 @@ pub fn infoText(gpa: std.mem.Allocator, m: *const itf.Module) ![]u8 {
     if (m.flags.old_effects) try w.writeAll(" old-effects");
     if (m.flags.compat_gxx) try w.writeAll(" compat-gxx");
     try w.writeAll("\n");
+    // the file's own MIDI macro table (s164) — a file without one plays
+    // IT's default and prints nothing here
+    if (m.midi_cfg != null) {
+        var nsfx: usize = 0;
+        var nzxx: usize = 0;
+        for (0..16) |i| nsfx += @intFromBool(m.midiMacro(.sfx, @intCast(i)).len > 0);
+        for (0..128) |i| nzxx += @intFromBool(m.midiMacro(.zxx, @intCast(i)).len > 0);
+        try w.print("MIDI    embedded macros: SF0 \"{s}\"  {d} SFx  {d} Zxx\n", .{ m.midiMacro(.sfx, 0), nsfx, nzxx });
+    }
     try w.print("GV {d}  MV {d}  SPD {d}  BPM {d}  SEP {d}  PWD {d}\n", .{
         m.global_vol, m.mix_vol, m.speed, m.tempo, m.pan_sep, m.pwd,
     });

@@ -4,6 +4,7 @@
 const std = @import("std");
 const loader = @import("loader.zig");
 const itf = @import("format.zig");
+const writer = @import("writer.zig");
 
 test {
     _ = @import("writer.zig"); // round-trip corpus tests live there
@@ -199,6 +200,59 @@ test "C5a: the loader keeps the file's PatNum, and order-oor.it is its shape" {
         &[_]u8{ 0, 5, 1, 3, 200, 2, 0xFF },
         mod.orders,
     );
+}
+
+test "s164: the embedded MIDI configuration is read on either header bit and written back whole" {
+    const gpa = std.testing.allocator;
+    const t = std.testing;
+    // ZxxSecrets.it carries its own table (Flags bit 7 + Special bit 3,
+    // behind an edit history): SF0 = host channel, SF1 = the last Oxx,
+    // and three fixed macros that are one MIDI status byte each
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/openmpt-tests/ZxxSecrets.it", 1 << 20);
+    defer gpa.free(bytes);
+    const mod = try loader.load(gpa, bytes);
+    defer mod.deinit();
+    try t.expectEqual(itf.MIDI_CFG_LEN, mod.midi_cfg.?.len);
+    try t.expectEqualStrings("F0F000h", mod.midiMacro(.sfx, 0));
+    try t.expectEqualStrings("F0F000o", mod.midiMacro(.sfx, 1));
+    try t.expectEqualStrings("", mod.midiMacro(.sfx, 2));
+    try t.expectEqualStrings("F0F00178", mod.midiMacro(.zxx, 0x0F));
+    try t.expectEqualStrings("FA", mod.midiMacro(.zxx, 0x7A));
+    try t.expectEqualStrings("FF", mod.midiMacro(.zxx, 0x7F));
+
+    // ... and the writer puts it back: both bits, the same 4896 bytes
+    const out = try writer.write(gpa, mod);
+    defer gpa.free(out);
+    try t.expect(std.mem.readInt(u16, out[0x2C..0x2E], .little) & 128 != 0);
+    try t.expect(std.mem.readInt(u16, out[0x2E..0x30], .little) & 8 != 0);
+    const back = try loader.load(gpa, out);
+    defer back.deinit();
+    try t.expectEqualSlices(u8, mod.midi_cfg.?, back.midi_cfg.?);
+
+    // bit 7 alone is enough (macro-lastnote.it sets both; this one
+    // clears Special bit 3 and keeps the block where it was)
+    const one = try gpa.dupe(u8, bytes);
+    defer gpa.free(one);
+    std.mem.writeInt(u16, one[0x2E..0x30], std.mem.readInt(u16, one[0x2E..0x30], .little) & ~@as(u16, 8), .little);
+    const m1 = try loader.load(gpa, one);
+    defer m1.deinit();
+    try t.expectEqualStrings("F0F000o", m1.midiMacro(.sfx, 1));
+
+    // a file with none plays IT's own ITMIDI.CFG: SF0 = cutoff, Z80..Z8F
+    // = resonance 00..78 in eights, nothing else
+    const plain = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/openmpt-tests/filter-reset.it", 1 << 20);
+    defer gpa.free(plain);
+    const pm = try loader.load(gpa, plain);
+    defer pm.deinit();
+    try t.expect(pm.midi_cfg == null);
+    try t.expectEqualStrings("F0F000z", pm.midiMacro(.sfx, 0));
+    try t.expectEqualStrings("", pm.midiMacro(.sfx, 1));
+    try t.expectEqualStrings("F0F00100", pm.midiMacro(.zxx, 0x00));
+    try t.expectEqualStrings("F0F00178", pm.midiMacro(.zxx, 0x0F));
+    try t.expectEqualStrings("", pm.midiMacro(.zxx, 0x10));
+    const pout = try writer.write(gpa, pm);
+    defer gpa.free(pout);
+    try t.expectEqual(@as(u16, 0), std.mem.readInt(u16, pout[0x2C..0x2E], .little) & 128);
 }
 
 test "non-IT data is rejected" {

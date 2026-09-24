@@ -389,6 +389,24 @@ pub const Flags = struct {
     embedded_midi: bool = false,
 };
 
+/// The embedded MIDI configuration block's size (ITTECH.TXT's header
+/// Special bit 3; openmpt's MIDIMacroConfigData, schism's
+/// it_read_midi_config): 9 + 16 + 128 strings of 32 bytes.
+pub const MIDI_CFG_LEN: usize = (9 + 16 + 128) * 32;
+
+pub const MidiMacroKind = enum { sfx, zxx };
+
+/// ITMIDI.CFG — IT 2.14's own default table, which a file with no
+/// embedded configuration plays under: only SF0 and Z80..Z8F carry
+/// strings. Indexed like the block (9 global, 16 SFx, 128 Zxx); the
+/// global strings are MIDI-out's and the player never sends them.
+pub const default_midi_macros: [9 + 16 + 128][]const u8 = blk: {
+    var tbl: [9 + 16 + 128][]const u8 = @splat("");
+    tbl[9] = "F0F000z";
+    for (0..16) |i| tbl[25 + i] = std.fmt.comptimePrint("F0F001{X:0>2}", .{i * 8});
+    break :blk tbl;
+};
+
 pub const Module = struct {
     gpa: std.mem.Allocator,
     arena: std.heap.ArenaAllocator,
@@ -435,6 +453,28 @@ pub const Module = struct {
     samples: []Sample = &.{},
     instruments: []Instrument = &.{},
     message: []const u8 = "",
+    /// THE EMBEDDED MIDI CONFIGURATION (s164, XXVII.e): the file's own
+    /// macro table, `MIDI_CFG_LEN` raw bytes in ITMIDI.CFG's layout (9
+    /// global, 16 SFx, 128 Zxx strings of 32), arena-owned; null = the
+    /// file carried none and `midiMacro` answers IT's default table.
+    midi_cfg: ?[]const u8 = null,
+
+    /// The macro string `Zxx` sends (NUL-trimmed): `SFx` = the
+    /// parameterized macro x (param < $80 rides the channel's selected
+    /// one), `Zxx` = the fixed macro for param $80 + x. Without an
+    /// embedded table this is ITMIDI.CFG, IT's own default: SF0 =
+    /// `F0F000z`, Z80..Z8F = `F0F001` 00, 08 .. 78, everything else empty.
+    pub fn midiMacro(self: *const Module, kind: MidiMacroKind, x: u8) []const u8 {
+        const slot: usize = switch (kind) {
+            .sfx => 9 + @as(usize, x & 0x0F),
+            .zxx => 25 + @as(usize, x & 0x7F),
+        };
+        if (self.midi_cfg) |cfg| {
+            const s = cfg[slot * 32 ..][0..32];
+            return s[0 .. std.mem.indexOfScalar(u8, s, 0) orelse 31];
+        }
+        return default_midi_macros[slot];
+    }
 
     pub fn deinit(self: *Module) void {
         const gpa = self.gpa;

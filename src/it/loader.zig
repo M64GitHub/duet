@@ -130,6 +130,33 @@ pub fn load(gpa: std.mem.Allocator, data: []const u8) Error!*itf.Module {
     for (smp_para) |*p| p.* = try r.u32le();
     for (pat_para) |*p| p.* = try r.u32le();
 
+    // ----------------------------------------- embedded MIDI configuration
+    // (s164, XXVII.e) ITTECH.TXT: header Flags bit 7 "Request embedded
+    // MIDI configuration", Special bit 3 "MIDI configuration embedded".
+    // The block follows the parapointers and, when Special bit 1 is set,
+    // the edit history (`u16 count` + 8 x count). Read on EITHER bit —
+    // openmpt's Load_it.cpp and schism's fmt/it.c agree, and the eight
+    // real modules that carry one set both. A history that would run
+    // past the first parapointer is not one (openmpt: old Schism set the
+    // bit and wrote nothing), and a block cut short is no block.
+    if (flags & 128 != 0 or special & 8 != 0) blk: {
+        var min_para: usize = data.len;
+        for ([_][]const u32{ ins_para, smp_para, pat_para }) |tbl| {
+            for (tbl) |p| if (p != 0) {
+                min_para = @min(min_para, p);
+            };
+        }
+        const at = r.pos;
+        if (special & 2 != 0) {
+            const n = r.u16le() catch break :blk;
+            if (r.pos + @as(usize, n) * 8 <= min_para) {
+                r.skip(@as(usize, n) * 8) catch break :blk;
+            } else r.pos = at;
+        }
+        const raw = r.bytes(itf.MIDI_CFG_LEN) catch break :blk;
+        mod.midi_cfg = try a.dupe(u8, raw);
+    }
+
     // ----------------------------------------------------------- message
     if (special & 1 != 0 and msg_len > 0 and msg_off != 0) blk: {
         r.seek(msg_off) catch break :blk;

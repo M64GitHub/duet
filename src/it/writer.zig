@@ -69,9 +69,16 @@ pub fn write(gpa: std.mem.Allocator, mod: *const itf.Module) Error![]u8 {
     if (f.old_effects) flags |= 16;
     if (f.compat_gxx) flags |= 32;
     if (f.midi_pitch) flags |= 64;
-    // embedded_midi is not re-emitted: we never carry the embedded data
+    // THE EMBEDDED MIDI CONFIGURATION (s164, XXVII.e) goes back out the
+    // way IT writes it: Flags bit 7 AND Special bit 3, the block right
+    // after the parapointers (no edit history precedes it — we write
+    // none). A file that set the bit with no block to read loses it.
+    if (mod.midi_cfg != null) flags |= 128;
     try u16le(gpa, &out, flags);
-    try u16le(gpa, &out, if (mod.message.len > 0) 1 else 0); // special
+    var special: u16 = 0;
+    if (mod.message.len > 0) special |= 1;
+    if (mod.midi_cfg != null) special |= 8;
+    try u16le(gpa, &out, special);
     try out.append(gpa, mod.global_vol);
     try out.append(gpa, mod.mix_vol);
     try out.append(gpa, mod.speed);
@@ -95,6 +102,7 @@ pub fn write(gpa: std.mem.Allocator, mod: *const itf.Module) Error![]u8 {
     try out.appendNTimes(gpa, 0, n_smp * 4);
     const pat_para_off = out.items.len;
     try out.appendNTimes(gpa, 0, n_pat * 4);
+    if (mod.midi_cfg) |cfg| try out.appendSlice(gpa, cfg);
 
     // ----------------------------------------------------------- message
     if (mod.message.len > 0) {
@@ -343,10 +351,13 @@ fn expectModulesEqual(m1: *const itf.Module, m2: *const itf.Module) !void {
     const t = std.testing;
     try t.expectEqualStrings(m1.name, m2.name);
     try t.expectEqualStrings(m1.message, m2.message);
-    // embedded_midi is dropped on write (we never carry the data)
+    // the embedded MIDI configuration travels whole (s164); the flag
+    // follows the block, so a bit with no block behind it is dropped
     var f1 = m1.flags;
-    f1.embedded_midi = false;
+    f1.embedded_midi = m1.midi_cfg != null;
     try t.expectEqual(f1, m2.flags);
+    try t.expectEqual(m1.midi_cfg == null, m2.midi_cfg == null);
+    if (m1.midi_cfg) |c1| try t.expectEqualSlices(u8, c1, m2.midi_cfg.?);
     try t.expectEqual(m1.global_vol, m2.global_vol);
     try t.expectEqual(m1.mix_vol, m2.mix_vol);
     try t.expectEqual(m1.speed, m2.speed);
