@@ -27,7 +27,7 @@ instrument every other row in this tree is judged with — cannot see:
 
 So the judge is chosen per file, by how the file is built, and the
 choice is DATA in the table below rather than a rule re-derived at run
-time. The six judges:
+time. The seven judges:
 
   sides   the file's own assertion: the envelope correlation of OUR
           render's own two channels, at lag 0 (they share a clock by
@@ -50,6 +50,14 @@ time. The six judges:
           sharp that a few cents of interpolation wobble sinks it --
           VibratoDouble.it reads +0.347 there with its pitch correct to
           2.5 cents against the oracle's 1.4. Bar in cents.
+  pitch90 the same in cents, judged at the 90th PERCENTILE of the
+          windows instead of the median (s162, F37). For a file whose
+          defect lives in a minority of its windows -- PortaSampleCompat's
+          wrong render sat 500 c off for a third of its 0.5 s and read a
+          median of 0.1 c, the same as the right one -- the median judge
+          cannot fail and is VACUOUS; the p90 reads 502.9 c against 3.4.
+          Bar in cents, wider (20) because a p90 carries the windows at
+          a glide's edges.
   level   the whole render's RMS against the oracle's, in dB. For the
           files under ~0.6 s, where 50 ms windows leave too few
           samples for a correlation to mean anything.
@@ -190,8 +198,8 @@ PortaInsNumCompat                 sides   +1.000   0.95  the same with compatibl
 PortaJustStoppedNote              corr    +0.997   0.95  a portamento onto a note that has just stopped
 PortaReset                        corr    +0.999   0.95  the portamento memory resets. PASSES since s162 (XXVII.c: a non-porta note leaves no glide target, an arrived glide clears it): +0.896 -> +0.999
 PortaResetAfterRetrigger          silent   -60.8  -54.8  the portamento target after a retrigger. s160 THE DECLICK moved it -61.3 -> -60.8 inside the tolerance (the mixer's ramp shapes, F19)
-PortaSample                       pitch     +0.6   10.0  IT executes the portamento when the second row switches to sample two without compatible Gxx (the manifest's own words; this row used to say the opposite). JUDGE CHANGED s162 (XXVII.c), PortaSampleCompat's reason: 0.5 s whose two channels carry the SAME tone, so the mono `corr` judge reads the phase between them (+0.310 on the old wrong render, +0.148 on the right one, Schism's +0.926). With s162's sample swap HEAD is Schism's render window for window on the left (bad 7/9 -> 0/9); L-vs-R cents median 6.1 -> 0.6 and p90 1200.9 -> 6.6 (oracle 1.1 / 7.8, Schism 0.6 / 6.7). Was CONTESTED
-PortaSampleCompat                 pitch     +0.0   10.0  the same with compatible Gxx. JUDGE CHANGED s162 (XXVII.c): the `corr` judge PASSED the wrong render (+0.960: a sample swap, +4.7 dB and 500 cents off openmpt's left from 0.24 s) and read the right one +0.000 at a -1000 ms lag -- its two channels carry the SAME tone, so the mono fold's envelope is the phase between them (Schism's correct render read +0.143, the same artifact). The file is L-vs-R over a pitch effect, VibratoDouble's judge. Its median is blind to the old render (0.1 c); p90 is not: oracle 4.7 c, Schism 3.4, the declick tag 502.9, HEAD 3.4
+PortaSample                       pitch90 +9.0   20.0  JUDGE p90 (the coordinator, s162): the median PASSED the old wrong render too (0.1 c), so it could not fail; the p90 reads it 502.9 c and the right render IT executes the portamento when the second row switches to sample two without compatible Gxx (the manifest's own words; this row used to say the opposite). JUDGE CHANGED s162 (XXVII.c), PortaSampleCompat's reason: 0.5 s whose two channels carry the SAME tone, so the mono `corr` judge reads the phase between them (+0.310 on the old wrong render, +0.148 on the right one, Schism's +0.926). With s162's sample swap HEAD is Schism's render window for window on the left (bad 7/9 -> 0/9); L-vs-R cents median 6.1 -> 0.6 and p90 1200.9 -> 6.6 (oracle 1.1 / 7.8, Schism 0.6 / 6.7). Was CONTESTED
+PortaSampleCompat                 pitch90 +1.2   20.0  JUDGE p90 (the coordinator, s162): the median PASSED the old wrong render too (0.1 c), so it could not fail; the p90 reads it 502.9 c and the right render the same with compatible Gxx. JUDGE CHANGED s162 (XXVII.c): the `corr` judge PASSED the wrong render (+0.960: a sample swap, +4.7 dB and 500 cents off openmpt's left from 0.24 s) and read the right one +0.000 at a -1000 ms lag -- its two channels carry the SAME tone, so the mono fold's envelope is the phase between them (Schism's correct render read +0.143, the same artifact). The file is L-vs-R over a pitch effect, VibratoDouble's judge. Its median is blind to the old render (0.1 c); p90 is not: oracle 4.7 c, Schism 3.4, the declick tag 502.9, HEAD 3.4
 PortaSmpSwap                      sides   +0.912   0.95  the sample swap glitch. GAP by 0.032 against the oracle's 0.974. s160 THE DECLICK moved it +0.918 -> +0.912 inside the tolerance (the mixer's ramp shapes, F19)
 RandomPan                         corr    +0.996   0.95  pan swing must not be overridden by instrument pan or a pan envelope. s160 THE DECLICK moved it +0.995 -> +0.996 inside the tolerance (the mixer's ramp shapes, F19)
 RandomWaveform                    corr    +0.995   0.95  panbrello's random waveform HOLDS for `speed` ticks — vibrato and tremolo do not. +0.994 -> +0.995 at XXV.k: the module's own randomness, re-rolled by the oracle (F68)
@@ -341,10 +349,15 @@ def mono(left, right):
 
 
 def pitch_sides(path):
-    """Median |cents| between one render's own two channels, or None."""
+    """(median, p90) |cents| between one render's own two channels, or
+    None. The MEDIAN is the `pitch` judge's number; the P90 is the
+    `pitch90` judge's (s162, XXVII.c F37): on a file whose defect lives
+    in a MINORITY of the windows — PortaSampleCompat's wrong render sat
+    500 cents off for a third of its 0.5 s — the median reads 0.1 c on
+    right and wrong alike, so a median judge there cannot fail."""
     st = wp.ab_stats(wp.track_file(path, PITCH_OPT, 0),
                      wp.track_file(path, PITCH_OPT, 1))
-    return None if st is None else st[0]
+    return None if st is None else (st[0], st[1])
 
 
 def lag_corr(e1, e2):
@@ -381,7 +394,8 @@ def measure(d, name, want_pitch=False):
         po = pitch_sides(f"{d}/{name}-ours.wav")
         pr = pitch_sides(f"{d}/{name}.it.wav")
     m = {
-        "pitch_o": po, "pitch_r": pr,
+        "pitch_o": po and po[0], "pitch_r": pr and pr[0],
+        "pitch90_o": po and po[1], "pitch90_r": pr and pr[1],
         "dur_o": o["dur"], "dur_r": r["dur"],
         "rms_o": o["rms"], "rms_r": r["rms"],
         "sides_o": o["sides"], "sides_r": r["sides"],
@@ -395,7 +409,9 @@ def measure(d, name, want_pitch=False):
         m.update({"schism": True, "dur_s": w["dur"], "rms_s": w["rms"],
                   "sides_s": w["sides"], "vac_s": w["vac"],
                   "corr_s": lag_corr(w["env"], r["env"]),
-                  "pitch_s": pitch_sides(sp) if want_pitch else None})
+                  })
+        ps = pitch_sides(sp) if want_pitch else None
+        m.update({"pitch_s": ps and ps[0], "pitch90_s": ps and ps[1]})
     return m
 
 
@@ -431,11 +447,11 @@ def judge_row(judge, pin, bar, m, who="o"):
         elif m["sides_r"] < 0.95:
             premise = "ORACLE-MOVED"
         return ours, "", ours >= bar, pinned and abs(ours - pin) > tol, premise
-    if judge == "pitch":
-        ours = m["pitch_" + who]
+    if judge in ("pitch", "pitch90"):
+        ours = m[judge + "_" + who]
         if ours is None:
             return 0.0, "c", False, False, "NO-PITCH"
-        if m["pitch_r"] is None or m["pitch_r"] > bar:
+        if m[judge + "_r"] is None or m[judge + "_r"] > bar:
             premise = "ORACLE-MOVED"
         return ours, "c", ours <= bar, pinned and abs(ours - pin) > DRIFT_CENTS, premise
     if judge == "corr":
@@ -463,7 +479,7 @@ def emit_pins(d, rows):
         if not os.path.exists(f"{d}/{name}-ours.wav") or j in ("none", "swing"):
             print(f"{name:<34}{judge:<8}{pin:>6.1f} {bar:>6.1f}  {note}")
             continue
-        m = measure(d, name, j == "pitch")
+        m = measure(d, name, j in ("pitch", "pitch90"))
         ours, unit, _, _, _ = judge_row(judge, pin, bar, m)
         nbar = bar
         if j == "silent":
@@ -506,7 +522,7 @@ def main():
         if not os.path.exists(f"{d}/{name}-ours.wav"):
             out.append((name, judge, "", "", "MISSING", note, "-", ""))
             continue
-        m = measure(d, name, judge.rstrip("~") == "pitch")
+        m = measure(d, name, judge.rstrip("~") in ("pitch", "pitch90"))
         lendiff = abs(m["dur_o"] - m["dur_r"]) > max(
             LEN_TOL_S, LEN_TOL_FRAC * max(m["dur_r"], 0.01))
         ruled = lendiff and name in LEN_RULED
@@ -545,7 +561,7 @@ def main():
         out.append((name, judge, ours_s,
                     f"{pin:+.3f}" if judge.rstrip("~") in ("sides", "corr")
                     else (f"{pin:+.1f}"
-                          if judge.rstrip("~") in ("silent", "level", "pitch")
+                          if judge.rstrip("~") in ("silent", "level", "pitch", "pitch90")
                           else "-"),
                     verdict, note, w_word, w_val))
     if csv:
