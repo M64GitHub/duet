@@ -3413,6 +3413,11 @@ pub const Player = struct {
                 }
                 ch.v.keyoff = false;
             }
+            // AN OFFSET BESIDE THE GLIDE RUNS TOO (s162, XXVII.c —
+            // openmpt's porta-offset.it: "Unlike Fasttracker 2, Impulse
+            // Tracker does not ignore offset commands next to portamentos
+            // and executes them both"; Schism +1.000).
+            if (self.offsetStart(ch, smp)) |start| ch.v.pos = start << 32;
             ch.note_ok = true;
             self.trace(.{ .kind = .glide, .chan = chan_idx, .note = mapped.note, .ins = ins_idx, .x = freq });
             // ... but a NOTE all the same, so the UI's flash counts it
@@ -3590,26 +3595,7 @@ pub const Player = struct {
         ch.retrig_count = 0;
 
         // start position (Oxx handled here so it applies to the trigger)
-        var start: u64 = 0;
-        if (cell.fx == fxIdx('O')) {
-            const p = if (cell.fxparam != 0) cell.fxparam else ch.mem_offset;
-            if (cell.fxparam != 0) ch.mem_offset = cell.fxparam;
-            start = (@as(u64, p) << 8) + ch.high_offset;
-            if (start >= smp.length) {
-                if (self.mod.flags.old_effects) {
-                    start = if (smp.length > 0) smp.length - 1 else 0;
-                } else {
-                    // ITTECH.TXT:489: "Oxx past the sample end will be
-                    // ignored" — the OFFSET, not the note: it plays from
-                    // its start (s161, XXVII — `tangerine fascination`;
-                    // measured on openmpt and Schism with
-                    // inst/offset-past-end.it). An M4 rule silenced the
-                    // note; OffsetWithInstr.it never reaches this road.
-                    start = 0;
-                }
-            }
-        }
-        ch.v.pos = start << 32;
+        ch.v.pos = (self.offsetStart(ch, smp) orelse 0) << 32;
 
         // sample default pan (bit7 SET = use) WINS over the instrument's
         // when both are set — oracle-pinned by inst/dpan-priority.it —
@@ -3620,6 +3606,25 @@ pub const Player = struct {
             ch.pan = @min(@as(i32, smp.default_pan & 127), 64);
             ch.surround = false;
         }
+    }
+
+    /// The row's `Oxx` start, or null when the cell has none. Shared by
+    /// the trigger and the glide exit: IT runs an offset beside a tone
+    /// portamento too (s162, porta-offset.it).
+    fn offsetStart(self: *Player, ch: *Channel, smp: *const itf.Sample) ?u64 {
+        const cell = ch.cell;
+        if (cell.fx != fxIdx('O')) return null;
+        const p = if (cell.fxparam != 0) cell.fxparam else ch.mem_offset;
+        if (cell.fxparam != 0) ch.mem_offset = cell.fxparam;
+        const start = (@as(u64, p) << 8) + ch.high_offset;
+        if (start < smp.length) return start;
+        if (self.mod.flags.old_effects) return if (smp.length > 0) smp.length - 1 else 0;
+        // ITTECH.TXT:489: "Oxx past the sample end will be ignored" —
+        // the OFFSET, not the note: it plays from its start (s161, XXVII
+        // — `tangerine fascination`; measured on openmpt and Schism with
+        // inst/offset-past-end.it). An M4 rule silenced the note;
+        // OffsetWithInstr.it never reaches this road.
+        return 0;
     }
 
     // ----------------------------------------------------------- effects
@@ -10442,4 +10447,44 @@ test "s162: under Compatible Gxx a glide with an instrument number re-arms the e
             try std.testing.expectEqual(@as(i32, if (armed) 65536 else 1000), ch.v.fadeout_vol);
         }
     }
+}
+
+test "s162: an Oxx beside a tone-portamento glide moves the gliding voice's sample position" {
+    // openmpt's porta-offset.it: "Unlike Fasttracker 2, Impulse Tracker
+    // does not ignore offset commands next to portamentos and executes
+    // them both." Both players pass it (Schism +1.000); DUET's glide exit
+    // returned before the offset road, so `C-1 .. g04 O3C` only glided.
+    const gpa = std.testing.allocator;
+    var smp_data: [1024]i16 = @splat(1000);
+    var samples = [1]itf.Sample{.{ .length = 1024, .data = &smp_data, .vol = 64 }};
+    var mod = itf.Module{
+        .gpa = undefined,
+        .arena = undefined,
+        .flags = .{ .stereo = true, .linear_slides = true },
+        .samples = &samples,
+    };
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(&mod, 48000);
+    const ch = &p.channels[0];
+    ch.cell = .{ .note = 61, .ins = 1 };
+    p.triggerCell(ch);
+    const freq = ch.v.freq;
+    ch.v.pos = @as(u64, 100) << 32;
+    ch.cell = .{ .note = 13, .volcmd = .tone_porta, .volparam = 4, .fx = Player.fxIdx('O'), .fxparam = 0x02 };
+    ch.toneporta = true;
+    p.triggerCell(ch);
+    try std.testing.expectEqual(freq, ch.v.freq); // still a glide
+    try std.testing.expect(ch.target_freq != 0);
+    try std.testing.expectEqual(@as(u64, 0x200) << 32, ch.v.pos);
+    // ... and past the end it is ignored: the position goes to 0, as a
+    // note's does (ITTECH.TXT:489, s161).
+    ch.cell.fxparam = 0x08;
+    p.triggerCell(ch);
+    try std.testing.expectEqual(@as(u64, 0), ch.v.pos);
+    // a glide with no offset leaves the position alone
+    ch.v.pos = @as(u64, 100) << 32;
+    ch.cell.fx = 0;
+    p.triggerCell(ch);
+    try std.testing.expectEqual(@as(u64, 100) << 32, ch.v.pos);
 }
