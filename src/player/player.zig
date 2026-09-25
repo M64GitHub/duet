@@ -489,6 +489,11 @@ const Channel = struct {
     // in it after this one. `tremor_run` is false until the channel's
     // first `I` row, whose tick 0 then opens an ON phase.
     tremor_run: bool = false,
+    // S1x GLISSANDO (s165, XXVII.f): `glissando` is the channel's switch;
+    // `porta_on` says a tone portamento has run since the last note —
+    // openmpt's CHN_PORTAMENTO, which only a new note clears.
+    glissando: bool = false,
+    porta_on: bool = false,
     tremor_on: bool = false,
     tremor_left: u8 = 0,
     retrig_count: u8 = 0,
@@ -3737,6 +3742,7 @@ pub const Player = struct {
         // tremolo swing runs on across the notes of a phrase.
         ch.vib_pos = 0;
         ch.retrig_count = 0;
+        ch.porta_on = false;
 
         // start position (Oxx handled here so it applies to the trigger)
         ch.v.pos = (self.offsetStart(ch, smp) orelse 0) << 32;
@@ -3961,6 +3967,7 @@ pub const Player = struct {
             fxIdx('L') => {
                 if (!tick0) {
                     const rate = ch.mem_g;
+                    ch.porta_on = true; // a glide at rate 0 is still a glide
                     if (rate != 0) {
                         self.doTonePorta(ch, rate);
                     } else if (ch.v.active and ch.target_freq != 0) {
@@ -4216,6 +4223,9 @@ pub const Player = struct {
         const x = param >> 4;
         const y = param & 0xF;
         switch (x) {
+            0x1 => if (tick0) { // S1x glissando (s165, XXVII.f): S10 off, else on
+                ch.glissando = y != 0;
+            },
             0x3 => if (tick0) { // vibrato waveform
                 ch.vib_waveform = y & 3;
             },
@@ -4477,6 +4487,7 @@ pub const Player = struct {
     }
 
     fn doTonePorta(self: *Player, ch: *Channel, rate: u8) void {
+        ch.porta_on = true;
         if (!ch.v.active or ch.target_freq == 0 or rate == 0) return;
         const step: i32 = @as(i32, rate) * 4;
         // A glide lands on its target and never cuts (s161, XXVII —
@@ -5076,6 +5087,14 @@ pub const Player = struct {
             v.pan_brello = ch.pan_brello;
 
             var f: i64 = v.freq;
+
+            // S11 GLISSANDO (s165, XXVII.f): while a tone portamento has
+            // run since the note, the voice SOUNDS the semitone at or above
+            // its running pitch on its sample's own ladder; the glide walks
+            // on underneath (F29's arrival reads `v.freq`, never this).
+            if (ch.glissando and ch.porta_on) {
+                if (v.smp) |smp| f = frequencyFromNote(glissandoNote(v.freq, smp.c5speed), smp.c5speed);
+            }
 
             // arpeggio (Jxy): tick % 3 -> +0 / +x / +y semitones
             if (ch.cell.fx == fxIdx('J') and ch.mem_arp != 0) {
@@ -5720,6 +5739,21 @@ pub fn frequencyFromNote(note: u8, c5speed: u32) i32 {
     const num: u64 = @as(u64, c5speed) * (@as(u64, tables.linear_slide_up[semi]) << oct);
     const denom: u64 = 65536 << 5; // C-5 (oct 5) is the anchor
     return @intCast(@min(num / denom, std.math.maxInt(i32)));
+}
+
+/// THE GLISSANDO'S NOTE (s165, XXVII.f): the lowest note 1..120 whose
+/// frequency on this c5speed's ladder is AT OR ABOVE `freq` — a ceiling,
+/// not the nearest: measured on openmpt and Schism, a glide up from C-5
+/// sounds C#5 from its first step, and one down from E-5 holds E-5 until
+/// it has passed D#5. Past the ladder's top, B-9.
+pub fn glissandoNote(freq: i32, c5speed: u32) u8 {
+    var lo: u8 = 1;
+    var hi: u8 = 120;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        if (frequencyFromNote(mid, c5speed) >= freq) hi = mid else lo = mid + 1;
+    }
+    return lo;
 }
 
 /// slide in "fine linear" units (1/768 octave); n<16 uses the fine table,
@@ -10478,6 +10512,52 @@ test "s165: SC0 cuts on tick 1, as SC1 does" {
     try std.testing.expect(r.p.channels[0].v.active);
     r.p.processTick();
     try std.testing.expect(!r.p.channels[0].v.active);
+}
+
+test "s165: S11 snaps a tone portamento UP to the sample's next semitone, until the next note" {
+    // No IT text names S1x (an S3M inheritance). Measured on openmpt and
+    // Schism, linear and Amiga slides (tests/corpus/inst/glissando-snap.it):
+    // under S11 a gliding voice sounds the semitone AT OR ABOVE its
+    // running pitch on the SAMPLE's own ladder (c5speed x 2^(n/12)), up
+    // and down alike; E/F slides on a fresh note are never snapped; S10
+    // lets go at once. The glide itself walks on untouched. After the
+    // G rows stop, openmpt keeps the snap until the next note (its
+    // CHN_PORTAMENTO) and Schism lets go — DUET takes the oracle's.
+    const gpa = std.testing.allocator;
+    const r = try gpa.create(DelayRig);
+    defer gpa.destroy(r);
+    r.* = .{};
+    const S = Player.fxIdx('S');
+    const G = Player.fxIdx('G');
+    r.cell(0).* = .{ .note = 61, .ins = 1, .fx = S, .fxparam = 0x11 };
+    r.cell(1).* = .{ .note = 66, .fx = G, .fxparam = 0x02 };
+    r.cell(2).* = .{}; // the glide stalls: the snap holds
+    r.cell(3).* = .{ .fx = S, .fxparam = 0x10 }; // lets go
+    r.cell(4).* = .{ .fx = S, .fxparam = 0x11 }; // on again, no glide since no note
+    r.cell(5).* = .{ .note = 61, .ins = 1 }; // a new note: nothing to snap
+    r.start(6);
+    const c5 = r.samples[0].c5speed;
+    r.untilRow(1);
+    for (0..3) |_| r.p.processTick();
+    r.p.updateVoices();
+    const v = &r.p.channels[0].v;
+    const walk = v.freq;
+    try std.testing.expect(walk > frequencyFromNote(61, c5) and walk < frequencyFromNote(62, c5));
+    try std.testing.expectEqual(frequencyFromNote(62, c5), v.out_freq); // up, not nearest
+    r.untilRow(2);
+    r.p.updateVoices();
+    try std.testing.expect(v.freq < frequencyFromNote(66, c5));
+    try std.testing.expect(v.out_freq != v.freq);
+    try std.testing.expectEqual(frequencyFromNote(glissandoNote(v.freq, c5), c5), v.out_freq);
+    r.untilRow(3);
+    r.p.updateVoices();
+    try std.testing.expectEqual(v.freq, v.out_freq);
+    r.untilRow(4);
+    r.p.updateVoices();
+    try std.testing.expect(v.out_freq != v.freq); // the flag outlives S10
+    r.untilRow(5);
+    r.p.updateVoices();
+    try std.testing.expectEqual(frequencyFromNote(61, c5), v.out_freq);
 }
 
 test "s161: an Oxx past the sample's end is ignored — the note plays from its start" {

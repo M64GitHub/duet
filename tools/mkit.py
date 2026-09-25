@@ -2020,6 +2020,45 @@ def inst_corpus(dirpath):
     s.orders = [0]
     emit(s, "note-cut-sc0.it")
 
+    # glissando-snap (s165, XXVII.f): S11 SNAPS A TONE PORTAMENTO UP TO
+    # THE SAMPLE'S NEXT SEMITONE. No IT text names S1x (an S3M
+    # inheritance); measured with a pitch tracker on openmpt and Schism.
+    # A: C-5 -> E-5 G02 under S11 (C#5, D-5, D#5, E-5 — the semitone AT
+    # OR ABOVE the running pitch, never the nearest). B: E-5 -> C-5, S10
+    # mid-glide (the true pitch at once). C: C-5 -> C-6, the G rows stop
+    # after three — openmpt holds the snapped D-5 until the next note,
+    # Schism lets go (the oracle's is taken). D: E02 slides on a fresh
+    # note: never snapped. E: a sample at c5speed 10000 — ITS ladder,
+    # 309.5 c above the first sample's. Until s165 DUET ignored S1x.
+    s = Song("glissando snap", speed=6, tempo=125)
+    t = s.add_sample("tone", tone(), loop=LOOP)
+    u = s.add_sample("tone 10k", tone(), c5speed=10000, loop=LOOP)
+    p = s.pattern(rows=128)
+    p.set(0, 0, note="C-5", ins=t, fx="S11")
+    p.set(1, 0, note="E-5", fx="G02")
+    for r in range(2, 16):
+        p.set(r, 0, fx="G00")
+    p.set(16, 0, note="E-5", ins=t)
+    p.set(17, 0, note="C-5", fx="G02")
+    for r in range(18, 32):
+        p.set(r, 0, fx="G00")
+    p.set(22, 0, fx="S10")
+    p.set(26, 0, fx="S11")
+    p.set(32, 0, note="C-5", ins=t)
+    p.set(33, 0, note="C-6", fx="G02")
+    for r in range(34, 36):
+        p.set(r, 0, fx="G00")
+    p.set(40, 0, note="C-5", ins=t)
+    for r in range(41, 46):
+        p.set(r, 0, fx="E02")
+    p.set(48, 0, note="C-5", ins=u)
+    p.set(49, 0, note="E-5", fx="G02")
+    for r in range(50, 64):
+        p.set(r, 0, fx="G00")
+    p.set(64, 0, note="^^^")
+    s.orders = [0]
+    emit(s, "glissando-snap.it")
+
     # env-sustain: attack to a SUSTAIN-LOOP plateau, note off at row 32
     # (3.84 s) releases it down the 30->80-tick ramp (1.0 s).
     s, t = song("env sustain")

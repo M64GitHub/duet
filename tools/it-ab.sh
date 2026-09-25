@@ -189,6 +189,21 @@ pitch() { # pitch <name> <file> <bar-cents> — THE PITCH JUDGE (I.3d++).
   printf "%-16s %s\n" "$name" "$v"
 }
 
+pitch90() { # pitch90 <name> <file> <bar-cents> — THE PITCH JUDGE AT THE 90TH PERCENTILE (s165).
+  # `pitch`'s MEDIAN cannot fail a defect that lives in a minority of
+  # the windows (GOTCHAS, s162's F37): glissando-snap.it's unsnapped
+  # render reads a median of 0.5 c and a p90 of 61.3 c. The same p90
+  # it-conform's `pitch90`/`pitchvs` judges read, bar 20.
+  name=$1 file=$2 bar=$3
+  $BIN --render "$T/$name-ours.wav" "$file" >/dev/null 2>&1
+  cp "$file" "$T/$name.it"
+  $OMP "$T/$name.it" >/dev/null 2>&1
+  v=$(python3 tools/wav_pitch.py ab "$T/$name-ours.wav" "$T/$name.it.wav" --bar "$bar" | tail -1)
+  p=$(printf "%s" "$v" | sed -n 's/.*p90 \([0-9.]*\)c.*/\1/p')
+  flag=$(python3 -c "print('PITCH90-DIFF' if float('$p') > $bar else 'OK')")
+  printf "%-16s p90 %sc  bar %sc  %s\n" "$name" "$p" "$bar" "$flag"
+}
+
 level() { # level <name> <file> <bar-db> [secs] — THE LOUDNESS JUDGE (s32).
   # Pearson is scale-invariant per window, so a voice playing at the
   # WRONG LEVEL barely moves a correlation row: the nna-keepvol bug
@@ -382,6 +397,11 @@ pitch env-pitch     tests/corpus/inst/env-pitch.it      10
 # correlation row would read +0.976 with the feature MISSING TOO.
 corr  autovib       tests/corpus/inst/autovib.it        +0.975   # re-pinned s150, D4
 pitch autovib       tests/corpus/inst/autovib.it        10
+# glissando-snap.it (s165, XXVII.f): S11 snaps a tone portamento UP to
+# the sample's next semitone. A constant-level tone, so its corr reads
+# +1.000 with the command MISSING, and the median reads 0.5 c: the p90
+# is the judge (the unsnapped render 61.3 c, Schism 0.1).
+pitch90 glissando-snap tests/corpus/inst/glissando-snap.it 20
 
 echo "== the level rows (s32 — tools/wav_level.py, dB not correlation) =="
 # nna-keepvol.it: an outgoing NNA voice KEEPS the volume it played at
