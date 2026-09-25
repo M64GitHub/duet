@@ -25,6 +25,20 @@ const audio = @import("device.zig");
 const wavfile = @import("wavfile.zig"); // XXI.e THE I/O PURGE — the wav writer, uniquePath, the bounce sinks, the file writers
 const hud = @import("ui/hud.zig");
 const theme = @import("ui/theme.zig");
+/// The scheme names as the CLI spells them (s166): `duet|sidwizard|...`.
+const SCHEME_LIST = blk: {
+    var out: []const u8 = "";
+    for (theme.SCHEMES, 0..) |sc, i| {
+        var low: [sc.name.len]u8 = undefined;
+        _ = std.ascii.lowerString(&low, sc.name);
+        out = out ++ (if (i > 0) "|" else "") ++ low;
+    }
+    break :blk out;
+};
+/// `--scheme` named one: the config's pick does not override it (s166).
+var scheme_cli = false;
+/// `--gui-shot`: a scripted frame, which never reads the config's scheme.
+var scripted_shot = false;
 const insview = @import("ui/insview.zig");
 const canvas_mod = @import("ui/canvas.zig");
 const itl = duet.it.loader;
@@ -515,6 +529,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             // --dump-screen structurally cannot see — then it quits
             if (i + 2 >= args.len) return usageError("--gui-shot <frames> <out.bmp>");
             gui_opts.shot_frames = try std.fmt.parseInt(u32, args[i + 1], 10);
+            scripted_shot = true;
             gui_opts.shot_path = args[i + 2];
             i += 2;
         } else if (frontend == .gui and std.mem.eql(u8, a, "--gui-keys")) {
@@ -548,6 +563,14 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             else
                 return usageError("--sid-model <6581|8580>");
             sid_model_typed = true;
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--scheme")) {
+            // s166 THE COLOUR SCHEMES: paint with this one, whatever the
+            // config remembers — every headless mode draws DUET without it
+            if (i + 1 >= args.len) return usageError("--scheme <" ++ SCHEME_LIST ++ ">");
+            theme.apply(theme.schemeByName(args[i + 1]) orelse
+                return usageError("--scheme <" ++ SCHEME_LIST ++ ">"));
+            scheme_cli = true;
             i += 1;
         } else if (std.mem.eql(u8, a, "--sid-quality")) {
             // s64 — the rig-wide reSID sampling method. The FILE's own
@@ -4221,6 +4244,9 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --viz <m>            visualizer mode, implies --page viz:
         \\                       vu|spectrum|duo|scope|copper|plasma
         \\  --bars <s>           VU/SPECTRUM bar style: normal|scanlines|gap
+        \\  --scheme <s>         colour scheme:
+        ++ " " ++ SCHEME_LIST ++ "\n" ++
+        \\                       (the project page's COLOURS picks and keeps one)
         \\  --keys <file.zon>    key layout (default: the Impulse Tracker layout;
         \\                       ~/.config/duet/keys.zon loads on its own; ^K reloads)
         \\  --sid-channels <a[,b[,c]]>
@@ -20038,6 +20064,20 @@ fn hushedResample(sess: *Session, want: sidrig.Quality) bool {
 /// No device stop and no graph teardown: the chips, the drivers and the
 /// columns are all exactly as they were, and the song does not pause to
 /// hear this. Only the way their MHz becomes the device's kHz changed.
+/// THE COLOUR SCHEMES (s166): walk the ring, paint with it from the next
+/// frame, and keep it in the config at once — a scheme is chosen by eye,
+/// and the eye expects to find it again at the next start.
+fn stepScheme(st: *hud.State, cfg: *configm.Config, dir: i2) void {
+    const n = theme.SCHEMES.len;
+    const next = (theme.active + n + @as(usize, if (dir > 0) 1 else n - 1)) % n;
+    theme.apply(next);
+    cfg.setScheme(theme.SCHEMES[next].name);
+    var buf: [96]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&buf, "COLOURS: {s} - kept on this machine", .{
+        theme.SCHEMES[next].name,
+    }) catch "COLOURS changed");
+}
+
 fn stepQuality(
     sess: *Session,
     st: *hud.State,
@@ -20395,6 +20435,7 @@ fn projNav(
                 projview.widDusk(id).?,
             ),
             .quality => stepQuality(sess, st, 1),
+            .scheme => stepScheme(st, cfg, 1),
             .export_wav => openExportPopup(sess, st),
             .export_swm => switch (swmVerb(sess)) {
                 // no SID half at all — say what would make one
@@ -20603,6 +20644,7 @@ fn projNav(
                 st,
                 if (cy.delta >= 0) 1 else -1,
             ),
+            .scheme => stepScheme(st, cfg, if (cy.delta >= 0) 1 else -1),
             // XV: the DUST switch is a THREE-stop ring now (off > 8580 >
             // 6581 > off), so SHIFT+arrows walk it both ways exactly as
             // they walk a chip's — the LSDJ rule (s59) with something
@@ -20849,6 +20891,12 @@ fn runSession(
     // the file dialog + its config (shared favorites, last dirs)
     var cfg = configm.load(allocator);
     defer cfg.deinit();
+    // THE COLOUR SCHEMES (s166): the config's pick paints a LIVE session
+    // only — `--scheme` outranks it, and a `--gui-shot` draws DUET unless
+    // told otherwise, so a shot is the same picture on every machine
+    if (!scheme_cli and !scripted_shot) {
+        if (cfg.scheme) |name| theme.apply(theme.schemeByName(name) orelse 0);
+    }
     var dlg = filedialog.FileDialog{ .gpa = allocator };
     defer dlg.deinit();
     // SPACE in the dialog plays the highlighted file (the preview PCM

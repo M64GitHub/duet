@@ -6,6 +6,9 @@
 //!   - the last-used directory per dialog context (project / module /
 //!     swm / swi / any), so each dialog reopens where it left off
 //!
+//!   - THE COLOUR SCHEME (s166): the project page's COLOURS pick —
+//!     the user's, never a song's, so it lives here and nowhere else
+//!
 //! Reads are forgiving (missing file = defaults, unknown fields
 //! ignored so newer configs load in older builds); writes go through
 //! a temp file + rename so a crash never eats the config.
@@ -56,6 +59,8 @@ const Disk = struct {
     last_swm: []const u8 = "",
     last_swi: []const u8 = "",
     last_import: []const u8 = "",
+    /// the scheme's name as `theme.SCHEMES` spells it; "" = DUET
+    scheme: []const u8 = "",
 };
 
 fn favField(disk: anytype, comptime i: usize) @TypeOf(@field(disk, "fav1")) {
@@ -67,6 +72,8 @@ pub const Config = struct {
     favorites: [N_FAVS]?[]u8 = @splat(null),
     last: std.EnumArray(Context, ?[]u8) =
         std.EnumArray(Context, ?[]u8).initFill(null),
+    /// The COLOURS pick (s166), null = never picked (DUET).
+    scheme: ?[]u8 = null,
 
     pub fn deinit(self: *Config) void {
         for (&self.favorites) |*f| {
@@ -78,6 +85,8 @@ pub const Config = struct {
             if (e.value.*) |s| self.gpa.free(s);
             e.value.* = null;
         }
+        if (self.scheme) |sc| self.gpa.free(sc);
+        self.scheme = null;
     }
 
     pub fn favorite(self: *const Config, slot: usize) ?[]const u8 {
@@ -91,6 +100,15 @@ pub const Config = struct {
         const copy = self.gpa.dupe(u8, dir) catch return;
         if (self.favorites[slot]) |old| self.gpa.free(old);
         self.favorites[slot] = copy;
+        self.save();
+    }
+
+    /// Remember the COLOURS pick and write the config at once — a
+    /// scheme is picked by eye, so it has to survive the next start.
+    pub fn setScheme(self: *Config, name: []const u8) void {
+        const copy = self.gpa.dupe(u8, name) catch return;
+        if (self.scheme) |old| self.gpa.free(old);
+        self.scheme = copy;
         self.save();
     }
 
@@ -129,6 +147,7 @@ pub const Config = struct {
         disk.last_swm = self.last.get(.swm) orelse "";
         disk.last_swi = self.last.get(.swi) orelse "";
         disk.last_import = self.last.get(.import) orelse "";
+        disk.scheme = self.scheme orelse "";
 
         var aw = std.Io.Writer.Allocating.init(self.gpa);
         defer aw.deinit();
@@ -185,6 +204,7 @@ pub fn load(gpa: std.mem.Allocator) Config {
     setIf(&cfg, .swm, raw.last_swm);
     setIf(&cfg, .swi, raw.last_swi);
     setIf(&cfg, .import, raw.last_import);
+    if (raw.scheme.len > 0) cfg.scheme = gpa.dupe(u8, raw.scheme) catch null;
     return cfg;
 }
 

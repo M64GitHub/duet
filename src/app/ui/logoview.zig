@@ -131,8 +131,6 @@ fn coverage(ua: f32, va: f32, ub: f32, vb: f32) f32 {
     return acc / ((ub - ua) * (vb - va));
 }
 
-const ICE = theme.LOGO_ICE;
-const PINK = theme.LOGO_PINK;
 const WHITE = v3(1.0, 1.0, 1.0);
 
 /// The logotype at 1:1 as half-blocks (two mask rows per text line,
@@ -164,8 +162,8 @@ pub fn writeHelpLogo(w: anytype, color: bool, indent: []const u8) !void {
             } else if (!color) {
                 try w.writeAll(if (top and bot) "█" else if (top) "▀" else "▄");
             } else {
-                const tc = ICE.lerp(PINK, @as(f32, @floatFromInt(y)) / mh).toRgb();
-                const bc = ICE.lerp(PINK, @as(f32, @floatFromInt(y + 1)) / mh).toRgb();
+                const tc = theme.LOGO_ICE.lerp(theme.LOGO_PINK, @as(f32, @floatFromInt(y)) / mh).toRgb();
+                const bc = theme.LOGO_ICE.lerp(theme.LOGO_PINK, @as(f32, @floatFromInt(y + 1)) / mh).toRgb();
                 if (top and bot)
                     try w.print("\x1b[38;2;{d};{d};{d};48;2;{d};{d};{d}m▀\x1b[0m", .{
                         tc.r, tc.g, tc.b, bc.r, bc.g, bc.b,
@@ -185,7 +183,7 @@ pub fn writeHelpLogo(w: anytype, color: bool, indent: []const u8) !void {
 /// FIRST SCREEN now, and the room under its last chapter read as a page
 /// that stopped rather than a page that ends.
 ///
-/// Same mask, same box-filter coverage, same ICE -> PINK ramp as the
+/// Same mask, same box-filter coverage, same theme.LOGO_ICE -> theme.LOGO_PINK ramp as the
 /// splash: this is the program's face, not a near-miss of it. What
 /// differs is the LIGHT. The solid is lerped `alpha` of the way from
 /// the page's own backdrop (recomputed here, exactly as the splash and
@@ -279,7 +277,7 @@ pub fn drawMark(f: *movy.Frame, bx: i32, by: i32, bw: i32, bh: i32, alpha: f32, 
             const ua = (@as(f32, @floatFromInt(dx)) - x0f) * inv_s;
             const cov = coverage(inkxf + ua, inkyf + va, inkxf + ua + inv_s, inkyf + va + inv_s);
             if (cov <= 0.004) continue;
-            const base = ICE.lerp(PINK, std.math.clamp(
+            const base = theme.LOGO_ICE.lerp(theme.LOGO_PINK, std.math.clamp(
                 (va + 0.5 * inv_s) / ihf * 1.2 - 0.1,
                 0.0,
                 1.0,
@@ -436,8 +434,8 @@ pub fn drawPixels(f: *movy.Frame, frame_no: u64) void {
 
             // fresh pixels flash white-hot, then settle to the gradient
             const a = @min(lit + (1.0 - lit) * ghost + spark * 0.85, 1.0) * fade_solid;
-            const base = ICE.lerp(
-                PINK,
+            const base = theme.LOGO_ICE.lerp(
+                theme.LOGO_PINK,
                 std.math.clamp(vc / mhf * 1.2 - 0.1 + drift, 0.0, 1.0),
             );
             const hot = @max(spark, swp);
@@ -455,8 +453,8 @@ pub fn drawPixels(f: *movy.Frame, frame_no: u64) void {
     // the torch: a glow-only beam standing on the ignition front
     if (ign_a > 0.003) {
         const bx: i32 = @intFromFloat(@round(x0f + front * g.s));
-        f.gvline(bx, g.y0 - 2, g.h + 4, ICE.lerp(WHITE, 0.5).scale(0.10 * ign_a));
-        f.gvline(bx - 1, g.y0 - 1, g.h + 2, ICE.scale(0.05 * ign_a));
-        f.gvline(bx + 1, g.y0 - 1, g.h + 2, PINK.scale(0.04 * ign_a));
+        f.gvline(bx, g.y0 - 2, g.h + 4, theme.LOGO_ICE.lerp(WHITE, 0.5).scale(0.10 * ign_a));
+        f.gvline(bx - 1, g.y0 - 1, g.h + 2, theme.LOGO_ICE.scale(0.05 * ign_a));
+        f.gvline(bx + 1, g.y0 - 1, g.h + 2, theme.LOGO_PINK.scale(0.04 * ign_a));
     }
 }

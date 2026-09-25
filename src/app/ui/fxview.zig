@@ -471,14 +471,15 @@ const Row = struct {
     /// the unit's own colour on ITS name (the state row's label)
     label_ink: ?theme.Rgb = null,
     /// the block's wash — every cell in a unit's band carries it, which
-    /// is what tells the four blocks apart
-    bg: theme.Rgb = theme.bg,
+    /// is what tells the four blocks apart (null = the scheme's page)
+    bg: ?theme.Rgb = null,
 };
 
 /// One self-labeled row: the label at +1, the value right against the
 /// lane's end, and the cell padded so the cursor reads as a block
 /// rather than a word (the DYN tower's shape, one lane wider).
 fn drawRow(c: *TextCanvas, r: Row) void {
+    const bg = r.bg orelse theme.bg;
     var cell: [32]u8 = @splat(' ');
     const w = @min(r.lane_w, cell.len);
     const lab_w = w - 7;
@@ -491,7 +492,7 @@ fn drawRow(c: *TextCanvas, r: Row) void {
         c.putStr(r.x, r.y, cell[0..w], theme.cursor_fg, theme.cursor_bg);
         return;
     }
-    c.putStr(r.x, r.y, cell[0..vx], r.label_ink orelse theme.text_dim, r.bg);
+    c.putStr(r.x, r.y, cell[0..vx], r.label_ink orelse theme.text_dim, bg);
     // a dead value goes GREY, not label-blue: an address and a number
     // that wear one ink are a wall of text (s67)
     c.putStr(
@@ -499,7 +500,7 @@ fn drawRow(c: *TextCanvas, r: Row) void {
         r.y,
         cell[vx..w],
         r.ink orelse (if (r.dim) theme.value_off else theme.text),
-        r.bg,
+        bg,
     );
 }
 

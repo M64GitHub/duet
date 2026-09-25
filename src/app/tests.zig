@@ -15,6 +15,7 @@ test {
     _ = @import("wavfile.zig"); // XXI.e THE I/O PURGE — the wav writer, uniquePath, the sinks, the file writers
     _ = @import("ui/screens.zig"); // THE SCREEN LIST — rungs + the pair
     _ = @import("ui/widgets.zig"); // the form kit reducer
+    _ = @import("ui/theme.zig"); // THE COLOUR SCHEMES (s166) — apply, names, contrast
     _ = @import("ui/patedit.zig"); // the pattern editor reducer
     _ = @import("ui/patsel.zig"); // THE MARK (XII) — the grid's selection
     _ = @import("ui/fxacross.zig"); // THE FX TRANSLATE (XII.7) — the five dialects' gestures

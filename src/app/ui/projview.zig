@@ -156,6 +156,10 @@ pub const Wid = enum(u8) {
     /// cell becomes its exact inverse, naming the half it will release
     /// (`DROP SWM` / `DROP IT`).
     coplay,
+    /// THE COLOUR SCHEMES (s166): which palette the screen wears. The
+    /// USER's, never the song's — it lives in the config — so it rides
+    /// the export row's free right end, both shapes, and its line says so.
+    scheme,
 };
 
 /// Chip row `i`'s two widget ids.
@@ -313,6 +317,7 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.save_swm_as), .kind = .button, .row = 4, .col = 2 },
     .{ .id = @intFromEnum(Wid.export_wav), .kind = .button, .row = 5, .col = 0 },
     .{ .id = @intFromEnum(Wid.export_swm), .kind = .button, .row = 5, .col = 1 },
+    .{ .id = @intFromEnum(Wid.scheme), .kind = .cycle, .row = 5, .col = 2 },
     .{ .id = @intFromEnum(Wid.home_rig), .kind = .button, .row = 6, .col = 0 },
     // ... and the SAMPLING switch shares that row: the SIDS header line
     // carries the table's two page-level controls, one at each end
@@ -376,6 +381,7 @@ pub const FORM_WIDGETS_SWM = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.save), .kind = .button, .row = 4, .col = 0 },
     .{ .id = @intFromEnum(Wid.save_as), .kind = .button, .row = 4, .col = 1 },
     .{ .id = @intFromEnum(Wid.export_wav), .kind = .button, .row = 5, .col = 0 },
+    .{ .id = @intFromEnum(Wid.scheme), .kind = .cycle, .row = 5, .col = 1 },
     // the SIDS header row — the module owns the chip COUNT, never how
     // reSID samples them, so the knob is here in this shape too
     .{ .id = @intFromEnum(Wid.quality), .kind = .cycle, .row = 6, .col = 0 },
@@ -741,6 +747,26 @@ pub fn prevPan(pan: i8) i8 {
     return PAN_STOPS[PAN_STOPS.len - 1];
 }
 
+/// THE COLOUR SCHEMES' switch (s166), right-aligned on the export row
+/// the way QUALITY sits on the SIDS header. It SHRINKS before it goes —
+/// the word first, then nothing — so at the 80-column floor it never
+/// writes over the export button to its left (`from` is where that one
+/// ends). The value is padded to the longest name, so the cell does not
+/// reflow as it walks.
+fn drawScheme(c: *TextCanvas, y: usize, from: usize, focused: bool) void {
+    comptime var widest: usize = 0;
+    inline for (theme.SCHEMES) |sc| widest = @max(widest, sc.name.len);
+    var pad: [widest]u8 = @splat(' ');
+    const name = theme.SCHEMES[theme.active].name;
+    @memcpy(pad[0..name.len], name);
+    const sw = widest + 4; // the drawn `[ SID-WIZARD ]`
+    const right = c.w -| 1;
+    if (right < from + sw) return;
+    if (right >= from + sw + 8)
+        c.putStr(right - sw - 8, y, "COLOURS", theme.chan_hdr, theme.bg);
+    widgets.button(c, right - sw, y, &pad, focused);
+}
+
 /// SID-Wizard's per-chip-count caps, from settings.cfg — the numbers
 /// that shrink under you when you switch a second chip on, which is
 /// exactly why they are printed on the line where you switched it.
@@ -1054,6 +1080,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         widgets.button(c, VAL_X, L.verbs + 1, "SAVE", fw == .save);
         widgets.button(c, VAL_X + 10, L.verbs + 1, "SAVE AS", fw == .save_as);
         widgets.button(c, VAL_X, L.verbs + 2, "EXPORT WAV", fw == .export_wav);
+        drawScheme(c, L.verbs + 2, VAL_X + 15, fw == .scheme);
         c.putStr(X, L.prose, "SWM session - this module brings its own chips; there is no IT song to edit.", theme.text, theme.bg);
         putJoined(c, X, L.prose + 1, std.fmt.bufPrint(&buf, "SAVE writes the {s}" ++ DOT ++
             "SAVE AS picks a new file" ++ DOT ++ "NEW starts over.", .{sessSwExt(st)}) catch
@@ -1143,7 +1170,8 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         // the label names the file the RIG will produce
         var swmb: [32]u8 = undefined;
         widgets.button(c, VAL_X + 17, L.verbs + 2, swmButtonLabel(st, &swmb), fw == .export_swm);
-    }
+        drawScheme(c, L.verbs + 2, VAL_X + 17 + swmButtonLabel(st, &swmb).len + 5, fw == .scheme);
+    } else drawScheme(c, L.verbs + 2, VAL_X + 15, fw == .scheme);
 
     sectionRule(c, L.setup_rule, " SETUP ");
     drawSids(c, st, &buf, L.sids, synRowsFor(st, h), duskRowsFor(st, h));
@@ -1362,6 +1390,11 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
         else
             "SHIFT+Left/Right nudges 5, SHIFT+Up/Down jumps a stop - this chip's place in the stereo field",
         .export_swm => "the SID columns become a real SID-Wizard module - the number of SID chips picks the format",
+        .scheme => std.fmt.bufPrint(
+            buf,
+            "{s} - SHIFT+Left/Right walks the schemes, kept for this machine",
+            .{theme.SCHEMES[theme.active].blurb},
+        ) catch "the screen's colours - kept on this machine, never in the song",
         // THE HONEST LINE (IX.3): the count is a DISPLAY cap — the player
         // has never read it — so a parked column with notes in it still
         // sounds while nothing on screen draws it. Say so, permanently,

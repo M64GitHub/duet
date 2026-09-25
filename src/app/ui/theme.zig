@@ -11,13 +11,368 @@ pub const Rgb = movy.core.types.Rgb;
 pub const V3 = movy.color.V3;
 pub const v3 = movy.color.v3;
 
-// ------------------------------------------------------------- text (Rgb)
-pub const bg = Rgb{ .r = 0, .g = 0, .b = 0 };
-pub const header_bg = Rgb{ .r = 3, .g = 10, .b = 26 };
+// ------------------------------------------------------ THE COLOUR SCHEMES
+//
+// s166 (m64: "maybe a second colorscheme? ... just user setting"). Every
+// colour a page is painted with below is a `pub var` holding the ACTIVE
+// scheme's value; `Palette` lists them, and its field DEFAULTS are DUET,
+// the ice-on-black the program was born in. A scheme is DUET with what it
+// changes: `.{ .bg = ..., ... }`. `apply` copies one in and re-derives the
+// aliases (`sw_phrase` is `text_bright`, whatever that is today). The
+// colours that CARRY MEANING rather than mood stay constants in every
+// scheme: the four FX units' hues, the clip red, the SID amber and the
+// synth families' strips — a scheme may move the room, never the facts.
+// And `bg` stays black in every one: the terminal's clear and the GUI's
+// letterbox are black, and a page ground that differed would frame itself.
+// Nothing here is saved with a song: the pick is the user's config.
 
-pub const text = Rgb{ .r = 168, .g = 208, .b = 248 };
-pub const text_dim = Rgb{ .r = 88, .g = 126, .b = 180 };
-pub const text_bright = Rgb{ .r = 236, .g = 246, .b = 255 };
+pub const Palette = struct {
+    bg: Rgb = Rgb{ .r = 0, .g = 0, .b = 0 },
+    header_bg: Rgb = Rgb{ .r = 3, .g = 10, .b = 26 },
+    text: Rgb = Rgb{ .r = 168, .g = 208, .b = 248 },
+    text_dim: Rgb = Rgb{ .r = 88, .g = 126, .b = 180 },
+    text_bright: Rgb = Rgb{ .r = 236, .g = 246, .b = 255 },
+    value_off: Rgb = Rgb{ .r = 78, .g = 82, .b = 92 },
+    table_hdr: Rgb = Rgb{ .r = 120, .g = 160, .b = 214 },
+    accent: Rgb = Rgb{ .r = 86, .g = 168, .b = 255 },
+    accent_hot: Rgb = Rgb{ .r = 150, .g = 224, .b = 255 },
+    accent_pink: Rgb = Rgb{ .r = 224, .g = 128, .b = 255 },
+    pink_dim: Rgb = Rgb{ .r = 158, .g = 98, .b = 192 },
+    sep: Rgb = Rgb{ .r = 46, .g = 90, .b = 148 },
+    note_col: Rgb = Rgb{ .r = 236, .g = 246, .b = 255 },
+    ins_col: Rgb = Rgb{ .r = 120, .g = 200, .b = 255 },
+    vol_col: Rgb = Rgb{ .r = 140, .g = 180, .b = 240 },
+    fx_col: Rgb = Rgb{ .r = 100, .g = 150, .b = 220 },
+    fx_duet: Rgb = Rgb{ .r = 120, .g = 230, .b = 170 },
+    dots: Rgb = Rgb{ .r = 46, .g = 74, .b = 118 },
+    rownum: Rgb = Rgb{ .r = 88, .g = 126, .b = 180 },
+    rownum_beat: Rgb = Rgb{ .r = 150, .g = 200, .b = 255 },
+    cursor_bg: Rgb = Rgb{ .r = 188, .g = 226, .b = 255 },
+    cursor_bg_blink: Rgb = Rgb{ .r = 96, .g = 140, .b = 190 },
+    cursor_fg: Rgb = Rgb{ .r = 4, .g = 12, .b = 28 },
+    playhead_bg: Rgb = Rgb{ .r = 10, .g = 28, .b = 58 },
+    playhead_sid_bg: Rgb = Rgb{ .r = 7, .g = 38, .b = 40 },
+    playhead_echo_bg: Rgb = Rgb{ .r = 10, .g = 22, .b = 44 },
+    cursor_row_bg: Rgb = Rgb{ .r = 13, .g = 32, .b = 66 },
+    cursor_row_bg_sid: Rgb = Rgb{ .r = 17, .g = 23, .b = 36 },
+    row_beat_bg: Rgb = Rgb{ .r = 9, .g = 15, .b = 28 },
+    mark_bg: Rgb = Rgb{ .r = 46, .g = 96, .b = 120 },
+    marker_bg: Rgb = Rgb{ .r = 150, .g = 100, .b = 24 },
+    lap_bg: Rgb = Rgb{ .r = 24, .g = 13, .b = 36 },
+    chan_hdr: Rgb = Rgb{ .r = 70, .g = 110, .b = 170 },
+    sid_hdr: Rgb = Rgb{ .r = 255, .g = 196, .b = 96 },
+    mode_badge: Rgb = Rgb{ .r = 255, .g = 196, .b = 96 },
+    phrase_end: Rgb = Rgb{ .r = 40, .g = 62, .b = 96 },
+    phrase_len: Rgb = Rgb{ .r = 74, .g = 104, .b = 150 },
+    env_dot_txt: Rgb = Rgb{ .r = 255, .g = 244, .b = 158 },
+    mute_red: Rgb = Rgb{ .r = 235, .g = 84, .b = 74 },
+    solo_green: Rgb = Rgb{ .r = 92, .g = 224, .b = 128 },
+    paper_beat: Rgb = Rgb{ .r = 92, .g = 28, .b = 104 },
+    paper_note: Rgb = Rgb{ .r = 22, .g = 74, .b = 142 },
+    paper_note_sid: Rgb = Rgb{ .r = 138, .g = 82, .b = 20 },
+    BG_TOP: V3 = v3(0.004, 0.010, 0.030),
+    BG_BOT: V3 = v3(0.010, 0.026, 0.058),
+    GLOW_STRIP: V3 = v3(0.10, 0.35, 0.80),
+    CURSOR_GLOW: V3 = v3(0.12, 0.40, 0.85),
+    MOTE: V3 = v3(0.05, 0.20, 0.42),
+    LOGO_ICE: V3 = v3(0.55, 0.85, 1.00),
+    LOGO_PINK: V3 = v3(0.88, 0.42, 1.00),
+    VIZ_BAR_LO: V3 = v3(0.014, 0.065, 0.38),
+    VIZ_TIP: V3 = v3(1.00, 0.68, 1.00),
+    VIZ_PEAK: V3 = v3(0.62, 0.86, 1.00),
+    VIZ_SLOT: V3 = v3(0.014, 0.030, 0.075),
+    VIZ_SCOPE: V3 = v3(0.55, 0.95, 1.00),
+    VIZ_SCOPE_GLOW: V3 = v3(0.42, 0.16, 0.85),
+    VIZ_BASELINE: V3 = v3(0.06, 0.16, 0.38),
+    WAVE_SLOT: V3 = v3(0.010, 0.022, 0.055),
+    WAVE_BASE: V3 = v3(0.05, 0.13, 0.30),
+    WAVE_LOOP_BG: V3 = v3(0.075, 0.020, 0.095),
+    WAVE_SUS_BG: V3 = v3(0.020, 0.045, 0.090),
+    WAVE_MARK_SUS: V3 = v3(0.34, 0.72, 1.00),
+    WAVE_SEAM: V3 = v3(1.00, 0.90, 1.00),
+    ENV_NODE: V3 = v3(0.62, 0.88, 1.00),
+    STRIP_SLOT: V3 = v3(0.011, 0.022, 0.050),
+    STRIP_PCM_LO: V3 = v3(0.05, 0.17, 0.45),
+    MIX_MASTER_LO: V3 = v3(0.10, 0.14, 0.28),
+    MIX_MASTER_HI: V3 = v3(0.88, 0.95, 1.00),
+    PULSE_BEAT: V3 = v3(0.55, 0.20, 0.75),
+    PULSE_NOTE: V3 = v3(0.16, 0.45, 0.95),
+};
+
+/// The ice-on-black DUET was born in — and every scheme's starting point.
+pub const DUET: Palette = .{};
+
+pub const Scheme = struct {
+    name: []const u8,
+    /// One line for the picker's `▸` row: what it looks like.
+    blurb: []const u8,
+    pal: Palette,
+};
+
+fn c(r: u8, g: u8, b: u8) Rgb {
+    return .{ .r = r, .g = g, .b = b };
+}
+
+/// SID-WIZARD — the C64 editor's own DEFAULT theme (SID-Wizard 1.97,
+/// `displayer2.inc` ColorThemes row 0): light-grey notes (C64 15), the
+/// grey furniture (12, 11), the cyan instrument column (3) and the light
+/// green instrument numbers (13), on black. The C64 colours are Pepto's,
+/// lifted a step for a modern panel; light green is the highlight.
+const SIDWIZ: Palette = .{
+    .header_bg = c(26, 26, 26),
+    .text = c(168, 168, 168),
+    .text_dim = c(112, 112, 112),
+    .text_bright = c(232, 232, 232),
+    .value_off = c(78, 78, 78),
+    .table_hdr = c(150, 150, 150),
+    .accent = c(112, 164, 178), // C64 cyan
+    .accent_hot = c(170, 222, 150),
+    .accent_pink = c(154, 210, 132), // C64 light green: the highlight
+    .pink_dim = c(102, 150, 84),
+    .sep = c(68, 68, 68), // C64 dark grey
+    .note_col = c(210, 210, 210),
+    .ins_col = c(112, 164, 178),
+    .vol_col = c(154, 210, 132),
+    .fx_col = c(128, 128, 128),
+    .dots = c(58, 58, 58),
+    .rownum = c(88, 88, 88),
+    .rownum_beat = c(154, 210, 132),
+    .cursor_bg = c(154, 210, 132),
+    .cursor_bg_blink = c(88, 141, 67), // C64 green
+    .cursor_fg = c(0, 0, 0),
+    .playhead_bg = c(30, 44, 28),
+    .playhead_sid_bg = c(40, 40, 22),
+    .playhead_echo_bg = c(26, 32, 26),
+    .cursor_row_bg = c(40, 40, 40),
+    .cursor_row_bg_sid = c(30, 30, 30),
+    .row_beat_bg = c(20, 20, 20),
+    .mark_bg = c(64, 96, 56),
+    .lap_bg = c(32, 24, 36),
+    .chan_hdr = c(128, 128, 128),
+    .phrase_end = c(52, 52, 52),
+    .phrase_len = c(96, 96, 96),
+    .paper_beat = c(44, 64, 40),
+    .paper_note = c(36, 58, 64),
+    .BG_TOP = v3(0.010, 0.010, 0.010),
+    .BG_BOT = v3(0.030, 0.030, 0.030),
+    .GLOW_STRIP = v3(0.30, 0.55, 0.25),
+    .CURSOR_GLOW = v3(0.34, 0.62, 0.28),
+    .MOTE = v3(0.16, 0.18, 0.16),
+    .LOGO_ICE = v3(0.86, 0.88, 0.86),
+    .LOGO_PINK = v3(0.52, 0.86, 0.42),
+    .VIZ_BAR_LO = v3(0.05, 0.12, 0.04),
+    .VIZ_TIP = v3(0.86, 1.00, 0.80),
+    .VIZ_PEAK = v3(0.80, 0.84, 0.80),
+    .VIZ_SLOT = v3(0.030, 0.030, 0.030),
+    .VIZ_SCOPE = v3(0.70, 1.00, 0.60),
+    .VIZ_SCOPE_GLOW = v3(0.20, 0.48, 0.16),
+    .VIZ_BASELINE = v3(0.15, 0.17, 0.15),
+    .WAVE_SLOT = v3(0.020, 0.020, 0.020),
+    .WAVE_BASE = v3(0.15, 0.17, 0.15),
+    .WAVE_LOOP_BG = v3(0.050, 0.090, 0.040),
+    .WAVE_SUS_BG = v3(0.040, 0.070, 0.080),
+    .WAVE_MARK_SUS = v3(0.44, 0.64, 0.70),
+    .WAVE_SEAM = v3(0.95, 1.00, 0.95),
+    .ENV_NODE = v3(0.80, 0.90, 0.80),
+    .STRIP_SLOT = v3(0.025, 0.025, 0.025),
+    .STRIP_PCM_LO = v3(0.10, 0.14, 0.16),
+    .MIX_MASTER_LO = v3(0.12, 0.14, 0.12),
+    .MIX_MASTER_HI = v3(0.90, 0.95, 0.90),
+    .PULSE_BEAT = v3(0.30, 0.55, 0.25),
+    .PULSE_NOTE = v3(0.34, 0.50, 0.56),
+};
+
+/// IMPULSE — Impulse Tracker's own default palette ("Camouflage", the
+/// VGA values x4): the cream and tan of its panels as the text, its
+/// green pattern data, yellow instrument numbers and the magenta it
+/// marks with, on the black of its pattern screen.
+const IMPULSE: Palette = .{
+    .header_bg = c(52, 48, 44), // IT 15
+    .text = c(206, 200, 170),
+    .text_dim = c(160, 132, 106),
+    .text_bright = c(236, 240, 232), // IT 11
+    .value_off = c(100, 88, 80),
+    .table_hdr = c(200, 172, 140),
+    .accent = c(72, 180, 136), // IT 10, teal
+    .accent_hot = c(252, 252, 84), // IT 5, yellow
+    .accent_pink = c(200, 40, 110), // IT 4, magenta
+    .pink_dim = c(150, 50, 100),
+    .sep = c(124, 88, 68), // IT 1, brown
+    .note_col = c(104, 196, 108), // IT 6, the pattern's green
+    .ins_col = c(220, 220, 90),
+    .vol_col = c(72, 180, 136),
+    .fx_col = c(180, 148, 120), // IT 2, tan
+    .dots = c(62, 54, 48),
+    .rownum = c(124, 88, 68),
+    .rownum_beat = c(220, 200, 150),
+    .cursor_bg = c(232, 232, 200), // IT 3, the panel cream
+    .cursor_bg_blink = c(160, 160, 140),
+    .cursor_fg = c(0, 0, 0),
+    .playhead_bg = c(48, 38, 24),
+    .playhead_sid_bg = c(42, 42, 20),
+    .playhead_echo_bg = c(34, 30, 24),
+    .cursor_row_bg = c(56, 44, 34),
+    .cursor_row_bg_sid = c(38, 36, 34),
+    .row_beat_bg = c(24, 20, 16),
+    .mark_bg = c(110, 84, 60),
+    .lap_bg = c(44, 20, 32),
+    .chan_hdr = c(180, 148, 120),
+    .phrase_end = c(62, 50, 40),
+    .phrase_len = c(124, 100, 80),
+    .paper_beat = c(90, 20, 52),
+    .paper_note = c(32, 80, 40),
+    .BG_TOP = v3(0.012, 0.010, 0.008),
+    .BG_BOT = v3(0.036, 0.028, 0.020),
+    .GLOW_STRIP = v3(0.55, 0.40, 0.20),
+    .CURSOR_GLOW = v3(0.60, 0.50, 0.25),
+    .MOTE = v3(0.24, 0.17, 0.10),
+    .LOGO_ICE = v3(0.92, 0.91, 0.78),
+    .LOGO_PINK = v3(0.72, 0.06, 0.36),
+    .VIZ_BAR_LO = v3(0.10, 0.07, 0.03),
+    .VIZ_TIP = v3(1.00, 0.95, 0.60),
+    .VIZ_PEAK = v3(0.90, 0.90, 0.75),
+    .VIZ_SLOT = v3(0.030, 0.025, 0.020),
+    .VIZ_SCOPE = v3(0.95, 0.95, 0.60),
+    .VIZ_SCOPE_GLOW = v3(0.50, 0.34, 0.10),
+    .VIZ_BASELINE = v3(0.20, 0.15, 0.10),
+    .WAVE_SLOT = v3(0.020, 0.017, 0.014),
+    .WAVE_BASE = v3(0.20, 0.15, 0.10),
+    .WAVE_LOOP_BG = v3(0.090, 0.020, 0.050),
+    .WAVE_SUS_BG = v3(0.030, 0.070, 0.050),
+    .WAVE_MARK_SUS = v3(0.25, 0.65, 0.48),
+    .WAVE_SEAM = v3(1.00, 1.00, 0.85),
+    .ENV_NODE = v3(0.90, 0.90, 0.75),
+    .STRIP_SLOT = v3(0.025, 0.020, 0.015),
+    .STRIP_PCM_LO = v3(0.08, 0.18, 0.09),
+    .MIX_MASTER_LO = v3(0.15, 0.12, 0.08),
+    .MIX_MASTER_HI = v3(0.95, 0.93, 0.80),
+    .PULSE_BEAT = v3(0.55, 0.08, 0.30),
+    .PULSE_NOTE = v3(0.25, 0.60, 0.30),
+};
+
+/// PHOSPHOR — an amber monitor: every line one hue in steps of glow, the
+/// way a green-screen terminal's cousin drew it. The colours that carry
+/// facts (the FX units, MUTE red, SOLO green) keep theirs.
+const PHOSPHOR: Palette = .{
+    .header_bg = c(26, 16, 4),
+    .text = c(230, 160, 60),
+    .text_dim = c(150, 96, 30),
+    .text_bright = c(255, 214, 140),
+    .value_off = c(92, 58, 20),
+    .table_hdr = c(200, 136, 50),
+    .accent = c(255, 180, 70),
+    .accent_hot = c(255, 224, 150),
+    .accent_pink = c(255, 170, 40),
+    .pink_dim = c(170, 100, 30),
+    .sep = c(110, 70, 20),
+    .note_col = c(255, 214, 140),
+    .ins_col = c(240, 170, 70),
+    .vol_col = c(210, 140, 55),
+    .fx_col = c(180, 115, 40),
+    .dots = c(70, 44, 14),
+    .rownum = c(140, 90, 30),
+    .rownum_beat = c(255, 190, 90),
+    .cursor_bg = c(255, 200, 110),
+    .cursor_bg_blink = c(160, 110, 40),
+    .cursor_fg = c(0, 0, 0),
+    .playhead_bg = c(52, 32, 6),
+    .playhead_sid_bg = c(58, 38, 6),
+    .playhead_echo_bg = c(36, 22, 6),
+    .cursor_row_bg = c(44, 28, 8),
+    .cursor_row_bg_sid = c(32, 22, 10),
+    .row_beat_bg = c(20, 12, 4),
+    .mark_bg = c(120, 76, 20),
+    .lap_bg = c(40, 22, 10),
+    .chan_hdr = c(170, 110, 40),
+    .sid_hdr = c(255, 232, 128),
+    .mode_badge = c(255, 232, 128),
+    .phrase_end = c(60, 38, 12),
+    .phrase_len = c(120, 78, 26),
+    .paper_beat = c(80, 40, 6),
+    .paper_note = c(60, 36, 8),
+    .paper_note_sid = c(90, 58, 10),
+    .BG_TOP = v3(0.012, 0.007, 0.002),
+    .BG_BOT = v3(0.035, 0.020, 0.005),
+    .GLOW_STRIP = v3(0.80, 0.45, 0.10),
+    .CURSOR_GLOW = v3(0.85, 0.50, 0.12),
+    .MOTE = v3(0.25, 0.14, 0.03),
+    .LOGO_ICE = v3(1.00, 0.86, 0.52),
+    .LOGO_PINK = v3(0.92, 0.46, 0.05),
+    .VIZ_BAR_LO = v3(0.12, 0.06, 0.01),
+    .VIZ_TIP = v3(1.00, 0.90, 0.60),
+    .VIZ_PEAK = v3(1.00, 0.80, 0.45),
+    .VIZ_SLOT = v3(0.030, 0.018, 0.005),
+    .VIZ_SCOPE = v3(1.00, 0.80, 0.40),
+    .VIZ_SCOPE_GLOW = v3(0.60, 0.30, 0.05),
+    .VIZ_BASELINE = v3(0.20, 0.12, 0.03),
+    .WAVE_SLOT = v3(0.020, 0.012, 0.004),
+    .WAVE_BASE = v3(0.20, 0.12, 0.03),
+    .WAVE_LOOP_BG = v3(0.090, 0.050, 0.010),
+    .WAVE_SUS_BG = v3(0.060, 0.040, 0.010),
+    .WAVE_MARK_SUS = v3(1.00, 0.75, 0.35),
+    .WAVE_SEAM = v3(1.00, 0.95, 0.80),
+    .ENV_NODE = v3(1.00, 0.85, 0.55),
+    .STRIP_SLOT = v3(0.025, 0.015, 0.005),
+    .STRIP_PCM_LO = v3(0.18, 0.10, 0.02),
+    .MIX_MASTER_LO = v3(0.15, 0.09, 0.02),
+    .MIX_MASTER_HI = v3(1.00, 0.90, 0.70),
+    .PULSE_BEAT = v3(0.60, 0.30, 0.05),
+    .PULSE_NOTE = v3(0.70, 0.45, 0.10),
+};
+
+pub const SCHEMES = [_]Scheme{
+    .{ .name = "DUET", .blurb = "ice and pink on black - the default", .pal = DUET },
+    .{ .name = "SID-WIZARD", .blurb = "SID-Wizard's own greys, light green highlights", .pal = SIDWIZ },
+    .{ .name = "IMPULSE", .blurb = "Impulse Tracker's palette - cream, green, magenta", .pal = IMPULSE },
+    .{ .name = "PHOSPHOR", .blurb = "an amber monitor - one hue, many glows", .pal = PHOSPHOR },
+};
+
+/// The scheme in force (an index into SCHEMES).
+pub var active: usize = 0;
+
+/// Case and hyphens do not matter: `sidwizard`, `SID-Wizard`.
+pub fn schemeByName(name: []const u8) ?usize {
+    for (SCHEMES, 0..) |sc, i| {
+        if (sameName(sc.name, name)) return i;
+    }
+    return null;
+}
+
+fn sameName(a: []const u8, b: []const u8) bool {
+    var i: usize = 0;
+    var j: usize = 0;
+    while (true) {
+        while (i < a.len and a[i] == '-') i += 1;
+        while (j < b.len and b[j] == '-') j += 1;
+        if (i == a.len or j == b.len) return i == a.len and j == b.len;
+        if (std.ascii.toLower(a[i]) != std.ascii.toLower(b[j])) return false;
+        i += 1;
+        j += 1;
+    }
+}
+
+/// Paint with scheme `i` from the next frame on. Out of range = DUET.
+pub fn apply(i: usize) void {
+    active = if (i < SCHEMES.len) i else 0;
+    const p = &SCHEMES[active].pal;
+    inline for (std.meta.fields(Palette)) |f| @field(@This(), f.name) = @field(p, f.name);
+    sw_phrase = text_bright;
+    VIZ_BAR_HI = LOGO_PINK;
+    WAVE_MARK = LOGO_PINK;
+    env_spark = accent;
+    env_spark_ghost = dots;
+    section_rule = dots;
+    section_hdr = text;
+    STRIP_PCM_HI = LOGO_ICE;
+}
+
+// ------------------------------------------------------------- text (Rgb)
+pub var bg: Rgb = DUET.bg;
+pub var header_bg: Rgb = DUET.header_bg;
+
+pub var text: Rgb = DUET.text;
+pub var text_dim: Rgb = DUET.text_dim;
+pub var text_bright: Rgb = DUET.text_bright;
 /// A VALUE NOBODY IS READING — a knob under a bypassed stage (s67).
 /// `text_dim` is the LABEL's blue, so dimming a value to it painted the
 /// console's lower half one uniform colour: label and value the same
@@ -26,43 +381,43 @@ pub const text_bright = Rgb{ .r = 236, .g = 246, .b = 255 };
 /// This is GREY and darker than the label, so a dead value recedes
 /// behind the word that names it instead of merging with it. A STATE
 /// row's own word (`BYP`/`ON`) never wears it — that word IS the news.
-pub const value_off = Rgb{ .r = 78, .g = 82, .b = 92 };
+pub var value_off: Rgb = DUET.value_off;
 /// A TABLE'S HEADER ROW (s92) — the MOD face's `LFO SHAPE RATE ...`
 /// lines, the RESOLUTION and MACRO headers, the TABLES titles. One step
 /// brighter than `text_dim` so a header reads as a header over its
 /// rows, and clearly short of `accent_hot`, which stays the SELECTED
 /// thing's colour.
-pub const table_hdr = Rgb{ .r = 120, .g = 160, .b = 214 };
-pub const accent = Rgb{ .r = 86, .g = 168, .b = 255 };
-pub const accent_hot = Rgb{ .r = 150, .g = 224, .b = 255 };
-pub const accent_pink = Rgb{ .r = 224, .g = 128, .b = 255 }; // special markers (SW legato "L=")
-pub const pink_dim = Rgb{ .r = 158, .g = 98, .b = 192 }; // special note values (===/^^^/~~~)
-pub const sep = Rgb{ .r = 46, .g = 90, .b = 148 };
+pub var table_hdr: Rgb = DUET.table_hdr;
+pub var accent: Rgb = DUET.accent;
+pub var accent_hot: Rgb = DUET.accent_hot;
+pub var accent_pink: Rgb = DUET.accent_pink; // special markers (SW legato "L=")
+pub var pink_dim: Rgb = DUET.pink_dim; // special note values (===/^^^/~~~)
+pub var sep: Rgb = DUET.sep;
 
 // pattern cell classes
-pub const note_col = Rgb{ .r = 236, .g = 246, .b = 255 };
-pub const ins_col = Rgb{ .r = 120, .g = 200, .b = 255 };
-pub const vol_col = Rgb{ .r = 140, .g = 180, .b = 240 };
-pub const fx_col = Rgb{ .r = 100, .g = 150, .b = 220 };
+pub var note_col: Rgb = DUET.note_col;
+pub var ins_col: Rgb = DUET.ins_col;
+pub var vol_col: Rgb = DUET.vol_col;
+pub var fx_col: Rgb = DUET.fx_col;
 /// M33 — DUET's own four send commands (`a`-`d`) wherever a cell shows
 /// one. ONE colour for all four (m64's ruling): the point is not to
 /// tell the units apart — the letter does that — it is to say at a
 /// glance that this is not IT's `Axx`. Green: nothing else in a cell
 /// is, and it is the room's colour on the console's meters.
-pub const fx_duet = Rgb{ .r = 120, .g = 230, .b = 170 };
-pub const dots = Rgb{ .r = 46, .g = 74, .b = 118 };
-pub const rownum = Rgb{ .r = 88, .g = 126, .b = 180 };
-pub const rownum_beat = Rgb{ .r = 150, .g = 200, .b = 255 };
+pub var fx_duet: Rgb = DUET.fx_duet;
+pub var dots: Rgb = DUET.dots;
+pub var rownum: Rgb = DUET.rownum;
+pub var rownum_beat: Rgb = DUET.rownum_beat;
 
-pub const cursor_bg = Rgb{ .r = 188, .g = 226, .b = 255 };
-pub const cursor_bg_blink = Rgb{ .r = 96, .g = 140, .b = 190 };
-pub const cursor_fg = Rgb{ .r = 4, .g = 12, .b = 28 };
-pub const playhead_bg = Rgb{ .r = 10, .g = 28, .b = 58 };
-pub const playhead_sid_bg = Rgb{ .r = 7, .g = 38, .b = 40 }; // SID playhead: teal-green twin
-pub const playhead_echo_bg = Rgb{ .r = 10, .g = 22, .b = 44 }; // IT clock crossing SW tracks: dim blue echo
-pub const cursor_row_bg = Rgb{ .r = 13, .g = 32, .b = 66 }; // full-row bar under the edit cursor
-pub const cursor_row_bg_sid = Rgb{ .r = 17, .g = 23, .b = 36 }; // ...dimmed/grayed over SID channels
-pub const row_beat_bg = Rgb{ .r = 9, .g = 15, .b = 28 }; // the beat lift (the TUNE's grid, XII)
+pub var cursor_bg: Rgb = DUET.cursor_bg;
+pub var cursor_bg_blink: Rgb = DUET.cursor_bg_blink;
+pub var cursor_fg: Rgb = DUET.cursor_fg;
+pub var playhead_bg: Rgb = DUET.playhead_bg;
+pub var playhead_sid_bg: Rgb = DUET.playhead_sid_bg; // SID playhead: teal-green twin
+pub var playhead_echo_bg: Rgb = DUET.playhead_echo_bg; // IT clock crossing SW tracks: dim blue echo
+pub var cursor_row_bg: Rgb = DUET.cursor_row_bg; // full-row bar under the edit cursor
+pub var cursor_row_bg_sid: Rgb = DUET.cursor_row_bg_sid; // ...dimmed/grayed over SID channels
+pub var row_beat_bg: Rgb = DUET.row_beat_bg; // the beat lift (the TUNE's grid, XII)
 // THE MARK (XII): the block is a WASH over whatever the row context
 // already painted, never a replacement — so the playhead and the
 // cursor bar stay readable straight through a marked block, and the
@@ -70,39 +425,39 @@ pub const row_beat_bg = Rgb{ .r = 9, .g = 15, .b = 28 }; // the beat lift (the T
 // the block that is still following the cursor: the same hue, further
 // up, because a block that is still growing is the thing you are
 // looking at.
-pub const mark_bg = Rgb{ .r = 46, .g = 96, .b = 120 };
+pub var mark_bg: Rgb = DUET.mark_bg;
 pub const MARK_TINT: f32 = 0.42;
 pub const MARK_TINT_LIVE: f32 = 0.58;
 /// THE MARKERS (XXI.d): a sync marker is an OVERLAY on its cell — a
 /// wash over the row context like the mark's, in the amber of the SID
 /// badge, so it reads as "a fact about the song here" and never as a
 /// selection.
-pub const marker_bg = Rgb{ .r = 150, .g = 100, .b = 24 };
+pub var marker_bg: Rgb = DUET.marker_bg;
 pub const MARKER_TINT: f32 = 0.45;
 
-pub const lap_bg = Rgb{ .r = 24, .g = 13, .b = 36 }; // POLY lap start: violet wrap marker
-pub const chan_hdr = Rgb{ .r = 70, .g = 110, .b = 170 };
-pub const sid_hdr = Rgb{ .r = 255, .g = 196, .b = 96 }; // SID channel badge (warm amber vs the blue PCM scheme)
-pub const mode_badge = Rgb{ .r = 255, .g = 196, .b = 96 }; // the header's file-mode chip [IT]/[SWM]/[DUET]/[CO] (s42)
+pub var lap_bg: Rgb = DUET.lap_bg; // POLY lap start: violet wrap marker
+pub var chan_hdr: Rgb = DUET.chan_hdr;
+pub var sid_hdr: Rgb = DUET.sid_hdr; // SID channel badge (warm amber vs the blue PCM scheme)
+pub var mode_badge: Rgb = DUET.mode_badge; // the header's file-mode chip [IT]/[SWM]/[DUET]/[CO] (s42)
 /// The ":03" phrase caption on an SW column header — WHICH SWM pattern
 /// that track is standing in. Bright against the amber label, because
 /// the number is the payload and the label is the address (m64, s25).
-pub const sw_phrase = text_bright;
+pub var sw_phrase: Rgb = DUET.text_bright; // = text_bright, re-derived by apply()
 /// THE PHRASE AXIS (M26). `phrase_end` inks the boundary rule a column
 /// wears on the first row its own pattern does not have — dimmer than
 /// the dots, because it marks an ABSENCE and must never compete with a
 /// row that has content. `phrase_len` inks the `↕NN` chip in the column
 /// header: metadata about the column, so it reads quieter than the
 /// phrase number, which is the payload.
-pub const phrase_end = Rgb{ .r = 40, .g = 62, .b = 96 };
-pub const phrase_len = Rgb{ .r = 74, .g = 104, .b = 150 };
+pub var phrase_end: Rgb = DUET.phrase_end;
+pub var phrase_len: Rgb = DUET.phrase_len;
 
 // ------------------------------------------------------------ pixels (V3)
-pub const BG_TOP = v3(0.004, 0.010, 0.030);
-pub const BG_BOT = v3(0.010, 0.026, 0.058);
-pub const GLOW_STRIP = v3(0.10, 0.35, 0.80);
-pub const CURSOR_GLOW = v3(0.12, 0.40, 0.85);
-pub const MOTE = v3(0.05, 0.20, 0.42);
+pub var BG_TOP: V3 = DUET.BG_TOP;
+pub var BG_BOT: V3 = DUET.BG_BOT;
+pub var GLOW_STRIP: V3 = DUET.GLOW_STRIP;
+pub var CURSOR_GLOW: V3 = DUET.CURSOR_GLOW;
+pub var MOTE: V3 = DUET.MOTE;
 
 // ------------------------------------------------------ THE LOGO PALETTE
 // The two colors the D U E T logo is lerped between (logoview draws the
@@ -110,8 +465,8 @@ pub const MOTE = v3(0.05, 0.20, 0.42);
 // program's identity, so anything that wants "our colors" takes them
 // from here rather than inventing a near-miss: the visualizer bars end
 // on the pink, the sample editor's waveform runs the whole ramp.
-pub const LOGO_ICE = v3(0.55, 0.85, 1.00);
-pub const LOGO_PINK = v3(0.88, 0.42, 1.00);
+pub var LOGO_ICE: V3 = DUET.LOGO_ICE;
+pub var LOGO_PINK: V3 = DUET.LOGO_PINK;
 
 /// THE WATERMARK (s60, `logoview.drawMark`): how far the logotype is
 /// lerped from the page's backdrop toward its own colours where a page
@@ -150,14 +505,14 @@ pub const logo_mark_max_s: f32 = 2.0;
 pub const logo_mark_min_px: i32 = 6;
 
 // ------------------------------------------------- visualizer pixels (V3)
-pub const VIZ_BAR_LO = v3(0.014, 0.065, 0.38); // bar base: deep blue
-pub const VIZ_BAR_HI = LOGO_PINK; // bar tip: the DUET pink
-pub const VIZ_TIP = v3(1.00, 0.68, 1.00); // hot 1px tip highlight
-pub const VIZ_PEAK = v3(0.62, 0.86, 1.00); // falling peak caps (ice)
-pub const VIZ_SLOT = v3(0.014, 0.030, 0.075); // empty bar slot ghost
-pub const VIZ_SCOPE = v3(0.55, 0.95, 1.00); // scope beam core
-pub const VIZ_SCOPE_GLOW = v3(0.42, 0.16, 0.85); // beam phosphor (violet)
-pub const VIZ_BASELINE = v3(0.06, 0.16, 0.38); // baseline / graticule
+pub var VIZ_BAR_LO: V3 = DUET.VIZ_BAR_LO; // bar base: deep blue
+pub var VIZ_BAR_HI: V3 = DUET.LOGO_PINK; // = LOGO_PINK, re-derived by apply() // bar tip: the DUET pink
+pub var VIZ_TIP: V3 = DUET.VIZ_TIP; // hot 1px tip highlight
+pub var VIZ_PEAK: V3 = DUET.VIZ_PEAK; // falling peak caps (ice)
+pub var VIZ_SLOT: V3 = DUET.VIZ_SLOT; // empty bar slot ghost
+pub var VIZ_SCOPE: V3 = DUET.VIZ_SCOPE; // scope beam core
+pub var VIZ_SCOPE_GLOW: V3 = DUET.VIZ_SCOPE_GLOW; // beam phosphor (violet)
+pub var VIZ_BASELINE: V3 = DUET.VIZ_BASELINE; // baseline / graticule
 
 // --------------------------------- sample-editor waveform (V3, pixels)
 // THE WAVE IS THE LOGO (m64's call): its amplitude ramp runs the same
@@ -170,8 +525,8 @@ pub const VIZ_BASELINE = v3(0.06, 0.16, 0.38); // baseline / graticule
 // (against a darkened wave it still shouts), SUSTAIN the accent blue,
 // and the focused one goes near-white — which is the one hue the ramp
 // never reaches.
-pub const WAVE_SLOT = v3(0.010, 0.022, 0.055); // the box behind the wave
-pub const WAVE_BASE = v3(0.05, 0.13, 0.30); // zero line
+pub var WAVE_SLOT: V3 = DUET.WAVE_SLOT; // the box behind the wave
+pub var WAVE_BASE: V3 = DUET.WAVE_BASE; // zero line
 
 /// HOW THE WAVE GLOWS — and why it is the EDGE that does it.
 ///
@@ -190,11 +545,11 @@ pub const WAVE_BASE = v3(0.05, 0.13, 0.30); // zero line
 pub const wave_glow_body: f32 = 0.020; // per interior pixel (keep small)
 pub const wave_glow_rim: f32 = 0.045; // per edge pixel, at silence
 pub const wave_glow_rim_amp: f32 = 0.110; // ... plus this much at a crest
-pub const WAVE_LOOP_BG = v3(0.075, 0.020, 0.095); // loop span wash
-pub const WAVE_SUS_BG = v3(0.020, 0.045, 0.090); // sustain span wash
-pub const WAVE_MARK = LOGO_PINK; // loop markers
-pub const WAVE_MARK_SUS = v3(0.34, 0.72, 1.00); // sustain markers
-pub const WAVE_SEAM = v3(1.00, 0.90, 1.00); // the focused marker / splice seam
+pub var WAVE_LOOP_BG: V3 = DUET.WAVE_LOOP_BG; // loop span wash
+pub var WAVE_SUS_BG: V3 = DUET.WAVE_SUS_BG; // sustain span wash
+pub var WAVE_MARK: V3 = DUET.LOGO_PINK; // = LOGO_PINK, re-derived by apply() // loop markers
+pub var WAVE_MARK_SUS: V3 = DUET.WAVE_MARK_SUS; // sustain markers
+pub var WAVE_SEAM: V3 = DUET.WAVE_SEAM; // the focused marker / splice seam
 
 /// The waveform's amplitude ramp, in TWO independent parts — which is
 /// what makes "pink is the darkest, cyan the brightest" literally true
@@ -229,12 +584,12 @@ pub fn waveRamp(q: f32) V3 {
 // The stroke runs waveRamp by |value| — the same logo ramp the wave
 // wears, so a full-level node crests into ice and a quiet one sits in
 // the dark pink. The glow rides THE STROKE, never a fill (§ movy).
-pub const ENV_NODE = v3(0.62, 0.88, 1.00); // a node's tick mark
+pub var ENV_NODE: V3 = DUET.ENV_NODE; // a node's tick mark
 pub const env_glow_stroke: f32 = 0.10; // per stroke pixel
 pub const env_glow_node: f32 = 0.30; // ... the cursor's node
 pub const env_dim: f32 = 0.45; // how far an OFF envelope recedes
 pub const ENV_DOT = v3(1.00, 0.96, 0.62); // the LIVE position dot (I.2e)
-pub const env_dot_txt = Rgb{ .r = 255, .g = 244, .b = 158 }; // ... its ruler twin ◆
+pub var env_dot_txt: Rgb = DUET.env_dot_txt; // ... its ruler twin ◆
 pub const env_glow_dot: f32 = 0.45; // the dot outglows the cursor node
 
 // ---------------- the GENERAL card's envelope SPARKLINES (text; s40)
@@ -242,8 +597,8 @@ pub const env_glow_dot: f32 = 0.45; // the dot outglows the cursor node
 // card — the graph pages hold the truth, this is the trailer. An OFF
 // envelope keeps its shape as a GHOST (the mixer's ghost-bar rule:
 // silence still shows the shape, in the furniture colour).
-pub const env_spark = accent;
-pub const env_spark_ghost = dots;
+pub var env_spark: Rgb = DUET.accent; // = accent, re-derived by apply()
+pub var env_spark_ghost: Rgb = DUET.dots; // = dots, re-derived by apply()
 
 // -------------------------- labeled SECTION RULES (text; s40, s60)
 // `── SETUP ──────` — a page's inner chapters. The rule glyphs are
@@ -262,8 +617,8 @@ pub const env_spark_ghost = dots;
 // law. The hierarchy that remains reads top to bottom: rule glyphs
 // (dimmest) < field labels (`chan_hdr`) < section headings (this) <
 // the values themselves.
-pub const section_rule = dots;
-pub const section_hdr = text;
+pub var section_rule: Rgb = DUET.dots; // = dots, re-derived by apply()
+pub var section_hdr: Rgb = DUET.text; // = text, re-derived by apply()
 
 // ------------------------------- THE CPU METER's two thresholds (s64)
 //
@@ -291,9 +646,9 @@ pub const section_fade: f32 = 0.45;
 // small blocks, one per order position, rather than as a solid column
 // you have to count rows down. The upper half keeps the empty-lane
 // colour so the track is visible where nothing plays.
-pub const STRIP_SLOT = v3(0.011, 0.022, 0.050); // the lane, unplayed
-pub const STRIP_PCM_LO = v3(0.05, 0.17, 0.45); // one note in the pattern
-pub const STRIP_PCM_HI = LOGO_ICE; // wall to wall
+pub var STRIP_SLOT: V3 = DUET.STRIP_SLOT; // the lane, unplayed
+pub var STRIP_PCM_LO: V3 = DUET.STRIP_PCM_LO; // one note in the pattern
+pub var STRIP_PCM_HI: V3 = DUET.LOGO_ICE; // = LOGO_ICE, re-derived by apply() // wall to wall
 pub const STRIP_SID_LO = v3(0.26, 0.11, 0.010); // ... and the SID half,
 pub const STRIP_SID_HI = v3(1.00, 0.74, 0.28); //     amber like its columns
 /// DUST's own third identity (XIII.b+). Its slots are whole SID chips,
@@ -338,8 +693,8 @@ pub const strip_top: f32 = 0.80;
 // screens speak one colour language), MASTER in the logo's white-ice.
 // Glow rides the TOP EDGE of a bar, never its area (the M11 rule —
 // a filled shape feeding the blur from its interior drifts white).
-pub const MIX_MASTER_LO = v3(0.10, 0.14, 0.28); // master bar, quiet
-pub const MIX_MASTER_HI = v3(0.88, 0.95, 1.00); // ... full scale
+pub var MIX_MASTER_LO: V3 = DUET.MIX_MASTER_LO; // master bar, quiet
+pub var MIX_MASTER_HI: V3 = DUET.MIX_MASTER_HI; // ... full scale
 pub const MIX_CLIP = v3(1.00, 0.16, 0.10); // the honest red
 pub const MIX_ADSR = v3(0.62, 0.38, 0.10); // a chip's three envelope minis
 /// ... and a SYN strip's one (XIII.b+). It is the SLOT's envelope, so it
@@ -363,8 +718,8 @@ pub const mute_dim: f32 = 0.62;
 /// The state words, in the traffic colours every console uses: MUTED
 /// is red, SOLO is green (m64) — on the mixer strips, the song
 /// screen's table, and the chip titles' saved voice dots.
-pub const mute_red = Rgb{ .r = 235, .g = 84, .b = 74 };
-pub const solo_green = Rgb{ .r = 92, .g = 224, .b = 128 };
+pub var mute_red: Rgb = DUET.mute_red;
+pub var solo_green: Rgb = DUET.solo_green;
 
 // ------------------- THE BOUNCE (M18/I.4b, the export popup)
 //
@@ -468,8 +823,8 @@ pub fn stripRamp(q: f32, sid: bool) V3 {
 }
 
 // ----------------------------- pattern-grid pulses ('g' cycles, V3)
-pub const PULSE_BEAT = v3(0.55, 0.20, 0.75); // beat thump: pink wash
-pub const PULSE_NOTE = v3(0.16, 0.45, 0.95); // PCM note flash: ice
+pub var PULSE_BEAT: V3 = DUET.PULSE_BEAT; // beat thump: pink wash
+pub var PULSE_NOTE: V3 = DUET.PULSE_NOTE; // PCM note flash: ice
 pub const PULSE_NOTE_SID = v3(0.85, 0.50, 0.12); // SID/SW note flash: amber
 
 // ------------------------ pattern-grid pulse PAPER mode (text cells, Rgb)
@@ -478,9 +833,9 @@ pub const PULSE_NOTE_SID = v3(0.85, 0.50, 0.12); // SID/SW note flash: amber
 // itself (ZX slang: ink = glyph, paper = the cell behind it). These are
 // the envelope-peak targets the playhead bars lerp toward — dark enough
 // that the ink stays readable at full slam.
-pub const paper_beat = Rgb{ .r = 92, .g = 28, .b = 104 }; // thump peak: deep magenta
-pub const paper_note = Rgb{ .r = 22, .g = 74, .b = 142 }; // PCM flash peak: ice
-pub const paper_note_sid = Rgb{ .r = 138, .g = 82, .b = 20 }; // SID/SW flash peak: amber
+pub var paper_beat: Rgb = DUET.paper_beat; // thump peak: deep magenta
+pub var paper_note: Rgb = DUET.paper_note; // PCM flash peak: ice
+pub var paper_note_sid: Rgb = DUET.paper_note_sid; // SID/SW flash peak: amber
 
 // ---------------------------------------- HALO rasterbar (text layer)
 // HALO mode makes the pulse band read as ONE continuous background
@@ -515,4 +870,64 @@ fn mixByte(a: u8, b: u8, t: f32) u8 {
     const af: f32 = @floatFromInt(a);
     const bf: f32 = @floatFromInt(b);
     return @intFromFloat(af + (bf - af) * t + 0.5);
+}
+
+// ---------------------------------------------------------------- tests
+
+const tst = std.testing;
+
+// THE DEFAULT IS DUET, BYTE FOR BYTE: a session that never picks a scheme
+// paints exactly what DUET painted before schemes existed — and the
+// shots, the page dumps and lib-ab's baseline depend on that.
+test "s166: the vars start as DUET, and apply(0) puts them back" {
+    defer apply(0);
+    try tst.expectEqual(DUET.text, text);
+    apply(1);
+    try tst.expect(!std.meta.eql(DUET.text, text));
+    // the aliases follow the palette they name
+    try tst.expectEqual(text_bright, sw_phrase);
+    try tst.expectEqual(dots, section_rule);
+    try tst.expectEqual(LOGO_ICE, STRIP_PCM_HI);
+    apply(0);
+    inline for (std.meta.fields(Palette)) |f|
+        try tst.expectEqual(@field(DUET, f.name), @field(@This(), f.name));
+    try tst.expectEqual(@as(usize, 0), active);
+    apply(99); // out of range is DUET, never a crash
+    try tst.expectEqual(@as(usize, 0), active);
+}
+
+test "s166: every scheme is found by its own name, case and hyphen free" {
+    for (SCHEMES, 0..) |sc, i| {
+        try tst.expectEqual(@as(?usize, i), schemeByName(sc.name));
+        var low: [32]u8 = undefined;
+        try tst.expectEqual(@as(?usize, i), schemeByName(std.ascii.lowerString(&low, sc.name)));
+        for (SCHEMES[i + 1 ..]) |other| try tst.expect(!std.mem.eql(u8, sc.name, other.name));
+    }
+    try tst.expectEqual(@as(?usize, 1), schemeByName("sidwizard"));
+    try tst.expectEqual(@as(?usize, null), schemeByName("nope"));
+    try tst.expectEqual(@as(?usize, null), schemeByName(""));
+}
+
+fn luma(x: Rgb) f32 {
+    return 0.2126 * @as(f32, @floatFromInt(x.r)) + 0.7152 * @as(f32, @floatFromInt(x.g)) +
+        0.0722 * @as(f32, @floatFromInt(x.b));
+}
+
+// A SCHEME MAY MOVE THE ROOM, NEVER HIDE THE WORK: whatever a new scheme
+// does, the cursor still reads, the text still stands off its ground and
+// a value that is off still recedes behind one that is on.
+test "s166: every scheme keeps the cursor, the text and the notes readable" {
+    for (SCHEMES) |sc| {
+        const p = sc.pal;
+        // the page's ground stays BLACK: the terminal's own clear and the
+        // GUI's letterbox (term.zig, sdl.zig) paint black around it
+        try tst.expectEqual(Rgb{ .r = 0, .g = 0, .b = 0 }, p.bg);
+        try tst.expect(@abs(luma(p.cursor_bg) - luma(p.cursor_fg)) > 110);
+        try tst.expect(luma(p.text) - luma(p.bg) > 100);
+        try tst.expect(luma(p.note_col) - luma(p.bg) > 100);
+        try tst.expect(luma(p.text_bright) > luma(p.text));
+        try tst.expect(luma(p.text) > luma(p.value_off));
+        try tst.expect(luma(p.text) - luma(p.header_bg) > 90);
+        try tst.expect(sc.blurb.len > 0 and sc.blurb.len <= 60);
+    }
 }
