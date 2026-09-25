@@ -41,7 +41,7 @@
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CACHE=${LIB_AB_CACHE:-$HOME/.cache/duet-lib-ab}
-TAG=${LIB_AB_TAG:-last-laws}
+TAG=${LIB_AB_TAG:-tables-round}
 CAP=${LIB_AB_SECONDS:-20}
 OPT=${LIB_AB_OPT:-}                                # HEAD's mode: the default (Debug) unless told — one flag
 TAG_OPT=${LIB_AB_TAG_OPT:--Doptimize=ReleaseFast}  # the tag's: built once, so the fast one
