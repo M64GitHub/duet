@@ -531,7 +531,7 @@ corr dct      tests/corpus/openmpt-tests/dct_smp_note_test.it   +0.999
 # internal_docs/GOTCHAS.md § THE WAVEFORM TABLES has the rest, including
 # the correction to XXV.j's reading that the two commands disagree
 # about the ramp's SIGN — they do not.
-corr vibrato  tests/corpus/openmpt-tests/vibrato.it              +0.816 11
+corr vibrato  tests/corpus/openmpt-tests/vibrato.it              +0.866 11   # s165c F55: the coarse slide tables round (the vibrato delta rides them) — +0.816 -> +0.866; a `~` file on it-conform (its oracle re-rolls a random waveform), so the pin carries a roll too
 
 echo "== the transport laws (I.3d+ — tests/corpus/patloop + the two openmpt loop tests) =="
 # Authored by mkit.py patloop-corpus; every position stream was traced

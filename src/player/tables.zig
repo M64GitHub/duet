@@ -9,12 +9,15 @@
 //! glissando crosses. The fine-down table is IT's literal values
 //! (entries 11 and 15 are not the formula's, on both players).
 //!
-//! THE COARSE PAIR STILL TRUNCATES — CONTESTED (F52): ITTECH and openmpt
-//! round it, Schism floors it; it is also the NOTE LADDER
-//! (`frequencyFromNote`), so rounding it moves every note of every song by
-//! up to 1 Hz — toward openmpt and away from Schism (1_channel_moog: p90
-//! 27.1 -> 10.2 c against the oracle, 13.4 -> 25.0 c against the witness).
-//! Waits on m64's ruling.
+//! THE COARSE PAIR ROUNDS TOO (s165c, F55 — m64's ruling, "ok to round"):
+//! ITTECH.TXT prints it rounded and openmpt computes it so; Schism floors
+//! it, and this file truncated it from the first session until s165c. It is
+//! also the NOTE LADDER (`frequencyFromNote`), so the change moves every
+//! note of every song by at most one unit in 65536 — 0.026 cents, under
+//! 1 Hz — toward IT's own table and the oracle, and away from the witness by
+//! the same hair (1_channel_moog's glides: pitch p90 27.1 -> 10.2 c against
+//! openmpt, 13.4 -> 25.0 c against Schism). IT's text is the measure, the
+//! oracle the bar, the witness a witness (SETTLED).
 
 const std = @import("std");
 
@@ -30,8 +33,8 @@ fn genLinear(comptime n: usize, comptime denom: f64, comptime up: bool, comptime
 }
 
 /// 65536 * 2^(i/192) — i in 1/16ths of a semitone (192 per octave)
-pub const linear_slide_up = genLinear(256, 192.0, true, false);
-pub const linear_slide_down = genLinear(256, 192.0, false, false);
+pub const linear_slide_up = genLinear(256, 192.0, true, true);
+pub const linear_slide_down = genLinear(256, 192.0, false, true);
 /// 65536 * 2^(i/768) — fine slides, 1/64ths of a semitone
 pub const fine_linear_slide_up = genLinear(16, 768.0, true, true);
 /// IT's own: the formula but for entry 11 (64888, not 64889) and entry 15
@@ -96,10 +99,13 @@ test "table anchors" {
     try std.testing.expectEqual(@as(u32, 32768), linear_slide_down[192]); // -1 octave
     try std.testing.expectEqual(@as(u32, 65536), fine_linear_slide_up[0]);
     // THE FINE PAIR ROUNDS (s165, XXVII.f — F52): ITTECH.TXT, openmpt
-    // and Schism; the fine-down table keeps IT's own 11 and 15. The
-    // coarse pair still truncates (contested: Schism floors it).
+    // and Schism; the fine-down table keeps IT's own 11 and 15. THE COARSE
+    // PAIR ROUNDS TOO (s165c, F55, m64's ruling): 65536 * 2^(2/192) is
+    // 66010.87, ITTECH's DW line says 66011, and so does this table now
+    // (66010 truncated, until s165c).
     try std.testing.expectEqual(@as(u32, 66011), fine_linear_slide_up[8]);
-    try std.testing.expectEqual(@as(u32, 66010), linear_slide_up[2]);
+    try std.testing.expectEqual(@as(u32, 66011), linear_slide_up[2]);
+    try std.testing.expectEqual(@as(u32, 65065), linear_slide_down[2]);
     try std.testing.expectEqual(@as(u32, 64888), fine_linear_slide_down[11]);
     try std.testing.expectEqual(@as(u32, 64645), fine_linear_slide_down[15]);
     try std.testing.expectEqual(@as(i8, 0), sine_table[0]);
