@@ -4690,8 +4690,28 @@ pub const Player = struct {
     /// to 1/8 of an envelope unit — this is the domain BOTH the pitch
     /// and the filter role consume (ProcessPitchFilterEnvelope hands
     /// the same ±256 to the slide tables and to SetupChannelFilter).
-    /// envEval's integer walk stays the vol/pan law; do not merge them.
     fn envEvalScaled(env: *const itf.Envelope, pos: i32) i32 {
+        const PREC: i64 = 1 << 16;
+        return @intCast(@divTrunc(envFixed(env, pos, 32) * 512 + PREC / 2, PREC) - 256);
+    }
+
+    /// THE VOLUME ENVELOPE AT 0..256 (s165, XXVII.f — F22). openmpt's
+    /// ProcessVolumeEnvelope reads GetValueFromPosition(envpos, 256): the
+    /// same 1/65536 walk as the pitch/filter role over the 0..64 values,
+    /// rounded once to 0..256; Schism reads its values << 2. The 0..64
+    /// integer walk DUET used moved a ramp under one unit a tick every
+    /// OTHER tick — Off-Porta's release rose 380, 380, 384 -> 571 where
+    /// both players ramp one step a tick. `envEval` stays the PAN law.
+    /// (s149's "do not merge them" was this question; the answer is one
+    /// walk, two read-outs.)
+    fn envVol256(env: *const itf.Envelope, pos: i32) i32 {
+        const PREC: i64 = 1 << 16;
+        return @intCast(@divTrunc(envFixed(env, pos, 0) * 256 + PREC / 2, PREC));
+    }
+
+    /// The fixed-point walk both read-outs share: the envelope at `pos` as
+    /// (value + bias) / 64 in 1/65536 units, clamped to 0..1.
+    fn envFixed(env: *const itf.Envelope, pos: i32, bias: i64) i64 {
         const PREC: i64 = 1 << 16;
         const last: usize = env.nodes - 1;
         var pt: usize = last;
@@ -4704,20 +4724,19 @@ pub const Player = struct {
         const x2: i32 = env.points[pt].tick;
         var value: i64 = 0;
         if (pos >= x2) {
-            value = @divTrunc((@as(i64, env.points[pt].value) + 32) * PREC, 64);
+            value = @divTrunc((@as(i64, env.points[pt].value) + bias) * PREC, 64);
         } else {
             var x1: i32 = 0;
             if (pt > 0) {
-                value = @divTrunc((@as(i64, env.points[pt - 1].value) + 32) * PREC, 64);
+                value = @divTrunc((@as(i64, env.points[pt - 1].value) + bias) * PREC, 64);
                 x1 = env.points[pt - 1].tick;
             }
             if (x2 > x1 and pos > x1) {
-                const v2 = @divTrunc((@as(i64, env.points[pt].value) + 32) * PREC, 64);
+                const v2 = @divTrunc((@as(i64, env.points[pt].value) + bias) * PREC, 64);
                 value += @divTrunc(@as(i64, pos - x1) * (v2 - value), @as(i64, x2 - x1));
             }
         }
-        value = std.math.clamp(value, 0, PREC);
-        return @intCast(@divTrunc(value * 512 + PREC / 2, PREC) - 256);
+        return std.math.clamp(value, 0, PREC);
     }
 
     const EnvResult = struct { value: i32, ended: bool, apply: bool };
@@ -4774,7 +4793,7 @@ pub const Player = struct {
             return;
         }
 
-        var env_vol: i32 = 64;
+        var env_vol: i32 = 256; // THE VOLUME ENVELOPE, 0..256 (s165, F22)
         // the trigger-drawn pan offset (PPS + random pan) rides ON TOP
         // of wherever the channel pan currently is, before the pan
         // envelope — the zero case skips the clamp so no-swing voices
@@ -4793,7 +4812,7 @@ pub const Player = struct {
             // S7B_StillAppliesFilter — openmpt IsEnvelopeProcessed).
             if (v.env_vol.enabled or ip.vol_env.on) {
                 const r = envTick(&ip.vol_env, &v.env_vol, v.keyoff_prev);
-                if (r.apply) env_vol = std.math.clamp(r.value, 0, 64);
+                if (r.apply) env_vol = envVol256(&ip.vol_env, v.env_vol.pos - 1);
                 if (r.ended) {
                     v.fading = true;
                     // envelope ended at zero -> voice is done, and
@@ -4967,7 +4986,7 @@ pub const Player = struct {
             }
         }
         v.keyoff_prev = v.keyoff;
-        v.calc_vol = if (v.active) @intCast(@divTrunc(@as(i64, std.math.clamp(note_vol, 0, 64)) * 256 * env_vol * v.fadeout_vol, 64 * 65536)) else 0;
+        v.calc_vol = if (v.active) @intCast(@divTrunc(@as(i64, std.math.clamp(note_vol, 0, 64)) * env_vol * v.fadeout_vol, 65536)) else 0;
         v.calc_pan = pan;
 
         if (!v.active or v.muted or v.ramp_out) {
@@ -4989,7 +5008,7 @@ pub const Player = struct {
             (@as(f32, @floatFromInt(self.global_vol)) / 128.0) *
             (@as(f32, @floatFromInt(self.mod.mix_vol)) / 128.0);
         var amp: f32 = @as(f32, @floatFromInt(std.math.clamp(note_vol, 0, 64))) / 64.0;
-        amp *= @as(f32, @floatFromInt(env_vol)) / 64.0;
+        amp *= @as(f32, @floatFromInt(env_vol)) / 256.0;
         amp *= @as(f32, @floatFromInt(v.fadeout_vol)) / 65536.0;
         if (v.swing_vol == 0) {
             amp *= @as(f32, @floatFromInt(v.sample_gvl)) / 64.0;
@@ -9020,7 +9039,8 @@ test "s149: a note fade is not a key-off, and in sample mode it is nothing" {
     // now, which is the 6 dB.
     var t: u32 = 0;
     while (t < 8) : (t += 1) p.voiceTick(&ch.v, 64, 64, 32);
-    try std.testing.expectEqual(@as(i32, 64), Player.envEval(&insts[0].vol_env, ch.v.env_vol.pos - 1));
+    // restated s165 (F22): the vol role reads 0..256 now — full is 256
+    try std.testing.expectEqual(@as(i32, 256), Player.envVol256(&insts[0].vol_env, ch.v.env_vol.pos - 1));
 
     // ---- `===` IS the key-off, and it does release both.
     ch.cell = .{ .note = itf.NOTE_OFF };
@@ -10486,6 +10506,27 @@ test "s165: Ixy tremor — x on, y off, the +1 Old Effects' alone, tick 0 counts
     try std.testing.expectEqualStrings("001100", &tremorRow(o));
     o.untilRow(2);
     try std.testing.expectEqualStrings("110110", &tremorRow(o));
+}
+
+test "s165: the volume envelope is read at 0..256, one step a tick" {
+    // F22 (s160, noticed; taken s165): openmpt's ProcessVolumeEnvelope
+    // reads GetValueFromPosition(envpos, 256) — a 1/65536 walk rounded
+    // once — and Schism its values << 2, both at 0..256. DUET walked the
+    // 0..64 values in whole units, so a ramp under one unit a tick
+    // moved every OTHER tick. Measured with a DC probe (a v64 note
+    // under 64 -> 0 over 200 ticks): both players fall ~1.3/256 EVERY
+    // tick; DUET held 64/64 for four ticks and dropped 4/256.
+    var env = itf.Envelope{ .on = true, .nodes = 2 };
+    env.points[0] = .{ .value = 64, .tick = 0 };
+    env.points[1] = .{ .value = 0, .tick = 200 };
+    try std.testing.expectEqual(@as(i32, 256), Player.envVol256(&env, 0));
+    try std.testing.expectEqual(@as(i32, 255), Player.envVol256(&env, 1));
+    try std.testing.expectEqual(@as(i32, 253), Player.envVol256(&env, 2));
+    try std.testing.expectEqual(@as(i32, 128), Player.envVol256(&env, 100));
+    try std.testing.expectEqual(@as(i32, 0), Player.envVol256(&env, 200));
+    try std.testing.expectEqual(@as(i32, 0), Player.envVol256(&env, 900));
+    // the 0..64 walk the vol role used: 64 for the first four ticks
+    try std.testing.expectEqual(@as(i32, 64), Player.envEval(&env, 3));
 }
 
 test "s165: SC0 cuts on tick 1, as SC1 does" {
