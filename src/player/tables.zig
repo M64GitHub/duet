@@ -1,27 +1,46 @@
-//! Pitch & waveform tables — IT's tables (schism player/tables.c), generated
-//! at comptime from the same formulas. Entries can differ from the shipped
-//! C tables by ±1 (trunc vs round in the original generator) — that is
-//! ~0.003 cents, far below audibility; spot checks below pin the anchors.
+//! Pitch & waveform tables — IT's tables, generated at comptime from their
+//! formula, 65536 * 2^(i/n). ITTECH.TXT prints all four (its
+//! `FineLinearSlideUpTable` … `LinearSlideDownTable`), every one ROUNDED.
+//!
+//! THE FINE PAIR ROUNDS (s165, XXVII.f — F52): ITTECH, openmpt and Schism
+//! agree, and this file truncated them until s165 — one unit in 65536 is
+//! 0.026 cents PER MULTIPLY: nothing on one note, 1.4 c after sixty ticks
+//! of a G02 glide, and a whole tick late at every semitone an S11
+//! glissando crosses. The fine-down table is IT's literal values
+//! (entries 11 and 15 are not the formula's, on both players).
+//!
+//! THE COARSE PAIR STILL TRUNCATES — CONTESTED (F52): ITTECH and openmpt
+//! round it, Schism floors it; it is also the NOTE LADDER
+//! (`frequencyFromNote`), so rounding it moves every note of every song by
+//! up to 1 Hz — toward openmpt and away from Schism (1_channel_moog: p90
+//! 27.1 -> 10.2 c against the oracle, 13.4 -> 25.0 c against the witness).
+//! Waits on m64's ruling.
 
 const std = @import("std");
 
-fn genLinear(comptime n: usize, comptime denom: f64, comptime up: bool) [n]u32 {
+fn genLinear(comptime n: usize, comptime denom: f64, comptime up: bool, comptime round: bool) [n]u32 {
     @setEvalBranchQuota(200_000);
     var t: [n]u32 = undefined;
     for (&t, 0..) |*v, i| {
         const e = @as(f64, @floatFromInt(i)) / denom;
         const f = if (up) std.math.exp2(e) else std.math.exp2(-e);
-        v.* = @intFromFloat(f * 65536.0);
+        v.* = @intFromFloat(if (round) @round(f * 65536.0) else f * 65536.0);
     }
     return t;
 }
 
 /// 65536 * 2^(i/192) — i in 1/16ths of a semitone (192 per octave)
-pub const linear_slide_up = genLinear(256, 192.0, true);
-pub const linear_slide_down = genLinear(256, 192.0, false);
+pub const linear_slide_up = genLinear(256, 192.0, true, false);
+pub const linear_slide_down = genLinear(256, 192.0, false, false);
 /// 65536 * 2^(i/768) — fine slides, 1/64ths of a semitone
-pub const fine_linear_slide_up = genLinear(16, 768.0, true);
-pub const fine_linear_slide_down = genLinear(16, 768.0, false);
+pub const fine_linear_slide_up = genLinear(16, 768.0, true, true);
+/// IT's own: the formula but for entry 11 (64888, not 64889) and entry 15
+/// (64645, not 64655) — ITTECH.TXT's DW line, openmpt's and Schism's
+/// table alike (entry 0 is never read: a slide of 0 does not slide).
+pub const fine_linear_slide_down = [16]u32{
+    65536, 65477, 65418, 65359, 65300, 65241, 65182, 65123,
+    65065, 65006, 64947, 64888, 64830, 64772, 64713, 64645,
+};
 
 pub const sine_table: [256]i8 = blk: {
     @setEvalBranchQuota(200_000);
@@ -76,6 +95,13 @@ test "table anchors" {
     try std.testing.expectEqual(@as(u32, 131072), linear_slide_up[192]); // +1 octave
     try std.testing.expectEqual(@as(u32, 32768), linear_slide_down[192]); // -1 octave
     try std.testing.expectEqual(@as(u32, 65536), fine_linear_slide_up[0]);
+    // THE FINE PAIR ROUNDS (s165, XXVII.f — F52): ITTECH.TXT, openmpt
+    // and Schism; the fine-down table keeps IT's own 11 and 15. The
+    // coarse pair still truncates (contested: Schism floors it).
+    try std.testing.expectEqual(@as(u32, 66011), fine_linear_slide_up[8]);
+    try std.testing.expectEqual(@as(u32, 66010), linear_slide_up[2]);
+    try std.testing.expectEqual(@as(u32, 64888), fine_linear_slide_down[11]);
+    try std.testing.expectEqual(@as(u32, 64645), fine_linear_slide_down[15]);
     try std.testing.expectEqual(@as(i8, 0), sine_table[0]);
     try std.testing.expectEqual(@as(i8, 64), sine_table[64]);
     try std.testing.expectEqual(@as(i8, -64), sine_table[192]);
