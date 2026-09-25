@@ -456,7 +456,7 @@ const Channel = struct {
     mem_offset: u8 = 0, // Oxx
     high_offset: u32 = 0, // SAx << 16
     mem_retrig: u8 = 0, // Qxy
-    mem_tremor: u8 = 0, // Ixy
+    mem_tremor: u8 = 0, // Ixy, each nibble the ticks a phase lasts MINUS ONE
     mem_arp: u8 = 0, // Jxy
     mem_s: u8 = 0, // Sxx
     mem_chanvol_slide: u8 = 0, // Nxy
@@ -485,8 +485,12 @@ const Channel = struct {
     pan_brello: i32 = 0, // the HELD offset, 0..256 scale
     pan_rnd_val: i32 = 0, // the drawn random value, -64..63
     pan_rnd_count: u8 = 0, // ticks left before the next draw
-    tremor_count: u8 = 0,
-    tremor_on: bool = true,
+    // THE TREMOR'S PHASE (s165, XXVII.f): ON or OFF, and the ticks left
+    // in it after this one. `tremor_run` is false until the channel's
+    // first `I` row, whose tick 0 then opens an ON phase.
+    tremor_run: bool = false,
+    tremor_on: bool = false,
+    tremor_left: u8 = 0,
     retrig_count: u8 = 0,
     rng: u32 = 0x2F6E2B1, // for the random waveform
 
@@ -3732,8 +3736,6 @@ pub const Player = struct {
         // non-retrigger note and never touches `tremolo_position`: the
         // tremolo swing runs on across the notes of a phrase.
         ch.vib_pos = 0;
-        ch.tremor_count = 0;
-        ch.tremor_on = true;
         ch.retrig_count = 0;
 
         // start position (Oxx handled here so it applies to the trigger)
@@ -3931,8 +3933,23 @@ pub const Player = struct {
                 self.doVibrato(ch, tick0);
             },
             fxIdx('I') => { // tremor
-                if (param != 0) ch.mem_tremor = param;
-                if (!tick0) self.doTremor(ch);
+                if (tick0 and param != 0) {
+                    // ITTECH.TXT:858: "if (x != 0) { ontime = x; if
+                    // (oldeffects) ontime++; }", the same for y — the +1
+                    // is Old Effects' ALONE (s165, XXVII.f). Stored as
+                    // the phase's length minus one, so a zero nibble is
+                    // ONE tick under either flag: measured on openmpt
+                    // and Schism (both DUMB's machine), where the text
+                    // would keep the previous time.
+                    var m = param;
+                    if (!self.mod.flags.old_effects) {
+                        if (m & 0xF0 != 0) m -= 0x10;
+                        if (m & 0x0F != 0) m -= 0x01;
+                    }
+                    ch.mem_tremor = m;
+                }
+                if (tick0) ch.tremor_run = true;
+                self.doTremor(ch);
             },
             fxIdx('J') => { // arpeggio — applied in updateVoices via out_freq
                 if (param != 0) ch.mem_arp = param;
@@ -4524,21 +4541,22 @@ pub const Player = struct {
         ch.pan_brello = @divTrunc(raw * depth + 2, 8);
     }
 
+    /// One tick of the tremor, on EVERY tick of an `I` row, tick 0
+    /// included (s165, XXVII.f — a DC probe, tests/corpus/inst/tremor.it:
+    /// `I11` on a fresh channel reads on, off, on … from the row's first
+    /// tick on openmpt and Schism alike; DUET waited a tick and added one
+    /// to both times). A phase that has run out opens the other; the
+    /// phase and its count CARRY across a new note (neither player
+    /// restarts them) and stand still on a row without an `I`, and on a
+    /// channel with nothing sounding.
     fn doTremor(self: *Player, ch: *Channel) void {
         _ = self;
-        const x = (ch.mem_tremor >> 4) + 1;
-        const y = (ch.mem_tremor & 0xF) + 1;
-        ch.tremor_count += 1;
-        if (ch.tremor_on) {
-            if (ch.tremor_count >= x) {
-                ch.tremor_on = false;
-                ch.tremor_count = 0;
-            }
+        if (!ch.tremor_run or !ch.v.active) return;
+        if (ch.tremor_left > 0) {
+            ch.tremor_left -= 1;
         } else {
-            if (ch.tremor_count >= y) {
-                ch.tremor_on = true;
-                ch.tremor_count = 0;
-            }
+            ch.tremor_on = !ch.tremor_on;
+            ch.tremor_left = if (ch.tremor_on) ch.mem_tremor >> 4 else ch.mem_tremor & 0xF;
         }
     }
 
@@ -5107,7 +5125,7 @@ pub const Player = struct {
                 nv += @divTrunc(raw * @as(i32, ch.mem_trem & 0xF), 32);
             }
             // tremor gate
-            if (ch.cell.fx == fxIdx('I') and !ch.tremor_on) nv = 0;
+            if (ch.cell.fx == fxIdx('I') and ch.tremor_run and !ch.tremor_on) nv = 0;
             ch.mod_vol = std.math.clamp(nv, 0, MAX_VOL);
 
             self.voiceTick(v, ch.mod_vol, ch.chan_vol, ch.pan);
@@ -10370,6 +10388,66 @@ test "s161: Qxy with y = 0 retriggers on every later tick" {
     try std.testing.expectEqual(@as(i32, 40), r.p.channels[0].v.vol);
     r.p.processTick();
     try std.testing.expectEqual(@as(i32, 26), r.p.channels[0].v.vol);
+}
+
+/// Six ticks of the tremor gate from the row just entered: '1' sounding,
+/// '0' gated (the row's tick 0 has run; five more are stepped here).
+fn tremorRow(r: *DelayRig) [6]u8 {
+    var out: [6]u8 = undefined;
+    for (&out, 0..) |*c, k| {
+        if (k > 0) r.p.processTick();
+        r.p.updateVoices(); // the render's half: the gate lands in mod_vol
+        c.* = if (r.p.channels[0].mod_vol > 0) '1' else '0';
+    }
+    return out;
+}
+
+test "s165: Ixy tremor — x on, y off, the +1 Old Effects' alone, tick 0 counts, the count carries" {
+    // ITTECH.TXT:858: "if (x != 0) { ontime = x; if (oldeffects)
+    // ontime++; }", the same for y. Measured on openmpt and Schism with
+    // a DC probe (tests/corpus/inst/tremor.it), tick for tick, both
+    // players identical: I32 gates 3 on / 2 off under IT effects and 4 /
+    // 3 under Old Effects; the machine runs on the row's tick 0 (a fresh
+    // channel starts ON); a new note does NOT restart it; a row without
+    // an I freezes it; and a zero nibble is ONE tick (IT effects) — both
+    // players, where ITTECH's pseudo-code keeps the previous value.
+    const gpa = std.testing.allocator;
+    const r = try gpa.create(DelayRig);
+    defer gpa.destroy(r);
+    r.* = .{};
+    const I = Player.fxIdx('I');
+    r.cell(0).* = .{ .note = 60, .ins = 1, .volcmd = .vol, .volparam = 64, .fx = I, .fxparam = 0x32 };
+    r.cell(1).* = .{ .note = 60, .ins = 1, .fx = I, .fxparam = 0x32 }; // the count carries
+    r.cell(2).* = .{ .fx = I, .fxparam = 0x01 }; // x = 0 is one tick, not "keep 3"
+    r.cell(3).* = .{}; // no I: full volume, the count frozen
+    r.cell(4).* = .{ .fx = I, .fxparam = 0x00 }; // recalls 01
+    r.start(6);
+    r.untilRow(0);
+    try std.testing.expectEqualStrings("111001", &tremorRow(r));
+    r.untilRow(1);
+    try std.testing.expectEqualStrings("110011", &tremorRow(r));
+    r.untilRow(2);
+    try std.testing.expectEqualStrings("101010", &tremorRow(r));
+    r.untilRow(3);
+    try std.testing.expectEqualStrings("111111", &tremorRow(r));
+    r.untilRow(4);
+    try std.testing.expectEqualStrings("101010", &tremorRow(r));
+
+    // Old Effects: every time is one tick longer, a zero nibble included
+    const o = try gpa.create(DelayRig);
+    defer gpa.destroy(o);
+    o.* = .{};
+    o.cell(0).* = .{ .note = 60, .ins = 1, .volcmd = .vol, .volparam = 64, .fx = I, .fxparam = 0x11 };
+    o.cell(1).* = .{ .fx = I, .fxparam = 0x11 };
+    o.cell(2).* = .{ .fx = I, .fxparam = 0x10 };
+    o.start(6);
+    o.mod.flags.old_effects = true;
+    o.untilRow(0);
+    try std.testing.expectEqualStrings("110011", &tremorRow(o));
+    o.untilRow(1);
+    try std.testing.expectEqualStrings("001100", &tremorRow(o));
+    o.untilRow(2);
+    try std.testing.expectEqualStrings("110110", &tremorRow(o));
 }
 
 test "s161: an Oxx past the sample's end is ignored — the note plays from its start" {

@@ -248,8 +248,12 @@ class Pattern:
 
 class Song:
     def __init__(self, name, speed=6, tempo=125, gvol=128, mixvol=48,
-                 stereo=True, pan_sep=128, linear=True):
+                 stereo=True, pan_sep=128, linear=True, old_effects=False):
         self.name = name.encode()[:25]
+        # THE HEADER'S OLD EFFECTS FLAG (s165, XXVII.f): ITTECH, Flags bit
+        # 4 "On = Old Effects, Off = IT Effects" — the switch tremor's +1
+        # (ITTECH.TXT:858) and the vibrato depth's doubling hang on.
+        self.old_effects = old_effects
         # THE HEADER'S LINEAR-SLIDES FLAG (s161, XXVII): ITTECH, Flags bit
         # 3 "On = Linear slides, Off = Amiga slides". `linear=False` writes
         # an Amiga-slides file; the default is what mkit always wrote.
@@ -331,7 +335,7 @@ class Song:
         struct.pack_into("<HH", hdr, 0x28, 0x0214, 0x0200)  # cwtv, cmwt (IT 2.14)
         # flags: stereo | linear slides; any instrument = instrument mode
         flags = ((0x0008 if self.linear else 0) | (0x0001 if self.stereo else 0)
-                 | (0x0004 if n_ins else 0))
+                 | (0x0004 if n_ins else 0) | (0x0010 if self.old_effects else 0))
         struct.pack_into("<HH", hdr, 0x2C, flags, 0)
         hdr[0x30] = self.gvol
         hdr[0x31] = self.mixvol
@@ -1969,6 +1973,34 @@ def inst_corpus(dirpath):
     p.set(32, 0, note="^^^")
     s.orders = [0]
     emit(s, "dxy-both.it")
+
+    # tremor / tremor-oldfx (s165, XXVII.f): Ixy GATES x TICKS ON, y OFF
+    # — THE +1 IS OLD EFFECTS' ALONE. ITTECH.TXT:858: "if (x != 0) {
+    # ontime = x; if (oldeffects) ontime++; }", the same for y. Measured
+    # tick for tick on openmpt and Schism (identical, both DUMB's
+    # machine): the gate runs from the row's tick 0, carries across a
+    # new note, stands still on a row without an I, and a zero nibble is
+    # ONE tick (+1 under Old Effects) where the text would keep the old
+    # time. Blocks: I11, I21, I12, I21 -> I10, I21 -> I01, I32 -> I00,
+    # I11 with a gap row, I43 — each a fresh note, a key-cut and a rest.
+    # Until s165 DUET waited out tick 0 and added one to both times
+    # (I11 gated 2 / 2).
+    for old, fname in ((False, "tremor.it"), (True, "tremor-oldfx.it")):
+        s, t = song("tremor oldfx" if old else "tremor")
+        s.old_effects = old
+        p = s.pattern(rows=64)
+        r = 0
+        for b in (["I11"] * 4, ["I21"] * 4, ["I12"] * 4,
+                  ["I21", "I10", "I10", "I10"], ["I21", "I01", "I01", "I01"],
+                  ["I32", "I00", "I00", "I00"], ["I11", None, "I11", "I11"],
+                  ["I43"] * 4):
+            for k, fx in enumerate(b):
+                p.set(r + k, 0, note="C-5" if k == 0 else None,
+                      ins=t if k == 0 else 0, vol=64 if k == 0 else None, fx=fx)
+            p.set(r + len(b), 0, note="^^^")
+            r += len(b) + 2
+        s.orders = [0]
+        emit(s, fname)
 
     # env-sustain: attack to a SUSTAIN-LOOP plateau, note off at row 32
     # (3.84 s) releases it down the 30->80-tick ramp (1.0 s).

@@ -265,6 +265,8 @@ corr amiga-porta-top tests/corpus/inst/amiga-porta-top.it +1.000   # s161 XXVII:
 corr offset-past-end tests/corpus/inst/offset-past-end.it +1.000   # s161 XXVII: an Oxx past the end is ignored, the note plays (was +0.671)
 corr retrig-y0     tests/corpus/inst/retrig-y0.it     +1.000   # s161 XXVII: Qxy with y = 0 retriggers every tick (was +0.523)
 corr dxy-both      tests/corpus/inst/dxy-both.it      +1.000   # s161 XXVII: D35 matches none of Dx0/D0x/DxF/DFx and does nothing (was +0.916)
+corr tremor        tests/corpus/inst/tremor.it        +1.000   # s165 XXVII.f: Ixy gates x on / y off from tick 0, the +1 Old Effects' alone (was +0.807)
+corr tremor-oldfx  tests/corpus/inst/tremor-oldfx.it  +1.000   # s165 XXVII.f: the same under Old Effects, x+1 / y+1 (was +0.781)
 corr env-sustain    tests/corpus/inst/env-sustain.it    +1.000
 corr env-loop       tests/corpus/inst/env-loop.it       +0.992
 corr env-carry      tests/corpus/inst/env-carry.it      +1.000
