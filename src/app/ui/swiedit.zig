@@ -1128,7 +1128,7 @@ fn describeFltCol3(v: u8, buf: []u8) []const u8 {
 fn describeHeader(inst: *const Ins, idx: usize, buf: []u8) []const u8 {
     const v = hvalue(inst, idx);
     return switch (slotOf(idx).f) {
-        .name => "instrument name, 8 characters (BKSP deletes; SPACE types here)",
+        .name => "instrument name, 8 characters - ENTER to type it",
         .clear => "CLEAR: blank THIS slot and touch nothing else - every cell keeps the number it types",
         .clear_notes => "CLEAR+NOTES: blank the slot AND wipe every cell that used it - note, volume and effect",
         .load => "LOAD: copy a .swi from disk INTO this slot - the instrument moves in, the file is not linked",

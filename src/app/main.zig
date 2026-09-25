@@ -10392,6 +10392,7 @@ fn swiAddInstrument(
     st.ins_focus = .editor;
     st.swi_ed = .{};
     swiedit.refocus(&st.swi_ed, &sess.song.swi_pool.insts[at]);
+    insTextBegin(sess, st);
     st.setStatus(std.fmt.bufPrint(&buf, "S{X:0>2} {s} - name it; it is saved with the project", .{
         at + 1, src.verb(),
     }) catch "new instrument");
@@ -12169,7 +12170,8 @@ fn itiSeedCommit(
     st.iti_ed = .{};
     insedit.refocus(&st.iti_ed, &m.instruments[n - 1]);
     // the cursor lands on the NAME field, and the receipt asks for the
-    // one thing the pick could not supply
+    // one thing the pick could not supply — open, when it asks (s166)
+    if (sname.len == 0) insTextBegin(sess, st);
     st.setStatus(std.fmt.bufPrint(&buf, "I{X:0>2} created - every key plays P{X:0>2}{s}", .{
         n,                                                         smp,
         @as([]const u8, if (sname.len == 0) " - name it" else ""),
@@ -12246,6 +12248,7 @@ fn itiDuplicate(
     st.noteInsSelection();
     st.ins_focus = .editor;
     insedit.refocus(&st.iti_ed, &m.instruments[n - 1]);
+    insTextBegin(sess, st);
     st.setStatus(std.fmt.bufPrint(&buf, "I{X:0>2} COPY of {s} - name it", .{
         n, m.instruments[idx].name,
     }) catch "instrument copied");
@@ -12359,6 +12362,7 @@ fn patchDuplicate(
     // (^Z reads the LIST's history from the rack focus — `undoScopeFor`
     // hands an empty slot down to `.rack` only there — so the receipt
     // names the road)
+    insTextBegin(sess, st);
     st.setStatus(std.fmt.bufPrint(&buf, "{c}{X:0>2} COPY of {s} - name it; on the list, ^Z takes it back", .{
         letter, to + 1, nm,
     }) catch "patch copied; on the list, ^Z takes it back");
@@ -12410,6 +12414,7 @@ fn smpDuplicate(
     st.ins_focus = .editor;
     st.smp_ed = .{};
     smpedit.refocus(&st.smp_ed, &m.samples[n - 1]);
+    insTextBegin(sess, st);
     st.setStatus(std.fmt.bufPrint(&buf, "P{X:0>2} COPY of {s} - name it", .{
         n, m.samples[idx].name,
     }) catch "sample copied");
@@ -13162,6 +13167,91 @@ fn insTextFocus(sess: *Session, st: *hud.State) bool {
     if (dustTarget(sess, st)) |patch| return dustedit.onTextField(&st.dust_ed, patch);
     if (duskTarget(sess, st)) |patch| return duskedit.onTextField(&st.dusk_ed, patch);
     return false;
+}
+
+/// s166 — THE OPEN TEXT FIELD: standing on a name is not typing into
+/// it. The text owns the keys only once ENTER has opened it — the
+/// project page's rule (widgets.Form), one law for every name.
+fn insTextOpen(sess: *Session, st: *hud.State) bool {
+    return st.text_edit and insTextFocus(sess, st);
+}
+
+/// Re-derive the active editor's text length (name_len / label_len) —
+/// the caret an open field appends at.
+fn insTextRefocus(sess: *Session, st: *hud.State) void {
+    if (swiTarget(sess, st)) |inst| return swiedit.refocus(&st.swi_ed, inst);
+    if (smpTarget(sess, st)) |smp| return smpedit.refocus(&st.smp_ed, smp);
+    if (itiTarget(sess, st)) |ins| return insedit.refocus(&st.iti_ed, ins);
+    if (dustTarget(sess, st)) |patch| return dustedit.refocus(&st.dust_ed, patch);
+    if (duskTarget(sess, st)) |patch| return duskedit.refocus(&st.dusk_ed, patch);
+}
+
+/// Open the text field under the cursor. ENTER does it, and so does a
+/// verb that hands you a fresh name ("name it": Ctrl+D's copy, a new
+/// S##) — the keys type at once. The typing is a gesture of its own.
+fn insTextBegin(sess: *Session, st: *hud.State) void {
+    if (!insTextFocus(sess, st)) return;
+    sess.undo.closeRun();
+    st.text_edit = true;
+    st.text_stamp = if (undoScope(st)) |sc| sess.undo.stampOf(sc) else 0;
+}
+
+/// The text field's own keys, ahead of every other road on the page:
+/// ENTER opens / keeps, ESC takes the typing back (through undo — the
+/// run folds into ONE record, and the stamp proves it is ours), BKSP
+/// deletes only while open, and the arrows wait for ENTER. Printables
+/// are the editor chain's (`insTextOpen` gates it). true = consumed.
+fn insTextKey(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    audio_ok: *bool,
+    k: anytype,
+) bool {
+    if (st.page() != .instruments or !insTextFocus(sess, st)) {
+        st.text_edit = false;
+        return false;
+    }
+    if (k.event == .Release or k.type == .Char) return false;
+    if (!st.text_edit) {
+        switch (k.type) {
+            .Enter => {
+                insTextRefocus(sess, st);
+                insTextBegin(sess, st);
+                st.setStatus("type the name - ENTER keeps it, ESC takes it back");
+                return true;
+            },
+            .Backspace, .Delete => {
+                st.setStatus("ENTER opens the name for typing");
+                return true;
+            },
+            else => return false,
+        }
+    }
+    switch (k.type) {
+        .Enter => {
+            st.text_edit = false;
+            sess.undo.closeRun();
+            st.setStatus("name kept");
+        },
+        .Escape => {
+            st.text_edit = false;
+            if (undoScope(st)) |sc| {
+                if (sess.undo.stampOf(sc) != st.text_stamp) {
+                    undoStep(allocator, sess, st, audio_ok, .undo);
+                    sess.undo.dropRedo(sc);
+                }
+            }
+            insTextRefocus(sess, st);
+            st.setStatus("name unchanged");
+        },
+        .Backspace, .Delete => return false, // the editor deletes
+        // the cursor waits for ENTER or ESC (widgets.Form's rule); every
+        // other key — F5, the page keys — keeps its meaning
+        .Up, .Down, .Left, .Right, .ShiftLeft, .ShiftRight, .ShiftUp, .ShiftDown, .Home, .End, .PageUp, .PageDown => {},
+        else => return false,
+    }
+    return true;
 }
 
 /// WHAT THE PIANO PLAYS — the one answer, and THE SCOPE's too (XVIII).
@@ -21591,6 +21681,11 @@ fn runSession(
                         }
                         continue;
                     }
+                    // s166 THE OPEN TEXT FIELD: a name the cursor stands
+                    // on answers ENTER / ESC / BKSP / the arrows first —
+                    // ESC here takes the typing back, not the focus
+                    if (st.page() == .instruments and st.ins_focus == .editor and
+                        insTextKey(allocator, sess, &st, &audio_ok, k)) continue;
                     // XVIII THE SCOPE takes ESC before anything else on
                     // the page does — the ESC-ambush rule (what you SEE
                     // is what the key does) and the panel is the layer
@@ -21675,9 +21770,13 @@ fn runSession(
                     // label keeps its whole alphabet in both modes,
                     // SPACE included. Everywhere else JAM's piano takes
                     // the printables, one block down.
+                    // s166: a CLOSED text field takes no printable at all —
+                    // the name opens on ENTER, so standing on it the keys
+                    // stay the page's (the piano in JAM, the hotkeys in
+                    // EDIT); an OPEN one takes them in both modes
                     if (st.page() == .instruments and st.ins_focus == .editor and
                         k.type == .Char and k.sequence.len == 1 and
-                        (st.edit_mode or insTextFocus(sess, &st)))
+                        (if (insTextFocus(sess, &st)) st.text_edit else st.edit_mode))
                     {
                         if (k.event != .Press) {
                             // held keys: swallow what would type
@@ -23250,6 +23349,10 @@ fn runSession(
                     insview.duskScrollFollow(&st.dusk_ed, patch, &st, pane_h);
                 } else st.ins_focus = .rack;
             }
+            // s166: an open name closes (keeping its text) the moment the
+            // cursor is no longer on it — a page switch, a rack reload
+            if (st.text_edit and (st.page() != .instruments or !insTextFocus(sess, &st)))
+                st.text_edit = false;
             // XVIII.h — LAST, and once: it runs a measuring draw of the
             // pane the clamps above just settled, reads the cursor's row
             // off it and walks the window to it (m64's rule — the

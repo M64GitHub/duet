@@ -864,7 +864,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     // so the footer must not promise the jam there. Computed from `st`
     // alone, the banks being mirrored into it, so the dump twin and the
     // live road draw one line.
-    const on_text = st.ins_focus == .editor and
+    const on_text = st.ins_focus == .editor and st.text_edit and
         (if (st.dustSelIdx()) |di|
             (di < st.dust_bank.len and dustedit.onTextField(&st.dust_ed, &st.dust_bank[di]))
         else if (st.duskSelIdx()) |ki|
@@ -876,7 +876,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         else
             swiedit.onTextField(&st.swi_ed));
     const foot_line: []const u8 = if (on_text)
-        "arrows move  type the text  ESC back  (SPACE jams from any other field)"
+        "type the name  BKSP deletes  ENTER keeps it  ESC takes it back"
     else
         foot;
     c.putStr(1, h - 1, foot_line, theme.text, theme.header_bg);
@@ -1421,8 +1421,8 @@ fn ifield(
         else => false,
     };
     c.putStr(if (left) x else x + r.w - n, y, text[0..n], fg, bg);
-    if (active and f == .name and st.iti_ed.name_len < r.w)
-        c.put(x + st.iti_ed.name_len, y, 0x2588, theme.bg, theme.accent_pink); // █
+    if (active and f == .name and st.text_edit)
+        widgets.valueChip(c, x, y, r.w, text[0..@min(n, st.iti_ed.name_len)], true, true);
 }
 
 /// A value that is DOING something reads bright; one that is only
@@ -2082,8 +2082,8 @@ fn sfield(
         else => false,
     };
     c.putStr(if (left) x else x + r.w - n, y, text[0..n], fg, bg);
-    if (active and f == .name and st.smp_ed.name_len < r.w)
-        c.put(x + st.smp_ed.name_len, y, 0x2588, theme.bg, theme.accent_pink); // █
+    if (active and f == .name and st.text_edit)
+        widgets.valueChip(c, x, y, r.w, text[0..@min(n, st.smp_ed.name_len)], true, true);
 }
 
 /// A value that is DOING something reads bright; one that is only stored
@@ -2768,6 +2768,8 @@ fn drawDuskVoice(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w:
         const bg = if (on) theme.cursor_bg else theme.bg;
         c.putRepeat(x + 7, y0, duskm.NAME_LEN, ' ', fg, bg);
         c.putStr(x + 7, y0, nm[0..@min(nm.len, duskm.NAME_LEN)], fg, bg);
+        if (on and st.text_edit)
+            widgets.valueChip(c, x + 7, y0, duskm.NAME_LEN, nm[0..@min(nm.len, duskm.NAME_LEN, ed.name_len)], true, true);
     }
 
     // row 1: SAMPLE · FRAME · MORPH — what the oscillator reads
@@ -3575,6 +3577,9 @@ fn kmacCell(
     const ed = &st.dusk_ed;
     const on = st.ins_focus == .editor and ed.face == .macro and ed.zone == .fields and
         ed.mac_row == row and ed.mac_col == col;
+    // s166: an OPEN label (column 0) wears the project page's chip
+    if (on and col == 0 and st.text_edit)
+        return widgets.valueChip(c, dx, y, wid, text[0..@min(text.len, wid, ed.label_len)], true, true);
     // an unbound macro's cells are grey, not the label's blue (s92)
     const fg = if (on) theme.bg else if (hi) theme.text else theme.value_off;
     const bg = if (on) theme.accent_pink else theme.bg;
@@ -3892,8 +3897,8 @@ fn dfield(
     const bg = if (active) theme.accent_pink else theme.bg;
     c.putRepeat(dx, y, wid, ' ', fg, bg);
     c.putStr(dx, y, text[0..@min(text.len, wid)], fg, bg);
-    if (active and s.kind == .text and st.dust_ed.name_len < wid)
-        c.put(dx + st.dust_ed.name_len, y, 0x2588, theme.bg, theme.accent_pink); // █
+    if (active and s.kind == .text and st.text_edit)
+        widgets.valueChip(c, dx, y, wid, text[0..@min(text.len, wid, st.dust_ed.name_len)], true, true);
 }
 
 /// Does the filter TABLE write this field on any step it will reach? The
@@ -4838,6 +4843,9 @@ fn dmacCell(
     const ed = &st.dust_ed;
     const on = st.ins_focus == .editor and ed.face == .macro and ed.zone == .steps and
         ed.mac_row == row and ed.mac_col == col;
+    // s166: an OPEN label (column 0) wears the project page's chip
+    if (on and col == 0 and st.text_edit)
+        return widgets.valueChip(c, dx, y, wid, text[0..@min(text.len, wid, ed.label_len)], true, true);
     // an unbound macro's cells are grey, not the label's blue (s92)
     const fg = if (on) theme.bg else if (hi) theme.text else theme.value_off;
     const bg = if (on) theme.accent_pink else theme.bg;
@@ -5526,9 +5534,10 @@ fn hfield(
     const bg = if (active) theme.accent_pink else theme.bg;
     c.putRepeat(x, y, r.w, ' ', fg, bg);
     c.putStr(x, y, text[0..@min(text.len, r.w)], fg, bg);
-    // the name's typing caret: where the next character lands
-    if (active and f == .name and st.swi_ed.name_len < r.w)
-        c.put(x + st.swi_ed.name_len, y, 0x2588, theme.bg, theme.accent_pink); // █
+    // s166: an OPEN name wears the project page's chip — the caret
+    // where the next character lands
+    if (active and f == .name and st.text_edit)
+        widgets.valueChip(c, x, y, r.w, text[0..@min(text.len, r.w, st.swi_ed.name_len)], true, true);
 }
 
 /// Header values speak the panel's palette: switches that are ON read

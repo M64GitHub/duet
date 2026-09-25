@@ -730,7 +730,7 @@ pub fn describe(ins: *const Ins, ed: *const Editor, buf: []u8) []const u8 {
         return fmt(buf, "{s}: empty - type the new number (the old one is gone)", .{fieldLabel(s.f)});
     const v = value(ins, s.f);
     return switch (s.f) {
-        .name => "instrument name, 25 characters (BKSP deletes; SPACE types here)",
+        .name => "instrument name, 25 characters - ENTER to type it",
         .b_clear => "CLEAR: blank THIS slot and touch nothing else - every cell keeps the number it types",
         .b_clear_notes => "CLEAR+NOTES: blank the slot AND wipe every cell that used it - note, volume and effect",
         .b_osc => "OSC: the scope band - normal, large, held scale, off - it draws what the keyboard plays (ALT+O does the same)",

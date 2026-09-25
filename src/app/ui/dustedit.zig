@@ -1972,9 +1972,9 @@ fn describeMacro(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
     const who: []const u8 = if (row == 0) "the vol column" else "Zxx";
     return switch (@as(MacroCol, @enumFromInt(@min(ed.mac_col, MACRO_COLS - 1)))) {
         .label => if (row == 0)
-            "a name for the velocity binding - it is fed by the vol column whatever you call it"
+            "a name for the velocity binding (ENTER to type) - the vol column feeds it whatever you call it"
         else
-            std.fmt.bufPrint(buf, "a name for macro {X:0>2} - SF{X:0>1} selects it, Zxx sends into it", .{
+            std.fmt.bufPrint(buf, "a name for macro {X:0>2} (ENTER to type) - SF{X:0>1} selects it, Zxx sends into it", .{
                 @as(usize, row), @as(usize, row - 1) & 0xF,
             }) catch "the macro's name",
         .dest => if (b.dest == .none)
@@ -2000,7 +2000,7 @@ fn describeMacro(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
 /// had a value formatted into it, and that cell is the cockpit's now.
 fn describeField(p: *const Patch, f: Field) []const u8 {
     return switch (f) {
-        .name => "the patch's name - what the D## list and the ins column call it",
+        .name => "the patch's name - what the D## list and the ins column call it; ENTER to type it",
         .control_hz => "the CONTROL clock, Hz: how often modulation is resolved (250-4000)",
         .volume => "$D418's low nibble, 0-F - the CHIP's volume, and it CLICKS when it moves (that is the digi trick)",
         .amp => "THIS PATCH's own level, 0-64, before the mixer - smooth, ramped, and where VELOCITY lands",

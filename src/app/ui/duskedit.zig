@@ -1880,7 +1880,7 @@ pub fn describe(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
         return describeStep(p, ed, buf);
     }
     return switch (slotOf(ed.cur).f) {
-        .name => "NAME - type to rename the patch; the K## list shows it",
+        .name => "the patch's name - what the K## list shows; ENTER to type it",
         .sample => if (p.sample == 0)
             "SAMPLE $00 = the BUILT-IN morph table (saw>pulse>sine) - type a P## to play that sample"
         else
@@ -1956,9 +1956,9 @@ fn describeMacro(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
     const who: []const u8 = if (row == 0) "the vol column" else "Zxx";
     return switch (@as(MacroCol, @enumFromInt(@min(ed.mac_col, MACRO_COLS - 1)))) {
         .label => if (row == 0)
-            "a name for the velocity binding - it is fed by the vol column whatever you call it"
+            "a name for the velocity binding (ENTER to type) - the vol column feeds it whatever you call it"
         else
-            std.fmt.bufPrint(buf, "a name for macro {X:0>2} - SF{X:0>1} selects it, Zxx sends into it", .{
+            std.fmt.bufPrint(buf, "a name for macro {X:0>2} (ENTER to type) - SF{X:0>1} selects it, Zxx sends into it", .{
                 @as(usize, row), @as(usize, row - 1) & 0xF,
             }) catch "the macro's name",
         .dest => if (b.dest == .none)

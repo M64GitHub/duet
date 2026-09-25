@@ -785,6 +785,14 @@ pub const State = struct {
     // selected SID instrument — ESC hands it back. No mode, no badge:
     // where the cursor is IS what the keys mean.
     ins_focus: InsFocus = .rack,
+    /// THE OPEN TEXT FIELD (s166): an editor's NAME or macro LABEL
+    /// takes keys only after ENTER opens it — the project page's rule,
+    /// one law for every name. ENTER keeps the text, ESC takes it back.
+    /// `text_stamp` is the scope's undo stamp when it opened: ESC undoes
+    /// the typing only if something was pushed since, so it can never
+    /// eat an older edit.
+    text_edit: bool = false,
+    text_stamp: u64 = 0,
     /// Which of the rack's bottom buttons is armed while the cursor
     /// sits on its virtual slot (LOAD / NEW / COPY).
     rack_btn: u8 = 0,

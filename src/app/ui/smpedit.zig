@@ -645,7 +645,7 @@ pub fn describe(smp: *const Smp, ed: *const Editor, buf: []u8) []const u8 {
         return fmt(buf, "{s}: empty - type the new number (the old one is gone)", .{fieldLabel(s.f)});
     const v = value(smp, s.f);
     return switch (s.f) {
-        .name => "sample name, 25 characters (BKSP deletes; SPACE types here)",
+        .name => "sample name, 25 characters - ENTER to type it",
         .b_clear => "CLEAR: blank THIS slot and touch nothing else - every cell keeps the number it types",
         .b_clear_notes => "CLEAR+NOTES: blank the slot AND wipe every cell that used it - note, volume and effect",
         .b_load => "LOAD: read a .wav from disk INTO this slot - the part it plays comes straight back",

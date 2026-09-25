@@ -692,6 +692,18 @@ pub const Store = struct {
         }
     }
 
+    /// Forget what the scope could REDO — the cancelled-edit road (s166:
+    /// ESC on an open name undoes its typing, and a text you took back
+    /// is not a step forward). The same rule a new edit applies: below
+    /// the save point the redo path back to it is gone.
+    pub fn dropRedo(self: *Store, scope: Scope) void {
+        const st = self.find(scope) orelse return;
+        if (st.cursor >= st.len) return;
+        if (self.unsaved < 0) self.tainted = true;
+        self.freeRange(st, st.cursor, st.len);
+        st.len = st.cursor;
+    }
+
     // ------------------------------------------------------------ walk
 
     /// The next group to apply, oldest-first as stored. UNDO hands back
@@ -1887,6 +1899,29 @@ test "a new edit truncates the redo tail, per scope" {
     s.push(P0, A0, cellV(0, 0), cellV(61, 0), 3);
     try t.expectEqual(@as(usize, 1), s.depth(P0, .undo));
     try t.expectEqual(@as(usize, 0), s.depth(P0, .redo));
+}
+
+// s166 THE OPEN TEXT FIELD's ESC: the typing folds into ONE record, the
+// stamp proves it is new, one undo takes it back and dropRedo forgets it
+// — the record under it is untouched, and the save counter is back home.
+test "a cancelled text edit: one undo, no redo, the older edit kept" {
+    var s = Store.init(t.allocator);
+    defer s.deinit();
+    s.push(P0, A0, cellV(0, 0), cellV(49, 0), 1); // an older edit
+    s.markSaved();
+    s.closeRun(); // the field opens
+    const stamp = s.stampOf(P0);
+    s.push(P0, A0, cellV(49, 0), cellV(49, 1), 2);
+    s.push(P0, A0, cellV(49, 1), cellV(49, 2), 2);
+    try t.expect(s.stampOf(P0) != stamp);
+    try t.expectEqual(@as(usize, 2), s.depth(P0, .undo));
+    _ = s.step(P0, .undo).?;
+    s.dropRedo(P0);
+    try t.expectEqual(@as(usize, 1), s.depth(P0, .undo));
+    try t.expectEqual(@as(usize, 0), s.depth(P0, .redo));
+    try t.expect(s.isClean());
+    s.dropRedo(P0); // nothing to drop is a no-op
+    try t.expectEqual(@as(usize, 1), s.depth(P0, .undo));
 }
 
 // THE SCOPE IS THE TARGET: two patterns keep two histories, and an
