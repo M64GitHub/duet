@@ -8,9 +8,9 @@
 1_djb_spm.it		+0.861	4:30	2	+0.861
 2d-fs.it	~	+0.999	0:00	0	+0.998
 _utopiax.it		+1.000	1:30	0	+0.999
-a-adrmx.it		+0.933	2:30	0	+0.938
+a-adrmx.it		+0.938	2:30	0	+0.938
 a-cosmos.it		+0.948	2:30	0	+0.949
-a-dtranc.it	~	+0.871	7:30	2	+0.908
+a-dtranc.it	~	+0.883	7:30	1	+0.908
 a-flow.it		+0.983	0:00	0	+0.981
 a-horizn.it		+0.954	1:30	0	+0.954
 a-lin_trancen.it		+0.875	2:00	2	+0.876
@@ -25,12 +25,12 @@ ac-pb.it	~	+0.966	2:00	0	+0.999
 ac_upsky.it	~	+1.000	1:00	0	+1.000
 ace-love.it		+0.873	2:00	2	+0.871
 ace_unrel.it		+0.953	0:30	0	+0.950
-acid storm.it	~	+0.989	2:00	0	+0.992
+acid storm.it	~	+0.989	2:00	0	+0.995
 aciddreams.it		+0.997	2:00	0	+0.997
 alex_brandon_-_deus_ex_title_music.it		+0.681	0:30	1	+0.681
 alexs_74th.it		+0.998	1:30	0	+1.000
 alien relic gen goa2.it	~	+0.999	6:00	0	+0.999
-alone-mr.it	~	+0.996	0:00	0	+0.978
+alone-mr.it	~	+0.995	0:00	0	+0.978
 amber poison.it		+0.999	3:00	0	+0.999
 approach.it	~	+0.912	0:30	0	+0.912
 areality.it		+0.999	3:00	0	+0.999
@@ -43,9 +43,9 @@ binary.it		+0.909	0:00	0	+0.909
 bj_infor.it		+0.999	2:00	0	+0.999
 blacklotus.it		+0.302	6:30	7	+0.296
 blue flame.it		+0.992	2:00	0	+0.993
-bookworm.it	~	+0.856	1:30	1	+0.867
+bookworm.it	~	+0.856	1:30	1	+0.862
 brar.it	~	+0.997	2:00	0	+0.997
-breakingthrough.it	~	+0.978	2:00	0	+0.977
+breakingthrough.it	~	+0.976	2:00	0	+0.976
 buddhi1.it		+0.999	6:00	0	+0.999
 buddhia7.it		+0.997	1:00	0	+0.997
 bz_pif.it	~	+0.887	4:00	1	+0.888
@@ -57,7 +57,7 @@ children of light v2.it		+0.970	5:00	0	+0.970
 ckafternoon.it	~	+0.969	1:00	0	+0.996
 cklandin.it	~	+0.999	2:30	0	+0.999
 ckout.it		+0.969	3:00	0	+0.969
-codename silver.it	~	+0.890	0:00	1	+0.893
+codename silver.it	~	+0.890	0:00	1	+0.892
 cosmic forces.it	~	+0.997	0:30	0	+0.995
 cts-atkp.it		+0.999	0:30	0	+0.999
 damask_rose.it		+0.998	0:30	0	+0.989
@@ -91,15 +91,15 @@ hap hazard.it	~	+0.975	0:00	0	+0.975
 happy trance.it		+0.812	1:30	1	+0.812
 hardtech.it		+0.943	4:00	0	+0.940
 heaven.it		+0.691	0:00	1	+0.690
-i can see the light-reedit.it	~	+0.917	5:00	0	+0.914
+i can see the light-reedit.it	~	+0.917	5:00	0	+0.913
 iampeace.it		+0.997	1:00	0	+0.998
 ibiza.it		+0.999	2:00	0	+1.000
 imposter.it	~	+0.999	0:00	0	+0.999
 infinite tunnel.it		-0.266	4:30	11	-0.271
 insomnia 200k.it	~	+1.000	0:30	0	+1.000
 k_jose_-_a_light_waltz.it	~	+1.000	0:00	0	+1.000
-lonefalc.it		+0.988	2:00	0	+0.982
-lost in universe [rmx].it	~	+0.943	2:00	0	+0.943
+lonefalc.it		+0.986	2:00	0	+0.983
+lost in universe [rmx].it	~	+0.942	2:00	0	+0.941
 lost satellite.it		+0.999	3:30	0	+0.999
 lunari_-_namah_shivaya.it	~	+0.998	5:30	0	+0.998
 magician.it		+0.999	1:30	0	+0.999
@@ -117,7 +117,7 @@ ngs_refl.it	~	+0.946	3:30	0	+0.947
 nirvgen.it	~	+0.999	0:30	0	+0.999
 nocturnal intruder.it		+0.999	1:00	0	+0.999
 onslaught.it		+0.998	1:00	0	+0.998
-oxide.it		+0.991	0:00	0	+0.999
+oxide.it		+0.999	0:30	0	+0.999
 p5_fawk.it		+1.000	1:30	0	+0.999
 plague.it		+0.998	0:00	0	+0.999
 powerkick.it	~	+0.995	1:00	0	+0.994
@@ -133,7 +133,7 @@ revenge of the cats.it		+0.998	2:30	0	+0.996
 right.it		+0.999	2:00	0	+0.999
 saber moon.it	~	+1.000	2:00	0	+1.000
 saga_musix_-_snowflakes.it	~	+0.951	3:30	0	+0.950
-sandstorm.it	~	+0.987	0:00	0	+0.969
+sandstorm.it	~	+0.986	0:00	0	+0.990
 savagery.it		+0.998	3:00	0	+0.998
 seven seas.it	~	+0.989	0:30	0	+0.990
 shadow caster.it		+0.999	4:00	0	+0.999
@@ -173,7 +173,7 @@ whiteshapesmall.it	~	+0.911	3:30	0	+0.910
 winds.it		+1.000	2:30	0	+1.000
 winter in july.it	~	+0.998	3:30	0	+0.998
 winterstar.it		+0.941	0:00	0	+0.943
-wooasis.it	~	+0.948	2:30	0	+0.949
+wooasis.it	~	+0.950	2:30	0	+0.948
 xcite.it		+0.999	0:00	0	+0.999
 xg_message.it	~	+0.916	3:00	0	+0.917
 zen.it	~	+1.000	7:30	0	+1.000
