@@ -29,7 +29,7 @@ name says "Should remain silent".
 
 `sh tools/it-conform.sh` scores every one of them, with the judge each
 file's construction calls for (`tools/it-conform.py`'s TABLE says which,
-and why). The board: **123 PASS, 11 GAP, 6 not scored** — 118/16 at s164, 112/22 at s162, 101/33 at s160, 99/35 at s159, 90/44 at s158, 83/51 at s155, 61/73 at s147's
+and why). The board: **124 PASS, 10 GAP, 6 not scored** — 123/11 at s164b, 118/16 at s164, 112/22 at s162, 101/33 at s160, 99/35 at s159, 90/44 at s158, 83/51 at s155, 61/73 at s147's
 pinning, 65/69 after s148's XXVI.b, 83/51 after s149's XXVI.a. A GAP is a
 known, named, measured defect — that count is the honest statement of
 DUET's IT conformance, and nothing in this tree could state it before.
@@ -96,7 +96,7 @@ and writer's widest third-party gate.
 | flt-env-carry.it | 19,753 | filter env carry | `sides` | PASS | Envelope carry on the filter envelope. I think this is just a general test on how envelope carry is applied. It is possible that Impulse Tracker’s MMX drivers will play this in a different way from the WAV writer. |
 | fltmacro.it | 34,936 | filter macros | `sides` | PASS | This test uses a custom macro configuration that uses the instrument volume to control the filter cutoff. A correctly implemented MIDI Macro system should pass this test. |
 | freqreset-noins.it | 1,214 | Sample frequency change | `corr` | PASS | When using multisample instruments, even notes with no instrument number next to them can change the sample (based on the active instrument’s sample map). When switching between samples, you must not forget to update the C-5 frequency of the playing sample as well. |
-| glissando.it | 6,132 | untitled | `pitchvs` | GAP | *(not on the wiki: the server publishes this file, the test-cases page does not document it)* |
+| glissando.it | 6,132 | untitled | `pitchvs` | PASS | *(not on the wiki: the server publishes this file, the test-cases page does not document it)* |
 | globalvol-invalid.it | 368 | should remain silent | `silent` | GAP | Out-of-range global volume commands (V81...VFF) should not change the current global volume. This test module should remain completely silent. |
 | GlobalVolFirstTick.it | 1,377 | Global vol on first tick | `corr` | PASS | Set Global Volume (Vxx) should be applied on the first tick (and multiples in case of pattern delays). If played correctly, the first and second row of this module should sound more or less identical, i.e. each row should play 16 fading notes. |
 | GlobalVolume-Macro.it | 111,713 | Global / Channel Volume | `corr~` | GAP | Global volume, channel volume and various other parameters are taken into account when interpreting the 'u' and 'v' letters in MIDI macros. However, this feature seems to be quirky, and I have decided not to support these quirks in OpenMPT, as I do not think that anyone used this feature in Impulse Tracker very much and I would want it to work in a sane way when using it to control instrument plugins in OpenMPT. The quirks are: * Channel and global volume seem to be applied one row after they have been set. This does not seem to be the whole truth, though, as looking at pattern 0, row 9, you should hear that IT applies the M40 channel volume change on row 10. * Instrument / sample volume also seems to be applied one row late when using the 'u' macro, but not the 'v' macro (compare first and second pattern, row 15 - 22 each). There are also some problems with volume swing which might be fixed later. |
@@ -224,7 +224,7 @@ Real-world scene modules from [The Mod Archive](https://modarchive.org/). Module
 - **Purple Motion**: his classics are S3M-format; the only .it found (`drop_mania_mobile.it`) is a later mobile-game track, not a canonical scene release — skipped.
 - `drozerix_-_perfect_pale.it` is musically a simple chiptune but 2.6 MB on disk (16-bit samples); the genuinely tiny simple files are `1_channel_moog.it` (5.6 KB) and `dk-tune.it` (4.1 KB).
 
-## inst/ (34 files, ~652 KB) — the instrument corpus (I.2a + I.2e + I.3d + I.3d++ + s147 + s152 + s153 + s158 + s161)
+## inst/ (38 files, ~696 KB) — the instrument corpus (I.2a + I.2e + I.3d + I.3d++ + s147 + s152 + s153 + s158 + s161 + s165)
 
 Authored by `python3 tools/mkit.py inst-corpus tests/corpus/inst`
 (session 26; the swing pair s28, the filter four s30, the pitch ladder,
