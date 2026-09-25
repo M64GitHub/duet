@@ -27,7 +27,7 @@ instrument every other row in this tree is judged with — cannot see:
 
 So the judge is chosen per file, by how the file is built, and the
 choice is DATA in the table below rather than a rule re-derived at run
-time. The eight judges:
+time. The nine judges:
 
   sides   the file's own assertion: the envelope correlation of OUR
           render's own two channels, at lag 0 (they share a clock by
@@ -43,6 +43,19 @@ time. The eight judges:
           click floor, not music, and correlating a click floor against
           anything is noise (the same trap as FINDINGS F51).
   corr    the RMS-envelope correlation against `openmpt123 --render`,
+          BOTH renders cut at OUR song's end (s164b, F47 — m64's ruling:
+          "it is right, and our player. I do not want to do artificial
+          ramps, especially when IT also does not do it"): openmpt123
+          renders 100 ms PAST the end with a linear fade, Schism's and
+          ours stop there (ours pads to a 2048 chunk), and a file that
+          ends mid-note then scored our padding against the fade — five
+          of the pool's last GAPs were this. The cut is the last
+          non-zero sample of OUR render on either channel, taken only
+          when the oracle runs on past it by no more than the fade plus
+          one chunk (6848 samples), so a render of ours that falls
+          silent EARLY is still scored against everything the oracle
+          plays there. `silent`, `sides`, `side`, `level` and the LEN
+          check read the whole renders as before.
           the M4 oracle, for everything else. Bar 0.95.
   pitch   the same L-vs-R assertion measured in CENTS instead of
           amplitude. When the effect under test is a pitch effect over
@@ -58,6 +71,13 @@ time. The eight judges:
           cannot fail and is VACUOUS; the p90 reads 502.9 c against 3.4.
           Bar in cents, wider (20) because a p90 carries the windows at
           a glide's edges.
+  pitchvs OUR pitch track against the ORACLE's, |cents| at the 90th
+          percentile (s164b, F48). For a pitch effect on a file whose
+          channels are identical (so `pitch`/`pitch90` read 0) and whose
+          envelope is flat (so `corr` reads the song's END and nothing
+          else): glissando.it — S1x unimplemented here — reads 87 c where
+          PortaReset reads 1.3, LinearSlides 0.09 and Fade-Porta 0.01.
+          Bar in cents, the `pitch90` bar.
   level   the whole render's RMS against the oracle's, in dB. For the
           files under ~0.6 s, where 50 ms windows leave too few
           samples for a correlation to mean anything.
@@ -153,7 +173,7 @@ Autovibrato-Reset                 pitch     +2.1   10.0  the autovibrato sweep i
 Bidi-Loops                        corr    +1.000   0.95  IT's software mixer shortens a ping-pong loop by one sample
 BidiPrecision                     corr    +0.994   0.95  a ping-pong loop's length is exact: the two channels must not phase
 Carry0Vol                         corr    +1.000   0.95  envelope carry off a zero-volume envelope
-CarryCompatGxxPortaWithIns        corr    +0.231   0.95  compat-Gxx + envelope carry through IT's global last-NNA-channel variable. GAP: the pitch of the two channels must match at all times and ours do not (+0.097 -> +0.125 with s149's SCx law, XXVI.a/2, -> +0.231 with the bare instrument number, XXVI.a/3)
+CarryCompatGxxPortaWithIns        corr    +0.191   0.95  compat-Gxx + envelope carry through IT's global last-NNA-channel variable. GAP: the pitch of the two channels must match at all times and ours do not (+0.097 -> +0.125 with s149's SCx law, XXVI.a/2, -> +0.231 with the bare instrument number, XXVI.a/3) s164b THE END CUT (F47, m64: "it is right, and our player. I do not want to do artificial ramps, especially when IT also does not do it"): the corr judge now cuts both renders at OUR song's end, where openmpt123 runs on 100 ms with a linear fade -- +0.231 -> +0.191 = the witness's own +0.193 (contested; both players fail it, at one number now)
 CarryNNA                          corr    +0.994   0.95  envelope carry vs NNA: we follow IT's WAV writer, as the wiki recommends. s160 THE DECLICK moved it +0.990 -> +0.994 inside the tolerance (the mixer's ramp shapes, F19)
 DNA-NoInstr                       level     -4.0    6.0  DNA/NNA checks with no instrument number. 0.26 s of audio, so a correlation has no windows. s160 THE DECLICK moved it -4.1 -> -4.0 inside the tolerance (the mixer's ramp shapes, F19)
 DoubleSlide                       sides   +1.000   0.95  the porta family's row-start memory order. PASSES the L/R assertion; its own `corr` row in it-ab.sh reads +0.744 against the oracle. THIS JUDGE IS BLIND TO PITCH: until s162 (XXVII.c: the glide's memory and the slides' are TWO, linked, and a vol-col e/f beside G/L leaves the glide's alone; plus the PortaReset law) rows 09-13 sat 70-230 cents flat -- 100 ms windows >10 c off openmpt's left 71 -> 5 of 200 (Schism 72 -> 4), and it scored +1.000 the whole time
@@ -163,9 +183,9 @@ EnvLoops                          sides   +0.987   0.95  every sustain/loop comb
 EnvOffLength                      silent   -58.2  -52.5  an envelope turned off must not change the note's length. PASSES since s160 (THE DECLICK, plans/XXVII.md F19): tick 14 was a `^^^` stopping DEAD beside its phase-inverse twin's envelope reaching 0 on the mixer's ramp; both players ramp a cut out over 952 us, and so do we. -45.1 -> -58.2 dBFS (Schism -57.8)
 EnvReset                          sides   +0.997   0.95  envelopes reset on a new note. PASSES since s149 (XXVI.a/3 THE BARE INSTRUMENT NUMBER): its four bare `01`s must re-play the note on the two that land after it has died and on neither of the two that do not, and we re-played all four. +0.573 -> +0.997
 Fade-Porta                        corr    +1.000   0.95  a fading note picked up by a portamento
-FilterEnvReset                    corr    +0.969   0.95  the filter envelope resets with the note
-FilterPortaSmpChange              corr    +0.887   0.95  a filter reset when a portamento changes the sample. GAP. s164 (XXVII.e): in SAMPLE MODE a glide whose instrument number swaps the sample puts the channel's filter in anew as a new note does (a 7F with no resonance switches it off) -- row 0A's `C-5 02 g09` after a Z7F. +0.750 -> +0.887; our render is now Schism's row for row (to the song's end +0.966 on both, the tag's +0.862). What is left: openmpt123's 100 ms fade past the end, and row 0A itself, where openmpt reads 1253 RMS and we and Schism both 706 (the file is built to cancel; neither player's note rows do)
-FilterPortaSmpChange-InsMode      corr    +0.596   0.95  the same in instrument mode. GAP -- CONTESTED (Schism +0.911). +0.319 -> +0.596 with s162's sample swap under the glide (XXVII.c); vs Schism's left, 50 ms windows, bad 11 -> 0 of 48, vs openmpt's 12 -> 5 of 49
+FilterEnvReset                    corr    +0.999   0.95  the filter envelope resets with the note s164b THE END CUT (F47, m64: "it is right, and our player. I do not want to do artificial ramps, especially when IT also does not do it"): the corr judge now cuts both renders at OUR song's end, where openmpt123 runs on 100 ms with a linear fade -- +0.969 -> +0.999; the 0.03 was the fade
+FilterPortaSmpChange              corr    +0.966   0.95  a filter reset when a portamento changes the sample. PASSES since s164b THE END CUT (F47) over s164's law (XXVII.e F43: in SAMPLE MODE a glide whose instrument number swaps the sample puts the channel's filter in anew as a new note does -- row 0A's `C-5 02 g09` after a Z7F; +0.750 -> +0.887 whole, our render Schism's row for row); the rest was openmpt123's 100 ms fade past the end scored against our padding: cut at our song's end +0.966 (Schism +0.966), and the porta-cluster tag's render reads +0.862 there and FAILS. Row 0A stays: openmpt 1253 RMS where we and Schism both read 706 (the file is built to cancel; neither player's note rows do)
+FilterPortaSmpChange-InsMode      corr    +0.911   0.95  the same in instrument mode. GAP -- CONTESTED (Schism +0.911). +0.319 -> +0.596 with s162's sample swap under the glide (XXVII.c); vs Schism's left, 50 ms windows, bad 11 -> 0 of 48, vs openmpt's 12 -> 5 of 49 s164b THE END CUT (F47, m64: "it is right, and our player. I do not want to do artificial ramps, especially when IT also does not do it"): the corr judge now cuts both renders at OUR song's end, where openmpt123 runs on 100 ms with a linear fade -- +0.596 -> +0.911, EXACTLY the witness's +0.911: the whole remaining gap is shared with Schism (contested at one number)
 FilterResetPatDelay               corr    +1.000   0.95  the filter reset under a pattern delay. PASSES since s158-d (XXVII.d/3): +0.629 -> +0.999 — its own wiki text defers to PatternDelay-NoteDelay (a delayed note is re-triggered on every SEx repetition, so its filter resets on each), and that law was the whole gap. s160 THE DECLICK moved it +0.999 -> +1.000 inside the tolerance (the mixer's ramp shapes, F19)
 FineVolColSlide                   corr    +0.984   0.95  the volume column's fine slides run once per ROW, never on SEx's repetitions. PASSES since s158-d (XXVII.d/2, ITTECH's chart: a repetition is "update-effects", not a row start). Was `sides` +0.475; with the fix our two channels come out SAMPLE-IDENTICAL — the file's own assertion met exactly — which makes `sides` vacuous, so the row is judged against the oracle like freqreset-noins (the tag's render read corr 0.776 and 4.5 dB quiet, so this judge sees the defect too; level now within 0.02 dB). s160 THE DECLICK moved it +0.985 -> +0.984 inside the tolerance (the mixer's ramp shapes, F19)
 GlobalVolFirstTick                corr    +1.000   0.95  Vxx applies on the row's first tick
@@ -209,9 +229,9 @@ PortaSample                       pitch90 +9.0   20.0  JUDGE p90 (the coordinato
 PortaSampleCompat                 pitch90 +1.2   20.0  JUDGE p90 (the coordinator, s162): the median PASSED the old wrong render too (0.1 c), so it could not fail; the p90 reads it 502.9 c and the right render the same with compatible Gxx. JUDGE CHANGED s162 (XXVII.c): the `corr` judge PASSED the wrong render (+0.960: a sample swap, +4.7 dB and 500 cents off openmpt's left from 0.24 s) and read the right one +0.000 at a -1000 ms lag -- its two channels carry the SAME tone, so the mono fold's envelope is the phase between them (Schism's correct render read +0.143, the same artifact). The file is L-vs-R over a pitch effect, VibratoDouble's judge. Its median is blind to the old render (0.1 c); p90 is not: oracle 4.7 c, Schism 3.4, the declick tag 502.9, HEAD 3.4
 PortaSmpSwap                      sides   +0.912   0.95  the sample swap glitch. GAP by 0.032 against the oracle's 0.974. s160 THE DECLICK moved it +0.918 -> +0.912 inside the tolerance (the mixer's ramp shapes, F19)
 RandomPan                         corr    +0.996   0.95  pan swing must not be overridden by instrument pan or a pan envelope. s160 THE DECLICK moved it +0.995 -> +0.996 inside the tolerance (the mixer's ramp shapes, F19)
-RandomWaveform                    corr    +0.995   0.95  panbrello's random waveform HOLDS for `speed` ticks — vibrato and tremolo do not. +0.994 -> +0.995 at XXV.k: the module's own randomness, re-rolled by the oracle (F68)
+RandomWaveform                    side      +0.0    3.0  panbrello's random waveform HOLDS for `speed` ticks -- vibrato and tremolo do not. JUDGE CHANGED s164b (F48), corr -> side: the file is ONE constant-level tone under a random panbrello (envelope CV 0.001), so its corr +0.995 was openmpt123's end fade correlating with our stop and NOTHING ELSE -- cut at the song's end the correlation is noise against noise (+0.205; Schism's +0.065 was the same artefact, its render ending 100 ms before the oracle's). The oracle re-rolls the random waveform (F68), so no per-window judge can see the HOLD; the side signal's RMS sees the DEPTH: ours +0.03 dB (Schism -2.23). The hold itself is player.zig's own (pan_rnd_val, ITTECH's DELAY nibble)
 ResetEnvNoteOffOldFx              sides   +0.986   0.95  envelopes on note-off with Old Effects ON. -0.280 -> +0.816 with s149's three old-effects clauses (XXVI.a/5); PASSES since s159 (XXVII.b, F17): `=== nn` naming a DIFFERENT instrument hands the playing note that instrument's envelopes (not its global volume, not its waveform) — +0.816 -> +0.988 (Schism +0.986, the oracle 0.987). s160 THE DECLICK moved it +0.988 -> +0.986 inside the tolerance (the mixer's ramp shapes, F19)
-ResetEnvNoteOffOldFx2             corr    +0.677   0.95  the second half of the same law. GAP: +0.122 -> +0.076 with s149's note-fade law (XXVI.a/1 — this file's row 12 is a `~~~` and its envelope no longer releases there), then -> +0.677 with the old-effects clauses (XXVI.a/5), most of it from splitting the SAMPLE's released sustain loop off the key-off flag
+ResetEnvNoteOffOldFx2             corr    +1.000   0.95  the second half of the same law. PASSES since s164b THE END CUT (F47): what was left after s149's old-effects clauses (XXVI.a/5; +0.122 -> +0.076 -> +0.677) was openmpt123's 100 ms fade past the end scored against our padding -- cut at our song's end +1.000, and the porta-cluster tag's render reads the same there: never an engine defect since s149. Schism +0.109 under the cut; the witness fails it
 S7B_StillAppliesFilter            silent   -56.8  -50.8  a filter envelope stopped by S7B before its first tick still filters. PASSES since s164 (XXVII.e): the envelope stopped at position 0 applies modifier 0 -- "a filter cutoff equivalent to the midway envelope value" (the file's own paragraph; openmpt's ProcessPitchFilterEnvelope) -- where DUET applied nothing and the note played unfiltered. -19.7 -> -56.8 dBFS (Schism -56.7)
 SCx-Reset                         silent   -37.0  -50.0  a lone instrument number after SCx resets the pitch. GAP: 13 dB over the oracle (-22.8 -> -22.7 with s149's SCx law, XXVI.a/2, -> -24.2 with the bare instrument number, XXVI.a/3, -> -37.0 with s159's F13: its map transposes +1 and the re-play was the MAPPED note mapped again, two semitones up). Schism fails it too (-26.7)
 SampleNumberChange                sides   +0.999   0.95  a bare sample number change mid-note
@@ -228,7 +248,7 @@ VibratoSweep0                     silent   -57.0  -50.8  a zero autovibrato swee
 VolColMemory                      silent   -66.6  -60.3  the volume column's a/b/c/d share one memory, separate from Dxy. s160 THE DECLICK moved it -66.8 -> -66.6 inside the tolerance (the mixer's ramp shapes, F19)
 VolColNoSlideMemoryPropagation    silent   -61.2  -55.1  a volume-column slide's memory does not propagate to the others. s160 THE DECLICK moved it -61.3 -> -61.2 inside the tolerance (the mixer's ramp shapes, F19)
 Volume-Macro-Letters              silent   -63.4  -50.0  the volume MIDI macro's letters (its message: "If everything is done right, the module should stay silent"). JUDGE CHANGED s164 (XXVII.e THE MIDI MACRO): its two channels are CENTRED and cancel, so the file's assertion is silence; the old `corr` +0.959 PASS was a render that did not run `u`/`v` at all. With the letters our render cancels to -63.4 dBFS (Schism -62.1) and the `porta-cluster` tag's reads -36.9 and FAILS this judge. The ORACLE fails its own file on rows 1-2 (-33.5 dBFS: 2535/161 RMS where we read 42/22 and Schism 59/23), which is why the premise prints ORACLE-MOVED and the bar is set by hand, not from the oracle
-ZxxSecrets                        corr    +0.923   0.95  Zxx's undocumented corners. GAP. s164 (XXVII.e THE MIDI MACRO): its own table runs -- `h` the host channel, `o` the last Oxx (an Oxx with no note updates the memory: both players step the cutoff 08, 10, 18 .. under lone O rows), `FA`/`FC`/`FF` reset every channel to 7F/0 without touching the coefficients. +0.164 -> +0.923 (Schism +0.994). What is left is the resonance burst after each cutoff step at the channel's inherited Q 7F (pattern 1 rows 03/05, 70/135 RMS against the oracle's 47/110 -- Schism's 69/283): the filter's transient, not the macro
+ZxxSecrets                        corr    +0.996   0.95  Zxx's undocumented corners. PASSES since s164b THE END CUT (F47) over s164's macro engine (XXVII.e F39/F40: its own table runs -- `h` the host channel, `o` the last Oxx, and a lone Oxx updates that memory, `FA`/`FC`/`FF` reset every channel to 7F/0 without touching the coefficients; +0.164 -> +0.923 whole); cut at our song's end +0.996 (Schism +0.994), and the porta-cluster tag's render reads +0.207 there and FAILS. Inside the 0.004: the resonance burst after each cutoff step at the channel's inherited Q 7F (pattern 1 rows 03/05, 70/135 RMS against the oracle's 47/110 -- Schism's 69/283), the filter's transient, not the macro
 allvalues                         none       0.0    0.0  every field at its extreme -- a LOADER probe. Both engines render digital silence and only the lengths differ (ours 9.12 s, the oracle's 2.72 s), because channels 2-8 carry effect BYTES outside ITTECH's 1-26: we mask them the way schism's own IT loader does and openmpt does not. RULED a legitimate difference s148, XXVI.b -- the reasoning is LEN_RULED below, and the row prints LEN-RULED, never LEN-DIFF
 cut-carry                         corr    +1.000   0.95  SCx against envelope carry. PASSES since s149 (XXVI.a/2 THE SCx LAW): its two channels are now byte-identical, which is the file's own assertion, so `sides` can no longer fail it and the oracle is the judge -- the same reason `multisample` gets a `corr` row. +0.805 sides -> +0.998 corr. s160 THE DECLICK moved it +0.998 -> +1.000 inside the tolerance (the mixer's ramp shapes, F19)
 dct_smp_note_test                 silent   -45.3  -39.4  DCT sample checks only fire within one instrument; DCT note compares the PATTERN note, not the mapped one. PASSES since s159 (XXVII.b, F10): every check type is a pair with the instrument and the note is the pattern's — -10.4 -> -45.3 dBFS (Schism -45.2); it had been the loudest failure in the suite, and its `corr` row in it-ab.sh read +0.883 since M4
@@ -239,24 +259,24 @@ envelope-ticks1                   corr    +0.997   0.95  the envelope tick count
 envelope-ticks2                   corr    +0.997   0.95  the same, second shape. s160 THE DECLICK moved it +0.994 -> +0.997 inside the tolerance (the mixer's ramp shapes, F19)
 envoff                            corr    +1.000   0.95  an instrument number beside a note-off. PASSES since s149 (XXVI.a/3 THE BARE INSTRUMENT NUMBER): 64 rows of bare `01`, every one of which we re-played. +0.735 -> +1.000
 extreme-filter-test-1             corr    +0.999   0.95  the filter at its extremes
-extreme-filter-test-2             corr    +0.903   0.95  the same, second shape. GAP
+extreme-filter-test-2             corr    +0.976   0.95  the same, second shape. PASSES since s164b THE END CUT (F47): the whole GAP was openmpt123's 100 ms fade past the end scored against our padding -- cut at our song's end +0.976 (Schism +0.976), and the porta-cluster tag's render reads the same: this row was never an engine defect
 exx-low                           corr    +0.999   0.95  Exx at the bottom of the frequency range
 filter-7F                         sides   +0.766   0.95  cutoff 7F is not "no filter". GAP against the oracle's 0.980. s160 THE DECLICK moved it +0.780 -> +0.766 inside the tolerance (the mixer's ramp shapes, F19)
 filter-nna                        sides   +0.997   0.95  the filter across an NNA. s160 THE DECLICK moved it +0.998 -> +0.997 inside the tolerance (the mixer's ramp shapes, F19)
-filter-reset                      corr    +0.833   0.95  when the filter resets. GAP. Built L-vs-R, but the ORACLE's own sides correlation is 0.895 -- under the 0.95 that certifies the premise -- so the row is judged against the oracle instead. s164 (XXVII.e): a Z7F NEXT TO A NOTE switches the filter off (row 07 `C-5 .. Z7F`), anywhere else it leaves the running filter alone. +0.367 -> +0.833; to the song's end +1.000 on both players (the tag's render +0.451 there): what is left is openmpt123's 100 ms linear fade PAST the end, where we stop and Schism's render is cut
+filter-reset                      corr    +1.000   0.95  when the filter resets. PASSES since s164b THE END CUT (F47) over s164's law (XXVII.e F41: a Z7F NEXT TO A NOTE switches the filter off -- row 07 `C-5 .. Z7F` -- anywhere else it leaves the running filter alone; +0.367 -> +0.833 whole); cut at our song's end +1.000 (Schism +1.000), and the porta-cluster tag's render reads +0.451 there and FAILS. Built L-vs-R, but the ORACLE's own sides correlation is 0.895 -- under the 0.95 that certifies the premise -- so the row is judged against the oracle
 filter-reset-carry                corr    +0.998   0.95  the filter reset against envelope carry. PASSES since s164 (XXVII.e): row 01's `C-5 .. Z7F` next to a note switches the filter off, which the note on row 00's Z20 had engaged. +0.855 -> +0.998 (Schism +0.998)
 filter-reset-envelope             silent   -42.3  -36.1  the filter envelope's own reset
 flt-env-carry                     sides   +0.996   0.95  filter envelope carry. s160 THE DECLICK moved it +0.995 -> +0.996 inside the tolerance (the mixer's ramp shapes, F19)
 fltmacro                          sides   +0.998   0.95  the filter MIDI macros
 freqreset-noins                   corr    +0.999   0.95  a sample frequency change with no instrument number. OUR two channels come out sample-identical, which makes `sides` unfailable, so the row is judged against the oracle
-glissando                         corr    +0.985   0.95  S1x glissando — UNIMPLEMENTED here (XXV's T6 audit), and the oracle's own render is close enough that this row cannot see it
+glissando                         pitchvs  +87.1   20.0  S1x glissando -- UNIMPLEMENTED here (XXV's T6 audit). GAP, and since s164b (F48) under a judge that can SEE it: pitchvs, our pitch track against the ORACLE's at the 90th percentile (the pitch90 bar) -- 87.1 c where PortaReset reads 1.3, LinearSlides 0.09 and Fade-Porta 0.01; Schism 59.9 (the witness steps differently too, so the row is contested). Its corr +0.985 had been openmpt123's end fade on a constant-level tone (envelope CV 0.001; cut, +0.218): a PASS that could not fail, the third of its kind after Volume-Macro-Letters and RandomWaveform
 globalvol-invalid                 silent  -999.0 -993.0  V81..VFF must not change the global volume; the module must be COMPLETELY silent. PASSES since s158-d (XXVII.d/1): IT.TXT's Vxx, "values greater than 80h are ignored at playtime" — we clamped them to 128 and rendered -15.0 dBFS; now digital zero, like the oracle
 gm-trippy01                       corr    +0.962   0.95  a real tune over the pattern-loop laws
 gxsmp                             sides   +0.996   0.95  Gxx across a sample change. PASSES since s148's empty-map guard (XXVI.b): +0.699 -> +0.996
 gxsmp2                            sides   +0.997   0.95  the same, second shape. PASSES since s162 (XXVII.c: without compatible Gxx an instrument number swaps the sample in under the glide): vs Schism's left, 50 ms windows, bad 7 -> 0 of 28 and one-side-silent 4 -> 0. +0.582 -> +0.879 with s148's guard
 gxxtest                           sides   +0.976   0.95  portamento plus a sample change. s160 THE DECLICK moved it +0.975 -> +0.976 inside the tolerance (the mixer's ramp shapes, F19)
 gxxtest2temp                      corr    +1.000   0.95  the same, second shape
-ins-flt-porta-reset               corr    +0.408   0.95  an instrument's filter reset under a portamento. GAP. MOVED BY THE JUDGE (s160, THE DECLICK): two 100 ms windows changed, the retriggers at 0.4 and 0.9 s, both now within 5 units of Schism's RMS (7183/7186, 6141/6142); +0.498 -> +0.408 on a near-flat envelope. The gap (1.9 s: 3434 against openmpt 5549) is untouched
+ins-flt-porta-reset               corr    +0.999   0.95  an instrument's filter reset under a portamento. PASSES since s164b THE END CUT (F47): the whole GAP was openmpt123's 100 ms fade past the end on a 2 s file that ends mid-note -- cut at our song's end +0.999 (Schism +0.999), and the porta-cluster tag's render reads the same: never an engine defect. (s160's F21 read its +0.498 -> +0.408 as two retrigger windows moving onto Schism's RMS -- true, and not the gap)
 ins-oc                            sides   +0.994   0.95  the instrument/note-map matrix, one of four. PASSES since s149: +0.466 -> +0.677 (XXVI.a/5 the old-effects clauses) -> +0.994 (XXVI.a/6 the carry)
 ins-ox                            sides   +0.994   0.95  the second of four. PASSES since s149 (XXVI.a/5 THE OLD EFFECTS NOTE-OFF). +0.739 -> +0.967. s160 THE DECLICK moved it +0.967 -> +0.994 inside the tolerance (the mixer's ramp shapes, F19)
 ins-xc                            sides   +0.995   0.95  the third of four. PASSES since s149 (XXVI.a/5 THE OLD EFFECTS NOTE-OFF). +0.569 -> +0.995
@@ -386,17 +406,54 @@ def one_render(path, sr_want=None):
     m = mono(l, r)
     side = array.array("h", [(a - b) // 2 for a, b in zip(l, r)])
     return {"sr": sr, "dur": len(l) / sr, "rms": rms_db(m), "side": rms_db(side),
+            "mono": m, "end": sound_end(l, r),
             "env": sc.envelope(m, sr, 50),
             "sides": sc.pearson(sc.envelope(l, sr, 50), sc.envelope(r, sr, 50)),
             "vac": l == r}
 
 
-def measure(d, name, want_pitch=False):
+def sound_end(left, right):
+    """One past the last sample that is not digital zero on EITHER
+    channel — the song's end in a render that pads with silence. Read
+    on both channels, not the mono fold: a surround voice sums to zero."""
+    n = min(len(left), len(right))
+    while n > 0 and left[n - 1] == 0 and right[n - 1] == 0:
+        n -= 1
+    return n
+
+
+END_FADE_SAMPLES = 4800 + 2048   # openmpt123's fade + one chunk of our padding
+
+
+def corr_cut(ours, ref):
+    """Where the `corr` judge cuts both renders (F47): our sound's end,
+    when the reference runs on past it by no more than the fade and a
+    chunk; None = no cut, score the whole renders."""
+    end, n_ref = ours["end"], len(ref["mono"])
+    if 0 < end < n_ref <= end + END_FADE_SAMPLES:
+        return end
+    return None
+
+
+def env_to(rend, cut):
+    return rend["env"] if cut is None else sc.envelope(rend["mono"][:cut], rend["sr"], 50)
+
+
+def pitch_vs(a, b):
+    """p90 |cents| between two RENDERS' pitch tracks (left channel), or
+    None — the `pitchvs` judge's number (F48): our pitch against the
+    oracle's, where `pitch_sides` reads one render's L against its R."""
+    st = wp.ab_stats(wp.track_file(a, PITCH_OPT, 0), wp.track_file(b, PITCH_OPT, 0))
+    return None if st is None else st[1]
+
+
+def measure(d, name, want_pitch=False, want_pitchvs=False):
     """Everything any judge could want, for one file, both engines —
     and, when `<name>-schism.wav` is there, THE SECOND WITNESS's numbers
     under the `_s` keys (s158)."""
     o = one_render(f"{d}/{name}-ours.wav")
     r = one_render(f"{d}/{name}.it.wav", o["sr"])
+    cut = corr_cut(o, r)
     po = pr = None
     if want_pitch:
         po = pitch_sides(f"{d}/{name}-ours.wav")
@@ -404,12 +461,14 @@ def measure(d, name, want_pitch=False):
     m = {
         "pitch_o": po and po[0], "pitch_r": pr and pr[0],
         "pitch90_o": po and po[1], "pitch90_r": pr and pr[1],
+        "pitchvs_o": pitch_vs(f"{d}/{name}-ours.wav", f"{d}/{name}.it.wav") if want_pitchvs else None,
         "dur_o": o["dur"], "dur_r": r["dur"],
         "rms_o": o["rms"], "rms_r": r["rms"],
         "side_o": o["side"], "side_r": r["side"],
         "sides_o": o["sides"], "sides_r": r["sides"],
         "vac_o": o["vac"], "vac_r": r["vac"],
-        "corr": lag_corr(o["env"], r["env"]),
+        "corr": lag_corr(env_to(o, cut), env_to(r, cut)),
+        "cut": cut,
         "schism": False,
     }
     sp = f"{d}/{name}-schism.wav"
@@ -417,10 +476,11 @@ def measure(d, name, want_pitch=False):
         w = one_render(sp, o["sr"])
         m.update({"schism": True, "dur_s": w["dur"], "rms_s": w["rms"], "side_s": w["side"],
                   "sides_s": w["sides"], "vac_s": w["vac"],
-                  "corr_s": lag_corr(w["env"], r["env"]),
+                  "corr_s": lag_corr(env_to(w, cut), env_to(r, cut)),
                   })
         ps = pitch_sides(sp) if want_pitch else None
-        m.update({"pitch_s": ps and ps[0], "pitch90_s": ps and ps[1]})
+        m.update({"pitch_s": ps and ps[0], "pitch90_s": ps and ps[1],
+                  "pitchvs_s": pitch_vs(sp, f"{d}/{name}.it.wav") if want_pitchvs else None})
     return m
 
 
@@ -463,6 +523,11 @@ def judge_row(judge, pin, bar, m, who="o"):
         if m[judge + "_r"] is None or m[judge + "_r"] > bar:
             premise = "ORACLE-MOVED"
         return ours, "c", ours <= bar, pinned and abs(ours - pin) > DRIFT_CENTS, premise
+    if judge == "pitchvs":
+        ours = m["pitchvs_" + who]
+        if ours is None:
+            return 0.0, "c", False, False, "NO-PITCH"
+        return ours, "c", ours <= bar, pinned and abs(ours - pin) > DRIFT_CENTS, premise
     if judge == "corr":
         ours = m["corr" if pinned else "corr_s"]
         return ours, "", ours >= bar, pinned and abs(ours - pin) > tol, premise
@@ -491,7 +556,7 @@ def emit_pins(d, rows):
         if not os.path.exists(f"{d}/{name}-ours.wav") or j in ("none", "swing"):
             print(f"{name:<34}{judge:<8}{pin:>6.1f} {bar:>6.1f}  {note}")
             continue
-        m = measure(d, name, j in ("pitch", "pitch90"))
+        m = measure(d, name, j in ("pitch", "pitch90"), j == "pitchvs")
         ours, unit, _, _, _ = judge_row(judge, pin, bar, m)
         nbar = bar
         if j == "silent":
@@ -534,7 +599,7 @@ def main():
         if not os.path.exists(f"{d}/{name}-ours.wav"):
             out.append((name, judge, "", "", "MISSING", note, "-", ""))
             continue
-        m = measure(d, name, judge.rstrip("~") in ("pitch", "pitch90"))
+        m = measure(d, name, judge.rstrip("~") in ("pitch", "pitch90"), judge.rstrip("~") == "pitchvs")
         lendiff = abs(m["dur_o"] - m["dur_r"]) > max(
             LEN_TOL_S, LEN_TOL_FRAC * max(m["dur_r"], 0.01))
         ruled = lendiff and name in LEN_RULED
@@ -573,7 +638,7 @@ def main():
         out.append((name, judge, ours_s,
                     f"{pin:+.3f}" if judge.rstrip("~") in ("sides", "corr")
                     else (f"{pin:+.1f}"
-                          if judge.rstrip("~") in ("silent", "level", "side", "pitch", "pitch90")
+                          if judge.rstrip("~") in ("silent", "level", "side", "pitch", "pitch90", "pitchvs")
                           else "-"),
                     verdict, note, w_word, w_val))
     if csv:
