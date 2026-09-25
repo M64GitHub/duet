@@ -2002,6 +2002,24 @@ def inst_corpus(dirpath):
         s.orders = [0]
         emit(s, fname)
 
+    # note-cut-sc0 (s165, XXVII.f): SC0 CUTS ON TICK 1, AS SC1 DOES.
+    # IT.TXT: "SCx Note cut after x frames" (ITTECH has no entry).
+    # Measured on openmpt and Schism: SC0 beside a note, an S00 recalling
+    # SC2 and one recalling SC0, SC0 on a row with no note, SC1 and SC0
+    # side by side, SC0 under SE1 — every SC0 cuts on tick 1. Until s165
+    # DUET's SC0 did nothing: the notes rang on to the next one.
+    s, t = song("note cut sc0")
+    p = s.pattern(rows=64)
+    for r, n, fx in [(0, "C-5", "SC0"), (4, "C-5", "SC2"), (8, "C-5", "S00"),
+                     (12, "C-5", "SC0"), (16, "C-5", "S00"),
+                     (20, "C-5", None), (22, None, "SC0"),
+                     (26, "C-5", "SC1"), (30, "C-5", "SC0"), (34, "C-5", "SC0")]:
+        p.set(r, 0, note=n, ins=t if n else 0, vol=64 if n else None, fx=fx)
+    p.set(34, 1, fx="SE1")
+    p.set(40, 0, note="^^^")
+    s.orders = [0]
+    emit(s, "note-cut-sc0.it")
+
     # env-sustain: attack to a SUSTAIN-LOOP plateau, note off at row 32
     # (3.84 s) releases it down the 30->80-tick ramp (1.0 s).
     s, t = song("env sustain")

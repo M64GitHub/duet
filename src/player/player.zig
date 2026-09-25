@@ -4353,7 +4353,11 @@ pub const Player = struct {
                     }
                 }
             },
-            0xC => if (!tick0 and self.ticks_since_row == y) { // note cut
+            // SC0 IS SC1 (s165, XXVII.f): both players cut on tick 1 —
+            // beside a note, beside none, recalled by S00, under SEx
+            // (tests/corpus/inst/note-cut-sc0.it). `ticks == 0` never
+            // matched a tick that is not the row's first.
+            0xC => if (!tick0 and self.ticks_since_row == @max(y, 1)) { // note cut
                 // `SCx` IS `^^^` (s149, XXVI.a/2). schism runs the very
                 // same `fx_note_cut` for the effect and for the note
                 // column's cut, and it does not merely zero the volume:
@@ -10448,6 +10452,32 @@ test "s165: Ixy tremor — x on, y off, the +1 Old Effects' alone, tick 0 counts
     try std.testing.expectEqualStrings("001100", &tremorRow(o));
     o.untilRow(2);
     try std.testing.expectEqualStrings("110110", &tremorRow(o));
+}
+
+test "s165: SC0 cuts on tick 1, as SC1 does" {
+    // IT.TXT: "SCx Note cut after x frames" (ITTECH has no entry).
+    // Measured on openmpt and Schism with a DC probe
+    // (tests/corpus/inst/note-cut-sc0.it): SC0 beside a note, beside
+    // none, recalled by an S00, and under SE1 all cut on tick 1 — and at
+    // speed 1, like SC1, never. DUET's arm asked `ticks == 0` on a tick
+    // that is never 0, so SC0 did nothing.
+    const gpa = std.testing.allocator;
+    const r = try gpa.create(DelayRig);
+    defer gpa.destroy(r);
+    r.* = .{};
+    const S = Player.fxIdx('S');
+    r.cell(0).* = .{ .note = 60, .ins = 1, .fx = S, .fxparam = 0xC0 };
+    r.cell(1).* = .{ .note = 60, .ins = 1 };
+    r.cell(2).* = .{ .fx = S, .fxparam = 0x00 }; // recalls SC0, no note
+    r.start(6);
+    r.untilRow(0);
+    try std.testing.expect(r.p.channels[0].v.active);
+    r.p.processTick();
+    try std.testing.expect(!r.p.channels[0].v.active);
+    r.untilRow(2);
+    try std.testing.expect(r.p.channels[0].v.active);
+    r.p.processTick();
+    try std.testing.expect(!r.p.channels[0].v.active);
 }
 
 test "s161: an Oxx past the sample's end is ignored — the note plays from its start" {
