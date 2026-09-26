@@ -48,6 +48,10 @@ SHOTS = {
     "pat-song": ("f5", GITAN),
     "pat-song-note": ("^w ^w f5", GITAN),
     "pat-song-fold": ("alt+r f5", GITAN),
+    # the rail's anchor (s168): the cursor at a pattern's end and start —
+    # the order list must not move with it
+    "pat-end": ("^w ^w end", GITAN),
+    "pat-top": ("^w ^w down down", GITAN),
     "rack": ("f4 down down", DEMO),
     "rack-empty": ("f4 cend", DEMO),
     "rack-smp": ("f4 tab down", DUETDEMO),

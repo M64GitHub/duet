@@ -3025,7 +3025,8 @@ fn drawMeterRow(c: *TextCanvas, st: *const State, lay: Layout) void {
 const EIGHTHS_UP = [8]u21{ 0x2581, 0x2582, 0x2583, 0x2584, 0x2585, 0x2586, 0x2587, 0x2588 };
 
 /// The rail: `ORD` over the order list — pattern numbers, IT's own
-/// order-list look, the playing order on the grid's playhead line — and
+/// order-list look, the playing order a third of the way down so what
+/// comes next always shows — and
 /// under it `OUT`, the master's two channels as vertical 1/8-block bars
 /// with a column between them (adjacent, L and R read as one wide bar):
 /// the console's MASTER levels (the tap after the master chain), its
@@ -3069,9 +3070,13 @@ fn drawRail(c: *TextCanvas, st: *const State, grid_end: usize) void {
 
     // the order list, above a blank row over the label
     const list_bot = if (has_meter) meter_top - 3 else bot;
-    const first = firstVisibleRow(st, visible);
-    const focus = @min(focusRow(st), st.n_rows -| 1);
-    const here_y = std.math.clamp(ROWS_TOP + (focus -| first), ROWS_TOP, list_bot);
+    // THE ANCHOR (m64, s168): the playing order sits a THIRD of the way
+    // down the list, always. It first rode the grid's playhead line,
+    // which walks to the grid's edges at a pattern's start and end — so
+    // the list slid down during every pattern and shrank to one entry
+    // just before the next order, when what comes next matters most. A
+    // fixed centre line held still but left two entries at 99x27.
+    const here_y = ROWS_TOP + (list_bot + 1 - ROWS_TOP) / 3;
     const cur = @min(st.play_order, m.orders.len -| 1);
     var buf: [4]u8 = undefined;
     y = ROWS_TOP;

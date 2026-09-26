@@ -22625,7 +22625,7 @@ fn runSession(
                                 st.setStatus(if (st.rail_folded)
                                     "ORDER RAIL folded - ALT+R brings back the order list and the OUT meter"
                                 else
-                                    "ORDER RAIL - the order list (playing order on the playhead line) over the OUT meter; ALT+R folds it");
+                                    "ORDER RAIL - the order list (the playing order marked, what comes next below it) over the OUT meter; ALT+R folds it");
                             },
                             .follow_toggle => {
                                 st.follow = !st.follow;
