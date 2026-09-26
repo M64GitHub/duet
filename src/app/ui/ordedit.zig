@@ -55,6 +55,12 @@ pub const Cursor = struct {
     order: usize = 0, // row in the order list
     col: usize = 0, // row in the channel table (a live PCM column)
     field: ChanField = .vol,
+    /// THE STRIP'S RULER (s169, m64): UP past ORD 00 lands on the density
+    /// strip's channel numbers — only while the strip is cut short — and
+    /// LEFT/RIGHT there scroll it; DOWN goes back to the list.
+    on_ruler: bool = false,
+    /// The first rig column the strip draws (0 = from the first).
+    strip_off: usize = 0,
 };
 
 /// What the page can offer right now. `n_pcm` is the editable height of
@@ -87,6 +93,13 @@ pub const Ctx = struct {
     /// number up to it exists and is editable, so nothing about typing
     /// one depends on somebody having created it first.
     max_pattern: u8 = MAX_PATTERN,
+    /// How far the density strip can scroll: the first column it may
+    /// start at so that the LAST one is on screen. 0 = every column fits,
+    /// and then there is no ruler stop at all.
+    strip_max_off: usize = 0,
+    /// ... and how many columns the rig has (the ruler's hint names the
+    /// ones on screen: `CH 09-27 of 36`).
+    strip_cols: usize = 0,
 };
 
 pub const Key = union(enum) {
@@ -202,9 +215,29 @@ fn setRow(cur: *Cursor, row: usize) void {
     }
 }
 
+/// The ruler's keys: LEFT/RIGHT scroll the strip a column, HOME/END to
+/// either end, DOWN back to ORD 00. Nothing here edits, so the order
+/// list's letters and digits are swallowed rather than landing on a
+/// position the cursor is not on; other characters (? and friends) pass.
+fn rulerKey(cur: *Cursor, ctx: Ctx, k: Key) Action {
+    switch (k) {
+        .left => cur.strip_off -|= 1,
+        .right => cur.strip_off = @min(cur.strip_off + 1, ctx.strip_max_off),
+        .home => cur.strip_off = 0,
+        .end => cur.strip_off = ctx.strip_max_off,
+        .down, .page_down => cur.on_ruler = false,
+        .char => |ch| if (hexDigit(ch) == null and ch != '+' and ch != '-') return .pass,
+        else => {},
+    }
+    return .moved;
+}
+
 /// Put the cursor back inside whatever the page currently offers — the
 /// list shrank, a chip parked, the window narrowed.
 pub fn clamp(cur: *Cursor, ctx: Ctx) void {
+    // the window widened until every column fits: nothing to scroll
+    cur.strip_off = @min(cur.strip_off, ctx.strip_max_off);
+    if (ctx.strip_max_off == 0 or cur.panel != .orders) cur.on_ruler = false;
     const rows = chanRows(ctx);
     if (cur.panel == .channels and (!ctx.has_channels or rows == 0))
         cur.panel = .orders;
@@ -275,6 +308,13 @@ pub fn key(
     chan_vol: []const u8,
     chan_pan: []const u8,
 ) Action {
+    if (cur.on_ruler) return rulerKey(cur, ctx, k);
+    // UP past the first order steps onto the strip's ruler — when there
+    // is anything to scroll to
+    if (k == .up and cur.panel == .orders and cur.order == 0 and ctx.strip_max_off > 0) {
+        cur.on_ruler = true;
+        return .moved;
+    }
     switch (k) {
         .left, .right => {
             const idx = fieldIndex(cur.*);
@@ -561,6 +601,17 @@ pub fn fieldLabel(f: ChanField) []const u8 {
 /// an 80-column window.
 pub fn hint(cur: Cursor, ctx: Ctx, w: usize, buf: []u8) []const u8 {
     const wide = w >= 100;
+    if (cur.on_ruler) {
+        // the columns on screen: the rig's width less how far it scrolls
+        const shown = ctx.strip_cols -| ctx.strip_max_off;
+        const a = cur.strip_off + 1;
+        const b = @min(cur.strip_off + shown, ctx.strip_cols);
+        return if (wide)
+            (std.fmt.bufPrint(buf, "CH {d:0>2}-{d:0>2} of {d}: LEFT/RIGHT scroll the map \x01 " ++
+                "HOME/END to either end \x01 DOWN back to the orders", .{ a, b, ctx.strip_cols }) catch "CHANNELS")
+        else
+            (std.fmt.bufPrint(buf, "CH {d:0>2}-{d:0>2} of {d}: LEFT/RIGHT scroll \x01 DOWN back", .{ a, b, ctx.strip_cols }) catch "CHANNELS");
+    }
     if (cur.panel == .orders) {
         // 'N' does one of two things and WHICH ONE depends on the song,
         // so the line names the one it will do right now. "N new" read
@@ -910,4 +961,30 @@ test "song cursor: a chip's place steps, jumps and can be named outright" {
     try t.expectEqual(@as(usize, 1), right.set_chip_pan.chip);
     // 'S' is IT's surround and a SID cannot stand there
     try t.expectEqual(Action.pass, pressChip(&c, .{ .char = 's' }));
+}
+
+test "s169: UP past ORD 00 lands on the strip's ruler, which scrolls and gives the cursor back" {
+    var c = Cursor{};
+    // everything fits: UP at the top is still a no-op
+    _ = press(&c, .up);
+    try t.expect(!c.on_ruler);
+    const wide = Ctx{ .n_orders = ORDERS.len, .n_pcm = 4, .strip_max_off = 3 };
+    _ = key(&c, wide, .up, &ORDERS, &VOLS, &PANS);
+    try t.expect(c.on_ruler);
+    _ = key(&c, wide, .left, &ORDERS, &VOLS, &PANS); // clamps at 0
+    try t.expectEqual(@as(usize, 0), c.strip_off);
+    for (0..5) |_| _ = key(&c, wide, .right, &ORDERS, &VOLS, &PANS);
+    try t.expectEqual(@as(usize, 3), c.strip_off); // ... and at the end
+    // a digit does not type into an order the cursor is not on
+    try t.expectEqual(Action.moved, key(&c, wide, .{ .char = '4' }, &ORDERS, &VOLS, &PANS));
+    try t.expectEqual(Action.pass, key(&c, wide, .{ .char = '?' }, &ORDERS, &VOLS, &PANS));
+    _ = key(&c, wide, .down, &ORDERS, &VOLS, &PANS);
+    try t.expect(!c.on_ruler);
+    try t.expectEqual(@as(usize, 0), c.order);
+    try t.expectEqual(@as(usize, 3), c.strip_off); // the scroll stays
+    // the window widens until it all fits: the offset and the stop go
+    c.on_ruler = true;
+    clamp(&c, CTX);
+    try t.expect(!c.on_ruler);
+    try t.expectEqual(@as(usize, 0), c.strip_off);
 }

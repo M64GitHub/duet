@@ -132,6 +132,34 @@ pub fn stripWidth(st: *const hud.State, w: usize) usize {
     return @min(want, @max(shared, 0));
 }
 
+/// The cells the strip needs from rig column `off` on: one per column,
+/// and one more for the gap before the first SID column when the SID
+/// half is in that range.
+fn stripCells(st: *const hud.State, off: usize) usize {
+    var cells: usize = 0;
+    var gapped = false;
+    var col = off;
+    while (col < st.rig.colCount()) : (col += 1) {
+        const chan = st.rig.colChan(col) orelse continue;
+        if (st.isSidChan(chan) and !gapped) {
+            gapped = true;
+            cells += 1;
+        }
+        cells += 1;
+    }
+    return cells;
+}
+
+/// THE STRIP'S SCROLL (s169): the first column it may start at with its
+/// last column still on screen — 0 when the whole rig fits.
+pub fn stripMaxOff(st: *const hud.State, w: usize) usize {
+    const sw = stripWidth(st, w);
+    if (sw == 0) return 0;
+    var off: usize = 0;
+    while (off < st.rig.colCount() and stripCells(st, off) > sw) off += 1;
+    return off;
+}
+
 /// WHAT THE PAGE OFFERS THE CURSOR — built HERE, and by main.zig's key
 /// path through this same function, because the draw and the keys have
 /// to agree about it. (They did not, once: the hint line built a partial
@@ -147,6 +175,8 @@ pub fn ctxFor(st: *const hud.State, m: *const itf.Module, cols: usize) ordedit.C
         .can_grow = m.ordersCanGrow(),
         .next_unused = firstUnusedPattern(m),
         .max_pattern = @intCast(@min(m.patterns.len -| 1, ordedit.MAX_PATTERN)),
+        .strip_max_off = stripMaxOff(st, cols),
+        .strip_cols = st.rig.colCount(),
     };
 }
 
@@ -378,7 +408,7 @@ fn drawOrders(
         const y = TOP + i;
         const o = m.orders[idx];
         const on_cursor = idx == st.song.order;
-        const focused = on_cursor and st.song.panel == .orders;
+        const focused = on_cursor and st.song.panel == .orders and !st.song.on_ruler;
         const on_playhead = st.playing and idx == st.play_order;
         const rbg = if (on_cursor)
             theme.cursor_row_bg
@@ -460,9 +490,15 @@ fn drawOrders(
 /// the tracker convention, and the only thing that fits over one cell.
 fn drawStripRuler(c: *TextCanvas, st: *const hud.State, x: usize, y: usize, w: usize) void {
     var drawn: usize = 0;
-    var col: usize = 0;
+    // s169: the strip scrolls — it starts at the cursor's column, and
+    // the ruler wears the focus look while the keys are on it
+    const off = @min(st.song.strip_off, st.rig.colCount());
+    var col: usize = off;
     const n = st.rig.colCount();
     var gapped = false;
+    const on = st.song.on_ruler;
+    if (on) c.putRepeat(x, y, w, ' ', theme.focus_fg, theme.focus_bg);
+    const rbg = if (on) theme.focus_bg else theme.bg;
     while (col < n and drawn < w) : (col += 1) {
         const chan = st.rig.colChan(col) orelse continue;
         const sid = st.isSidChan(chan);
@@ -472,13 +508,17 @@ fn drawStripRuler(c: *TextCanvas, st: *const hud.State, x: usize, y: usize, w: u
             if (drawn >= w) break;
         }
         const d: u8 = '0' + @as(u8, @intCast((col + 1) % 10));
-        c.put(x + drawn, y, d, if (sid) theme.sid_hdr else theme.chan_hdr, theme.bg);
+        c.put(x + drawn, y, d, if (on) theme.focus_fg else if (sid) theme.sid_hdr else theme.chan_hdr, rbg);
         drawn += 1;
     }
     // NO SILENT CAPS: a wide rig past the strip's room says so, rather
-    // than letting the map read as "that is all of them"
+    // than letting the map read as "that is all of them" — on both
+    // sides once it scrolls
+    const mark = if (on) theme.focus_fg else theme.accent_hot;
     if (col < n and w > 0)
-        c.put(x + w - 1, y, '\u{00bb}', theme.accent_hot, theme.bg); // »
+        c.put(x + w - 1, y, '\u{00bb}', mark, rbg); // »
+    if (off > 0 and w > 0)
+        c.put(x, y, '\u{00ab}', mark, rbg); // «
 }
 
 /// THE DENSITY STRIP, in the PIXEL layer (m64, session 24).
@@ -515,7 +555,7 @@ pub fn drawPixels(f: *movy.Frame, st: *const hud.State) void {
         const playable = o <= ordedit.MAX_PATTERN and o < m.patterns.len;
 
         var drawn: usize = 0;
-        var col: usize = 0;
+        var col: usize = @min(st.song.strip_off, st.rig.colCount()); // s169: scrolled
         const n = st.rig.colCount();
         var gapped = false;
         while (col < n and drawn < strip_w) : (col += 1) {
