@@ -60,6 +60,28 @@ pub const CursorProbe = struct {
     }
 };
 
+/// XXVIII D3 THE COMMIT FLASH: WHERE THE KEYS WERE on the last drawn
+/// frame, in SCREEN cells — so an edit that lands can light the spot it
+/// landed on. Two sources: a face that KNOWS its cursor says so
+/// (`markKeys`, the pattern grid's cell), and every other face is read
+/// off its own colours — the first run of cells painted in one of
+/// `keys_grounds` (the A1 focus and typing grounds, set by the session
+/// each frame). A module global, not a canvas field: the panes draw
+/// through shorter VIEWS of the same cells, and the spot is the
+/// screen's. The session resets it before each frame's draw.
+pub const KeysSpot = struct {
+    y: usize = 0,
+    x0: usize = 0,
+    x1: usize = 0, // exclusive; x1 == x0 = nothing seen
+    marked: bool = false, // a face said so: no colour guess overrides it
+
+    pub fn empty(self: KeysSpot) bool {
+        return self.x1 <= self.x0;
+    }
+};
+pub var keys_spot: KeysSpot = .{};
+pub var keys_grounds: [2]?Rgb = .{ null, null };
+
 pub const TextCanvas = struct {
     w: usize,
     h: usize,
@@ -200,6 +222,40 @@ pub const TextCanvas = struct {
         // content stops where the pane's furniture begins (viewScroll)
         if (self.content and sy >= vis -| self.tail) return;
         self.cells[sy * self.w + x] = .{ .ch = ch, .fg = fg, .bg = bg };
+        // D3: the first run of a keys ground is where the keys are
+        if (!keys_spot.marked) for (keys_grounds) |g| {
+            const kg = g orelse continue;
+            if (!std.meta.eql(kg, bg)) continue;
+            const sp = &keys_spot;
+            if (sp.empty()) {
+                sp.* = .{ .y = sy, .x0 = x, .x1 = x + 1 };
+            } else if (sp.y == sy and x == sp.x1) sp.x1 = x + 1;
+            break;
+        };
+    }
+
+    /// D3: this face KNOWS where the keys are — `n` cells from (x, y) in
+    /// its own layout — and no colour guess may override it.
+    pub fn markKeys(self: *const TextCanvas, x: usize, y: usize, n: usize) void {
+        if (self.dry or y < self.off) return;
+        const sy = y - self.off;
+        const vis = if (self.vis == 0) self.h else self.vis;
+        if (sy < self.top or sy >= vis or x >= self.w) return;
+        keys_spot = .{ .y = sy, .x0 = x, .x1 = @min(self.w, x + n), .marked = true };
+    }
+
+    /// D3: lean every cell of the run toward `col` by `k` (ground and
+    /// ink alike, the ink toward `ink` so the glyph stays readable on
+    /// a light flash).
+    pub fn flashRun(self: *TextCanvas, sp: KeysSpot, col: Rgb, ink: Rgb, k: f32) void {
+        if (sp.empty() or sp.y >= self.h or k <= 0) return;
+        var x = sp.x0;
+        while (x < @min(sp.x1, self.w)) : (x += 1) {
+            const cell = &self.cells[sp.y * self.w + x];
+            cell.bg = lerp(cell.bg, col, k);
+            cell.fg = lerp(cell.fg, ink, k);
+            if (cell.ch == 0) cell.ch = ' ';
+        }
     }
 
     /// ASCII ONLY — byte-wise, like movy's putStrXY. That is the right
@@ -259,3 +315,14 @@ pub const TextCanvas = struct {
         return out.toOwnedSlice(allocator);
     }
 };
+
+fn lerp(a: Rgb, b: Rgb, t: f32) Rgb {
+    const f = struct {
+        fn one(x: u8, y: u8, u: f32) u8 {
+            const xf: f32 = @floatFromInt(x);
+            const yf: f32 = @floatFromInt(y);
+            return @intFromFloat(xf + (yf - xf) * std.math.clamp(u, 0, 1) + 0.5);
+        }
+    };
+    return .{ .r = f.one(a.r, b.r, t), .g = f.one(a.g, b.g, t), .b = f.one(a.b, b.b, t) };
+}

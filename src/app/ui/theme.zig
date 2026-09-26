@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const movy = @import("movy");
+const motion = @import("motion.zig");
 
 pub const Rgb = movy.core.types.Rgb;
 pub const V3 = movy.color.V3;
@@ -608,10 +609,85 @@ fn sameName(a: []const u8, b: []const u8) bool {
     }
 }
 
-/// Paint with scheme `i` from the next frame on. Out of range = DUET.
+// ------------------------------------------------------- THE MOTION KNOBS
+//
+// XXVIII D (s169). Every animation runs on the FRAME CLOCK (motion.zig) —
+// a length in milliseconds becomes frames at 60 fps, and a headless
+// picture always draws the end state. The CURVES are m64's to pick by
+// feel in his own terminal: `.linear`, `.ease_out` (fast, then settling)
+// or `.ease_in_out` (soft at both ends). Edit, rebuild, look.
+
+/// D1 THE SCHEME CROSSFADE: every palette colour lerps from the old
+/// scheme to the new one. The config write is at once either way.
+pub const scheme_fade_ms: u32 = 500;
+pub const scheme_fade_curve: motion.Curve = .ease_out;
+
+/// D3 THE COMMIT FLASH: an edit that lands (a cell, a nudged value, a
+/// kept name) lights the spot the keys were on in `flash_colour`, and
+/// the light decays over `flash_ms`. `flash_peak` is how far toward
+/// the flash colour the ground goes at the first frame (1 = all the way).
+pub const flash_ms: u32 = 150;
+pub const flash_curve: motion.Curve = .ease_in_out;
+pub const flash_peak: f32 = 0.85;
+
+/// D4 THE STATUS MESSAGE: fades IN from the header's ground, holds at
+/// full white, DIMS to the furniture colour (`text_dim`) and vanishes
+/// where it always did (4 s — his ruling, s169; the pink safety confirm
+/// only fades in, it never dims: its window is still armed). `status_out_ms`
+/// is a last fade to the ground before it goes (0 = it just goes).
+pub const status_in_ms: u32 = 120;
+pub const status_hold_ms: u32 = 1500;
+pub const status_dim_ms: u32 = 800;
+pub const status_out_ms: u32 = 200;
+pub const status_curve: motion.Curve = .ease_out;
+
+/// The flash's colour, re-read every frame (it follows the scheme).
+pub fn flashColour() Rgb {
+    return accent_hot;
+}
+
+/// Paint with scheme `i` from the next frame on, AT ONCE — the start of a
+/// session and `--scheme`. Out of range = DUET. (`fadeTo` is the eye's.)
 pub fn apply(i: usize) void {
     active = if (i < SCHEMES.len) i else 0;
-    const p = &SCHEMES[active].pal;
+    fade = .{};
+    paint(&SCHEMES[active].pal);
+}
+
+/// D1: walk to scheme `i` over `scheme_fade_ms`, starting at frame `now`
+/// from whatever is on the glass THIS frame (a fade interrupted by the
+/// next press starts from where it had got to, never with a jump).
+pub fn fadeTo(i: usize, now: u64) void {
+    inline for (std.meta.fields(Palette)) |f| @field(fade_from, f.name) = @field(@This(), f.name);
+    active = if (i < SCHEMES.len) i else 0;
+    fade = motion.Anim.begin(now, motion.frames(scheme_fade_ms));
+    tick(now);
+}
+
+/// Once a frame, before anything is drawn: the crossfade's colours for
+/// frame `now` (nothing to do once it has landed).
+pub fn tick(now: u64) void {
+    if (fade.len == 0) return;
+    const t = motion.ease(scheme_fade_curve, fade.t(now));
+    const to = &SCHEMES[active].pal;
+    if (t >= 1) {
+        fade = .{};
+        paint(to);
+        return;
+    }
+    var p: Palette = undefined;
+    inline for (std.meta.fields(Palette)) |f| {
+        const a = @field(fade_from, f.name);
+        const b = @field(to, f.name);
+        @field(p, f.name) = if (f.type == V3) mixV3(a, b, t) else mix(a, b, t);
+    }
+    paint(&p);
+}
+
+var fade: motion.Anim = .{};
+var fade_from: Palette = .{};
+
+fn paint(p: *const Palette) void {
     inline for (std.meta.fields(Palette)) |f| @field(@This(), f.name) = @field(p, f.name);
     sw_phrase = text_bright;
     VIZ_BAR_HI = LOGO_PINK;
@@ -1216,4 +1292,26 @@ test "s166: every scheme keeps the cursor, the text and the notes readable" {
         try tst.expect(luma(p.text) - luma(p.header_bg) > 90);
         try tst.expect(sc.blurb.len > 0 and sc.blurb.len <= 60);
     }
+}
+
+test "XXVIII D1: the crossfade walks between two schemes and lands on the new one" {
+    defer apply(0);
+    defer motion.settled = true;
+    motion.settled = false;
+    apply(0);
+    fadeTo(1, 1000);
+    // the first frame is still (almost) the old scheme, the middle is
+    // between the two, and the end frame is exactly the new one
+    try tst.expectEqual(DUET.text, text);
+    tick(1000 + motion.frames(scheme_fade_ms) / 2);
+    try tst.expect(!std.meta.eql(DUET.text, text));
+    try tst.expect(!std.meta.eql(SCHEMES[1].pal.text, text));
+    tick(1000 + motion.frames(scheme_fade_ms));
+    inline for (std.meta.fields(Palette)) |f|
+        try tst.expectEqual(@field(SCHEMES[1].pal, f.name), @field(@This(), f.name));
+    try tst.expectEqual(dots, section_rule); // the aliases re-derive every frame
+    // a dump is SETTLED: the fade lands in the frame it starts
+    motion.settled = true;
+    fadeTo(2, 5000);
+    try tst.expectEqual(SCHEMES[2].pal.text, text);
 }

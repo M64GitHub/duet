@@ -39,7 +39,10 @@ const SCHEME_LIST = blk: {
 var scheme_cli = false;
 /// `--gui-shot`: a scripted frame, which never reads the config's scheme.
 var scripted_shot = false;
+/// `--gui-motion` (XXVIII D): the scripted shot runs its animations.
+var gui_motion = false;
 const insview = @import("ui/insview.zig");
+const motion = @import("ui/motion.zig");
 const canvas_mod = @import("ui/canvas.zig");
 const itl = duet.it.loader;
 const itf = duet.it.format;
@@ -527,11 +530,20 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             // (hidden window + software renderer), frame N is saved as a
             // BMP of the full composite — text COLORS included, which
             // --dump-screen structurally cannot see — then it quits
-            if (i + 2 >= args.len) return usageError("--gui-shot <frames> <out.bmp>");
-            gui_opts.shot_frames = try std.fmt.parseInt(u32, args[i + 1], 10);
+            if (i + 2 >= args.len) return usageError("--gui-shot <frames>[:step:count] <out.bmp>");
+            // XXVIII D THE FRAME STRIP: N:STEP:COUNT saves COUNT frames
+            var fit = std.mem.splitScalar(u8, args[i + 1], ':');
+            gui_opts.shot_frames = try std.fmt.parseInt(u32, fit.first(), 10);
+            if (fit.next()) |s| gui_opts.shot_step = @max(1, try std.fmt.parseInt(u32, s, 10));
+            if (fit.next()) |s| gui_opts.shot_count = @max(1, try std.fmt.parseInt(u32, s, 10));
             scripted_shot = true;
             gui_opts.shot_path = args[i + 2];
             i += 2;
+        } else if (frontend == .gui and std.mem.eql(u8, a, "--gui-motion")) {
+            // XXVIII D: a scripted shot draws every animation SETTLED
+            // (the block's law); this runs them on the frame clock
+            // instead, so a --gui-shot strip can show the motion itself
+            gui_motion = true;
         } else if (frontend == .gui and std.mem.eql(u8, a, "--gui-keys")) {
             // ptydrive's key vocabulary, pushed as real SDL events
             // through the real translate into the live loop
@@ -4335,6 +4347,8 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --gui-shot <n> <out.bmp>
         \\                       run the real session in a hidden window, save
         \\                       frame n as a BMP — text colors included — and quit
+        \\                       (n:step:count saves a strip, out-f<frame>.bmp)
+        \\  --gui-motion         a shot draws animations mid-flight, not settled
         \\  --gui-keys "<tokens>"
         \\                       keys to feed first, through the real SDL translate
         \\                       (tools/ptydrive.py's names: down cdown tab f5 ...;
@@ -13267,6 +13281,7 @@ fn insTextKey(
         .Enter => {
             st.text_edit = false;
             sess.undo.closeRun();
+            st.flash_req = true; // D3: the kept name lights up
             st.setStatus("name kept");
         },
         .Escape => {
@@ -20079,7 +20094,7 @@ fn hushedResample(sess: *Session, want: sidrig.Quality) bool {
 fn stepScheme(st: *hud.State, cfg: *configm.Config, dir: i2) void {
     const n = theme.SCHEMES.len;
     const next = (theme.active + n + @as(usize, if (dir > 0) 1 else n - 1)) % n;
-    theme.apply(next);
+    theme.fadeTo(next, st.frame_no); // D1: the eye walks there, the config is at once
     cfg.setScheme(theme.SCHEMES[next].name);
     var buf: [96]u8 = undefined;
     st.setStatus(std.fmt.bufPrint(&buf, "COLOURS: {s} - kept on this machine", .{
@@ -20306,6 +20321,12 @@ fn projNav(
     // was switched off (it re-homes to that chip's own MODEL switch)
     st.proj_form.setHidden(projview.hiddenMask(st));
     const ev = st.proj_form.key(fk);
+    // XXVIII D3: a value that LANDS lights up — the page's fields are the
+    // song's header, not the undo store's, so the form's commits ask
+    switch (ev) {
+        .num_commit, .num_adjust, .cycled, .text_commit => st.flash_req = true,
+        else => {},
+    }
     // any consumed key other than the second NEW press disarms the confirm
     const prev_until = st.confirm_new_until;
     const was_confirm = st.frame_no < prev_until;
@@ -20966,6 +20987,16 @@ fn runSession(
     // tracker that cannot decode its own PNG still runs, it just has no
     // logo, exactly as `--help` treats it)
     logoview.init(allocator) catch {};
+
+    // THE FRAME CLOCK (XXVIII D): a live session animates; a scripted
+    // shot draws every animation settled unless --gui-motion asks
+    motion.settled = scripted_shot and !gui_motion;
+    defer motion.settled = true;
+
+    // D3's state: the last flash, where it is, the counter it watches
+    var flash: motion.Anim = .{};
+    var flash_spot: canvas_mod.KeysSpot = .{};
+    var flash_edits: u64 = sess.undo.edits;
 
     var next_deadline: i128 = std.time.nanoTimestamp();
     // THE CPU METER's UI half (s64) — the audio thread publishes raw
@@ -23424,6 +23455,20 @@ fn runSession(
 
         st.frame_no += 1;
         st.blink_on = (st.frame_no / 30) % 2 == 0;
+        // THE FRAME CLOCK (XXVIII D): the scheme crossfade's colours for
+        // this frame, before anything reads a colour
+        theme.tick(st.frame_no);
+        // ... and D3 THE COMMIT FLASH: an edit landed during this frame's
+        // input (the undo store counted it; a name's typing waits for
+        // ENTER), so light the spot the keys were on in the LAST drawn
+        // frame — the cell before the cursor stepped on, the chip the
+        // nudge moved
+        if ((sess.undo.edits != flash_edits and !st.text_edit) or st.flash_req) {
+            flash_spot = canvas_mod.keys_spot;
+            flash = motion.Anim.begin(st.frame_no, motion.frames(theme.flash_ms));
+        }
+        flash_edits = sess.undo.edits;
+        st.flash_req = false;
 
         // ---- THE CPU METER (s64): one read of the callback's published
         // counters per drawn frame — the delta since the last frame IS
@@ -23703,6 +23748,9 @@ fn runSession(
 
         // ---- text on top (glyph cells override their two pixels)
         canvas.clear();
+        // D3: this frame's draw says where the keys are
+        canvas_mod.keys_spot = .{};
+        canvas_mod.keys_grounds = .{ theme.focus_bg, theme.type_bg };
         if (st.frame_no < logo_until)
             logoview.drawText(&canvas, &st)
         else
@@ -23711,6 +23759,14 @@ fn runSession(
             filedialog.FileDialog.setDrawConfig(&cfg);
             dlg.draw(&canvas, &st);
         }
+        canvas_mod.keys_grounds = .{ null, null };
+        // D3 THE COMMIT FLASH, over the finished page (0 once it decayed)
+        canvas.flashRun(
+            flash_spot,
+            theme.flashColour(),
+            theme.cursor_fg,
+            (1 - motion.ease(theme.flash_curve, flash.t(st.frame_no))) * theme.flash_peak,
+        );
 
         // ---- on the glass (frontend/*.zig): pixel surface under the
         // cells, glyphs on top — terminal: half-block composite + the

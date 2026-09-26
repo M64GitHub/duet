@@ -575,6 +575,9 @@ pub const Store = struct {
     /// one (so the `*` can disappear when you undo back to it).
     /// Negative = BELOW the save point (undone past it).
     unsaved: i64 = 0,
+    /// Every push, folded or new (XXVIII D3: the commit flash fires
+    /// when this moves — one keystroke that landed is one flash).
+    edits: u64 = 0,
     /// The counter lost its meaning until the next save: an edit
     /// BRANCHED below the save point (its redo path back is gone), or
     /// a record was lost where an edit landed (push's OOM clear).
@@ -611,6 +614,7 @@ pub const Store = struct {
     ) void {
         const st = self.stackFor(scope) orelse return;
         st.stamp = self.tick();
+        self.edits +%= 1;
         self.open_run = run; // the gesture noteCursor will watch
 
         // fold into the open run?

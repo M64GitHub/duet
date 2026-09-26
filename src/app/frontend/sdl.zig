@@ -60,6 +60,10 @@ const SCRIPT_START: u64 = 5; // first scripted key lands after warmup
 pub const Opts = struct {
     shot_frames: u32 = 0, // 0 = live window; N = save at frame N + quit
     shot_path: ?[:0]const u8 = null,
+    // THE FRAME STRIP (XXVIII D): `--gui-shot N:STEP:COUNT` saves COUNT
+    // frames, STEP apart from N, as <stem>-f<frame>.bmp; 1 = one shot
+    shot_step: u32 = 1,
+    shot_count: u32 = 1,
     keys_script: ?[]const u8 = null, // ptydrive vocabulary, space-separated
     log_keys: bool = false, // print every translated key (the parity probe)
     cols: usize = START_COLS, // the window's first grid (--gui-size)
@@ -226,6 +230,7 @@ pub const GuiFrontend = struct {
     lit_rest: []const u8 = &.{}, // chars left of a literal token
     pending_up: ?PushSpec = null,
     shot_done: bool = false,
+    shots_taken: u32 = 0,
     frame_no: u64 = 0, // mirrored from pump; the overlay + script clock
     // the font-size toast
     overlay_buf: [64]u8 = undefined,
@@ -400,8 +405,8 @@ pub const GuiFrontend = struct {
                         .not_owned => if (self.translate(ev.key)) |k| {
                             if (self.opts.log_keys) {
                                 std.debug.print(
-                                    "gui: key type={s} event={s} seq=\"{s}\" shift={} alt={} ctrl={}\n",
-                                    .{ @tagName(k.type), @tagName(k.event), k.sequence, k.shift, k.alt, k.ctrl },
+                                    "gui: key frame={d} type={s} event={s} seq=\"{s}\" shift={} alt={} ctrl={}\n",
+                                    .{ self.frame_no, @tagName(k.type), @tagName(k.event), k.sequence, k.shift, k.alt, k.ctrl },
                                 );
                             }
                             return .{ .key = k };
@@ -726,11 +731,14 @@ pub const GuiFrontend = struct {
 
         // the harness shot reads the backbuffer BEFORE present
         if (self.opts.shot_frames > 0 and !self.shot_done and
-            st.frame_no >= self.opts.shot_frames)
+            st.frame_no >= self.opts.shot_frames + @as(u64, self.shots_taken) * self.opts.shot_step)
         {
-            self.shot_done = true;
-            self.saveShot();
-            self.queue(.quit);
+            self.saveShot(st.frame_no);
+            self.shots_taken += 1;
+            if (self.shots_taken >= self.opts.shot_count) {
+                self.shot_done = true;
+                self.queue(.quit);
+            }
         }
 
         _ = c.SDL_RenderPresent(r);
@@ -757,8 +765,14 @@ pub const GuiFrontend = struct {
         _ = c.SDL_SetWindowTitle(self.window, s.ptr);
     }
 
-    fn saveShot(self: *GuiFrontend) void {
-        const path = self.opts.shot_path orelse return;
+    fn saveShot(self: *GuiFrontend, frame_no: u64) void {
+        const base = self.opts.shot_path orelse return;
+        // a strip names each frame: out.bmp -> out-f0063.bmp
+        var pbuf: [1024]u8 = undefined;
+        const path: [:0]const u8 = if (self.opts.shot_count <= 1) base else blk: {
+            const stem = if (std.mem.endsWith(u8, base, ".bmp")) base[0 .. base.len - 4] else base;
+            break :blk std.fmt.bufPrintZ(&pbuf, "{s}-f{d:0>4}.bmp", .{ stem, frame_no }) catch return;
+        };
         const surf = c.SDL_RenderReadPixels(self.renderer, null) orelse {
             std.debug.print("gui: SDL_RenderReadPixels failed: {s}\n", .{c.SDL_GetError()});
             return;

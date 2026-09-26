@@ -10,6 +10,7 @@ const bounceedit = @import("bounceedit.zig");
 const pcmedit = @import("pcmedit.zig");
 const movy = @import("movy");
 const theme = @import("theme.zig");
+const motion = @import("motion.zig");
 const itf = duet.it.format;
 const swinst = duet.sid.swinst;
 const swmod = duet.sid.swmod;
@@ -732,6 +733,10 @@ pub const State = struct {
     status_buf: [120]u8 = undefined,
     status_len: usize = 0,
     status_until: u64 = 0, // frame_no deadline
+    status_at: u64 = 0, // frame_no it was set (D4: its fade is read off this)
+    /// XXVIII D3: a commit the undo counter cannot see (a kept name —
+    /// its typing was recorded key by key) asks for the flash here.
+    flash_req: bool = false,
     status_important: bool = false, // pink = the safety confirms (m64)
     // footer key hint, built from the LOADED keymap (main.zig) so the
     // line stays truthful when the layout changes
@@ -1027,7 +1032,34 @@ pub const State = struct {
         const n = @min(msg.len, self.status_buf.len);
         @memcpy(self.status_buf[0..n], msg[0..n]);
         self.status_len = n;
+        self.status_at = self.frame_no;
         self.status_until = self.frame_no + 240; // ~4 s at 60 fps
+    }
+
+    /// XXVIII D4: the message's colour at this frame — in from the
+    /// header's ground, held at white, dimmed to the furniture colour,
+    /// and (the last `status_out_ms`) out to the ground before it goes.
+    /// The pink confirm only fades in: its window is armed to the end.
+    /// SETTLED (every headless picture) is the white it always was.
+    pub fn statusColour(self: *const State) Rgb {
+        const full = if (self.status_important) theme.accent_pink else theme.text_bright;
+        if (motion.settled) return full;
+        const now = self.frame_no;
+        const T = struct {
+            fn at(start: u64, ms: u32, now_: u64) f32 {
+                return motion.ease(theme.status_curve, motion.Anim.begin(start, motion.frames(ms)).t(now_));
+            }
+        };
+        const fin = T.at(self.status_at, theme.status_in_ms, now);
+        var col = theme.mix(theme.header_bg, full, fin);
+        if (self.status_important) return col;
+        const dim_at = self.status_at + motion.frames(theme.status_in_ms + theme.status_hold_ms);
+        if (now > dim_at) col = theme.mix(full, theme.text_dim, T.at(dim_at, theme.status_dim_ms, now));
+        if (theme.status_out_ms > 0) {
+            const out_at = self.status_until -| motion.frames(theme.status_out_ms);
+            if (now > out_at) col = theme.mix(col, theme.header_bg, T.at(out_at, theme.status_out_ms, now));
+        }
+        return col;
     }
 
     /// The pink class: safety confirms (NEW over dirty, quit gate).
@@ -2460,7 +2492,8 @@ pub fn drawHeader(c: *TextCanvas, st: *const State) void {
     // transient status (keymap reload etc.) wins the right side
     if (st.status()) |msg| {
         // white so transients stand out; PINK for the safety confirms
-        const col = if (st.status_important) theme.accent_pink else theme.text_bright;
+        // XXVIII D4: in, held, dimmed to the furniture — on the clock
+        const col = st.statusColour();
         // CLIP, never drop: a receipt too long for this terminal used to
         // draw nothing at all, which is the worst of the three answers.
         // (VIII.6 — the same fix as the buffer it comes out of.) The
@@ -3467,6 +3500,8 @@ fn drawCell(
     const cur = row == st.cursor_row and
         (if (st.colChan(col)) |ch| ch == st.cursor_chan else col == st.cursor_chan);
     const bg_cur = if (st.blink_on) theme.cursor_bg else theme.cursor_bg_blink;
+    // XXVIII D3: the grid KNOWS where the keys are — the whole cell
+    if (cur) c.markKeys(x, y, cw -| 1); // the cell, not the gap after it
 
     // unity grid: columns past the IT block are the three SW tracks,
     // each highlighting its OWN transport row — while the songs run in
