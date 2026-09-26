@@ -164,7 +164,7 @@ pub fn followDetailScroll(st: *hud.State, cw: usize, h: usize) void {
     // does, since the scroll leaves the bottom rows exactly where they
     // were. Measured at `h` it reports the truth, which also makes
     // this answer a pure function of the page and not of itself.
-    var probe = canvas.CursorProbe{ .a = theme.accent_pink, .b = theme.cursor_bg };
+    var probe = canvas.CursorProbe{ .a = theme.accent_pink, .b = theme.focus_bg };
     var mc = canvas.TextCanvas.measure(cw, h, &probe);
     drawDetail(&mc, st);
     st.det_reach = @max(probe.reach, DETAIL_TOP);
@@ -288,7 +288,7 @@ pub fn drawImportPopup(c: *TextCanvas, st: *const hud.State) void {
         const y = y0 + 2 + i;
         const on = idx == st.import.sel;
         const fg = if (on) theme.bg else theme.text;
-        const bg = if (on) theme.accent_pink else theme.bg;
+        const bg = if (on) theme.focus_bg else theme.bg;
         c.putRepeat(x0 + 2, y, w - 4, ' ', fg, bg);
         switch (src) {
             .swm => |m| drawImportInsRow(c, m, idx, x0, y, on, fg, bg),
@@ -414,7 +414,7 @@ pub fn drawSeedPopup(c: *TextCanvas, st: *const hud.State) void {
         const y = y0 + 2 + i;
         const on = idx == sel;
         const fg = if (on) theme.bg else theme.text;
-        const bg = if (on) theme.accent_pink else theme.bg;
+        const bg = if (on) theme.focus_bg else theme.bg;
         c.putRepeat(x0 + 2, y, w - 4, ' ', fg, bg);
         drawImportSmpRow(c, m, slots[idx], x0, y, on, fg, bg, true);
     }
@@ -649,10 +649,10 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         // the rack's block stops breathing when the cursor has moved
         // into the editor: one glance says which half the keys reach
         const bg = if (selected)
-            (if (st.blink_on and st.ins_focus == .rack) theme.cursor_bg else theme.cursor_bg_blink)
+            (if (st.ins_focus == .rack) theme.focus_bg else theme.chosen_bg)
         else
             theme.bg;
-        const fg = if (selected) theme.cursor_fg else theme.text;
+        const fg = if (!selected) theme.text else if (st.ins_focus == .rack) theme.focus_fg else theme.chosen_fg;
         if (selected) c.putRepeat(1, y, LIST_W - 1, ' ', fg, bg);
 
         if (idx < it_ins) {
@@ -768,15 +768,15 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         const armed = on_buttons and st.rack_btn == bi;
         const live = st.rackBtnLive(b);
         const fg = if (armed)
-            theme.cursor_fg
+            theme.focus_fg
         else if (live) theme.text_bright else theme.text_dim;
-        const bg = if (armed) theme.cursor_bg else theme.header_bg;
+        const bg = if (armed) theme.focus_bg else theme.button_bg;
         const lbl = b.label();
         const bx = 1 + lay.chips[bi].x;
         const by = btop + lay.chips[bi].row;
-        c.putStr(bx, by, "[", fg, bg);
+        c.put(bx, by, '[', bg, bg); // the chip's own ground: widgets.button
         c.putStr(bx + 1, by, lbl, fg, bg);
-        c.putStr(bx + 1 + lbl.len, by, "]", fg, bg);
+        c.put(bx + 1 + lbl.len, by, ']', bg, bg);
     }
 
     // vertical separator
@@ -1146,7 +1146,7 @@ fn drawItStrip(c: *TextCanvas, st: *const hud.State, inst: *const itf.Instrument
             else => true,
         };
         const fg = if (on_cursor) theme.bg else if (active) theme.accent_pink else if (carries) theme.text else theme.text_dim;
-        const bg = if (on_cursor) theme.accent_pink else theme.bg;
+        const bg = if (on_cursor) theme.focus_bg else theme.bg;
         c.putStr(x, STRIP_Y, lbl, fg, bg);
         x += lbl.len;
         if (i + 1 < insedit.N_SUBPAGES) {
@@ -1268,11 +1268,11 @@ fn btnIdx(fields: anytype, f: anytype) ?usize {
 fn drawSlotBtn(c: *TextCanvas, r: BtnRect, b: screens.SlotBtn, active: bool, lit: bool) void {
     var buf: [24]u8 = undefined;
     const text = std.fmt.bufPrint(&buf, "[{s}]", .{b.label()}) catch b.label();
-    const fg = if (active) theme.bg else if (lit) theme.accent_hot else theme.text_bright;
-    const bg = if (active) theme.accent_pink else theme.bg;
+    const fg = if (active) theme.focus_fg else if (lit) theme.accent_hot else theme.text_bright;
+    const bg = if (active) theme.focus_bg else theme.button_bg;
     const x = DETAIL_X + r.dx;
     c.putRepeat(x, r.y, r.w, ' ', fg, bg);
-    c.putStr(x, r.y, text[0..@min(text.len, r.w)], fg, bg);
+    widgets.chip(c, x, r.y, text[0..@min(text.len, r.w)], fg, bg);
 }
 
 // ---- GENERAL: the parameter grid -----------------------------------
@@ -1413,7 +1413,7 @@ fn ifield(
         return;
     }
     const fg = if (active) theme.bg else ifieldColor(f, v, inst);
-    const bg = if (active) theme.accent_pink else theme.bg;
+    const bg = if (active) theme.focus_bg else theme.bg;
     const n = @min(text.len, r.w);
     c.putRepeat(x, y, r.w, ' ', fg, bg);
     const left = switch (f) {
@@ -1603,7 +1603,7 @@ fn drawItEnvEditor(c: *TextCanvas, st: *const hud.State, inst: *const itf.Instru
         } else {
             const t_s = std.fmt.bufPrint(buf[4..12], "{d}", .{p.tick}) catch "?";
             const t_fg = if (t_on) theme.bg else if (row == 0) theme.text_dim else theme.text;
-            const t_bg = if (t_on) theme.accent_pink else theme.bg;
+            const t_bg = if (t_on) theme.focus_bg else theme.bg;
             c.putRepeat(x + 3, y, 5, ' ', t_fg, t_bg);
             c.putStr(x + 3 + (5 - @min(t_s.len, 5)), y, t_s[0..@min(t_s.len, 5)], t_fg, t_bg);
         }
@@ -1614,7 +1614,7 @@ fn drawItEnvEditor(c: *TextCanvas, st: *const hud.State, inst: *const itf.Instru
         } else {
             const v_s = std.fmt.bufPrint(buf[12..20], "{d}", .{p.value}) catch "?";
             const v_fg = if (v_on) theme.bg else envValColor(env, @intCast(row));
-            const v_bg = if (v_on) theme.accent_pink else theme.bg;
+            const v_bg = if (v_on) theme.focus_bg else theme.bg;
             c.putRepeat(x + 9, y, 4, ' ', v_fg, v_bg);
             c.putStr(x + 9 + (4 - @min(v_s.len, 4)), y, v_s[0..@min(v_s.len, 4)], v_fg, v_bg);
         }
@@ -2072,7 +2072,7 @@ fn sfield(
         return;
     }
     const fg = if (active) theme.bg else smpFieldColor(f, v, smp);
-    const bg = if (active) theme.accent_pink else theme.bg;
+    const bg = if (active) theme.focus_bg else theme.bg;
     const n = @min(text.len, r.w);
     c.putRepeat(x, y, r.w, ' ', fg, bg);
     // numbers sit right in their box (a column of frame counts must line
@@ -2515,10 +2515,10 @@ fn drawStripOsc(c: *TextCanvas, st: *const hud.State, x: usize, on: bool) void {
     // the toggle says its state in the colour, like every other chip on
     // this row: hot while the band is on screen
     const fg = if (on)
-        theme.cursor_fg
+        theme.focus_fg
     else if (st.osc_open) theme.accent_hot else theme.text_bright;
-    const bg = if (on) theme.cursor_bg else theme.bg;
-    c.putStr(x + OSC_DX, DUST_STRIP_Y, OSC_CHIP, fg, bg);
+    const bg = if (on) theme.focus_bg else theme.button_bg;
+    widgets.chip(c, x + OSC_DX, DUST_STRIP_Y, OSC_CHIP, fg, bg);
 }
 
 /// What the strip row's right-hand block costs. WITH the `D##`/`K##`
@@ -2560,9 +2560,9 @@ fn drawSynthStripRight(
     c.putStr(cx, DUST_STRIP_Y, "SLOT", theme.chan_hdr, theme.bg);
     cx += 5;
     const sfg = if (on_chip)
-        theme.cursor_fg
+        theme.focus_fg
     else if (many) theme.accent_hot else theme.text_dim;
-    const sbg = if (on_chip) theme.cursor_bg else theme.bg;
+    const sbg = if (on_chip) theme.focus_bg else theme.bg;
     const chip_w = pick.len + 4;
     c.putRepeat(cx, DUST_STRIP_Y, chip_w, ' ', sfg, sbg);
     c.put(cx, DUST_STRIP_Y, '\u{25c0}', sfg, sbg); // putStr is byte-wise:
@@ -2577,9 +2577,9 @@ fn dustFaceStrip(c: *TextCanvas, st: *const hud.State, x: usize) void {
     for (std.enums.values(dustedit.Face)) |f| {
         const here = f == ed.face;
         const fg = if (here and on)
-            theme.cursor_fg
+            theme.focus_fg
         else if (here) theme.accent_hot else theme.text_dim;
-        const bg = if (here and on) theme.cursor_bg else theme.bg;
+        const bg = if (here and on) theme.focus_bg else theme.bg;
         const lbl = f.label();
         c.putRepeat(dx, DUST_STRIP_Y, lbl.len + 2, ' ', fg, bg);
         c.putStr(dx + 1, DUST_STRIP_Y, lbl, fg, bg);
@@ -2694,9 +2694,9 @@ fn drawDuskDetail(c: *TextCanvas, st: *const hud.State, ki: usize, w: usize) voi
         for (std.enums.values(duskedit.Face)) |f| {
             const here = f == ed.face;
             const fg = if (here and on)
-                theme.cursor_fg
+                theme.focus_fg
             else if (here) theme.accent_hot else theme.text_dim;
-            const bg = if (here and on) theme.cursor_bg else theme.bg;
+            const bg = if (here and on) theme.focus_bg else theme.bg;
             const lbl = f.label();
             c.putRepeat(dx, DUST_STRIP_Y, lbl.len + 2, ' ', fg, bg);
             c.putStr(dx + 1, DUST_STRIP_Y, lbl, fg, bg);
@@ -2764,8 +2764,8 @@ fn drawDuskVoice(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w:
     {
         const on = focused and duskedit.slotOf(ed.cur).f == .name;
         const nm = p.nameTrim();
-        const fg = if (on) theme.cursor_fg else theme.text;
-        const bg = if (on) theme.cursor_bg else theme.bg;
+        const fg = if (on) theme.focus_fg else theme.text;
+        const bg = if (on) theme.focus_bg else theme.bg;
         c.putRepeat(x + 7, y0, duskm.NAME_LEN, ' ', fg, bg);
         c.putStr(x + 7, y0, nm[0..@min(nm.len, duskm.NAME_LEN)], fg, bg);
         if (on and st.text_edit)
@@ -2777,8 +2777,8 @@ fn drawDuskVoice(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w:
     c.putStr(x, y1, "SAMPLE", theme.text_dim, theme.bg);
     {
         const on = focused and duskedit.slotOf(ed.cur).f == .sample;
-        const fg = if (on) theme.cursor_fg else if (p.sample == dflt.sample) theme.value_off else theme.text;
-        const bg = if (on) theme.cursor_bg else theme.bg;
+        const fg = if (on) theme.focus_fg else if (p.sample == dflt.sample) theme.value_off else theme.text;
+        const bg = if (on) theme.focus_bg else theme.bg;
         if (p.sample == 0) {
             c.putStr(x + 7, y1, "BUILT-IN", fg, bg);
         } else {
@@ -2790,16 +2790,16 @@ fn drawDuskVoice(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w:
     c.putStr(x + 17, y1, "FRAME", theme.text_dim, theme.bg);
     {
         const on = focused and duskedit.slotOf(ed.cur).f == .frame_len;
-        const fg = if (on) theme.cursor_fg else if (p.frame_len == dflt.frame_len) theme.value_off else theme.text;
-        const bg = if (on) theme.cursor_bg else theme.bg;
+        const fg = if (on) theme.focus_fg else if (p.frame_len == dflt.frame_len) theme.value_off else theme.text;
+        const bg = if (on) theme.focus_bg else theme.bg;
         const s = std.fmt.bufPrint(&buf, "{d: <4}", .{p.frame_len}) catch "?";
         c.putStr(x + 23, y1, s, fg, bg);
     }
     c.putStr(x + 29, y1, "MORPH", theme.text_dim, theme.bg);
     {
         const on = focused and duskedit.slotOf(ed.cur).f == .morph;
-        const fg = if (on) theme.cursor_fg else if (p.morph == dflt.morph) theme.value_off else theme.text;
-        const bg = if (on) theme.cursor_bg else theme.bg;
+        const fg = if (on) theme.focus_fg else if (p.morph == dflt.morph) theme.value_off else theme.text;
+        const bg = if (on) theme.focus_bg else theme.bg;
         // cast before formatting: {d} on a SIGNED int prints a '+'
         // (GOTCHAS § Zig 0.15)
         const s = std.fmt.bufPrint(&buf, "{d: >3}%", .{@as(u32, @intCast(duskedit.value(p, .morph)))}) catch "?";
@@ -2809,8 +2809,8 @@ fn drawDuskVoice(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w:
     c.putStr(x + 41, y1, "ALIAS", theme.text_dim, theme.bg);
     {
         const on = focused and duskedit.slotOf(ed.cur).f == .alias;
-        const fg = if (on) theme.cursor_fg else if (p.alias == dflt.alias) theme.value_off else theme.text;
-        const bg = if (on) theme.cursor_bg else theme.bg;
+        const fg = if (on) theme.focus_fg else if (p.alias == dflt.alias) theme.value_off else theme.text;
+        const bg = if (on) theme.focus_bg else theme.bg;
         const s: []const u8 = if (p.alias == .clean) "clean" else "raw  ";
         c.putStr(x + 47, y1, s, fg, bg);
     }
@@ -2841,8 +2841,8 @@ fn drawDuskVoice(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w:
         const adsr_dim = nib_dim or p.adsr == dflt.adsr;
         for (nibs, 0..) |f, i| {
             const on = focused and duskedit.slotOf(ed.cur).f == f;
-            const fg = if (on) theme.cursor_fg else if (adsr_dim) theme.value_off else theme.text;
-            const bg = if (on) theme.cursor_bg else theme.bg;
+            const fg = if (on) theme.focus_fg else if (adsr_dim) theme.value_off else theme.text;
+            const bg = if (on) theme.focus_bg else theme.bg;
             const v: u8 = @intCast(duskedit.value(p, f));
             const ch: u8 = if (v < 10) '0' + v else 'A' + (v - 10);
             c.put(x + 7 + i, y2, ch, fg, bg);
@@ -2851,8 +2851,8 @@ fn drawDuskVoice(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w:
     c.putStr(x + 17, y2, "LEVEL", theme.text_dim, theme.bg);
     {
         const on = focused and duskedit.slotOf(ed.cur).f == .amp;
-        const fg = if (on) theme.cursor_fg else if (p.amp == dflt.amp) theme.value_off else theme.text;
-        const bg = if (on) theme.cursor_bg else theme.bg;
+        const fg = if (on) theme.focus_fg else if (p.amp == dflt.amp) theme.value_off else theme.text;
+        const bg = if (on) theme.focus_bg else theme.bg;
         const s = std.fmt.bufPrint(&buf, "{d: >2}", .{p.amp}) catch "?";
         c.putStr(x + 23, y2, s, fg, bg);
     }
@@ -2861,8 +2861,8 @@ fn drawDuskVoice(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w:
     c.putStr(x + 29, y2, "AMP SRC", theme.text_dim, theme.bg);
     {
         const on = focused and duskedit.slotOf(ed.cur).f == .amp_src;
-        const fg = if (on) theme.cursor_fg else if (p.amp_src == dflt.amp_src) theme.value_off else theme.note_col;
-        const bg = if (on) theme.cursor_bg else theme.bg;
+        const fg = if (on) theme.focus_fg else if (p.amp_src == dflt.amp_src) theme.value_off else theme.note_col;
+        const bg = if (on) theme.focus_bg else theme.bg;
         c.putRepeat(x + 37, y2, 5, ' ', fg, bg);
         c.putStr(x + 37, y2, duskedit.ampSrcLabel(p.amp_src), fg, bg);
     }
@@ -2871,8 +2871,8 @@ fn drawDuskVoice(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w:
     c.putStr(x + 44, y2, "TRIG", theme.text_dim, theme.bg);
     {
         const on = focused and duskedit.slotOf(ed.cur).f == .amp_trig;
-        const fg = if (on) theme.cursor_fg else if (p.amp_trig == dflt.amp_trig) theme.value_off else theme.note_col;
-        const bg = if (on) theme.cursor_bg else theme.bg;
+        const fg = if (on) theme.focus_fg else if (p.amp_trig == dflt.amp_trig) theme.value_off else theme.note_col;
+        const bg = if (on) theme.focus_bg else theme.bg;
         c.putRepeat(x + 49, y2, 4, ' ', fg, bg);
         c.putStr(x + 49, y2, duskedit.ampTrigLabel(p.amp_trig), fg, bg);
     }
@@ -2886,22 +2886,22 @@ fn drawDuskVoice(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w:
     c.putStr(x, yf, "FILTER", theme.text_dim, theme.bg);
     {
         const on = focused and duskedit.slotOf(ed.cur).f == .cutoff;
-        const fg = if (on) theme.cursor_fg else if (parked or p.filter.cutoff == dflt.filter.cutoff)
+        const fg = if (on) theme.focus_fg else if (parked or p.filter.cutoff == dflt.filter.cutoff)
             theme.value_off
         else
             theme.text;
-        const bg = if (on) theme.cursor_bg else theme.bg;
+        const bg = if (on) theme.focus_bg else theme.bg;
         const s = std.fmt.bufPrint(&buf, "{X:0>3}", .{@min(p.filter.cutoff, duskm.FILTER_CUTOFF_MAX)}) catch "???";
         c.putStr(x + 7, yf, s, fg, bg);
     }
     c.putStr(x + 17, yf, "RES", theme.text_dim, theme.bg);
     {
         const on = focused and duskedit.slotOf(ed.cur).f == .res;
-        const fg = if (on) theme.cursor_fg else if (parked or p.filter.resonance == dflt.filter.resonance)
+        const fg = if (on) theme.focus_fg else if (parked or p.filter.resonance == dflt.filter.resonance)
             theme.value_off
         else
             theme.text;
-        const bg = if (on) theme.cursor_bg else theme.bg;
+        const bg = if (on) theme.focus_bg else theme.bg;
         const s = std.fmt.bufPrint(&buf, "{X:0>2}", .{p.filter.resonance}) catch "??";
         c.putStr(x + 23, yf, s, fg, bg);
     }
@@ -2914,8 +2914,8 @@ fn drawDuskVoice(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w:
         for (flags) |fl| {
             c.putStr(x + fl.dx, yf, fl.lbl, theme.text_dim, theme.bg);
             const on = focused and duskedit.slotOf(ed.cur).f == fl.f;
-            const fg = if (on) theme.cursor_fg else if (fl.v) theme.note_col else theme.value_off;
-            const bg = if (on) theme.cursor_bg else theme.bg;
+            const fg = if (on) theme.focus_fg else if (fl.v) theme.note_col else theme.value_off;
+            const bg = if (on) theme.focus_bg else theme.bg;
             c.putStr(x + fl.dx + 3, yf, if (fl.v) "on" else "--", fg, bg);
         }
     }
@@ -2923,11 +2923,11 @@ fn drawDuskVoice(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w:
     c.putStr(x + 47, yf, "DRV", theme.text_dim, theme.bg);
     {
         const on = focused and duskedit.slotOf(ed.cur).f == .drive;
-        const fg = if (on) theme.cursor_fg else if (parked or p.filter.drive == dflt.filter.drive)
+        const fg = if (on) theme.focus_fg else if (parked or p.filter.drive == dflt.filter.drive)
             theme.value_off
         else
             theme.text;
-        const bg = if (on) theme.cursor_bg else theme.bg;
+        const bg = if (on) theme.focus_bg else theme.bg;
         const s = std.fmt.bufPrint(&buf, "{d: <3}", .{p.filter.drive}) catch "?";
         c.putStr(x + 51, yf, s, fg, bg);
     }
@@ -2941,32 +2941,32 @@ fn drawDuskVoice(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w:
     c.putStr(x, yv, "VOICES", theme.text_dim, theme.bg);
     {
         const on = focused and duskedit.slotOf(ed.cur).f == .voices;
-        const fg = if (on) theme.cursor_fg else if (p.voices == dflt.voices) theme.value_off else theme.note_col;
-        const bg = if (on) theme.cursor_bg else theme.bg;
+        const fg = if (on) theme.focus_fg else if (p.voices == dflt.voices) theme.value_off else theme.note_col;
+        const bg = if (on) theme.focus_bg else theme.bg;
         const s = std.fmt.bufPrint(&buf, "{d}", .{p.voices}) catch "?";
         c.putStr(x + 7, yv, s, fg, bg);
     }
     c.putStr(x + 17, yv, "STRUM", theme.text_dim, theme.bg);
     {
         const on = focused and duskedit.slotOf(ed.cur).f == .strum;
-        const fg = if (on) theme.cursor_fg else if (pdim or p.strum_ms == dflt.strum_ms) theme.value_off else theme.text;
-        const bg = if (on) theme.cursor_bg else theme.bg;
+        const fg = if (on) theme.focus_fg else if (pdim or p.strum_ms == dflt.strum_ms) theme.value_off else theme.text;
+        const bg = if (on) theme.focus_bg else theme.bg;
         const s = std.fmt.bufPrint(&buf, "{d}ms  ", .{p.strum_ms}) catch "?";
         c.putStr(x + 23, yv, s[0..@min(s.len, 6)], fg, bg);
     }
     c.putStr(x + 29, yv, "WIDTH", theme.text_dim, theme.bg);
     {
         const on = focused and duskedit.slotOf(ed.cur).f == .width;
-        const fg = if (on) theme.cursor_fg else if (pdim or p.width == dflt.width) theme.value_off else theme.text;
-        const bg = if (on) theme.cursor_bg else theme.bg;
+        const fg = if (on) theme.focus_fg else if (pdim or p.width == dflt.width) theme.value_off else theme.text;
+        const bg = if (on) theme.focus_bg else theme.bg;
         const s = std.fmt.bufPrint(&buf, "{d: <2}", .{p.width}) catch "?";
         c.putStr(x + 35, yv, s, fg, bg);
     }
     c.putStr(x + 41, yv, "PHASE", theme.text_dim, theme.bg);
     {
         const on = focused and duskedit.slotOf(ed.cur).f == .phase;
-        const fg = if (on) theme.cursor_fg else if (pdim or p.phase == dflt.phase) theme.value_off else theme.text;
-        const bg = if (on) theme.cursor_bg else theme.bg;
+        const fg = if (on) theme.focus_fg else if (pdim or p.phase == dflt.phase) theme.value_off else theme.text;
+        const bg = if (on) theme.focus_bg else theme.bg;
         c.putStr(x + 47, yv, duskedit.phaseLabel(p.phase), fg, bg);
     }
     // the two grid rows: voice 1 leftmost .. voice 8 rightmost (the
@@ -2982,11 +2982,11 @@ fn drawDuskVoice(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w:
             const v: i32 = duskedit.value(p, f);
             const dv: i32 = duskedit.value(&dflt, f);
             const on = focused and duskedit.slotOf(ed.cur).f == f;
-            const fg = if (on) theme.cursor_fg else if (duskedit.voiceCellDim(p, f) or v == dv)
+            const fg = if (on) theme.focus_fg else if (duskedit.voiceCellDim(p, f) or v == dv)
                 theme.value_off
             else
                 theme.text;
-            const bg = if (on) theme.cursor_bg else theme.bg;
+            const bg = if (on) theme.focus_bg else theme.bg;
             const s = std.fmt.bufPrint(&buf, "{s}{d}", .{
                 @as([]const u8, if (v > 0) "+" else ""), v,
             }) catch "?";
@@ -3198,7 +3198,7 @@ fn kmodCell(
     const on = st.ins_focus == .editor and ed.face == .mod and ed.zone == .fields and
         ed.mod_row == row and ed.mod_col == col;
     const fg = if (on) theme.bg else if (hi) theme.text else theme.value_off;
-    const bg = if (on) theme.accent_pink else theme.bg;
+    const bg = if (on) theme.focus_bg else theme.bg;
     c.putRepeat(dx, y, wid, ' ', fg, bg);
     // an EMPTY cell is one middle dot, as a CODEPOINT (`putStr` is
     // byte-wise — the s83/s85 gotcha, twice bitten)
@@ -3582,7 +3582,7 @@ fn kmacCell(
         return widgets.valueChip(c, dx, y, wid, text[0..@min(text.len, wid, ed.label_len)], true, true);
     // an unbound macro's cells are grey, not the label's blue (s92)
     const fg = if (on) theme.bg else if (hi) theme.text else theme.value_off;
-    const bg = if (on) theme.accent_pink else theme.bg;
+    const bg = if (on) theme.focus_bg else theme.bg;
     c.putRepeat(dx, y, wid, ' ', fg, bg);
     if (text.len == 0) {
         c.put(dx, y, 0x00B7, if (on) fg else theme.dots, bg);
@@ -3665,7 +3665,7 @@ fn duskHeadCell(
     // a clock nothing runs (len 0) shows grey values, not the label's
     // blue (the mixer's s67 rule, the DUST tables' own)
     const fg = if (on) theme.bg else if (dim) theme.value_off else theme.text;
-    const bg = if (on) theme.accent_pink else theme.bg;
+    const bg = if (on) theme.focus_bg else theme.bg;
     c.putRepeat(dx, y, wid, ' ', fg, bg);
     c.putStr(dx, y, text[0..@min(text.len, wid)], fg, bg);
 }
@@ -3735,7 +3735,7 @@ fn drawDuskStep(
     while (col < cols) : (col += 1) {
         const on = focused and ed.col == col;
         const fg = if (on) theme.bg else theme.text;
-        const bg = if (on) theme.accent_pink else theme.bg;
+        const bg = if (on) theme.focus_bg else theme.bg;
         const wid = lay[col][1];
         const cx = dx + lay[col][0];
         if (append or duskStepEmpty(p, tb, row, col)) {
@@ -3894,7 +3894,7 @@ fn dfield(
         .text => theme.text_bright,
         else => if (untouched) theme.value_off else theme.text,
     };
-    const bg = if (active) theme.accent_pink else theme.bg;
+    const bg = if (active) theme.focus_bg else theme.bg;
     c.putRepeat(dx, y, wid, ' ', fg, bg);
     c.putStr(dx, y, text[0..@min(text.len, wid)], fg, bg);
     if (active and s.kind == .text and st.text_edit)
@@ -4327,7 +4327,7 @@ fn dmodCell(
     // a value on an object that is doing NOTHING is grey, not the
     // label's blue (the mixer's s67 rule, here since s92)
     const fg = if (on) theme.bg else if (hi) theme.text else theme.value_off;
-    const bg = if (on) theme.accent_pink else theme.bg;
+    const bg = if (on) theme.focus_bg else theme.bg;
     c.putRepeat(dx, y, wid, ' ', fg, bg);
     // an EMPTY cell is one middle dot, and it is written as a CODEPOINT:
     // `putStr` is byte-wise, so a `·` handed to it arrives as `Â·` (the
@@ -4848,7 +4848,7 @@ fn dmacCell(
         return widgets.valueChip(c, dx, y, wid, text[0..@min(text.len, wid, ed.label_len)], true, true);
     // an unbound macro's cells are grey, not the label's blue (s92)
     const fg = if (on) theme.bg else if (hi) theme.text else theme.value_off;
-    const bg = if (on) theme.accent_pink else theme.bg;
+    const bg = if (on) theme.focus_bg else theme.bg;
     c.putRepeat(dx, y, wid, ' ', fg, bg);
     if (text.len == 0) {
         c.put(dx, y, 0x00B7, if (on) fg else theme.dots, bg);
@@ -4937,7 +4937,7 @@ fn dustHeadCell(
     // a clock nothing runs (len 0) shows grey values, not the label's
     // blue (the mixer's s67 rule, here since s92)
     const fg = if (on) theme.bg else if (dim) theme.value_off else theme.text;
-    const bg = if (on) theme.accent_pink else theme.bg;
+    const bg = if (on) theme.focus_bg else theme.bg;
     c.putRepeat(dx, y, wid, ' ', fg, bg);
     c.putStr(dx, y, text[0..@min(text.len, wid)], fg, bg);
 }
@@ -5018,7 +5018,7 @@ fn drawDustStep(
     while (col < cols) : (col += 1) {
         const on = focused and ed.col == col;
         const fg = if (on) theme.bg else theme.text;
-        const bg = if (on) theme.accent_pink else theme.bg;
+        const bg = if (on) theme.focus_bg else theme.bg;
         const wid = lay[col][1];
         const cx = dx + lay[col][0];
         if (append or dustStepEmpty(p, tb, row, col)) {
@@ -5356,8 +5356,8 @@ fn drawChordFace(c: *TextCanvas, st: *const hud.State, w: usize) void {
 
     // the SELECTOR line — cursor colors while the cursor stands on it
     c.putStr(x, 10, "CHORD", theme.chan_hdr, theme.bg);
-    const sfg = if (ed.on_sel) theme.cursor_fg else theme.accent_hot;
-    const sbg = if (ed.on_sel) theme.cursor_bg else theme.bg;
+    const sfg = if (ed.on_sel) theme.focus_fg else theme.accent_hot;
+    const sbg = if (ed.on_sel) theme.focus_bg else theme.bg;
     // BOTH numbers hex (s50): a bare decimal count next to a hex label
     // reads as one more hex number — VII.3's own trap, one screen over
     const pick = std.fmt.bufPrint(&buf, "{X:0>2}/{X:0>2}", .{
@@ -5390,7 +5390,7 @@ fn drawChordFace(c: *TextCanvas, st: *const hud.State, w: usize) void {
             theme.pink_dim
         else
             theme.text;
-        const bg = if (on) theme.accent_pink else theme.bg;
+        const bg = if (on) theme.focus_bg else theme.bg;
         c.putRepeat(x, y, 26, ' ', fg, bg);
         c.putStr(x, y, text[0..@min(text.len, 26)], fg, bg);
     }
@@ -5429,8 +5429,8 @@ fn drawChordColumn(c: *TextCanvas, st: *const hud.State) void {
     // the SELECTOR is the column's title row (cursor colors on it)
     c.putStr(x, 10, "CHORD", theme.chan_hdr, theme.bg);
     const on_sel = focused and ed.on_sel;
-    const sfg = if (on_sel) theme.cursor_fg else theme.accent_hot;
-    const sbg = if (on_sel) theme.cursor_bg else theme.bg;
+    const sfg = if (on_sel) theme.focus_fg else theme.accent_hot;
+    const sbg = if (on_sel) theme.focus_bg else theme.bg;
     // BOTH numbers hex (s50): a bare decimal count next to a hex label
     // reads as one more hex number — VII.3's own trap, one screen over
     const pick = std.fmt.bufPrint(&buf, "{X:0>2}/{X:0>2}", .{
@@ -5467,7 +5467,7 @@ fn drawChordColumn(c: *TextCanvas, st: *const hud.State) void {
             theme.pink_dim
         else
             theme.text;
-        const bg = if (on) theme.accent_pink else theme.bg;
+        const bg = if (on) theme.focus_bg else theme.bg;
         c.putRepeat(x, y, CHORD_COL_W, ' ', fg, bg);
         c.putStr(x, y, text[0..@min(text.len, CHORD_COL_W)], fg, bg);
     }
@@ -5531,7 +5531,7 @@ fn hfield(
     const active = st.ins_focus == .editor and st.swi_ed.cur.pane == .header and
         st.swi_ed.cur.idx == idx;
     const fg = if (active) theme.bg else fieldColor(f, v);
-    const bg = if (active) theme.accent_pink else theme.bg;
+    const bg = if (active) theme.focus_bg else theme.bg;
     c.putRepeat(x, y, r.w, ' ', fg, bg);
     c.putStr(x, y, text[0..@min(text.len, r.w)], fg, bg);
     // s166: an OPEN name wears the project page's chip — the caret

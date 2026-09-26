@@ -488,7 +488,7 @@ fn drawStrip(
             const n: usize = @min(txt.len, cell.len - 5);
             @memcpy(cell[5 .. 5 + n], txt[0..n]);
             if (on_cursor) {
-                c.putStr(x, r0 + row, &cell, theme.cursor_fg, theme.cursor_bg);
+                c.putStr(x, r0 + row, &cell, theme.focus_fg, theme.focus_bg);
             } else {
                 c.putStr(x, r0 + row, cell[0..5], theme.text_dim, theme.bg);
                 c.putStr(
@@ -516,8 +516,8 @@ fn drawStrip(
             else => false,
         };
         const base: theme.Rgb = if (dimmed) theme.value_off else theme.text;
-        const fg = if (on_cursor) theme.cursor_fg else (state_col orelse base);
-        const bg = if (on_cursor) theme.cursor_bg else theme.bg;
+        const fg = if (on_cursor) theme.focus_fg else (state_col orelse base);
+        const bg = if (on_cursor) theme.focus_bg else theme.bg;
         // pad the cell so the cursor reads as a block, not a word
         var cell: [STRIP_W]u8 = @splat(' ');
         const n = @min(txt.len, cell.len - 3);

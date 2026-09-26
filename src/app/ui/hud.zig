@@ -3251,8 +3251,8 @@ fn haloTint(st: *const State, chan: ?usize, row: usize, base: Rgb) Rgb {
 /// read as a cell and not as a run across the whole line.
 fn paintCellBg(c: *TextCanvas, cw: usize, x: usize, y: usize, block: Rgb, ctx: Rgb) void {
     if (std.meta.eql(block, theme.bg) and std.meta.eql(ctx, theme.bg)) return;
-    c.putRepeat(x, y, cw - 1, ' ', theme.cursor_fg, block);
-    c.put(x + cw - 1, y, ' ', theme.cursor_fg, ctx);
+    c.putRepeat(x, y, cw - 1, ' ', theme.focus_fg, block);
+    c.put(x + cw - 1, y, ' ', theme.focus_fg, ctx);
 }
 
 /// THE END FACE (M26): what a column shows on a row its own block does
@@ -3546,7 +3546,7 @@ fn drawSwmCell(
         const lp = pieceLook(isF(fsel, .param), cur, theme.fx_col, markBg(mask, 3, live, bg), bg);
         drawPiece(c, x + 9, y, if (fx.len == 4) fx[2..4] else "", 2, lp.fg, lp.bg, true);
     } else {
-        drawPiece(c, x + 7, y, fx, 4, if (cur) theme.cursor_fg else theme.fx_col, markBg(mask, 2, live, bg), cur);
+        drawPiece(c, x + 7, y, fx, 4, if (cur) theme.focus_fg else theme.fx_col, markBg(mask, 2, live, bg), cur);
     }
 }
 
@@ -4024,7 +4024,7 @@ pub fn drawSaveReportPopup(c: *TextCanvas, st: *const State) void {
     const armed = st.frame_no < st.save_confirm_until;
     const label = if (armed) "[ ENTER AGAIN: CLEAR ALL ]" else "[ CLEAR ALL ]";
     const bx = x0 + w - label.len - 4;
-    c.putStr(bx, y0 + h - 2, label, if (armed) theme.accent_pink else theme.accent, theme.bg);
+    widgets.chip(c, bx, y0 + h - 2, label, if (armed) theme.accent_pink else theme.text_bright, theme.button_bg);
 
     const hint = " UP/DN scroll  ENTER clears all  ESC ";
     if (hint.len + 4 < w)
@@ -4204,7 +4204,7 @@ pub fn drawNewSwPopup(c: *TextCanvas, st: *const State) void {
         const y = y0 + 2 + i;
         const on = st.newsw_sel == i;
         const fg = if (on) theme.bg else theme.text;
-        const bg = if (on) theme.accent_pink else theme.bg;
+        const bg = if (on) theme.focus_bg else theme.bg;
         c.putRepeat(x0 + 2, y, w - 4, ' ', fg, bg);
         var eb: [4]u8 = undefined;
         for (eb[0..4], l.ext[0..4]) |*o, ch| o.* = std.ascii.toUpper(ch);
@@ -4276,7 +4276,7 @@ pub fn drawOpsPopup(c: *TextCanvas, st: *const State, km: *const kb_mod.Keymap) 
         const y = y0 + 1 + i;
         const on = idx == st.ops.sel;
         const fg = if (on) theme.bg else theme.text;
-        const bg = if (on) theme.accent_pink else theme.bg;
+        const bg = if (on) theme.focus_bg else theme.bg;
         c.putRepeat(x0 + 2, y, w - 4, ' ', fg, bg);
         c.putStr(x0 + 3, y, e.name, fg, bg);
         // ... and the key it duplicates, right-aligned: the fast road,
@@ -4341,7 +4341,7 @@ pub fn drawClipPopup(c: *TextCanvas, st: *const State, km: *const kb_mod.Keymap)
         const y = y0 + 1 + i;
         const on = i == st.clippick.sel;
         const fg = if (on) theme.bg else theme.text;
-        const bg = if (on) theme.accent_pink else theme.bg;
+        const bg = if (on) theme.focus_bg else theme.bg;
         c.putRepeat(x0 + 2, y, w - 4, ' ', fg, bg);
         c.putStr(x0 + 3, y, e.name, fg, bg);
         // the fast road, printed beside the slow one
@@ -4391,7 +4391,7 @@ pub fn drawSeqPopup(c: *TextCanvas, st: *const State) void {
         const y = y0 + 1 + i;
         const on = idx == st.seq_pick.sel;
         const fg = if (on) theme.bg else theme.text;
-        const bg = if (on) theme.accent_pink else theme.bg;
+        const bg = if (on) theme.focus_bg else theme.bg;
         c.putRepeat(x0 + 2, y, w - 4, ' ', fg, bg);
         c.putStr(x0 + 3, y, e.name, fg, bg);
         // the key that does the same thing, right-aligned — the fast
@@ -4468,7 +4468,7 @@ pub fn drawFxPopup(c: *TextCanvas, st: *const State) void {
         const dim = !e.marker and st.fxpick.dim_code != null and
             e.code == st.fxpick.dim_code.?;
         const fg = if (on) theme.bg else if (dim) theme.text_dim else theme.text;
-        const bg = if (on) theme.accent_pink else theme.bg;
+        const bg = if (on) theme.focus_bg else theme.bg;
         // the enum-addressed lists (DUST's two, DUSK's two) have no
         // code column at all: their `code` is an enum ordinal, which
         // is a fact about our storage and not something a reader

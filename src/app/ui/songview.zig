@@ -409,12 +409,12 @@ fn drawOrders(
         // the colour it guarded had never once been drawn.
         const bad = o <= ordedit.MAX_PATTERN and o >= span;
         const pbg = if (focused)
-            (if (st.blink_on) theme.cursor_bg else theme.cursor_bg_blink)
+            theme.focus_bg
         else
             rbg;
         if (focused) c.putRepeat(x0 + PAT_X, y, 3, ' ', theme.text, pbg);
         const pfg = if (focused)
-            theme.cursor_fg
+            theme.focus_fg
         else if (bad)
             theme.accent_pink // names a pattern the song does not have
         else if (o > ordedit.MAX_PATTERN)
@@ -589,24 +589,24 @@ fn drawChannels(
             @as(f32, @floatFromInt(vol)) / @as(f32, @floatFromInt(ordedit.VOL_MAX)),
         );
         cell(c, x + CH_VOL, y, 3, std.fmt.bufPrint(buf, "{d: >3}", .{vol}) catch "",
-            on_cursor and st.song.field == .vol, st.blink_on, vfg, rbg);
+            on_cursor and st.song.field == .vol, vfg, rbg);
 
         var pb: [5]u8 = undefined;
         cell(c, x + CH_PAN, y, 4, ordedit.panText(m.chan_pan[chan], &pb),
-            on_cursor and st.song.field == .pan, st.blink_on, base, rbg);
+            on_cursor and st.song.field == .pan, base, rbg);
 
         drawRoom(c, x + CH_ROOM, y, m.chan_pan[chan], muted, rbg, theme.accent);
 
         if (muted) {
             cell(c, x + CH_MUTE, y, 4, "MUTE",
-                on_cursor and st.song.field == .mute, st.blink_on, theme.mute_red, rbg);
+                on_cursor and st.song.field == .mute, theme.mute_red, rbg);
         } else {
             // an idle mute cell draws NOTHING: four spaces are four
             // opaque cells, and an opaque cell is a black hole punched
             // in the page's backdrop (the same rule the order list's
             // row wash follows around the density strip)
             cell(c, x + CH_MUTE, y, 4, if (on_cursor and st.song.field == .mute) " on " else "",
-                on_cursor and st.song.field == .mute, st.blink_on, theme.dots, rbg);
+                on_cursor and st.song.field == .mute, theme.dots, rbg);
         }
     }
 
@@ -638,7 +638,7 @@ fn drawChannels(
         c.putStr(x + CH_VOL, y, " --", theme.dots, rbg);
         var pbuf: [5]u8 = undefined;
         cell(c, x + CH_PAN, y, 4, chipPan(chip.pan, &pbuf),
-            on_cursor and st.song.field == .pan, st.blink_on, theme.text, rbg);
+            on_cursor and st.song.field == .pan, theme.text, rbg);
         drawRoom(c, x + CH_ROOM, y, chipPanByte(chip.pan), false, rbg, theme.sid_hdr);
         // nothing in the MUTE column: the row is editable now, so the
         // `rig` tag that used to sit there has nothing left to warn about
@@ -651,8 +651,8 @@ fn drawChannels(
         widgets.putJoined(c, x, ny, "chip type (6581/8580) is on the PROJECT page", theme.text_dim);
 }
 
-/// A focusable value cell: inverts under the cursor, blinking like every
-/// other edit cursor in the tracker.
+/// A focusable value cell: the focus look under the cursor (XXVIII A1 —
+/// steady, like every field outside the grid).
 fn cell(
     c: *TextCanvas,
     x: usize,
@@ -660,16 +660,15 @@ fn cell(
     w: usize,
     s: []const u8,
     focused: bool,
-    blink: bool,
     fg: theme.Rgb,
     bg: theme.Rgb,
 ) void {
     const cbg = if (focused)
-        (if (blink) theme.cursor_bg else theme.cursor_bg_blink)
+        theme.focus_bg
     else
         bg;
     if (focused) c.putRepeat(x, y, w, ' ', theme.text, cbg);
-    c.putStr(x, y, s, if (focused) theme.cursor_fg else fg, cbg);
+    c.putStr(x, y, s, if (focused) theme.focus_fg else fg, cbg);
 }
 
 /// THE ROOM: where this column sits in the stereo field, drawn rather

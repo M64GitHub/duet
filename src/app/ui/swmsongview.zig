@@ -144,8 +144,8 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     const on_tmp = st.seq_on_subtune and st.seq_sub_stop == .tempo;
     const on_sub = st.seq_on_subtune and st.seq_sub_stop == .pick;
     c.putStr(3, 3, "SUBTUNE", theme.chan_hdr, theme.bg);
-    const sfg = if (on_sub) theme.cursor_fg else if (subs > 1) theme.accent_hot else theme.text_dim;
-    const sbg = if (on_sub) theme.cursor_bg else theme.bg;
+    const sfg = if (on_sub) theme.focus_fg else if (subs > 1) theme.accent_hot else theme.text_dim;
+    const sbg = if (on_sub) theme.focus_bg else theme.bg;
     const pick = std.fmt.bufPrint(&buf, "{d}/{d}", .{ sub + 1, subs }) catch "";
     c.putRepeat(11, 3, pick.len + 4, ' ', sfg, sbg);
     c.put(11, 3, '\u{25c0}', sfg, sbg); // putStr is byte-wise: codepoints
@@ -158,9 +158,9 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     // and the button is where a first-time user reads that.
     const bx = 13 + pick.len + 4;
     const can_add = subs < sm.subtuneCap();
-    const bfg = if (on_btn) theme.cursor_fg else if (can_add) theme.text_bright else theme.text_dim;
-    const bbg = if (on_btn) theme.cursor_bg else theme.header_bg;
-    c.putStr(bx, 3, "[" ++ BTN_LABEL ++ "]", bfg, bbg);
+    const bfg = if (on_btn) theme.focus_fg else if (can_add) theme.text_bright else theme.text_dim;
+    const bbg = if (on_btn) theme.focus_bg else theme.button_bg;
+    widgets.chip(c, bx, 3, "[" ++ BTN_LABEL ++ "]", bfg, bbg);
 
     // THE SUBTUNE'S TEMPO (s80) — the funktempo pair at the file's
     // tail, the tune's base tempo, one pair per subtune. A VALUE field
@@ -170,8 +170,8 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     var pbuf: [16]u8 = undefined;
     const ptxt = tempoedit.pairText(st.tempo_pair_view, &pbuf);
     const tx = bx + BTN_LABEL.len + 4;
-    const tfg = if (on_tmp) theme.cursor_fg else theme.sid_hdr;
-    const tbg = if (on_tmp) theme.cursor_bg else theme.bg;
+    const tfg = if (on_tmp) theme.focus_fg else theme.sid_hdr;
+    const tbg = if (on_tmp) theme.focus_bg else theme.bg;
     c.putStr(tx, 3, ptxt, tfg, tbg);
 
     const info_x = tx + ptxt.len + 3;
@@ -230,9 +230,9 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
                 // can still stand here, and a cursor you cannot see is
                 // a key that "does nothing" (it refuses with a receipt)
                 if (pos == st.seq_pos and trk == st.seq_track) {
-                    const vbg = if (st.blink_on) theme.cursor_bg else theme.cursor_bg_blink;
-                    c.putRepeat(x, y, CELL_W - 1, ' ', theme.cursor_fg, vbg);
-                    c.putRepeat(x, y, 2, '\u{00b7}', theme.cursor_fg, vbg);
+                    const vbg = theme.focus_bg;
+                    c.putRepeat(x, y, CELL_W - 1, ' ', theme.focus_fg, vbg);
+                    c.putRepeat(x, y, 2, '\u{00b7}', theme.focus_fg, vbg);
                 } else c.putRepeat(x, y, 2, '\u{00b7}', theme.dots, rbg);
                 continue;
             };
@@ -242,7 +242,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
                 swmod.seqEntryAt(seq, st.swm_seqs[trk]) == pos;
             const cur = on_cursor_row and trk == st.seq_track;
             const bg = if (cur)
-                (if (st.blink_on) theme.cursor_bg else theme.cursor_bg_blink)
+                theme.focus_bg
             else if (live)
                 theme.playhead_sid_bg
             else
@@ -250,7 +250,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             var ebuf: [4]u8 = undefined;
             const txt = entryText(displayEntry(seq, step.entry), &ebuf);
             if (cur or live) c.putRepeat(x, y, CELL_W - 1, ' ', theme.text, bg);
-            c.putStr(x, y, txt, if (cur) theme.cursor_fg else entryColor(step.entry), bg);
+            c.putStr(x, y, txt, if (cur) theme.focus_fg else entryColor(step.entry), bg);
         }
     }
     widgets.scrollbar(c, 3 + POS_W + n_vis * CELL_W, TOP, visible, rows, visible, first);
@@ -314,8 +314,8 @@ fn drawTempoPane(c: *TextCanvas, st: *const hud.State, sm: *const swmod.SwModule
 
     // the selector line, the subtune picker's look one row set over
     const on_sel = in_zone and ed.on_sel;
-    const sfg = if (on_sel) theme.cursor_fg else if (in_zone) theme.accent_hot else theme.sid_hdr;
-    const sbg = if (on_sel) theme.cursor_bg else theme.bg;
+    const sfg = if (on_sel) theme.focus_fg else if (in_zone) theme.accent_hot else theme.sid_hdr;
+    const sbg = if (on_sel) theme.focus_bg else theme.bg;
     c.putStr(x, 5, "TEMPO", theme.chan_hdr, theme.bg);
     const pick = std.fmt.bufPrint(&buf, "{X:0>2}/{X:0>2}", .{ ed.prog, tempoedit.MAX_PROG }) catch "";
     c.putRepeat(x + 6, 5, pick.len + 4, ' ', sfg, sbg);
@@ -337,17 +337,17 @@ fn drawTempoPane(c: *TextCanvas, st: *const hud.State, sm: *const swmod.SwModule
         const y = TOP + i;
         const cur = in_zone and !ed.on_sel and row == ed.row;
         const bg = if (cur)
-            (if (st.blink_on) theme.cursor_bg else theme.cursor_bg_blink)
+            theme.focus_bg
         else
             theme.bg;
-        if (cur) c.putRepeat(x, y, PANE_W - 3, ' ', theme.cursor_fg, bg);
+        if (cur) c.putRepeat(x, y, PANE_W - 3, ' ', theme.focus_fg, bg);
         const txt = tempoedit.rowText(v, row, &buf);
-        const fg = if (cur) theme.cursor_fg else if (row < n) theme.text_bright else theme.dots;
+        const fg = if (cur) theme.focus_fg else if (row < n) theme.text_bright else theme.dots;
         c.putStr(x, y, txt, fg, bg);
         // the loop mark: « (JetBrains Mono has no ↺ — the GUI shot
         // catches a missing glyph as '?', the VI.3 lesson re-learned)
         if (row + 1 == n and v.terminated)
-            c.put(x + 8, y, '\u{00ab}', if (cur) theme.cursor_fg else theme.sid_hdr, bg);
+            c.put(x + 8, y, '\u{00ab}', if (cur) theme.focus_fg else theme.sid_hdr, bg);
     }
 
     // the gauge and the teachers, below the rows (guarded off the

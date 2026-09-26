@@ -268,14 +268,14 @@ fn drawStrip(
     for (sends, 0..) |v, si| {
         const on_cursor = selected and st.fx_cur.slot == si;
         const fg = if (on_cursor)
-            theme.cursor_fg
+            theme.focus_fg
         else if (driven[si])
             theme.fx_duet // the GRID is writing this one (M33)
             // a strip pouring NOTHING into this unit is a value nobody
             // is reading — grey, like every other dead one (s67), and
             // its glance dots go with it
         else if (v > 0) theme.FX_INK[si] else theme.value_off;
-        const bg = if (on_cursor) theme.cursor_bg else theme.bg;
+        const bg = if (on_cursor) theme.focus_bg else theme.bg;
         var cell: [STRIP_W]u8 = @splat(' ');
         var vb: [4]u8 = undefined;
         const txt = std.fmt.bufPrint(&vb, "{d}", .{v}) catch "?";
@@ -489,7 +489,7 @@ fn drawRow(c: *TextCanvas, r: Row) void {
     const vn = @min(r.value.len, @as(usize, 5));
     @memcpy(cell[vx .. vx + vn], r.value[0..vn]);
     if (r.on_cursor) {
-        c.putStr(r.x, r.y, cell[0..w], theme.cursor_fg, theme.cursor_bg);
+        c.putStr(r.x, r.y, cell[0..w], theme.focus_fg, theme.focus_bg);
         return;
     }
     c.putStr(r.x, r.y, cell[0..vx], r.label_ink orelse theme.text_dim, bg);

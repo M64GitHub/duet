@@ -131,7 +131,7 @@ fn drawSetup(c: *canvas_mod.TextCanvas, st: *const hud.State, o: Origin) void {
                 .dusk => std.fmt.bufPrint(&lb, "DUSK{d}", .{sp.idx + 1}) catch "DUSK",
             };
             const fg = if (curs)
-                theme.cursor_fg
+                theme.focus_fg
             else if (sp.muted)
                 theme.mute_red
             else if (sp.empty)
@@ -140,7 +140,7 @@ fn drawSetup(c: *canvas_mod.TextCanvas, st: *const hud.State, o: Origin) void {
                 theme.text_bright
             else
                 theme.text_dim;
-            const bg = if (curs) theme.cursor_bg else theme.bg;
+            const bg = if (curs) theme.focus_bg else theme.bg;
             c.put(x, y, tick, fg, bg);
             c.putStr(x + 1, y, lab, fg, bg);
         }

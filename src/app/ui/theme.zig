@@ -634,6 +634,12 @@ pub fn apply(i: usize) void {
     section_rule = dots;
     section_hdr = text;
     STRIP_PCM_HI = LOGO_ICE;
+    focus_bg = accent_pink;
+    focus_fg = bg;
+    type_bg = cursor_bg;
+    chosen_bg = cursor_bg_blink;
+    chosen_fg = cursor_fg;
+    button_bg = mix(header_bg, accent, button_tint);
 }
 
 // ------------------------------------------------------------- text (Rgb)
@@ -678,6 +684,25 @@ pub var fx_duet: Rgb = DUET.fx_duet;
 pub var dots: Rgb = DUET.dots;
 pub var rownum: Rgb = DUET.rownum;
 pub var rownum_beat: Rgb = DUET.rownum_beat;
+
+// ------------------------------------ ONE "SELECTED" LANGUAGE (XXVIII A1)
+// Three states, one look each, on every page (m64, s166c): FOCUS is
+// where the keys go — the pink the grid's edit field has always worn,
+// now on a list row, a chip, a button, a card's field; TYPING is a field
+// opened for text — the ice ground with the pink caret; CHOSEN is what is
+// picked while the keys are somewhere else — the quiet blue a list keeps
+// when the editor beside it has the cursor. The grid keeps its own pair
+// (the pink field inside the ice cell, and the ice row bar) by his word.
+// All five re-derived by apply() from the scheme's own colours.
+pub var focus_bg: Rgb = DUET.accent_pink;
+pub var focus_fg: Rgb = DUET.bg;
+pub var type_bg: Rgb = DUET.cursor_bg;
+pub var chosen_bg: Rgb = DUET.cursor_bg_blink;
+pub var chosen_fg: Rgb = DUET.cursor_fg;
+/// A BUTTON IS A CHIP (XXVIII A2): the value chips' tinted ground, a
+/// step toward the accent so a verb reads as pressable beside a value.
+pub const button_tint: f32 = 0.16;
+pub var button_bg: Rgb = mix(DUET.header_bg, DUET.accent, button_tint);
 
 pub var cursor_bg: Rgb = DUET.cursor_bg;
 pub var cursor_bg_blink: Rgb = DUET.cursor_bg_blink;

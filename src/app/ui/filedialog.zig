@@ -773,7 +773,7 @@ pub const FileDialog = struct {
         c.put(x0 + 2, y0 + 2, '\u{276F}', theme.accent, theme.bg);
         c.putStr(x0 + 4, y0 + 2, self.query(), theme.text_bright, theme.bg);
         if (st.blink_on)
-            c.put(x0 + 4 + self.query_len, y0 + 2, '\u{2588}', theme.cursor_bg, theme.bg);
+            c.put(x0 + 4 + self.query_len, y0 + 2, '\u{2588}', theme.focus_bg, theme.bg);
         c.putRepeat(x0 + 1, y0 + 3, r.w - 2, '─', theme.dots, theme.bg);
 
         // list

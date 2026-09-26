@@ -169,7 +169,7 @@ pub fn draw(c: *TextCanvas, st: *const hud.State, km: *const kb.Keymap) void {
             x += 3;
         }
         const cur = i == page;
-        if (cur) c.putRepeat(x -| 1, sy, n.len + 2, ' ', theme.cursor_fg, theme.header_bg);
+        if (cur) c.putRepeat(x -| 1, sy, n.len + 2, ' ', theme.focus_fg, theme.header_bg);
         c.putStr(x, sy, n, if (cur) theme.text_bright else theme.text_dim, if (cur) theme.header_bg else theme.bg);
         x += n.len;
     }
@@ -394,7 +394,7 @@ fn drawScreenList(p: *Pane, st: *const hud.State, x: usize, y0: usize) void {
                 cx,
                 y0 + ry,
                 name,
-                if (cur) theme.cursor_fg else theme.text_dim,
+                if (cur) theme.focus_fg else theme.text_dim,
                 if (cur) theme.playhead_bg else theme.bg,
             );
             cx += name.len + 1;

@@ -62,6 +62,8 @@ pub const Opts = struct {
     shot_path: ?[:0]const u8 = null,
     keys_script: ?[]const u8 = null, // ptydrive vocabulary, space-separated
     log_keys: bool = false, // print every translated key (the parity probe)
+    cols: usize = START_COLS, // the window's first grid (--gui-size)
+    rows: usize = START_ROWS,
 };
 
 // ---------------------------------------------------------------------------
@@ -254,8 +256,8 @@ pub const GuiFrontend = struct {
         if (headless) win_flags |= c.SDL_WINDOW_HIDDEN;
         const window = c.SDL_CreateWindow(
             "DUET",
-            cw * @as(c_int, @intCast(START_COLS)),
-            CELL_H_DEFAULT * @as(c_int, @intCast(START_ROWS)),
+            cw * @as(c_int, @intCast(opts.cols)),
+            CELL_H_DEFAULT * @as(c_int, @intCast(opts.rows)),
             win_flags,
         ) orelse {
             std.debug.print("gui: SDL_CreateWindow failed: {s}\n", .{c.SDL_GetError()});
@@ -282,9 +284,9 @@ pub const GuiFrontend = struct {
         var font = try Font.init(allocator, renderer, CELL_H_DEFAULT);
         errdefer font.deinit();
 
-        const pixel_tex = try makePixelTex(renderer, START_COLS, START_ROWS);
+        const pixel_tex = try makePixelTex(renderer, opts.cols, opts.rows);
         errdefer c.SDL_DestroyTexture(pixel_tex);
-        const pix_staging = try allocator.alloc(u8, START_COLS * START_ROWS * 2 * 4);
+        const pix_staging = try allocator.alloc(u8, opts.cols * opts.rows * 2 * 4);
         errdefer allocator.free(pix_staging);
 
         var self = GuiFrontend{
@@ -294,8 +296,8 @@ pub const GuiFrontend = struct {
             .font = font,
             .pixel_tex = pixel_tex,
             .pix_staging = pix_staging,
-            .cols = START_COLS,
-            .rows = START_ROWS,
+            .cols = opts.cols,
+            .rows = opts.rows,
             .script_rest = opts.keys_script orelse &.{},
         };
         _ = self.recomputeGrid(); // letterbox offsets for the start size

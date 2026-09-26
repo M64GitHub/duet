@@ -340,17 +340,37 @@ pub fn putJoined(c: *TextCanvas, x: usize, y: usize, s: []const u8, fg: theme.Rg
     }
 }
 
-/// A button chip: "[ LABEL ]", focus inverts to cursor colors.
+/// A BUTTON IS A CHIP (XXVIII A2): `[ LABEL ]` is drawn as a tinted
+/// ground the width of the bracketed word, and the brackets themselves
+/// are inked IN THAT GROUND — the eye sees a chip, the text layer (every
+/// dump, every test, every doc quoting `[ OPEN ]`) still says "button"
+/// in the same cells. Focus is the one focus look (theme § ONE
+/// "SELECTED" LANGUAGE).
 pub fn button(c: *TextCanvas, x: usize, y: usize, label: []const u8, is_focused: bool) void {
-    const fg = if (is_focused) theme.cursor_fg else theme.text_bright;
-    const bg = if (is_focused) theme.cursor_bg else theme.header_bg;
-    c.putStr(x, y, "[ ", fg, bg);
+    const fg = if (is_focused) theme.focus_fg else theme.text_bright;
+    const bg = if (is_focused) theme.focus_bg else theme.button_bg;
+    c.putStr(x, y, "[ ", bg, bg);
     c.putStr(x + 2, y, label, fg, bg);
-    c.putStr(x + 2 + label.len, y, " ]", fg, bg);
+    c.putStr(x + 2 + label.len, y, " ]", bg, bg);
 }
 
-/// A value chip, w cells wide: focused inverts, editing appends a
-/// block cursor. Value is padded/truncated to fit.
+/// The compact twin: `text` is already bracketed (`[CLEAR]`, `[OSC]`),
+/// drawn on the chip ground with its first and last byte inked away.
+/// `fg`/`bg` are the caller's (a chip can be lit, armed or refused);
+/// pass `theme.button_bg` for a resting one.
+pub fn chip(c: *TextCanvas, x: usize, y: usize, text: []const u8, fg: theme.Rgb, bg: theme.Rgb) void {
+    if (text.len < 2 or text[0] != '[' or text[text.len - 1] != ']') {
+        c.putStr(x, y, text, fg, bg);
+        return;
+    }
+    c.put(x, y, '[', bg, bg);
+    c.putStr(x + 1, y, text[1 .. text.len - 1], fg, bg);
+    c.put(x + text.len - 1, y, ']', bg, bg);
+}
+
+/// A value chip, w cells wide: focused wears the focus look; OPEN for
+/// typing it is the ice box with the pink caret (the TYPING look).
+/// Value is padded/truncated to fit.
 pub fn valueChip(
     c: *TextCanvas,
     x: usize,
@@ -360,8 +380,8 @@ pub fn valueChip(
     is_focused: bool,
     is_editing: bool,
 ) void {
-    const fg = if (is_focused) theme.cursor_fg else theme.text;
-    const bg = if (is_focused) theme.cursor_bg else theme.header_bg;
+    const fg = if (is_editing) theme.cursor_fg else if (is_focused) theme.focus_fg else theme.text;
+    const bg = if (is_editing) theme.type_bg else if (is_focused) theme.focus_bg else theme.header_bg;
     c.putRepeat(x, y, w, ' ', fg, bg);
     const n = @min(value.len, w);
     c.putStr(x, y, value[0..n], fg, bg);

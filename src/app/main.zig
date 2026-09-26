@@ -538,6 +538,15 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             if (i + 1 >= args.len) return usageError("--gui-keys \"<tokens>\"");
             gui_opts.keys_script = args[i + 1];
             i += 1;
+        } else if (frontend == .gui and std.mem.eql(u8, a, "--gui-size")) {
+            // the window's grid in CELLS (XXVIII: the contact sheets
+            // shoot 99x27, 80x24 and a big window) — default 120x40
+            if (i + 1 >= args.len) return usageError("--gui-size <cols>x<rows>");
+            const sz = args[i + 1];
+            const xpos = std.mem.indexOfScalar(u8, sz, 'x') orelse return usageError("--gui-size <cols>x<rows>");
+            gui_opts.cols = std.fmt.parseInt(usize, sz[0..xpos], 10) catch return usageError("--gui-size <cols>x<rows>");
+            gui_opts.rows = std.fmt.parseInt(usize, sz[xpos + 1 ..], 10) catch return usageError("--gui-size <cols>x<rows>");
+            i += 1;
         } else if (frontend == .gui and std.mem.eql(u8, a, "--gui-log")) {
             gui_opts.log_keys = true; // print every translated key
         } else if (std.mem.eql(u8, a, "--render")) {
