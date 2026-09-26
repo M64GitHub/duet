@@ -20,8 +20,10 @@ pub const v3 = movy.color.v3;
 // changes: `.{ .bg = ..., ... }`. `apply` copies one in and re-derives the
 // aliases (`sw_phrase` is `text_bright`, whatever that is today). The
 // colours that CARRY MEANING rather than mood stay constants in every
-// scheme: the four FX units' hues, the clip red, the SID amber and the
-// synth families' strips — a scheme may move the room, never the facts.
+// scheme: the four FX units' hues, the clip red, MUTE red / SOLO green and
+// the two synth families' strips — a scheme may move the room, never the
+// facts. The SID's own warm colour IS the scheme's since s166b: it only
+// has to differ from the PCM side, and each scheme picks its own.
 // And `bg` stays black in every one: the terminal's clear and the GUI's
 // letterbox are black, and a page ground that differed would frame itself.
 // Nothing here is saved with a song: the pick is the user's config.
@@ -97,6 +99,14 @@ pub const Palette = struct {
     MIX_MASTER_HI: V3 = v3(0.88, 0.95, 1.00),
     PULSE_BEAT: V3 = v3(0.55, 0.20, 0.75),
     PULSE_NOTE: V3 = v3(0.16, 0.45, 0.95),
+    // THE CHIPS' OWN WARM COLOUR (s166b, m64: "we can also include
+    // SID-amber into the palette. It is just a differentiator"): the
+    // density strip's SID half, the chip's ADSR minis, the SID note flash
+    // — with `sid_hdr`/`mode_badge` the one colour that says "chip here"
+    STRIP_SID_LO: V3 = v3(0.26, 0.11, 0.010),
+    STRIP_SID_HI: V3 = v3(1.00, 0.74, 0.28),
+    MIX_ADSR: V3 = v3(0.62, 0.38, 0.10),
+    PULSE_NOTE_SID: V3 = v3(0.85, 0.50, 0.12),
 };
 
 /// The ice-on-black DUET was born in — and every scheme's starting point.
@@ -320,11 +330,271 @@ const PHOSPHOR: Palette = .{
     .PULSE_NOTE = v3(0.70, 0.45, 0.10),
 };
 
+// ------------------------------------------------ THE DERIVED SCHEMES (s166b)
+//
+// Seventy hand-set values per scheme is how a palette drifts: a row bar a
+// shade too warm, a dot that outshines its label. The six named schemes
+// below are each FIFTEEN decisions — a ground hue, the text ramp, three
+// accents, the four cell classes, the cursor, the chip colour, the logo's
+// two ends — and `derive` spends them the same way every time: surfaces
+// are the ground hue darkened, glows are the accents lit, the hierarchy
+// (dots < sep < dim < text < bright) holds by construction. `lift` is the
+// contrast knob: above 1 the furniture and the rules stand forward and the
+// row bars sink (the high-contrast schemes); below 1 it all melts back.
+
+const Keys = struct {
+    ground: Rgb, // the hue every dark surface is made of
+    text: Rgb,
+    dim: Rgb,
+    bright: Rgb,
+    accent: Rgb, // links, headers' second voice, the PCM glow
+    hot: Rgb, // the selected thing
+    mark: Rgb, // the highlight: an active field, specials, the beat pulse
+    note: Rgb,
+    ins: Rgb,
+    vol: Rgb,
+    fx: Rgb,
+    cursor: Rgb,
+    sid: Rgb, // the chips' own warm colour
+    logo_a: V3, // the logotype's top — and the waveform's crest
+    logo_b: V3, // ... its bottom, and the quiet end of the wave
+    lift: f32 = 1.0,
+    /// how far the dark SURFACES (header, chips, row bars) rise: a
+    /// NEUTRAL ground reads darker than a saturated one at the same
+    /// value, so a grey scheme lifts them to be seen at all
+    surface: f32 = 1.0,
+};
+
+fn darken(x: Rgb, f: f32) Rgb {
+    return mix(c(0, 0, 0), x, f);
+}
+
+fn lit(x: Rgb, f: f32) V3 {
+    return v3(
+        @as(f32, @floatFromInt(x.r)) / 255.0 * f,
+        @as(f32, @floatFromInt(x.g)) / 255.0 * f,
+        @as(f32, @floatFromInt(x.b)) / 255.0 * f,
+    );
+}
+
+fn derive(k: Keys) Palette {
+    @setEvalBranchQuota(20000);
+    const white = v3(1, 1, 1);
+    const grey = c(k.ground.r / 3 + k.ground.g / 3 + k.ground.b / 3, k.ground.r / 3 + k.ground.g / 3 + k.ground.b / 3, k.ground.r / 3 + k.ground.g / 3 + k.ground.b / 3);
+    // the row bars sink a little as the furniture lifts — never so far that
+    // the beat grid or a value chip's ground goes (s166b: at 0.55 VOLTAGE
+    // lost its beat rows and OBSIDIAN its chips)
+    const bar = @max(0.85, 2.0 - k.lift) * k.surface;
+    return .{
+        .header_bg = darken(k.ground, 0.11 * bar),
+        .text = k.text,
+        .text_dim = k.dim,
+        .text_bright = k.bright,
+        .value_off = mix(darken(k.dim, 0.55), darken(grey, 0.55), 0.5),
+        .table_hdr = mix(k.dim, k.text, 0.45),
+        .accent = k.accent,
+        .accent_hot = k.hot,
+        .accent_pink = k.mark,
+        .pink_dim = darken(k.mark, 0.68),
+        .sep = darken(k.ground, 0.48 * k.lift),
+        .note_col = k.note,
+        .ins_col = k.ins,
+        .vol_col = k.vol,
+        .fx_col = k.fx,
+        .dots = darken(k.ground, 0.30 * k.lift),
+        .rownum = k.dim,
+        .rownum_beat = mix(k.accent, k.bright, 0.35),
+        .cursor_bg = k.cursor,
+        .cursor_bg_blink = darken(k.cursor, 0.55),
+        .cursor_fg = darken(k.ground, 0.05),
+        .playhead_bg = darken(k.ground, 0.24 * bar),
+        .playhead_sid_bg = mix(darken(k.ground, 0.12 * bar), darken(k.sid, 0.20 * bar), 0.6),
+        .playhead_echo_bg = darken(k.ground, 0.17 * bar),
+        .cursor_row_bg = darken(k.ground, 0.30 * bar),
+        .cursor_row_bg_sid = darken(grey, 0.24 * bar),
+        .row_beat_bg = darken(k.ground, 0.10 * bar),
+        .mark_bg = darken(k.accent, 0.42),
+        .lap_bg = darken(k.mark, 0.15),
+        .chan_hdr = mix(k.dim, k.accent, 0.30),
+        .sid_hdr = k.sid,
+        .mode_badge = k.sid,
+        .phrase_end = darken(k.ground, 0.40 * k.lift),
+        .phrase_len = darken(k.dim, 0.80),
+        .paper_beat = darken(k.mark, 0.38),
+        .paper_note = darken(k.accent, 0.40),
+        .paper_note_sid = darken(k.sid, 0.45),
+        .BG_TOP = lit(k.ground, 0.014),
+        .BG_BOT = lit(k.ground, 0.040),
+        .GLOW_STRIP = lit(k.accent, 0.80),
+        .CURSOR_GLOW = lit(k.accent, 0.85),
+        .MOTE = lit(k.ground, 0.36),
+        .LOGO_ICE = k.logo_a,
+        .LOGO_PINK = k.logo_b,
+        .VIZ_BAR_LO = lit(k.accent, 0.20),
+        .VIZ_TIP = mixV3(k.logo_b, white, 0.55),
+        .VIZ_PEAK = mixV3(k.logo_a, white, 0.30),
+        .VIZ_SLOT = lit(k.ground, 0.06),
+        .VIZ_SCOPE = k.logo_a,
+        .VIZ_SCOPE_GLOW = lit(k.mark, 0.60),
+        .VIZ_BASELINE = lit(k.ground, 0.32),
+        .WAVE_SLOT = lit(k.ground, 0.035),
+        .WAVE_BASE = lit(k.ground, 0.36),
+        .WAVE_LOOP_BG = lit(k.mark, 0.10),
+        .WAVE_SUS_BG = lit(k.accent, 0.10),
+        .WAVE_MARK_SUS = lit(k.accent, 1.0),
+        .WAVE_SEAM = mixV3(k.logo_a, white, 0.70),
+        .ENV_NODE = mixV3(k.logo_a, white, 0.30),
+        .STRIP_SLOT = lit(k.ground, 0.045),
+        .STRIP_PCM_LO = lit(k.accent, 0.30),
+        .MIX_MASTER_LO = lit(k.ground, 0.30),
+        .MIX_MASTER_HI = mixV3(k.logo_a, white, 0.50),
+        .PULSE_BEAT = lit(k.mark, 0.60),
+        .PULSE_NOTE = lit(k.accent, 0.80),
+        .STRIP_SID_LO = lit(k.sid, 0.26),
+        .STRIP_SID_HI = lit(k.sid, 1.0),
+        .MIX_ADSR = lit(k.sid, 0.62),
+        .PULSE_NOTE_SID = lit(k.sid, 0.82),
+    };
+}
+
+/// NEBULA — a violet cloud with a pink star in it. Smooth: lavender text,
+/// soft furniture, the chips in peach-gold.
+const NEBULA = derive(.{
+    .ground = c(120, 70, 210),
+    .text = c(200, 184, 240),
+    .dim = c(132, 108, 188),
+    .bright = c(244, 236, 255),
+    .accent = c(172, 124, 255),
+    .hot = c(222, 196, 255),
+    .mark = c(255, 118, 200),
+    .note = c(240, 232, 255),
+    .ins = c(192, 152, 255),
+    .vol = c(164, 172, 250),
+    .fx = c(150, 124, 212),
+    .cursor = c(218, 194, 255),
+    .sid = c(255, 192, 122),
+    .logo_a = v3(0.82, 0.68, 1.00),
+    .logo_b = v3(1.00, 0.36, 0.74),
+    .lift = 0.9,
+});
+
+/// ABYSS — the deep sea: teal glass, aquamarine light, a coral reef for
+/// the chips. Smooth.
+const ABYSS = derive(.{
+    .ground = c(24, 132, 156),
+    .text = c(150, 214, 216),
+    .dim = c(78, 144, 156),
+    .bright = c(226, 252, 250),
+    .accent = c(56, 208, 214),
+    .hot = c(156, 246, 236),
+    .mark = c(88, 240, 188),
+    .note = c(222, 250, 248),
+    .ins = c(100, 220, 232),
+    .vol = c(122, 190, 214),
+    .fx = c(82, 160, 176),
+    .cursor = c(160, 240, 232),
+    .sid = c(255, 150, 112),
+    .logo_a = v3(0.56, 1.00, 0.94),
+    .logo_b = v3(0.10, 0.46, 0.86),
+    .lift = 0.9,
+});
+
+/// AURORA — northern lights over a polar night: green that shimmers
+/// into violet, crisp.
+const AURORA = derive(.{
+    .ground = c(40, 92, 118),
+    .text = c(200, 234, 224),
+    .dim = c(110, 160, 160),
+    .bright = c(246, 255, 252),
+    .accent = c(80, 250, 168),
+    .hot = c(190, 255, 222),
+    .mark = c(182, 124, 255),
+    .note = c(236, 255, 248),
+    .ins = c(120, 250, 188),
+    .vol = c(152, 200, 255),
+    .fx = c(122, 170, 182),
+    .cursor = c(146, 255, 204),
+    .sid = c(255, 206, 112),
+    .logo_a = v3(0.46, 1.00, 0.70),
+    .logo_b = v3(0.66, 0.36, 1.00),
+    .lift = 1.1,
+});
+
+/// EMBER — the last hour of a fire: rose and coral over a dark red glow,
+/// the chips in gold. Smooth.
+const EMBER = derive(.{
+    .ground = c(168, 48, 44),
+    .text = c(232, 192, 180),
+    .dim = c(168, 112, 106),
+    .bright = c(255, 240, 230),
+    .accent = c(242, 112, 90),
+    .hot = c(255, 204, 150),
+    .mark = c(255, 88, 124),
+    .note = c(255, 238, 228),
+    .ins = c(250, 152, 122),
+    .vol = c(222, 142, 144),
+    .fx = c(190, 112, 102),
+    .cursor = c(255, 202, 172),
+    .sid = c(255, 214, 104),
+    .logo_a = v3(1.00, 0.80, 0.60),
+    .logo_b = v3(0.86, 0.14, 0.26),
+    .lift = 0.9,
+});
+
+/// VOLTAGE — HIGH CONTRAST: white on black with an electric-cyan arc, a
+/// hot magenta spark and a volt-yellow cursor. Nothing melts.
+const VOLTAGE = derive(.{
+    .ground = c(44, 46, 72),
+    .text = c(236, 236, 246),
+    .dim = c(154, 156, 182),
+    .bright = c(255, 255, 255),
+    .accent = c(0, 228, 255),
+    .hot = c(255, 255, 84),
+    .mark = c(255, 40, 168),
+    .note = c(255, 255, 255),
+    .ins = c(0, 228, 255),
+    .vol = c(176, 255, 92),
+    .fx = c(255, 132, 222),
+    .cursor = c(0, 228, 255),
+    .sid = c(255, 162, 0),
+    .logo_a = v3(0.00, 0.90, 1.00),
+    .logo_b = v3(1.00, 0.14, 0.64),
+    .lift = 1.45,
+});
+
+/// OBSIDIAN — HIGH CONTRAST in black glass: white text, greys for the
+/// furniture, one ultramarine vein and a white cursor.
+const OBSIDIAN = derive(.{
+    .ground = c(62, 62, 70),
+    .text = c(222, 222, 226),
+    .dim = c(138, 138, 146),
+    .bright = c(255, 255, 255),
+    .accent = c(118, 158, 255),
+    .hot = c(204, 222, 255),
+    .mark = c(236, 236, 244),
+    .note = c(255, 255, 255),
+    .ins = c(170, 192, 255),
+    .vol = c(196, 196, 202),
+    .fx = c(150, 150, 160),
+    .cursor = c(255, 255, 255),
+    .sid = c(255, 192, 92),
+    .logo_a = v3(1.00, 1.00, 1.00),
+    .logo_b = v3(0.34, 0.50, 1.00),
+    .lift = 1.4,
+    .surface = 2.0,
+});
+
 pub const SCHEMES = [_]Scheme{
     .{ .name = "DUET", .blurb = "ice and pink on black - the default", .pal = DUET },
     .{ .name = "SID-WIZARD", .blurb = "SID-Wizard's own greys, light green highlights", .pal = SIDWIZ },
     .{ .name = "IMPULSE", .blurb = "Impulse Tracker's palette - cream, green, magenta", .pal = IMPULSE },
     .{ .name = "PHOSPHOR", .blurb = "an amber monitor - one hue, many glows", .pal = PHOSPHOR },
+    .{ .name = "NEBULA", .blurb = "a violet cloud with a pink star in it", .pal = NEBULA },
+    .{ .name = "ABYSS", .blurb = "deep-sea teal, aquamarine light, coral chips", .pal = ABYSS },
+    .{ .name = "AURORA", .blurb = "northern lights - green into violet, crisp", .pal = AURORA },
+    .{ .name = "EMBER", .blurb = "the last hour of a fire - rose, coral, gold", .pal = EMBER },
+    .{ .name = "VOLTAGE", .blurb = "high contrast - white, electric cyan, magenta", .pal = VOLTAGE },
+    .{ .name = "OBSIDIAN", .blurb = "high contrast black glass - white, one blue vein", .pal = OBSIDIAN },
 };
 
 /// The scheme in force (an index into SCHEMES).
@@ -649,8 +919,8 @@ pub const section_fade: f32 = 0.45;
 pub var STRIP_SLOT: V3 = DUET.STRIP_SLOT; // the lane, unplayed
 pub var STRIP_PCM_LO: V3 = DUET.STRIP_PCM_LO; // one note in the pattern
 pub var STRIP_PCM_HI: V3 = DUET.LOGO_ICE; // = LOGO_ICE, re-derived by apply() // wall to wall
-pub const STRIP_SID_LO = v3(0.26, 0.11, 0.010); // ... and the SID half,
-pub const STRIP_SID_HI = v3(1.00, 0.74, 0.28); //     amber like its columns
+pub var STRIP_SID_LO: V3 = DUET.STRIP_SID_LO; // ... and the SID half,
+pub var STRIP_SID_HI: V3 = DUET.STRIP_SID_HI; //     amber like its columns
 /// DUST's own third identity (XIII.b+). Its slots are whole SID chips,
 /// but on a console that shows SID1..4 and SYN1..4 side by side the two
 /// have to be told apart at a glance — so the synth gets a hue of its
@@ -696,7 +966,7 @@ pub const strip_top: f32 = 0.80;
 pub var MIX_MASTER_LO: V3 = DUET.MIX_MASTER_LO; // master bar, quiet
 pub var MIX_MASTER_HI: V3 = DUET.MIX_MASTER_HI; // ... full scale
 pub const MIX_CLIP = v3(1.00, 0.16, 0.10); // the honest red
-pub const MIX_ADSR = v3(0.62, 0.38, 0.10); // a chip's three envelope minis
+pub var MIX_ADSR: V3 = DUET.MIX_ADSR; // a chip's three envelope minis
 /// ... and a SYN strip's one (XIII.b+). It is the SLOT's envelope, so it
 /// stays in DUST's own hue — an amber tip on a violet strip would read
 /// as a chip, which is the one thing the two colours exist to prevent.
@@ -825,7 +1095,7 @@ pub fn stripRamp(q: f32, sid: bool) V3 {
 // ----------------------------- pattern-grid pulses ('g' cycles, V3)
 pub var PULSE_BEAT: V3 = DUET.PULSE_BEAT; // beat thump: pink wash
 pub var PULSE_NOTE: V3 = DUET.PULSE_NOTE; // PCM note flash: ice
-pub const PULSE_NOTE_SID = v3(0.85, 0.50, 0.12); // SID/SW note flash: amber
+pub var PULSE_NOTE_SID: V3 = DUET.PULSE_NOTE_SID; // SID/SW note flash: amber
 
 // ------------------------ pattern-grid pulse PAPER mode (text cells, Rgb)
 // The pixel pulses live UNDER the glyph grid, so they only shine through

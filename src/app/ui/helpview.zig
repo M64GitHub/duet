@@ -1108,19 +1108,32 @@ fn drawProject(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, top: usize)
     // user's, not the song's, and the section says so
     sec(p, lx, y, "COLOURS  (the export row, right end)");
     y += 1;
-    fixed(p, lx, y, "SHIFT+..", "LT/RT walks " ++ SCHEME_WALK);
+    fixed(p, lx, y, "SHIFT+..", "LT/RT walks the ring, DUET first:");
     y += 1;
+    inline for (SCHEME_WALK) |line| {
+        p.str(lx + 9, y, line, theme.text_dim, theme.bg);
+        y += 1;
+    }
     p.str(lx + 9, y, "the whole screen repaints at once; the pick is kept", theme.text_dim, theme.bg);
     y += 1;
     p.str(lx + 9, y, "for this machine, never saved in a song.", theme.text_dim, theme.bg);
 }
 
 /// The COLOURS ring as the help names it, built from the table so a new
-/// scheme can never be missing from the page that teaches the switch.
+/// scheme can never be missing from the page that teaches the switch —
+/// four names a line, so ten schemes still fit the column.
 const SCHEME_WALK = blk: {
-    var out: []const u8 = "";
-    for (theme.SCHEMES, 0..) |sc, i| out = out ++ (if (i > 0) " > " else "") ++ sc.name;
-    break :blk out;
+    const per = 4;
+    const n = (theme.SCHEMES.len + per - 1) / per;
+    var lines: [n][]const u8 = undefined;
+    for (0..n) |l| {
+        var out: []const u8 = "";
+        for (theme.SCHEMES[l * per .. @min(theme.SCHEMES.len, (l + 1) * per)], 0..) |sc, i|
+            out = out ++ (if (i > 0) " > " else "") ++ sc.name;
+        lines[l] = out ++ (if (l + 1 < n) " >" else "");
+    }
+    const final = lines;
+    break :blk final;
 };
 
 fn drawVolfx(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, top: usize) void {
