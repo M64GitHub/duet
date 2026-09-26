@@ -79,7 +79,7 @@ pub const Action = enum {
     split_toggle, // pin the SD block to the right edge (session 17)
     col_view, // channel width: FULL > NOTE+INS > NOTE (session 19)
     follow_toggle,
-    pulse_toggle, // grid pulses: HALO > CHAR > LINE > PAPER > OFF
+    pulse_toggle, // grid pulses: CHAR > LINE > OFF (s167c)
     pattern_next,
     pattern_prev,
     /// ... the same walk, PATTERN HOP patterns at a time (the CH-HOP's
@@ -175,6 +175,9 @@ pub const Action = enum {
     /// the scope is always something you can SEE before you pick.
     pattern_ops,
     osc_toggle,
+    /// XXVIII B1 THE ORDER RAIL: fold the pattern page's right-edge rail
+    /// (the order list over the OUT meter) away and back
+    rail_toggle,
     /// XXI.d THE MARKERS: a sync marker at the cursor's cell (the value
     /// popup — ENTER sets, DEL clears). ALT+G: it sits with the Alt mark
     /// family (Alt+B/E/D/L/U). Was ALT+K until s132 — Option+K is a
@@ -765,6 +768,9 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     // is any use. ^O is IT's own open-file and the bare letters are
     // the piano.
     .{ .osc_toggle, "alt+o" },
+    // XXVIII B1 THE ORDER RAIL — ALT+R: free, mnemonic, and Option+R is
+    // not one of the macOS dead keys (memory: E/I/U/N/`/K/V/X are)
+    .{ .rail_toggle, "alt+r" },
     // XXI.d THE MARKERS — ALT+G, beside the Alt mark family (s132: was
     // alt+k, a macOS dead key — m64's hand pass)
     .{ .marker_set, "alt+g" },
@@ -822,7 +828,7 @@ pub fn describe(a: Action) []const u8 {
         .split_toggle => "SPLIT: pin SID columns",
         .col_view => "channel width (3 looks)",
         .follow_toggle => "follow on/off",
-        .pulse_toggle => "grid pulse (7 looks)",
+        .pulse_toggle => "grid pulse (3 looks)",
         .pattern_next => "next pattern",
         .pattern_prev => "prev pattern",
         .octave_down => "octave down",
@@ -889,6 +895,7 @@ pub fn describe(a: Action) []const u8 {
         .block_translate => "TRANSLATE PASTE",
         .pattern_ops => "the command list",
         .osc_toggle => "scope normal/large/hold/off",
+        .rail_toggle => "order list + OUT meter",
         .marker_set => "sync marker at the cursor",
         .sysclip_menu => "system clipboard list",
         .sysclip_copy => "copy to the system clipboard",
@@ -983,6 +990,7 @@ const Raw = struct {
     block_set_ins: ?[]const u8 = null,
     pattern_ops: ?[]const u8 = null,
     osc_toggle: ?[]const u8 = null,
+    rail_toggle: ?[]const u8 = null,
     marker_set: ?[]const u8 = null,
     sysclip_menu: ?[]const u8 = null,
     sysclip_copy: ?[]const u8 = null,

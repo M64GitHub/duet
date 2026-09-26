@@ -458,7 +458,7 @@ fn drawPattern(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, 
     y += 2;
     sec(p, lx, y, "VIEW");
     y += 1;
-    for ([_]kb.Action{ .grid_cycle, .split_toggle, .col_view, .follow_toggle, .pulse_toggle }) |a| {
+    for ([_]kb.Action{ .grid_cycle, .split_toggle, .col_view, .follow_toggle, .pulse_toggle, .rail_toggle }) |a| {
         kv(p, lx, y, lw, km, a);
         y += 1;
     }

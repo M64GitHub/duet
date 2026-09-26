@@ -44,6 +44,10 @@ SHOTS = {
     "pat-play-note": ("^w ^w ^g 2 0 enter f6", GITAN),
     "pat-play-duet": ("f5", DUETDEMO),
     "pat-play-co": ("f5", DEMO),
+    # the SONG playing (the order list moves): ~600 frames reach order 2
+    "pat-song": ("f5", GITAN),
+    "pat-song-note": ("^w ^w f5", GITAN),
+    "pat-song-fold": ("alt+r f5", GITAN),
     "rack": ("f4 down down", DEMO),
     "rack-empty": ("f4 cend", DEMO),
     "rack-smp": ("f4 tab down", DUETDEMO),

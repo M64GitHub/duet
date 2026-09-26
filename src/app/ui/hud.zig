@@ -556,6 +556,8 @@ pub const State = struct {
     // ESC, so the cursor stays in the editor and SHIFT+arrows keeps
     // dialing while the beam runs.
     /// is the band on screen?
+    /// XXVIII B1 THE ORDER RAIL folded away (ALT+R; config.zon keeps it)
+    rail_folded: bool = false,
     osc_open: bool = false,
     /// XVIII.i THE LARGE BAND (s141): ALT+O's SECOND press. The band
     /// takes every row the page's face does not use — half the screen
@@ -2346,7 +2348,19 @@ pub const CHAN_W: usize = 15; // "C-5 01 v64 A08" + 1 gap — the FULL face
 pub const METER_ROW: usize = PATTERN_TOP + 1;
 const ROWS_TOP: usize = PATTERN_TOP + 2; // labels, then the meters, then the rows
 
-pub fn channelsThatFit(st: *const State, cols: usize) usize {
+/// THE ORDER RAIL (XXVIII B1, m64 s168: "lets go with slim" — "orderlist
+/// above a master out"): four columns at the pattern page's right edge.
+/// At his 99x27 split the FULL face leaves five columns of slack, so the
+/// rail costs no channel there; ALT+R folds it away everywhere else.
+pub const RAIL_W: usize = 4;
+
+pub fn railWidth(st: *const State, cols: usize) usize {
+    if (st.rail_folded or st.module == null or st.swmView() != null or cols < 60) return 0;
+    return RAIL_W;
+}
+
+pub fn channelsThatFit(st: *const State, cols_in: usize) usize {
+    const cols = cols_in - railWidth(st, cols_in);
     const w = st.col_view.width();
     if (cols < 5 + w) return 1;
     return @max(1, (cols - 5) / w);
@@ -2818,6 +2832,7 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
     }
 
     drawMeterRow(c, st, lay);
+    drawRail(c, st, 4 + vis * cw);
 
     // pattern rows
     const visible = patternHeight(h);
@@ -3003,6 +3018,77 @@ fn drawMeterRow(c: *TextCanvas, st: *const State, lay: Layout) void {
             const fg = theme.addLight(theme.bg, theme.mixV3(lo, hi, 0.35 + 0.65 * t));
             c.put(x0 + k, METER_ROW, EIGHTHS[@min(8, n - k * 8) - 1], fg, theme.bg);
         }
+    }
+}
+
+/// `▁▂▃▄▅▆▇█` — index n-1 is n eighths of a cell, from the bottom.
+const EIGHTHS_UP = [8]u21{ 0x2581, 0x2582, 0x2583, 0x2584, 0x2585, 0x2586, 0x2587, 0x2588 };
+
+/// The rail: `ORD` over the order list — pattern numbers, IT's own
+/// order-list look, the playing order on the grid's playhead line — and
+/// under it `OUT`, the master's two channels as vertical 1/8-block bars
+/// with a column between them (adjacent, L and R read as one wide bar):
+/// the console's MASTER levels (the tap after the master chain), its
+/// ramp, its gamma, its latched red for a clip.
+fn drawRail(c: *TextCanvas, st: *const State, grid_end: usize) void {
+    const rw = railWidth(st, c.w);
+    if (rw == 0) return;
+    const m = st.module orelse return;
+    const x0 = c.w - rw;
+    const xt = x0 + 1;
+    const bot = c.h - FOOT_ROWS - 1; // the rail's last row
+    // the slack between the grid and the rail is opaque like both
+    var y: usize = ROWS_TOP;
+    while (y <= bot) : (y += 1) {
+        var x = grid_end;
+        while (x < c.w) : (x += 1) c.put(x, y, ' ', theme.text, theme.bg);
+    }
+    c.putStr(xt, PATTERN_TOP, "ORD", theme.chan_hdr, theme.bg);
+
+    // OUT: a third of the grid's height, 4..16 rows, label above
+    const visible = patternHeight(c.h);
+    const mh = std.math.clamp(visible / 3, 4, 16);
+    const meter_top = bot + 1 - mh;
+    const has_meter = meter_top >= ROWS_TOP + 6;
+    if (has_meter) {
+        c.putStr(xt, meter_top - 1, "OUT", theme.chan_hdr, theme.bg);
+        for ([2]f32{ st.mix_master_l, st.mix_master_r }, 0..) |lv, side| {
+            const n = meterEighths(lv, mh);
+            var k: usize = 0;
+            while (k < mh and k * 8 < n) : (k += 1) {
+                const t = (@as(f32, @floatFromInt(k)) + 0.5) / @as(f32, @floatFromInt(mh));
+                const col = theme.mixV3(theme.MIX_MASTER_LO, theme.MIX_MASTER_HI, 0.35 + 0.65 * t);
+                c.put(xt + side * 2, bot - k, EIGHTHS_UP[@min(8, n - k * 8) - 1], theme.addLight(theme.bg, col), theme.bg);
+            }
+            // the console's latched red (~2 s): the top cell, whatever
+            // the bar has fallen to since, so a one-buffer over is seen
+            if (st.mix_clip)
+                c.put(xt + side * 2, meter_top, EIGHTHS_UP[7], theme.addLight(theme.bg, theme.MIX_CLIP), theme.bg);
+        }
+    }
+
+    // the order list, above a blank row over the label
+    const list_bot = if (has_meter) meter_top - 3 else bot;
+    const first = firstVisibleRow(st, visible);
+    const focus = @min(focusRow(st), st.n_rows -| 1);
+    const here_y = std.math.clamp(ROWS_TOP + (focus -| first), ROWS_TOP, list_bot);
+    const cur = @min(st.play_order, m.orders.len -| 1);
+    var buf: [4]u8 = undefined;
+    y = ROWS_TOP;
+    while (y <= list_bot) : (y += 1) {
+        const oi = @as(isize, @intCast(cur)) + @as(isize, @intCast(y)) - @as(isize, @intCast(here_y));
+        if (oi < 0 or oi >= @as(isize, @intCast(m.orders.len))) continue;
+        const o: usize = @intCast(oi);
+        const pv = m.orders[o];
+        const here = o == cur;
+        const fg = if (here) theme.accent_hot else if (pv >= 0xFE) theme.dots else theme.text_dim;
+        const ps: []const u8 = switch (pv) {
+            0xFE => "+++",
+            0xFF => "---",
+            else => std.fmt.bufPrint(&buf, "{X:0>2}", .{pv}) catch "",
+        };
+        if (here) c.put(x0, y, 0x25B6, fg, theme.bg);
+        c.putStr(xt, y, ps, fg, theme.bg);
     }
 }
 

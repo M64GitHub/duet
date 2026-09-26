@@ -61,6 +61,8 @@ const Disk = struct {
     last_import: []const u8 = "",
     /// the scheme's name as `theme.SCHEMES` spells it; "" = DUET
     scheme: []const u8 = "",
+    /// XXVIII B1: the pattern page's order rail folded away (ALT+R)
+    rail_folded: bool = false,
 };
 
 fn favField(disk: anytype, comptime i: usize) @TypeOf(@field(disk, "fav1")) {
@@ -74,6 +76,9 @@ pub const Config = struct {
         std.EnumArray(Context, ?[]u8).initFill(null),
     /// The COLOURS pick (s166), null = never picked (DUET).
     scheme: ?[]u8 = null,
+    /// The ORDER RAIL's fold (ALT+R, s168) — a view preference, kept
+    /// like the scheme so the next start opens the page the same way.
+    rail_folded: bool = false,
 
     pub fn deinit(self: *Config) void {
         for (&self.favorites) |*f| {
@@ -109,6 +114,11 @@ pub const Config = struct {
         const copy = self.gpa.dupe(u8, name) catch return;
         if (self.scheme) |old| self.gpa.free(old);
         self.scheme = copy;
+        self.save();
+    }
+
+    pub fn setRailFolded(self: *Config, folded: bool) void {
+        self.rail_folded = folded;
         self.save();
     }
 
@@ -148,6 +158,7 @@ pub const Config = struct {
         disk.last_swi = self.last.get(.swi) orelse "";
         disk.last_import = self.last.get(.import) orelse "";
         disk.scheme = self.scheme orelse "";
+        disk.rail_folded = self.rail_folded;
 
         var aw = std.Io.Writer.Allocating.init(self.gpa);
         defer aw.deinit();
@@ -205,6 +216,7 @@ pub fn load(gpa: std.mem.Allocator) Config {
     setIf(&cfg, .swi, raw.last_swi);
     setIf(&cfg, .import, raw.last_import);
     if (raw.scheme.len > 0) cfg.scheme = gpa.dupe(u8, raw.scheme) catch null;
+    cfg.rail_folded = raw.rail_folded;
     return cfg;
 }
 

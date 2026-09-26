@@ -20905,6 +20905,8 @@ fn runSession(
     // told otherwise, so a shot is the same picture on every machine
     if (!scheme_cli and !scripted_shot) {
         if (cfg.scheme) |name| theme.apply(theme.schemeByName(name) orelse 0);
+        // ... and the ORDER RAIL's fold (XXVIII B1), by the same rule
+        st.rail_folded = cfg.rail_folded;
     }
     var dlg = filedialog.FileDialog{ .gpa = allocator };
     defer dlg.deinit();
@@ -22615,6 +22617,16 @@ fn runSession(
                             // itself appears with the first sound, and
                             // takes no key but ESC once it is up.
                             .osc_toggle => oscToggle(&st),
+                            // XXVIII B1 THE ORDER RAIL — folded or not
+                            // is a view preference, saved at once
+                            .rail_toggle => {
+                                st.rail_folded = !st.rail_folded;
+                                cfg.setRailFolded(st.rail_folded);
+                                st.setStatus(if (st.rail_folded)
+                                    "ORDER RAIL folded - ALT+R brings back the order list and the OUT meter"
+                                else
+                                    "ORDER RAIL - the order list (playing order on the playhead line) over the OUT meter; ALT+R folds it");
+                            },
                             .follow_toggle => {
                                 st.follow = !st.follow;
                                 st.setStatus(if (st.follow)
