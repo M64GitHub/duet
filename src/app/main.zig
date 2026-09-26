@@ -23541,10 +23541,14 @@ fn runSession(
         // the mixer page last computed — and the peaks it does not
         // swap-read keep max-accumulating, so the first frame back
         // would have shown a spike that was minutes old.
+        //
+        // XXVIII B3 took the last gate off: the pattern grid's CHANNEL
+        // METERS read the same decayed levels, so the swap-read runs on
+        // EVERY page — no page can freeze them or come back to a spike.
         mixMirror(&st, sess);
         syncGlanceMirrors(sess, &st);
         for (0..sidrig.MAX_SIDS) |mci| st.mix_chip_pan[mci] = sess.song.rig.chips[mci].pan;
-        if (st.page() == .mixer or st.page() == .mixer_fx) {
+        {
             const fall = theme.mix_meter_fall;
             if (player_inst) |p| {
                 const sp: f32 = @bitCast(p.sum_peak_pub.swap(0, .monotonic));

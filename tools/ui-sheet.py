@@ -36,6 +36,14 @@ DUETDEMO = "tests/corpus/hybrid/hybrid-demo.zon"
 SHOTS = {
     "pat": ("down down down down", GITAN),
     "pat-demo": ("down down down down", DEMO),
+    # PLAYING (B3, s168): the grid with the transport running — use
+    # --frames 200 or so; the device is live, so these are not
+    # frame-exact the way the still shots are. Pattern 20 of ca-gitan
+    # has notes in the first screen's channels; ^w^w is the note face
+    "pat-play": ("^g 2 0 enter f6", GITAN),
+    "pat-play-note": ("^w ^w ^g 2 0 enter f6", GITAN),
+    "pat-play-duet": ("f5", DUETDEMO),
+    "pat-play-co": ("f5", DEMO),
     "rack": ("f4 down down", DEMO),
     "rack-empty": ("f4 cend", DEMO),
     "rack-smp": ("f4 tab down", DUETDEMO),

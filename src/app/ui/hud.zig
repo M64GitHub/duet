@@ -2339,7 +2339,12 @@ pub const BODY_TOP: usize = 2;
 pub const FOOT_ROWS: usize = 1;
 pub const PATTERN_TOP: usize = BODY_TOP; // the channel header line
 pub const CHAN_W: usize = 15; // "C-5 01 v64 A08" + 1 gap — the FULL face
-const ROWS_TOP: usize = PATTERN_TOP + 1; // channel header line sits at PATTERN_TOP
+/// THE CHANNEL METERS (XXVIII B3, m64: *"That is tracker! A horizontal
+/// meter!"*): the row under the channel labels, one 1/8-block level bar
+/// per column. A7 cleared the label row's dotted rule and A5's two rows
+/// paid for this one.
+pub const METER_ROW: usize = PATTERN_TOP + 1;
+const ROWS_TOP: usize = PATTERN_TOP + 2; // labels, then the meters, then the rows
 
 pub fn channelsThatFit(st: *const State, cols: usize) usize {
     const w = st.col_view.width();
@@ -2812,6 +2817,8 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
         c.put(xr, PATTERN_TOP, '>', theme.accent_hot, theme.bg);
     }
 
+    drawMeterRow(c, st, lay);
+
     // pattern rows
     const visible = patternHeight(h);
     const first = firstVisibleRow(st, visible);
@@ -2922,6 +2929,80 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
         rx -|= 7;
         c.putStr(rx, h - 1, &pb, pcol, theme.header_bg);
         c.putStr(rx + 4, h - 1, &sb, scol, theme.header_bg);
+    }
+}
+
+/// What a column's meter reads, 0..1 before the gamma: the same UI-side
+/// levels THE CONSOLE draws (main.zig swap-reads and decays them on every
+/// page), walked through THE COLUMN MAP like the label above it. An IT
+/// channel is the player's published voice level (it follows the SOUND,
+/// not the gain); a chip voice, an SW track, a DUST or a DUSK slot is its
+/// envelope — the same sources the VU page's bars use (vizview.barSrc).
+pub fn meterLevel(st: *const State, view_col: usize) f32 {
+    if (st.colSwTrack(view_col)) |trk| {
+        if (trk >= swmod.MAX_TRACKS) return 0;
+        return st.mix_chip_env[@min(trk / 3, 3)][trk % 3];
+    }
+    const ch = st.colChan(view_col) orelse return 0;
+    if (st.sidLocOf(ch)) |l| return st.mix_chip_env[@min(l.chip, 3)][@min(l.voice, 2)];
+    if (st.dustSlotOf(ch)) |sl| return st.mix_syn_env[@min(sl, 3)];
+    if (st.duskSlotOf(ch)) |sl| return st.mix_dusk_env[@min(sl, 7)];
+    // the player stops publishing when the transport stops, so its last
+    // level would stand forever (the VU page's gate, the same reason)
+    if (!st.playing) return 0;
+    return st.mix_ch_level[@min(ch, st.mix_ch_level.len - 1)];
+}
+
+pub const MeterFamily = enum { pcm, sid, syn, dusk };
+
+fn meterFamily(st: *const State, view_col: usize) MeterFamily {
+    if (st.colSwTrack(view_col) != null) return .sid;
+    const ch = st.colChan(view_col) orelse return .sid;
+    if (st.isSidChan(ch)) return .sid;
+    if (st.dustSlotOf(ch) != null) return .syn;
+    if (st.duskSlotOf(ch) != null) return .dusk;
+    return .pcm;
+}
+
+/// How many EIGHTHS of a cell a level fills in a bar `cells` wide — the
+/// console's gamma opens the low end the same way (theme.mix_gamma).
+pub fn meterEighths(level: f32, cells: usize) usize {
+    const lv = std.math.pow(f32, std.math.clamp(level, 0, 1), theme.mix_gamma);
+    return @intFromFloat(@round(lv * @as(f32, @floatFromInt(cells * 8))));
+}
+
+/// `▏▎▍▌▋▊▉█` — index n-1 is n eighths of a cell, left-aligned.
+const EIGHTHS = [8]u21{ 0x258F, 0x258E, 0x258D, 0x258C, 0x258B, 0x258A, 0x2589, 0x2588 };
+
+/// The bar wears THE CONSOLE's own ramp (m64 picked it over a solid
+/// header colour and a tinted lane, s168): each cell is its family's
+/// LO->HI colour at its place along the bar, so a loud channel's tip runs
+/// hot and the grid and the mixer speak one colour. The ramp starts a
+/// third of the way up — LO itself is too dark to read as text ink.
+fn drawMeterRow(c: *TextCanvas, st: *const State, lay: Layout) void {
+    const vis = lay.total();
+    const cw = st.col_view.width();
+    const cells = cw - 1; // the column's gap stays a gap
+    var col: usize = 0;
+    while (col < vis) : (col += 1) {
+        const view_col = lay.colAt(col);
+        const x0 = 4 + col * cw;
+        if (x0 + cells > c.w) break;
+        if (lay.isSeam(col) and col > 0)
+            c.put(x0 - 1, METER_ROW, '│', theme.sep, theme.bg);
+        const lo: theme.V3, const hi: theme.V3 = switch (meterFamily(st, view_col)) {
+            .pcm => .{ theme.STRIP_PCM_LO, theme.STRIP_PCM_HI },
+            .sid => .{ theme.STRIP_SID_LO, theme.STRIP_SID_HI },
+            .syn => .{ theme.STRIP_SYN_LO, theme.STRIP_SYN_HI },
+            .dusk => .{ theme.STRIP_DUSK_LO, theme.STRIP_DUSK_HI },
+        };
+        const n = meterEighths(meterLevel(st, view_col), cells);
+        var k: usize = 0;
+        while (k < cells and k * 8 < n) : (k += 1) {
+            const t = (@as(f32, @floatFromInt(k)) + 0.5) / @as(f32, @floatFromInt(cells));
+            const fg = theme.addLight(theme.bg, theme.mixV3(lo, hi, 0.35 + 0.65 * t));
+            c.put(x0 + k, METER_ROW, EIGHTHS[@min(8, n - k * 8) - 1], fg, theme.bg);
+        }
     }
 }
 
@@ -4462,6 +4543,16 @@ pub fn drawGotoPopup(c: *TextCanvas, st: *const State) void {
 // had the inverse (`itiSelIdx`/`smpSelIdx`/`swiSel` turn `ins_sel` into
 // a thing); this turns a cell's byte back into `ins_sel`, and the two
 // have to agree at every boundary or ENTER lands on the wrong sound.
+test "meterEighths: silence is empty, full is every eighth, the gamma opens the low end" {
+    try std.testing.expectEqual(@as(usize, 0), meterEighths(0, 14));
+    try std.testing.expectEqual(@as(usize, 14 * 8), meterEighths(1, 14));
+    try std.testing.expectEqual(@as(usize, 4 * 8), meterEighths(2.5, 4)); // clamps
+    // half the amplitude draws MORE than half the bar (0.5^0.6 = 0.66)
+    try std.testing.expect(meterEighths(0.5, 14) > 14 * 4);
+    // one eighth of a cell is reachable: the bar moves before a cell fills
+    try std.testing.expectEqual(@as(usize, 1), meterEighths(std.math.pow(f32, 1.0 / 112.0, 1.0 / theme.mix_gamma), 14));
+}
+
 test "insSlotOf: three address spaces, and the SOUNDS SWITCH picks the IT one" {
     // VIII.3b: the IT halves can no longer MISS — 255 slots for a
     // one-byte number — so every I##/P## byte resolves, and only the
