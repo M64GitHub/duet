@@ -46,8 +46,19 @@ SHOTS = {
     "proj": ("f12", DEMO),
     "proj-btn": ("f12 down down down down down down down down down", DEMO),
     "proj-edit": ("f12 enter", DEMO),
-    "mixer": ("f12 f10", DEMO),
+    "mixer": ("cdown", DEMO),
     "help": ("?", DEMO),
+    "iti-gen": ("f4 right", "tests/corpus/inst/env-loop.it"),
+    "iti-map": ("f4 right up right", "tests/corpus/inst/env-loop.it"),
+    "iti-env": ("f4 right up right right", "tests/corpus/inst/env-loop.it"),
+    "swi": ("f4 tab right", DUETDEMO),
+    "dust": ("f4 tab right", "tests/corpus/dust/dust-demo.zon"),
+    "dust-tables": ("f4 tab right up right right", "tests/corpus/dust/dust-demo.zon"),
+    "dust-mod": ("f4 tab right up right right right", "tests/corpus/dust/dust-demo.zon"),
+    "dusk": ("f4 tab right", "tests/corpus/dusk/acid-demo.zon"),
+    "dusk-mod": ("f4 tab right up right right right", "tests/corpus/dusk/acid-demo.zon"),
+    "viz": ("cdown cdown", DEMO),
+    "mixfx": ("cdown cdown cdown cdown cdown", DEMO),
 }
 
 

@@ -51,12 +51,13 @@ fn putListName(c: *TextCanvas, y: usize, nm: []const u8, fg: Rgb, bg: Rgb) void 
     c.putStr(5, y, nm[0 .. room - 1], fg, bg);
     c.put(5 + room - 1, y, 0x2026, theme.text_dim, bg); // …
 }
-/// What an untouched slot says (M27) — dim, and the same width as a
-/// short name, so a rack of them reads as a ruled page rather than a
-/// list of failures. The IMPORT picker's `- no PCM -` is the precedent.
-const EMPTY_ROW: []const u8 = "- empty -";
+/// What an untouched slot says: NOTHING (XXVIII A3, m64: *"writing
+/// "empty" there is totally useless. should be blank then"*). The slot
+/// number alone, in the furniture colour (`blankTag`), so a rack of
+/// unused slots reads as a ruled page and a named one stands out.
+const EMPTY_ROW: []const u8 = "";
 const DETAIL_X: usize = LIST_W + 3;
-pub const LIST_TOP: usize = 4; // first list row (below header + pane title)
+pub const LIST_TOP: usize = hud.BODY_TOP + 1; // first list row (below the header band + pane title)
 
 /// The button block's own rows come off the bottom of the list (s45:
 /// four buttons no longer fit one 22-column row, so the count is a
@@ -64,7 +65,7 @@ pub const LIST_TOP: usize = 4; // first list row (below header + pane title)
 /// keeps its row).
 pub fn listHeight(h: usize, st: *const hud.State) usize {
     const btn = st.rackBtnRows(LIST_W - 1);
-    const chrome = LIST_TOP + 2 + btn;
+    const chrome = LIST_TOP + hud.FOOT_ROWS + btn;
     return if (h > chrome) h - chrome else 1;
 }
 
@@ -86,12 +87,12 @@ pub fn listHeight(h: usize, st: *const hud.State) usize {
 
 /// The first row the detail pane owns: the face strip / title row. The
 /// page header above it never scrolls.
-pub const DETAIL_TOP: usize = 3;
-/// ... and what it keeps at the bottom: the face's own hint line, the
-/// page hairline and the footer bar. s115 shortened the pane precisely
+pub const DETAIL_TOP: usize = hud.BODY_TOP;
+/// ... and what it keeps at the bottom: the face's own hint line and the
+/// footer bar (XXVIII A5 took the page hairline out). s115 shortened the pane precisely
 /// so the hint you are dialing against stays on screen; scrolling it
 /// away would give that back.
-pub const DETAIL_TAIL: usize = 3;
+pub const DETAIL_TAIL: usize = 2;
 /// m64: *"when ie 4 lines before it would go out of screen ... it
 /// would already scroll"* — the cursor is never parked on the edge.
 pub const DETAIL_MARGIN: usize = 4;
@@ -594,7 +595,6 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     var buf: [128]u8 = undefined;
 
     hud.drawHeader(c, st);
-    c.putRepeat(0, h - 2, w, '─', theme.sep, theme.bg);
 
     // ---- left pane: ONE SECTION of the rack (M27) --------------------
     // The list stopped being the concatenation of all four kinds: with
@@ -636,7 +636,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         std.fmt.bufPrint(&buf, "{s} {X:0>2}/{X:0>2}", .{
             sec_name, st.secUsed(sec), st.secShown(sec),
         }) catch sec_name;
-    c.putStr(1, 3, label[0..@min(label.len, LIST_W - 1)], if (over and sec == .pool) theme.accent_pink else theme.chan_hdr, theme.bg);
+    c.putStr(1, LIST_TOP - 1, label[0..@min(label.len, LIST_W - 1)], if (over and sec == .pool) theme.accent_pink else theme.chan_hdr, theme.bg);
     c.putRepeat(1, LIST_TOP - 1, 0, ' ', theme.text, theme.bg);
 
     const vis = listHeight(h, st);
@@ -660,7 +660,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             const blank = m.instruments[idx].isBlank();
             const nm = if (blank) EMPTY_ROW else m.instruments[idx].name;
             const tag = std.fmt.bufPrint(&buf, "I{X:0>2}", .{idx + 1}) catch "I??";
-            c.putStr(1, y, tag, if (selected) fg else if (blank) theme.text_dim else theme.ins_col, bg);
+            c.putStr(1, y, tag, if (selected) fg else if (blank) theme.dots else theme.ins_col, bg);
             putListName(c, y, nm, if (selected) fg else if (blank) theme.text_dim else fg, bg);
         } else if (idx < it_ins + it_smp) {
             const m = st.module.?;
@@ -668,7 +668,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             const blank = m.samples[si].isBlank();
             const nm = if (blank) EMPTY_ROW else m.samples[si].name;
             const tag = std.fmt.bufPrint(&buf, "P{X:0>2}", .{si + 1}) catch "P??";
-            c.putStr(1, y, tag, if (selected) fg else if (blank) theme.text_dim else theme.vol_col, bg);
+            c.putStr(1, y, tag, if (selected) fg else if (blank) theme.dots else theme.vol_col, bg);
             putListName(c, y, nm, if (selected) fg else if (blank) theme.text_dim else fg, bg);
         } else if (idx < it_ins + it_smp + st.sid_pool.len) {
             const si = idx - it_ins - it_smp;
@@ -679,7 +679,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             // colour, and it names WHICH instruments are the problem —
             // a count alone would not.
             const blank = inst.isBlank();
-            const tag_fg = if (selected) fg else if (si >= cap) theme.accent_pink else if (blank) theme.text_dim else theme.sid_hdr;
+            const tag_fg = if (selected) fg else if (si >= cap) theme.accent_pink else if (blank) theme.dots else theme.sid_hdr;
             c.putStr(1, y, tag, tag_fg, bg);
             const nm = if (blank) EMPTY_ROW else inst.nameTrim();
             putListName(c, y, nm, if (selected) fg else if (blank) theme.text_dim else fg, bg);
@@ -732,7 +732,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             const inst = &st.swm.?.instruments[wi];
             const blank = inst.isBlank();
             const tag = std.fmt.bufPrint(&buf, "W{X:0>2}", .{wi + 1}) catch "W??";
-            c.putStr(1, y, tag, if (selected) fg else if (blank) theme.text_dim else theme.sid_hdr, bg);
+            c.putStr(1, y, tag, if (selected) fg else if (blank) theme.dots else theme.sid_hdr, bg);
             const nm = if (blank) EMPTY_ROW else inst.nameTrim();
             putListName(c, y, nm, if (selected) fg else if (blank) theme.text_dim else fg, bg);
         }
@@ -763,7 +763,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     // the block wraps in GROUPS (the extent pair keeps its own row) and
     // sits on the separator, whatever height it came out at
     const lay = st.rackBtnLayout(LIST_W - 1, &bchips);
-    const btop = h - 2 - lay.rows;
+    const btop = h - hud.FOOT_ROWS - lay.rows;
     for (st.rackButtons(&bbtns), 0..) |b, bi| {
         const armed = on_buttons and st.rack_btn == bi;
         const live = st.rackBtnLive(b);
@@ -780,8 +780,8 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     }
 
     // vertical separator
-    var y: usize = 3;
-    while (y < h - 2) : (y += 1) c.put(LIST_W + 1, y, '│', theme.sep, theme.bg);
+    var y: usize = DETAIL_TOP;
+    while (y < h - hud.FOOT_ROWS) : (y += 1) c.put(LIST_W + 1, y, '│', theme.sep, theme.bg);
 
     // ---- right pane: detail ------------------------------------------
     //
@@ -935,58 +935,58 @@ fn drawDetail(c: *TextCanvas, st: *const hud.State) void {
     const over = pool_used > cap;
     if (st.ins_sel >= total) {
         const lead = if (total == 0) "this list is empty" else "buttons for the whole list";
-        c.putStr(DETAIL_X, 5, lead, theme.text_dim, theme.bg);
+        c.putStr(DETAIL_X, 4, lead, theme.text_dim, theme.bg);
         // THE FILE MODE writes the IMPORT line (s41/s42): each mode
         // names what the source can BE, because the kind a file carries
         // is the thing that decides where its parts land (V.3).
         switch (st.fileMode()) {
-            .swm => c.putStr(DETAIL_X, 7, "IMPORT  an instrument out of another .swm/.sws/.swt/.swq", theme.text, theme.bg),
+            .swm => c.putStr(DETAIL_X, 6, "IMPORT  an instrument out of another .swm/.sws/.swt/.swq", theme.text, theme.bg),
             // [CO] and [DUET] have BOTH homes, so both source kinds land
             // here — the whole of V.3's "the source file picks the kind",
             // said on the card that offers the button
-            .co => c.putStr(DETAIL_X, 7, "IMPORT  a SID instrument (.swm) or a sample (.it)", theme.text, theme.bg),
+            .co => c.putStr(DETAIL_X, 6, "IMPORT  a SID instrument (.swm) or a sample (.it)", theme.text, theme.bg),
             // ... and a [DUET] with a synth slot armed has a third home
             // (s107): the D##/K## banks of any project ever saved. The
             // line names it only when it is TRUE — with nothing armed
             // the dialog does not list a .zon either
-            .zon => c.putStr(DETAIL_X, 7, if (st.synthArms().any())
+            .zon => c.putStr(DETAIL_X, 6, if (st.synthArms().any())
                 "IMPORT  a SID instrument (.swm), a sample (.it) or a patch (.zon)"
             else
                 "IMPORT  a SID instrument (.swm) or a sample (.it)", theme.text, theme.bg),
             // V.3 gave [IT] its first IMPORT: samples travel where SID
             // instruments cannot
-            .it => c.putStr(DETAIL_X, 7, "IMPORT  a sample out of another .it song", theme.text, theme.bg),
+            .it => c.putStr(DETAIL_X, 6, "IMPORT  a sample out of another .it song", theme.text, theme.bg),
         }
-        c.putStr(DETAIL_X, 8, "        -> the next free slot, always", theme.text_dim, theme.bg);
+        c.putStr(DETAIL_X, 7, "        -> the next free slot, always", theme.text_dim, theme.bg);
         // +I## says which of its two rails is holding it, since a dim
         // chip with no sentence beside it reads as a broken key
         if (st.module) |m| {
             if (!m.flags.instruments)
-                c.putStr(DETAIL_X, 9, "+I##  needs INSTRUMENT mode - the PROJECT page's SOUNDS switch turns it on", theme.text_dim, theme.bg)
+                c.putStr(DETAIL_X, 8, "+I##  needs INSTRUMENT mode - the PROJECT page's SOUNDS switch turns it on", theme.text_dim, theme.bg)
             else if (m.firstBlankInstrument() == null)
-                c.putStr(DETAIL_X, 9, "+I##  every I## slot holds an instrument - BKSP clears one", theme.text_dim, theme.bg)
+                c.putStr(DETAIL_X, 8, "+I##  every I## slot holds an instrument - BKSP clears one", theme.text_dim, theme.bg)
             else if (st.pcmSlotCount() == 0)
-                c.putStr(DETAIL_X, 9, "+I##  no samples yet - an instrument maps them, so load one first", theme.text_dim, theme.bg)
+                c.putStr(DETAIL_X, 8, "+I##  no samples yet - an instrument maps them, so load one first", theme.text_dim, theme.bg)
             else
-                c.putStr(DETAIL_X, 9, "+I##  a new IT instrument in the first empty slot: pick the sample", theme.text, theme.bg);
+                c.putStr(DETAIL_X, 8, "+I##  a new IT instrument in the first empty slot: pick the sample", theme.text, theme.bg);
         }
         // the extent pair, with THIS section's numbers in it
         var eb: [96]u8 = undefined;
         const ext_line = std.fmt.bufPrint(&eb, "EXPAND +{X:0>2} / SHRINK   show more of the {X:0>2} {s} slots, or just the {X:0>2} in use", .{
             hud.RACK_EXTENT_STEP, st.secSlots(sec), hud.secTag(sec), st.secUsed(sec),
         }) catch "";
-        c.putStr(DETAIL_X, 11, ext_line, theme.text, theme.bg);
-        c.putStr(DETAIL_X, 12, "LEFT/RIGHT pick, ENTER fires", theme.text_dim, theme.bg);
+        c.putStr(DETAIL_X, 10, ext_line, theme.text, theme.bg);
+        c.putStr(DETAIL_X, 11, "LEFT/RIGHT pick, ENTER fires", theme.text_dim, theme.bg);
         // where the verbs that are NOT here went (VIII.3b): onto the
         // slot, which is the only place they are unambiguous
         if (sec == .dust or sec == .dusk) {
             // a patch slot is never EMPTY, so its CLEAR is "back to the
             // default patch" (s123 gave the lists both verbs)
-            c.putStr(DETAIL_X, 13, "(a D##/K## is shaped on its faces - walk RIGHT into one;", theme.text_dim, theme.bg);
-            c.putStr(DETAIL_X, 14, " ^D copies it to a free slot, BKSP puts the default patch back)", theme.text_dim, theme.bg);
+            c.putStr(DETAIL_X, 12, "(a D##/K## is shaped on its faces - walk RIGHT into one;", theme.text_dim, theme.bg);
+            c.putStr(DETAIL_X, 13, " ^D copies it to a free slot, BKSP puts the default patch back)", theme.text_dim, theme.bg);
         } else {
-            c.putStr(DETAIL_X, 13, "(CLEAR, LOAD and SAVE live INSIDE a slot - walk RIGHT into one;", theme.text_dim, theme.bg);
-            c.putStr(DETAIL_X, 14, " ^D copies and BKSP clears the slot the cursor is ON)", theme.text_dim, theme.bg);
+            c.putStr(DETAIL_X, 12, "(CLEAR, LOAD and SAVE live INSIDE a slot - walk RIGHT into one;", theme.text_dim, theme.bg);
+            c.putStr(DETAIL_X, 13, " ^D copies and BKSP clears the slot the cursor is ON)", theme.text_dim, theme.bg);
         }
         // the ceiling, on the card you are standing on when you add
         // one (HISTORY s20 — it used to bite only at export): the
@@ -1003,7 +1003,7 @@ fn drawDetail(c: *TextCanvas, st: *const hud.State) void {
                 const bank_line = std.fmt.bufPrint(&cb, "bank {d} of {d} (a {d}SID SID-Wizard's instrument memory){s}", .{
                     wn, wcap, wchips, @as([]const u8, if (full) " - FULL" else ""),
                 }) catch "";
-                c.putStr(DETAIL_X, 16, bank_line, if (full) theme.accent_pink else theme.text_dim, theme.bg);
+                c.putStr(DETAIL_X, 15, bank_line, if (full) theme.accent_pink else theme.text_dim, theme.bg);
             },
             .zon => {
                 const cap_line = if (over)
@@ -1014,7 +1014,7 @@ fn drawDetail(c: *TextCanvas, st: *const hud.State) void {
                     std.fmt.bufPrint(&cb, "SID pool {d} of {d} ({d} chip{s}; a second chip costs seven slots)", .{
                         pool_used, cap, chips, if (chips == 1) "" else "s",
                     }) catch "";
-                c.putStr(DETAIL_X, 16, cap_line, if (over) theme.accent_pink else theme.text_dim, theme.bg);
+                c.putStr(DETAIL_X, 15, cap_line, if (over) theme.accent_pink else theme.text_dim, theme.bg);
             },
             .it => {
                 // THE `.len` TRIAGE, sixth instance (VIII.6 found the
@@ -1030,7 +1030,7 @@ fn drawDetail(c: *TextCanvas, st: *const hud.State) void {
                 const smp_line = std.fmt.bufPrint(&cb, "samples {d} of {d} slots{s}", .{
                     used, it_smp, @as([]const u8, if (full) " - FULL" else ""),
                 }) catch "";
-                c.putStr(DETAIL_X, 16, smp_line, if (full) theme.accent_pink else theme.text_dim, theme.bg);
+                c.putStr(DETAIL_X, 15, smp_line, if (full) theme.accent_pink else theme.text_dim, theme.bg);
             },
         }
     } else if (st.ins_sel < it_ins) {
@@ -1065,12 +1065,12 @@ fn drawDetail(c: *TextCanvas, st: *const hud.State) void {
 /// First content row of a sub-page. The strip is the pane's TOP line
 /// (m64: the cursor's top stop should also SIT on top) and the name
 /// rides the row below it, where DOWN from the strip lands.
-pub const STRIP_Y: usize = 3;
-const ITI_TOP: usize = 6;
+pub const STRIP_Y: usize = DETAIL_TOP;
+const ITI_TOP: usize = 5;
 
-/// Map rows that fit: down to the hint line above the separator.
+/// Map rows that fit: down to the air above the hint line.
 pub fn itiMapRowsVisible(h: usize) usize {
-    return if (h > ITI_TOP + 4) h - ITI_TOP - 4 else 1;
+    return if (h > ITI_TOP + 3) h - ITI_TOP - 3 else 1;
 }
 
 fn drawItDetail(c: *TextCanvas, st: *const hud.State, idx: usize) void {
@@ -1089,16 +1089,16 @@ fn drawItDetail(c: *TextCanvas, st: *const hud.State, idx: usize) void {
     // should give it the label NAME"*) — every other value on every
     // pane wears its label, and the one field you type prose into was
     // the one you had to recognise by its colour.
-    c.putStr(x, 4, "NAME", theme.text_dim, theme.bg);
+    c.putStr(x, 3, "NAME", theme.text_dim, theme.bg);
     ifield(c, st, .name, inst, &buf);
     // in sample mode the tag says PARKED: the editor still edits and
     // the writer still saves, but no pattern reaches an I## until the
     // cockpit's SOUNDS switch says INSTRUMENTS (I.2d)
     if (m.flags.instruments)
-        c.putStr(x + ITI_KIND_DX, 4, "IMPULSE INSTRUMENT", theme.text_dim, theme.bg)
+        c.putStr(x + ITI_KIND_DX, 3, "IMPULSE INSTRUMENT", theme.text_dim, theme.bg)
     else
-        c.putStr(x + ITI_KIND_DX, 4, "PARKED (sample mode)", theme.pink_dim, theme.bg);
-    drawSlotSource(c, 4, slotSrcX(
+        c.putStr(x + ITI_KIND_DX, 3, "PARKED (sample mode)", theme.pink_dim, theme.bg);
+    drawSlotSource(c, 3, slotSrcX(
         &screens.SLOT_BTNS_PLAIN,
         ITI_BTN_DX,
         w,
@@ -1116,14 +1116,14 @@ fn drawItDetail(c: *TextCanvas, st: *const hud.State, idx: usize) void {
     if (focused) {
         var hint: [200]u8 = undefined;
         const text = insedit.describe(inst, &st.iti_ed, &hint);
-        c.put(x, c.h - 3, 0x25B8, theme.accent_pink, theme.bg); // ▸
+        c.put(x, c.h - 2, 0x25B8, theme.accent_pink, theme.bg); // ▸
         const room = w -| (x + 2);
-        c.putStr(x + 2, c.h - 3, text[0..@min(text.len, room)], theme.text, theme.bg);
+        c.putStr(x + 2, c.h - 2, text[0..@min(text.len, room)], theme.text, theme.bg);
     } else {
-        c.putStr(x, c.h - 3, "RIGHT edits", theme.text, theme.bg);
-        c.putStr(x + 14, c.h - 3, "^D copies", theme.text, theme.bg);
-        c.putStr(x + 26, c.h - 3, "jam: piano rows", theme.text_dim, theme.bg);
-        c.putStr(x + 43, c.h - 3, "SH+SPACE all off", theme.text_dim, theme.bg);
+        c.putStr(x, c.h - 2, "RIGHT edits", theme.text, theme.bg);
+        c.putStr(x + 14, c.h - 2, "^D copies", theme.text, theme.bg);
+        c.putStr(x + 26, c.h - 2, "jam: piano rows", theme.text_dim, theme.bg);
+        c.putStr(x + 43, c.h - 2, "SH+SPACE all off", theme.text_dim, theme.bg);
     }
 }
 
@@ -1317,7 +1317,7 @@ fn itiRectOf(f: insedit.Field) Rect {
 }
 
 fn itiRowY(row: usize) usize {
-    return if (row == 0) 4 else ITI_TOP + row - 1; // the name, under the strip
+    return if (row == 0) STRIP_Y + 1 else ITI_TOP + row - 1; // the name, under the strip
 }
 
 fn drawItGeneral(c: *TextCanvas, st: *const hud.State, inst: *const itf.Instrument, buf: []u8) void {
@@ -1369,8 +1369,8 @@ fn ifield(
     if (btnIdx(insedit.SLOT_BTN_FIELDS[0..], f)) |bi| {
         const BTNS: []const screens.SlotBtn = &screens.SLOT_BTNS_PLAIN;
         // past "PARKED (sample mode)", the longer of the two kind tags;
-        // the free row is 5
-        return drawSlotBtn(c, slotBtnRect(BTNS, bi, ITI_BTN_DX, 4, 5, c.w, srcTail(
+        // the free row is 4
+        return drawSlotBtn(c, slotBtnRect(BTNS, bi, ITI_BTN_DX, 3, 4, c.w, srcTail(
             inst.filename,
             st.dirty,
         )), BTNS[bi], st.ins_focus == .editor and
@@ -1515,11 +1515,11 @@ pub const ENV_LIST_W: usize = 16;
 /// Node rows that fit: from under the list header down past the graph
 /// (the ruler only spans the graph's columns, so the list keeps going).
 pub fn envListVisible(h: usize) usize {
-    return if (h > 11) h - 11 else 1;
+    return if (h > 9) h - 9 else 1;
 }
 
 fn envRulerY(h: usize) usize {
-    return h -| 6;
+    return h -| 5;
 }
 
 /// The graph in TEXT cells (pixels double the rows), or null when the
@@ -1680,7 +1680,7 @@ fn drawEnvRuler(c: *TextCanvas, st: *const hud.State, env: *const itf.Envelope, 
     }
     // the scale: the ends always, the focused node's own tick under it
     const sy = y + 1;
-    if (sy >= c.h - 3) return;
+    if (sy >= c.h - 2) return;
     c.putStr(box.x, sy, "0", theme.text_dim, theme.bg);
     const end_s = std.fmt.bufPrint(buf[0..12], "{d}", .{len}) catch "";
     if (end_s.len < box.w)
@@ -1778,7 +1778,7 @@ fn envValueAt(env: *const itf.Envelope, n: usize, t: u16) i32 {
 /// First waveform row. The box grows downward with the terminal — the
 /// grid and the hint line are anchored to the BOTTOM, so a taller
 /// window is a bigger waveform, not more empty space.
-pub const WAVE_Y: usize = 6;
+pub const WAVE_Y: usize = 5;
 
 /// How many frames the splice inset shows on each side of the junction.
 pub const SPLICE_FRAMES: i64 = 64;
@@ -1788,13 +1788,13 @@ pub const SPLICE_FRAMES: i64 = 64;
 pub const Box = struct { x: usize, y: usize, w: usize, h: usize };
 
 fn rulerY(h: usize) usize {
-    return h -| 11;
+    return h -| 10;
 }
 
 /// Screen row of a parameter-grid row: the NAME shares the title row,
 /// the rest hang off the bottom above the hint line.
 fn smpRowY(h: usize, row: usize) usize {
-    return if (row == 0) 3 else (h -| 9) + row;
+    return if (row == 0) DETAIL_TOP else (h -| 8) + row;
 }
 
 /// What the waveform pane shows right now: the overview always, plus the
@@ -1861,17 +1861,17 @@ fn drawSmpDetail(c: *TextCanvas, st: *const hud.State, idx: usize) void {
     const focused = st.ins_focus == .editor;
 
     // ---- title row: the name IS a field, and says so (s108) ----------
-    c.putStr(x, 3, "NAME", theme.text_dim, theme.bg);
+    c.putStr(x, 2, "NAME", theme.text_dim, theme.bg);
     sfield(c, st, .name, smp, &buf);
-    c.putStr(x + SMP_KIND_DX, 3, "PCM SAMPLE", theme.text_dim, theme.bg);
-    drawSlotSource(c, 3, slotSrcX(
+    c.putStr(x + SMP_KIND_DX, 2, "PCM SAMPLE", theme.text_dim, theme.bg);
+    drawSlotSource(c, 2, slotSrcX(
         &screens.SLOT_BTNS_SMP,
         SMP_BTN_DX,
         w,
         srcTail(smp.filename, st.dirty),
     ), smp.filename, st.dirty);
     const len = smpedit.frames(smp);
-    line(c, x, 4, &buf, "{d} frames  {d:.3}s  {s}-BIT {s}{s}", .{
+    line(c, x, 3, &buf, "{d} frames  {d:.3}s  {s}-BIT {s}{s}", .{
         len,
         smpedit.seconds(smp, len),
         @as([]const u8, if (smp.flags.bits16) "16" else "8"),
@@ -1911,14 +1911,14 @@ fn drawSmpDetail(c: *TextCanvas, st: *const hud.State, idx: usize) void {
     if (focused) {
         var hint: [200]u8 = undefined;
         const text = smpedit.describe(smp, &st.smp_ed, &hint);
-        c.put(x, h - 3, 0x25B8, theme.accent_pink, theme.bg); // ▸
+        c.put(x, h - 2, 0x25B8, theme.accent_pink, theme.bg); // ▸
         const room = w -| (x + 2);
-        c.putStr(x + 2, h - 3, text[0..@min(text.len, room)], theme.text, theme.bg);
+        c.putStr(x + 2, h - 2, text[0..@min(text.len, room)], theme.text, theme.bg);
     } else {
-        c.putStr(x, h - 3, "RIGHT edits", theme.text, theme.bg);
-        c.putStr(x + 14, h - 3, "^D copies", theme.text, theme.bg);
-        c.putStr(x + 26, h - 3, "BKSP clears", theme.text, theme.bg);
-        c.putStr(x + 41, h - 3, "SH+SPACE all off", theme.text_dim, theme.bg);
+        c.putStr(x, h - 2, "RIGHT edits", theme.text, theme.bg);
+        c.putStr(x + 14, h - 2, "^D copies", theme.text, theme.bg);
+        c.putStr(x + 26, h - 2, "BKSP clears", theme.text, theme.bg);
+        c.putStr(x + 41, h - 2, "SH+SPACE all off", theme.text_dim, theme.bg);
     }
 }
 
@@ -1956,7 +1956,7 @@ fn drawRuler(c: *TextCanvas, st: *const hud.State, smp: *const itf.Sample, lay: 
     // the scale line: the ends always, the FOCUSED marker's own frame
     // number under it (one number, where you are looking)
     const sy = y + 1;
-    if (sy >= h - 4) return;
+    if (sy >= h - 3) return;
     c.putStr(box.x, sy, "0", theme.text_dim, theme.bg);
     const end_s = std.fmt.bufPrint(&buf, "{d}", .{len}) catch "";
     if (end_s.len < box.w)
@@ -2035,7 +2035,7 @@ fn sfield(
         // pane keeps drawing SLOT_BTNS_FILE — never grow the shared one)
         const BTNS: []const screens.SlotBtn = &screens.SLOT_BTNS_SMP;
         // past "PCM SAMPLE"; the free row is 5 (the waveform starts at 6)
-        return drawSlotBtn(c, slotBtnRect(BTNS, bi, SMP_BTN_DX, 3, 5, c.w, srcTail(
+        return drawSlotBtn(c, slotBtnRect(BTNS, bi, SMP_BTN_DX, 2, 4, c.w, srcTail(
             smp.filename,
             st.dirty,
         )), BTNS[bi], st.ins_focus == .editor and
@@ -2430,7 +2430,7 @@ fn spliceColumn(
 // independent scrolling, because four playheads sitting at different
 // rows IS the concept and a shared scroll would hide it.
 
-const DUST_STRIP_Y: usize = 3;
+const DUST_STRIP_Y: usize = DETAIL_TOP;
 /// One table column's stride. THIRTEEN is the 80-column floor's answer
 /// (four of them plus the row numbers fit the 55-column pane exactly);
 /// where the pane can afford the SWI editor's own 19 it takes it, and
@@ -2438,7 +2438,7 @@ const DUST_STRIP_Y: usize = 3;
 /// that says which bits a control byte actually set.
 const DTAB_W_NARROW: usize = 13;
 const DTAB_W_WIDE: usize = 19;
-const DTAB_TOP: usize = 5; // the first header line
+const DTAB_TOP: usize = 4; // the first header line
 
 /// THE HEADER GRID's own column anchors (s108, m64's ask: *"in general
 /// we want that ui elements are more horizontally aligned"*). A table's
@@ -2459,8 +2459,8 @@ const HEAD_W: usize = 12; // ... and the block's right edge
 /// The shortest window that can afford the D## VOICE face's three
 /// blank lines (s108). The tight page is fourteen rows from `DTAB_TOP`;
 /// the airy one is seventeen, and it must still leave a line of air
-/// above the hint at `h - 3` — so 5 + 16 + 2 <= h - 3.
-const DUST_VOICE_AIR_H: usize = 26;
+/// above the hint at `h - 2` — so 4 + 16 + 2 <= h - 2 (XXVIII A5).
+const DUST_VOICE_AIR_H: usize = 24;
 
 fn dtabW(w: usize) usize {
     const pane = w -| DETAIL_X;
@@ -2656,13 +2656,13 @@ fn drawDustDetail(c: *TextCanvas, st: *const hud.State, di: usize, w: usize) voi
     var hbuf: [192]u8 = undefined;
     if (st.ins_focus == .editor) {
         const text = dustedit.describe(p, ed, &hbuf);
-        c.put(x, c.h - 3, 0x25B8, theme.accent_pink, theme.bg); // ▸
-        c.putStr(x + 2, c.h - 3, text[0..@min(text.len, w -| (x + 2))], theme.text, theme.bg);
+        c.put(x, c.h - 2, 0x25B8, theme.accent_pink, theme.bg); // ▸
+        c.putStr(x + 2, c.h - 2, text[0..@min(text.len, w -| (x + 2))], theme.text, theme.bg);
     } else {
-        c.putStr(x, c.h - 3, "RIGHT edits", theme.text, theme.bg);
-        c.putStr(x + 14, c.h - 3, "^D copies", theme.text, theme.bg);
-        c.putStr(x + 26, c.h - 3, "BKSP clears", theme.text, theme.bg);
-        c.putStr(x + 41, c.h - 3, "SPACE = JAM: the piano plays this patch on the selected slot", theme.text_dim, theme.bg);
+        c.putStr(x, c.h - 2, "RIGHT edits", theme.text, theme.bg);
+        c.putStr(x + 14, c.h - 2, "^D copies", theme.text, theme.bg);
+        c.putStr(x + 26, c.h - 2, "BKSP clears", theme.text, theme.bg);
+        c.putStr(x + 41, c.h - 2, "SPACE = JAM: the piano plays this patch on the selected slot", theme.text_dim, theme.bg);
     }
 }
 
@@ -2739,13 +2739,13 @@ fn drawDuskDetail(c: *TextCanvas, st: *const hud.State, ki: usize, w: usize) voi
     var hbuf: [192]u8 = undefined;
     if (st.ins_focus == .editor) {
         const text = duskedit.describe(p, ed, &hbuf);
-        c.put(x, c.h - 3, 0x25B8, theme.accent_pink, theme.bg); // ▸
-        c.putStr(x + 2, c.h - 3, text[0..@min(text.len, w -| (x + 2))], theme.text, theme.bg);
+        c.put(x, c.h - 2, 0x25B8, theme.accent_pink, theme.bg); // ▸
+        c.putStr(x + 2, c.h - 2, text[0..@min(text.len, w -| (x + 2))], theme.text, theme.bg);
     } else {
-        c.putStr(x, c.h - 3, "RIGHT edits", theme.text, theme.bg);
-        c.putStr(x + 14, c.h - 3, "^D copies", theme.text, theme.bg);
-        c.putStr(x + 26, c.h - 3, "BKSP clears", theme.text, theme.bg);
-        c.putStr(x + 41, c.h - 3, "SPACE = JAM: the piano plays this patch on the selected slot", theme.text_dim, theme.bg);
+        c.putStr(x, c.h - 2, "RIGHT edits", theme.text, theme.bg);
+        c.putStr(x + 14, c.h - 2, "^D copies", theme.text, theme.bg);
+        c.putStr(x + 26, c.h - 2, "BKSP clears", theme.text, theme.bg);
+        c.putStr(x + 41, c.h - 2, "SPACE = JAM: the piano plays this patch on the selected slot", theme.text_dim, theme.bg);
     }
 }
 
@@ -3026,7 +3026,7 @@ fn duskTabW(w: usize) usize {
 /// How many step rows the DUSK tables can show at this height.
 pub fn duskRowsVisible(h: usize) usize {
     const top = DTAB_TOP + duskedit.HEAD_ROWS + 1;
-    return if (h > top + 4) h - top - 4 else 1;
+    return if (h > top + 3) h - top - 3 else 1;
 }
 
 /// Keep the cursor's step on screen — per table, each its own viewport.
@@ -3155,7 +3155,7 @@ fn kmodPanelTop(p: *const duskm.Patch, st: *const hud.State, h: usize) usize {
     var rows: [KMOD_RES_MAX]KModResLine = undefined;
     const n = @min(kmodResLines(p, st, &rows), KMOD_RES_MAX);
     const panel = n + 1; // its own header, always
-    const bottom = h -| 4;
+    const bottom = h -| 3;
     const pinned = bottom -| (panel -| 1);
     // PINNED means never scrolled off, not "always at the floor"
     return @min(pinned, DTAB_TOP + KMOD_LINES + 1);
@@ -3398,7 +3398,7 @@ fn drawDuskRes(
     }
     for (rows[0..n], 0..) |ln, i| {
         const y = top + 1 + i;
-        if (y >= c.h -| 3) break;
+        if (y >= c.h -| 2) break;
         const rr = ln.row;
         const v = ln.view;
         c.putStr(x + 1, y, rr.label(), theme.text, theme.bg);
@@ -3500,7 +3500,7 @@ fn drawDuskMacro(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w:
         c.putStr(x + 46, DTAB_TOP + vis - 1, "v", theme.text_dim, theme.bg);
 
     // ---- the two lines that teach the pair ---------------------------
-    const ty = c.h -| 5;
+    const ty = c.h -| 4;
     const sel = std.fmt.bufPrint(&buf, "SF{X:0>1} picks the slot   Z00-Z7F sends into it   the selected slot is M{X:0>2}", .{
         @as(usize, st.dusk_macro_sel) & 0xF,
         @as(usize, st.dusk_macro_sel) + 1,
@@ -3636,7 +3636,7 @@ fn drawDuskTables(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w
     // the footer: what the scanners cost is arithmetic, so the row
     // reports the SPEED each clock resolves to — a number must say
     // what it is relative to, and Hz is the shared floor
-    const by = c.h - 4;
+    const by = c.h - 3;
     const clk = duskm.Clock{}; // the nominal 125/6 — the engine follows the song's
     const foot = std.fmt.bufPrint(&buf, "morph {d:.1}/s  pitch {d:.1}/s  filt {d:.1}/s  per NOTE - each note scans from the top  DUSK{d}", .{
         p.clockAt(.morph).stepsPerSec(clk),
@@ -4103,7 +4103,7 @@ fn drawDustVoice(c: *TextCanvas, st: *const hud.State, p: *const dustm.Patch, w:
 /// How many step rows the tables can show at this height.
 pub fn dustRowsVisible(h: usize) usize {
     const top = DTAB_TOP + dustedit.HEAD_ROWS + 1;
-    return if (h > top + 4) h - top - 4 else 1;
+    return if (h > top + 3) h - top - 3 else 1;
 }
 
 /// Keep the cursor's step on screen — per table, since each one has its
@@ -4275,7 +4275,7 @@ fn modPanelTop(p: *const dustm.Patch, st: *const hud.State, h: usize) usize {
     var rows: [MOD_RES_MAX]ModResLine = undefined;
     const n = @min(modResLines(p, st, &rows), MOD_RES_MAX);
     const panel = n + 1; // its own header, always
-    const bottom = h -| 4;
+    const bottom = h -| 3;
     const pinned = bottom -| (panel -| 1);
     // PINNED means never scrolled off, not "always at the floor": where
     // the whole stack fits, the panel sits one line under it and the
@@ -4576,7 +4576,7 @@ fn drawDustRes(
     }
     for (rows[0..n], 0..) |ln, i| {
         const y = top + 1 + i;
-        if (y >= c.h -| 3) break;
+        if (y >= c.h -| 2) break;
         const rr = ln.row;
         const v = ln.view;
         c.putStr(x + 1, y, rr.label(), theme.text, theme.bg);
@@ -4725,7 +4725,7 @@ const MAC_LINES: usize = 1 + dustedit.MACRO_ROWS;
 /// block, which is the whole reason the face is legible to somebody who
 /// has never typed an `SFx`.
 fn macVisible(h: usize) usize {
-    const bottom = h -| 6;
+    const bottom = h -| 5;
     return if (bottom > DTAB_TOP) bottom - DTAB_TOP else 1;
 }
 
@@ -4766,7 +4766,7 @@ fn drawDustMacro(c: *TextCanvas, st: *const hud.State, p: *const dustm.Patch, w:
         c.putStr(x + 46, DTAB_TOP + vis - 1, "v", theme.text_dim, theme.bg);
 
     // ---- the two lines that teach the pair ---------------------------
-    const ty = c.h -| 5;
+    const ty = c.h -| 4;
     const sel = std.fmt.bufPrint(&buf, "SF{X:0>1} picks the slot   Z00-Z7F sends into it   the selected slot is M{X:0>2}", .{
         @as(usize, st.dust_macro_sel) & 0xF,
         @as(usize, st.dust_macro_sel) + 1,
@@ -4912,7 +4912,7 @@ fn drawDustTables(c: *TextCanvas, st: *const hud.State, p: *const dustm.Patch, w
     // ---- THE BUDGET ROW (§6.2) --------------------------------------
     // the write budget made visible: push a scan toward 4 kHz and the
     // number climbs BEFORE you hear it.
-    const by = c.h - 4;
+    const by = c.h - 3;
     const budget = std.fmt.bufPrint(&buf, "{d} writes/s  {d} steps/s  peak {d}/block  DUST{d}", .{
         st.dust_writes, st.dust_steps, st.dust_peak_writes, @as(usize, st.dust_slot) + 1,
     }) catch "";
@@ -5180,10 +5180,10 @@ fn rectOf(f: swiedit.HField) Rect {
 
 /// The name shares the title row; the parameter rows follow the gap.
 fn rowY(row: usize) usize {
-    return if (row == 0) 3 else 4 + row;
+    return if (row == 0) DETAIL_TOP else DETAIL_TOP + 1 + row;
 }
 
-const TABLE_Y: usize = 11; // first table row (10 = the column titles)
+const TABLE_Y: usize = 10; // first table row (9 = the column titles)
 
 /// THE CHORD COLUMN (s39): with room for a FOURTH column the chord
 /// editor rides beside FILTER — the WF-arp program and the chord its
@@ -5196,7 +5196,7 @@ const CHORD_COL_MIN_W: usize = 100; // below this the zone flips
 
 /// Table rows that fit: down to the hint line above the separator.
 pub fn tableRowsVisible(h: usize) usize {
-    return if (h > TABLE_Y + 4) h - TABLE_Y - 4 else 1;
+    return if (h > TABLE_Y + 3) h - TABLE_Y - 3 else 1;
 }
 
 /// XVIII.i THE LARGE BAND (s141): the pane rows this page's face USES,
@@ -5223,7 +5223,7 @@ pub fn paneRowsUsed(st: *const hud.State, cw: usize) ?usize {
         const gauge: usize = if (st.ins_focus == .chords) 4 else 0;
         rows = @max(rows, v.entries.len + 2 + gauge);
     }
-    return TABLE_Y + rows + 4;
+    return TABLE_Y + rows + 3; // the hint, the footer and one row of air
 }
 
 /// Keep the cursor's table row on screen (the caller owns the scroll —
@@ -5249,15 +5249,15 @@ fn drawSwiDetail(
     const cur: ?swiedit.Cursor = if (focused) ed.cur else null;
 
     // ---- title row: the name IS a field, plus the size gauge --------
-    c.putStr(x, 3, "NAME", theme.text_dim, theme.bg); // s108: it says so now
+    c.putStr(x, 2, "NAME", theme.text_dim, theme.bg); // s108: it says so now
     hfield(c, st, .name, inst, &buf, src);
-    c.putStr(x + SWI_KIND_DX, 3, "SID-WIZARD", theme.text_dim, theme.bg);
+    c.putStr(x + SWI_KIND_DX, 2, "SID-WIZARD", theme.text_dim, theme.bg);
     const gauge = std.fmt.bufPrint(&buf, "SIZE {d}/{d}", .{
         @as(usize, inst.size) + 1, swiedit.MAX_BODY,
     }) catch "";
     const tight = @as(usize, inst.size) + 4 > swiedit.MAX_INST_SIZE;
-    c.putStr(x + SWI_GAUGE_DX, 3, gauge, if (tight) theme.accent_hot else theme.text_dim, theme.bg);
-    drawSlotSource(c, 3, slotSrcX(
+    c.putStr(x + SWI_GAUGE_DX, 2, gauge, if (tight) theme.accent_hot else theme.text_dim, theme.bg);
+    drawSlotSource(c, 2, slotSrcX(
         &screens.SLOT_BTNS_FILE,
         SWI_BTN_DX,
         w,
@@ -5297,9 +5297,9 @@ fn drawSwiDetail(
     }
     const col_w: usize = 19;
     const tx = [3]usize{ x, x + col_w, x + col_w * 2 };
-    c.putStr(tx[0], 10, "WF ARP DET", theme.chan_hdr, theme.bg);
-    c.putStr(tx[1], 10, "PULSE", theme.chan_hdr, theme.bg);
-    c.putStr(tx[2], 10, "FILTER", theme.chan_hdr, theme.bg);
+    c.putStr(tx[0], 9, "WF ARP DET", theme.chan_hdr, theme.bg);
+    c.putStr(tx[1], 9, "PULSE", theme.chan_hdr, theme.bg);
+    c.putStr(tx[2], 9, "FILTER", theme.chan_hdr, theme.bg);
 
     const vis = tableRowsVisible(c.h);
     for (swiedit.TABLES, 0..) |p, i|
@@ -5316,27 +5316,27 @@ fn drawSwiDetail(
         // the hint gets the room it has (s143b): the long form where
         // it fits, the compact one where it does not
         const text = chordedit.hint(v, row_cur, st.chord_ed.on_sel, w -| (x + 2), &hbuf);
-        c.put(x, c.h - 3, 0x25B8, theme.accent_pink, theme.bg); // ▸
-        c.putStr(x + 2, c.h - 3, text[0..@min(text.len, w -| (x + 2))], theme.text, theme.bg);
+        c.put(x, c.h - 2, 0x25B8, theme.accent_pink, theme.bg); // ▸
+        c.putStr(x + 2, c.h - 2, text[0..@min(text.len, w -| (x + 2))], theme.text, theme.bg);
     } else if (focused) {
         var hint: [160]u8 = undefined;
         const text = swiedit.describe(inst, ed.cur, &hint);
-        c.put(x, c.h - 3, 0x25B8, theme.accent_pink, theme.bg); // ▸
+        c.put(x, c.h - 2, 0x25B8, theme.accent_pink, theme.bg); // ▸
         const room = w -| (x + 2);
-        c.putStr(x + 2, c.h - 3, text[0..@min(text.len, room)], theme.text, theme.bg);
+        c.putStr(x + 2, c.h - 2, text[0..@min(text.len, room)], theme.text, theme.bg);
         // narrow: the walk's fifth stop still needs its signpost (the
         // wide face IS the signpost — the column sits in plain view)
         if (!wide) {
-            c.putStr(w -| 9, 10, "CHORDS ", theme.text_dim, theme.bg);
-            c.put(w -| 2, 10, 0x25B6, theme.text_dim, theme.bg); // ▶
+            c.putStr(w -| 9, 9, "CHORDS ", theme.text_dim, theme.bg);
+            c.put(w -| 2, 9, 0x25B6, theme.text_dim, theme.bg); // ▶
         }
     } else {
         // what the keys reach while the RACK holds the cursor — the
         // per-instrument verbs live here, not on a button row
-        c.putStr(x, c.h - 3, "RIGHT edits", theme.text, theme.bg);
-        c.putStr(x + 14, c.h - 3, "^D copies", theme.text, theme.bg);
-        c.putStr(x + 26, c.h - 3, "BKSP clears", theme.text, theme.bg);
-        c.putStr(x + 41, c.h - 3, "SH+SPACE all off", theme.text_dim, theme.bg);
+        c.putStr(x, c.h - 2, "RIGHT edits", theme.text, theme.bg);
+        c.putStr(x + 14, c.h - 2, "^D copies", theme.text, theme.bg);
+        c.putStr(x + 26, c.h - 2, "BKSP clears", theme.text, theme.bg);
+        c.putStr(x + 41, c.h - 2, "SH+SPACE all off", theme.text_dim, theme.bg);
     }
 }
 
@@ -5355,7 +5355,7 @@ fn drawChordFace(c: *TextCanvas, st: *const hud.State, w: usize) void {
     const n = v.entries.len;
 
     // the SELECTOR line — cursor colors while the cursor stands on it
-    c.putStr(x, 10, "CHORD", theme.chan_hdr, theme.bg);
+    c.putStr(x, 9, "CHORD", theme.chan_hdr, theme.bg);
     const sfg = if (ed.on_sel) theme.focus_fg else theme.accent_hot;
     const sbg = if (ed.on_sel) theme.focus_bg else theme.bg;
     // BOTH numbers hex (s50): a bare decimal count next to a hex label
@@ -5363,11 +5363,11 @@ fn drawChordFace(c: *TextCanvas, st: *const hud.State, w: usize) void {
     const pick = std.fmt.bufPrint(&buf, "{X:0>2}/{X:0>2}", .{
         ed.chord, chordedit.MAX_CHORD,
     }) catch "";
-    c.putRepeat(x + 6, 10, pick.len + 4, ' ', sfg, sbg);
-    c.put(x + 6, 10, '\u{25c0}', sfg, sbg); // putStr is byte-wise:
-    c.putStr(x + 8, 10, pick, sfg, sbg); //    codepoints go through put()
-    c.put(x + 8 + pick.len + 1, 10, '\u{25b6}', sfg, sbg);
-    c.putStr(x + 17, 10, if (v.exists) "       " else "(empty)", theme.text_dim, theme.bg);
+    c.putRepeat(x + 6, 9, pick.len + 4, ' ', sfg, sbg);
+    c.put(x + 6, 9, '\u{25c0}', sfg, sbg); // putStr is byte-wise:
+    c.putStr(x + 8, 9, pick, sfg, sbg); //    codepoints go through put()
+    c.put(x + 8 + pick.len + 1, 9, '\u{25b6}', sfg, sbg);
+    c.putStr(x + 17, 9, if (v.exists) "       " else "(empty)", theme.text_dim, theme.bg);
 
     const vis = tableRowsVisible(c.h);
     const row_cur = @min(ed.row, n + 1); // n = append slot, n+1 = end mark
@@ -5397,7 +5397,7 @@ fn drawChordFace(c: *TextCanvas, st: *const hud.State, w: usize) void {
     // below the table (m64's rule): the packed-byte gauge + WHO plays
     // a chord — the one teaching that stays
     const gy = last + 2;
-    if (gy + 1 < c.h - 3) {
+    if (gy + 1 < c.h - 2) {
         const gauge = std.fmt.bufPrint(&buf, "table {d}/{d} bytes", .{
             table.len, swmod.CHORDS_CAP,
         }) catch "";
@@ -5406,9 +5406,9 @@ fn drawChordFace(c: *TextCanvas, st: *const hud.State, w: usize) void {
     }
 
     var hbuf: [8]u8 = undefined;
-    c.put(x, c.h - 3, 0x25B8, theme.accent_pink, theme.bg); // ▸
+    c.put(x, c.h - 2, 0x25B8, theme.accent_pink, theme.bg); // ▸
     const text = chordedit.hint(v, row_cur, ed.on_sel, w -| (x + 2), &hbuf); // s143b: the room it has
-    c.putStr(x + 2, c.h - 3, text[0..@min(text.len, w -| (x + 2))], theme.text, theme.bg);
+    c.putStr(x + 2, c.h - 2, text[0..@min(text.len, w -| (x + 2))], theme.text, theme.bg);
 }
 
 /// THE CHORD COLUMN (s39): the chord editor AS the fourth table —
@@ -5427,7 +5427,7 @@ fn drawChordColumn(c: *TextCanvas, st: *const hud.State) void {
     const n = v.entries.len;
 
     // the SELECTOR is the column's title row (cursor colors on it)
-    c.putStr(x, 10, "CHORD", theme.chan_hdr, theme.bg);
+    c.putStr(x, 9, "CHORD", theme.chan_hdr, theme.bg);
     const on_sel = focused and ed.on_sel;
     const sfg = if (on_sel) theme.focus_fg else theme.accent_hot;
     const sbg = if (on_sel) theme.focus_bg else theme.bg;
@@ -5436,10 +5436,10 @@ fn drawChordColumn(c: *TextCanvas, st: *const hud.State) void {
     const pick = std.fmt.bufPrint(&buf, "{X:0>2}/{X:0>2}", .{
         ed.chord, chordedit.MAX_CHORD,
     }) catch "";
-    c.putRepeat(x + 6, 10, pick.len + 4, ' ', sfg, sbg);
-    c.put(x + 6, 10, '\u{25c0}', sfg, sbg); // putStr is byte-wise:
-    c.putStr(x + 8, 10, pick, sfg, sbg); //    codepoints go through put()
-    c.put(x + 8 + pick.len + 1, 10, '\u{25b6}', sfg, sbg);
+    c.putRepeat(x + 6, 9, pick.len + 4, ' ', sfg, sbg);
+    c.put(x + 6, 9, '\u{25c0}', sfg, sbg); // putStr is byte-wise:
+    c.putStr(x + 8, 9, pick, sfg, sbg); //    codepoints go through put()
+    c.put(x + 8 + pick.len + 1, 9, '\u{25b6}', sfg, sbg);
 
     const vis = tableRowsVisible(c.h);
     const row_cur = @min(ed.row, n + 1); // n = append slot, n+1 = end mark
@@ -5475,7 +5475,7 @@ fn drawChordColumn(c: *TextCanvas, st: *const hud.State) void {
     // below the table, cursor-contextual (the ▸ idiom): the packed
     // gauge + WHO plays a chord — the one teaching that stays (m64)
     const gy = last + 2;
-    if (gy + 2 >= c.h - 3) return; // long chord, short window: the ▸ line still teaches
+    if (gy + 2 >= c.h - 2) return; // long chord, short window: the ▸ line still teaches
     const gauge = std.fmt.bufPrint(&buf, "table {d}/{d} bytes", .{
         table.len, swmod.CHORDS_CAP,
     }) catch "";
@@ -5497,8 +5497,8 @@ fn hfield(
     if (btnIdx(swiedit.SLOT_BTN_FIELDS[0..], f)) |bi| {
         const BTNS: []const screens.SlotBtn = &screens.SLOT_BTNS_FILE;
         // where s39's lone [SAVE] sat, past the SIZE gauge; the free
-        // row is 4 (rowY skips it — row 1 lands at 5)
-        return drawSlotBtn(c, slotBtnRect(BTNS, bi, SWI_BTN_DX, 3, 4, c.w, srcTail(
+        // row is 3 (rowY skips it — row 1 lands at 4)
+        return drawSlotBtn(c, slotBtnRect(BTNS, bi, SWI_BTN_DX, 2, 3, c.w, srcTail(
             src,
             st.swiSelDirty(),
         )), BTNS[bi], st.ins_focus == .editor and
@@ -5826,34 +5826,35 @@ test "the synth banner steps aside before the slot chip does" {
 // ------------------------------------------- XVIII.h THE PANE SCROLL
 
 test "the pane scroll: the cursor is never on the edge, and both ends arrive" {
-    // A 17-row pane (a 26-row terminal with the band up): rows 3..13
-    // are body, 14 the face's hint, 15/16 the page's own two.
-    const h: usize = 17;
+    // A 15-row pane (a 24-row terminal with the band up): rows 2..12
+    // are body, 13 the face's hint, 14 the footer (XXVIII A5: the rules
+    // under the header and over the footer are gone).
+    const h: usize = 15;
     try tst.expectEqual(@as(usize, 11), detailRows(h));
 
     // NOTHING TO SCROLL: content that ends inside the window holds the
     // pane at 0 wherever the cursor is — the margin never invents room
     // below the last row there is
-    try tst.expectEqual(@as(usize, 0), followDetail(3, 13, h));
-    try tst.expectEqual(@as(usize, 0), followDetail(13, 13, h));
+    try tst.expectEqual(@as(usize, 0), followDetail(2, 12, h));
+    try tst.expectEqual(@as(usize, 0), followDetail(12, 12, h));
 
     // THE I## CARD, which is where m64 found this: the last field is on
-    // row 10 and the envelope glance runs to 14, one row past what the
+    // row 9 and the envelope glance runs to 13, one row past what the
     // window shows. One row of scroll is the whole fix ...
-    try tst.expectEqual(@as(usize, 1), followDetail(10, 14, h));
-    // ... and with the card's trailing line at 16 the END comes up
+    try tst.expectEqual(@as(usize, 1), followDetail(9, 13, h));
+    // ... and with the card's trailing line at 15 the END comes up
     // whole, because it is close enough to (m64: "scroll down
     // completely")
-    try tst.expectEqual(@as(usize, 3), followDetail(10, 16, h));
+    try tst.expectEqual(@as(usize, 3), followDetail(9, 15, h));
     // walking back up walks the pane back to the top, all the way
-    try tst.expectEqual(@as(usize, 0), followDetail(4, 16, h));
-    try tst.expectEqual(@as(usize, 0), followDetail(3, 16, h));
+    try tst.expectEqual(@as(usize, 0), followDetail(3, 15, h));
+    try tst.expectEqual(@as(usize, 0), followDetail(2, 15, h));
 
     // A LONG TABLE: the end is nowhere near, so it is m64's plain
     // margin — four rows of air under the cursor, never the edge
     const deep: usize = 400;
     const s = followDetail(60, deep, h);
-    try tst.expectEqual(@as(usize, 51), s);
+    try tst.expectEqual(@as(usize, 52), s); // the pane starts on row 2 now (XXVIII A5)
     try tst.expect(60 - s + DETAIL_MARGIN < DETAIL_TOP + detailRows(h));
 
     // THE TWO LAWS, on every pane height from the floor up and every

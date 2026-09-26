@@ -21,7 +21,9 @@ const tempoedit = @import("tempoedit.zig");
 const swmod = duet.sid.swmod;
 const TextCanvas = @import("canvas.zig").TextCanvas;
 
-pub const TOP: usize = 7; // header (3) + subtune line + gap + column head
+pub const TOP: usize = HEAD_Y + 1; // header band + subtune line + gap + column head
+const SUB_Y: usize = hud.BODY_TOP; // the subtune line (XXVIII A5: no rule above it)
+const HEAD_Y: usize = SUB_Y + 2; // the column head
 const POS_W: usize = 4; // "000 "
 const CELL_W: usize = 5; // four glyphs + a gap
 
@@ -34,7 +36,7 @@ pub fn listHeight(rows: usize) usize {
     // -4, not -3: the last list row used to share y with the hint line
     // (h-4), which hid the cursor exactly when END scrolled it to the
     // bottom — visible the day the matrix became editable (s25)
-    return if (rows > TOP + 4) rows - TOP - 4 else 1;
+    return if (rows > TOP + 3) rows - TOP - 3 else 1; // two hint lines + the footer
 }
 
 /// Entry glyphs and the operand-as-row conversion live with the format
@@ -131,8 +133,8 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     hud.drawHeader(c, st);
 
     const sm = st.swm orelse {
-        c.putStr(3, 4, "(no SID song loaded)", theme.text_dim, theme.bg);
-        c.putStr(3, 6, "load a .swm/.sws/.swt/.swq, or TAB back to the IT order list", theme.text_dim, theme.bg);
+        c.putStr(3, SUB_Y + 1, "(no SID song loaded)", theme.text_dim, theme.bg);
+        c.putStr(3, SUB_Y + 3, "load a .swm/.sws/.swt/.swq, or TAB back to the IT order list", theme.text_dim, theme.bg);
         footer(c, st);
         return;
     };
@@ -143,14 +145,14 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     const on_btn = st.seq_on_subtune and st.seq_sub_stop == .btn;
     const on_tmp = st.seq_on_subtune and st.seq_sub_stop == .tempo;
     const on_sub = st.seq_on_subtune and st.seq_sub_stop == .pick;
-    c.putStr(3, 3, "SUBTUNE", theme.chan_hdr, theme.bg);
+    c.putStr(3, SUB_Y, "SUBTUNE", theme.chan_hdr, theme.bg);
     const sfg = if (on_sub) theme.focus_fg else if (subs > 1) theme.accent_hot else theme.text_dim;
     const sbg = if (on_sub) theme.focus_bg else theme.bg;
     const pick = std.fmt.bufPrint(&buf, "{d}/{d}", .{ sub + 1, subs }) catch "";
-    c.putRepeat(11, 3, pick.len + 4, ' ', sfg, sbg);
-    c.put(11, 3, '\u{25c0}', sfg, sbg); // putStr is byte-wise: codepoints
-    c.putStr(13, 3, pick, sfg, sbg); //     go through put(), never a literal
-    c.put(13 + pick.len + 1, 3, '\u{25b6}', sfg, sbg);
+    c.putRepeat(11, SUB_Y, pick.len + 4, ' ', sfg, sbg);
+    c.put(11, SUB_Y, '\u{25c0}', sfg, sbg); // putStr is byte-wise: codepoints
+    c.putStr(13, SUB_Y, pick, sfg, sbg); //     go through put(), never a literal
+    c.put(13 + pick.len + 1, SUB_Y, '\u{25b6}', sfg, sbg);
 
     // THE BUTTON, the rack's own shape: `[LABEL]`, lit while it would do
     // something and dim while it would refuse — on a `.swt`/`.swq` it is
@@ -160,7 +162,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     const can_add = subs < sm.subtuneCap();
     const bfg = if (on_btn) theme.focus_fg else if (can_add) theme.text_bright else theme.text_dim;
     const bbg = if (on_btn) theme.focus_bg else theme.button_bg;
-    widgets.chip(c, bx, 3, "[" ++ BTN_LABEL ++ "]", bfg, bbg);
+    widgets.chip(c, bx, SUB_Y, "[" ++ BTN_LABEL ++ "]", bfg, bbg);
 
     // THE SUBTUNE'S TEMPO (s80) — the funktempo pair at the file's
     // tail, the tune's base tempo, one pair per subtune. A VALUE field
@@ -172,7 +174,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     const tx = bx + BTN_LABEL.len + 4;
     const tfg = if (on_tmp) theme.focus_fg else theme.sid_hdr;
     const tbg = if (on_tmp) theme.focus_bg else theme.bg;
-    c.putStr(tx, 3, ptxt, tfg, tbg);
+    c.putStr(tx, SUB_Y, ptxt, tfg, tbg);
 
     const info_x = tx + ptxt.len + 3;
     // the multispeed clause is the first thing to go when the window is
@@ -182,25 +184,25 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     }) else std.fmt.bufPrint(&buf, "{d} tracks  {d} patterns", .{
         sm.tracks(), sm.patternCount(),
     })) catch "";
-    c.putStr(info_x, 3, info, theme.text_dim, theme.bg);
+    c.putStr(info_x, SUB_Y, info, theme.text_dim, theme.bg);
     // ... and WHERE THE TRANSPORT IS. Split across subtunes the matrix
     // holds one set of orderlists and the tracks are in several, so the
     // marker says that instead of pointing at a row it cannot vouch for.
     if (st.playing and st.swm_split)
-        c.putStr(info_x + info.len + 2, 3, "> SUBTUNES SPLIT", theme.sid_hdr, theme.bg)
+        c.putStr(info_x + info.len + 2, SUB_Y, "> SUBTUNES SPLIT", theme.sid_hdr, theme.bg)
     else if (sub == st.swm_subtune and st.playing)
-        c.putStr(info_x + info.len + 2, 3, "> PLAYING", theme.accent_pink, theme.bg);
+        c.putStr(info_x + info.len + 2, SUB_Y, "> PLAYING", theme.accent_pink, theme.bg);
 
     // ---- the matrix ----------------------------------------------------
     const n_vis = visibleTracks(sm, w);
     const first_trk = @min(st.seq_scroll, sm.tracks() - n_vis);
     var lbuf: [4]u8 = undefined;
-    c.putStr(3, 5, "POS", theme.chan_hdr, theme.bg);
+    c.putStr(3, HEAD_Y, "POS", theme.chan_hdr, theme.bg);
     for (0..n_vis) |i| {
         const trk = first_trk + i;
         const x = 3 + POS_W + i * CELL_W;
         const name = std.fmt.bufPrint(&lbuf, "{d}:{d}", .{ trk / 3 + 1, trk % 3 + 1 }) catch "?";
-        c.putStr(x, 5, name, theme.sid_hdr, theme.bg);
+        c.putStr(x, HEAD_Y, name, theme.sid_hdr, theme.bg);
     }
 
     const rows = rowCount(sm, sub);
@@ -259,7 +261,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     if (paneFits(sm, w)) drawTempoPane(c, st, sm, w);
 
     // ---- what the cell under the cursor IS, and what the keys do ------
-    const hint_y = h - 4;
+    const hint_y = h - 3;
     if (st.seq_on_tempo) {
         const v = tempoedit.view(st.tempo_view, st.tempo_ed.prog);
         c.putStr(3, hint_y, tempoedit.hint(v, st.tempo_ed.row, st.tempo_ed.on_sel), theme.text_dim, theme.bg);
@@ -316,12 +318,12 @@ fn drawTempoPane(c: *TextCanvas, st: *const hud.State, sm: *const swmod.SwModule
     const on_sel = in_zone and ed.on_sel;
     const sfg = if (on_sel) theme.focus_fg else if (in_zone) theme.accent_hot else theme.sid_hdr;
     const sbg = if (on_sel) theme.focus_bg else theme.bg;
-    c.putStr(x, 5, "TEMPO", theme.chan_hdr, theme.bg);
+    c.putStr(x, HEAD_Y, "TEMPO", theme.chan_hdr, theme.bg);
     const pick = std.fmt.bufPrint(&buf, "{X:0>2}/{X:0>2}", .{ ed.prog, tempoedit.MAX_PROG }) catch "";
-    c.putRepeat(x + 6, 5, pick.len + 4, ' ', sfg, sbg);
-    c.put(x + 6, 5, '\u{25c0}', sfg, sbg); // putStr is byte-wise: codepoints
-    c.putStr(x + 8, 5, pick, sfg, sbg); //     go through put(), never a literal
-    c.put(x + 8 + pick.len + 1, 5, '\u{25b6}', sfg, sbg);
+    c.putRepeat(x + 6, HEAD_Y, pick.len + 4, ' ', sfg, sbg);
+    c.put(x + 6, HEAD_Y, '\u{25c0}', sfg, sbg); // putStr is byte-wise: codepoints
+    c.putStr(x + 8, HEAD_Y, pick, sfg, sbg); //     go through put(), never a literal
+    c.put(x + 8 + pick.len + 1, HEAD_Y, '\u{25b6}', sfg, sbg);
 
     // the rows + the append slot, scrolled around the cursor the way
     // the matrix is (derived each draw — dump-safe, nothing stored)
@@ -355,13 +357,13 @@ fn drawTempoPane(c: *TextCanvas, st: *const hud.State, sm: *const swmod.SwModule
     // was (second sitting) — a glyph the screen never explains is a
     // glyph the screen may not use.
     const gy = TOP + @min(n + 1, visible) + 1;
-    if (gy + 1 < c.h - 4) {
+    if (gy + 1 < c.h - 3) {
         const gauge = std.fmt.bufPrint(&buf, "{d}/{d} bytes", .{
             st.tempo_view.len, swmod.tempoBudget(sm.chips()),
         }) catch "";
         c.putStr(x, gy, gauge, theme.text_dim, theme.bg);
         c.putStr(x, gy + 1, "FX $12/$15 launch", theme.text_dim, theme.bg);
-        if (gy + 2 < c.h - 4) {
+        if (gy + 2 < c.h - 3) {
             c.put(x, gy + 2, '\u{00ab}', theme.sid_hdr, theme.bg);
             c.putStr(x + 2, gy + 2, "loops to row 00", theme.text_dim, theme.bg);
         }
@@ -418,7 +420,6 @@ pub fn cellHint(e: swmod.SeqEntry) []const u8 {
 }
 
 fn footer(c: *TextCanvas, st: *const hud.State) void {
-    c.putRepeat(0, c.h - 2, c.w, '\u{2500}', theme.sep, theme.bg);
     c.fillRow(c.h - 1, theme.text, theme.header_bg);
     c.putStr(1, c.h - 1, st.keyHint(), theme.text, theme.header_bg);
     // NO FOOTER TAG (m64, s77: *"one orderlist per track — that is

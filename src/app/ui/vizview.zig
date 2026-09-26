@@ -36,11 +36,13 @@ const MAX_BARS: usize = MAX_CHAN + 12; // the grid's columns + a 4SID module's t
 const TAU: f32 = std.math.tau;
 const RATE: f32 = 48000.0;
 
-// pixel geometry: text rows 0-2 header, row 3 mode selector; labels sit
-// at text row h-3, footer at h-2/h-1. Pixel-space: content floor below.
-const PX_TOP: i32 = 8;
+// pixel geometry: text rows 0-1 header band, row 2 mode selector; labels
+// sit at text row h-2, footer at h-1 (XXVIII A5: no rules). Pixel-space:
+// content floor below.
+const SEL_ROW: usize = hud.BODY_TOP;
+const PX_TOP: i32 = @intCast((SEL_ROW + 1) * 2);
 fn pxBase(fh: i32) i32 {
-    return fh - 7;
+    return fh - 5;
 }
 
 pub const VizState = struct {
@@ -351,7 +353,6 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         else => {},
     }
 
-    c.putRepeat(0, c.h - 2, c.w, '─', theme.sep, theme.bg);
     c.fillRow(c.h - 1, theme.text, theme.header_bg);
     c.putStr(1, c.h - 1, st.keyHint(), theme.text, theme.header_bg);
     const tag: []const u8 = switch (st.viz) {
@@ -368,7 +369,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
 
 fn drawDuoLabels(c: *TextCanvas) void {
     const lay = duoLayout(@intCast(c.w));
-    const ly = c.h - 3;
+    const ly = c.h - 2;
     c.putStr(@intCast(lay.xl + @divTrunc(lay.bw, 2)), ly, "L", theme.text, theme.bg);
     c.putStr(@intCast(lay.xr + @divTrunc(lay.bw, 2)), ly, "R", theme.text, theme.bg);
 }
@@ -383,28 +384,28 @@ fn drawSelector(c: *TextCanvas, st: *const hud.State) void {
     total += (vals.len - 1) * 3;
     if (total >= c.w) { // tiny terminal: just the active name
         const tt = st.viz.title();
-        c.putStr((c.w - tt.len) / 2, 3, tt, theme.accent_pink, theme.bg);
+        c.putStr((c.w - tt.len) / 2, SEL_ROW, tt, theme.accent_pink, theme.bg);
         return;
     }
     var x = (c.w - total) / 2;
-    c.put(x, 3, '◀', theme.accent_hot, theme.bg);
+    c.put(x, SEL_ROW, '◀', theme.accent_hot, theme.bg);
     x += 3;
     for (vals, 0..) |vz, i| {
         const active = vz == st.viz;
-        c.putStr(x, 3, vz.title(), if (active) theme.accent_pink else theme.text_dim, theme.bg);
+        c.putStr(x, SEL_ROW, vz.title(), if (active) theme.accent_pink else theme.text_dim, theme.bg);
         x += vz.title().len;
         if (i + 1 < vals.len) {
-            c.put(x + 1, 3, '·', theme.dots, theme.bg);
+            c.put(x + 1, SEL_ROW, '·', theme.dots, theme.bg);
             x += 3;
         }
     }
-    c.put(x + 2, 3, '▶', theme.accent_hot, theme.bg);
+    c.put(x + 2, SEL_ROW, '▶', theme.accent_hot, theme.bg);
 }
 
 fn drawVuLabels(c: *TextCanvas, st: *const hud.State) void {
     const bc = barCounts(st);
     const lay = barLayout(c.w, bc.total, true);
-    const ly = c.h - 3;
+    const ly = c.h - 2;
     for (0..lay.n) |i| {
         var lb: [5]u8 = undefined;
         const txt = barLabel(st, i, bc.n_it, lay.bw, &lb);
@@ -450,12 +451,12 @@ fn background(f: *movy.Frame, st: *const hud.State, vs: *VizState) void {
         const ny = @as(f32, @floatFromInt(y)) / @as(f32, @floatFromInt(@max(fh - 1, 1)));
         f.hline(0, y, fw, theme.BG_TOP.lerp(theme.BG_BOT, ny));
     }
-    f.shadeRect(0, PX_TOP, fw, fh - PX_TOP - 5, 0.45);
+    f.shadeRect(0, PX_TOP, fw, fh - PX_TOP - 3, 0.45);
 
     const base: f32 = if (st.playing) 0.07 else 0.045;
     const breathe = base + 0.02 * @sin(vs.t * if (st.playing) @as(f32, 4.0) else 1.6);
-    f.ghline(0, 5, fw, theme.GLOW_STRIP.scale(breathe));
-    f.ghline(0, fh - 4, fw, theme.GLOW_STRIP.scale(0.03));
+    f.ghline(0, @intCast(hud.BODY_TOP * 2), fw, theme.GLOW_STRIP.scale(breathe));
+    f.ghline(0, fh - 3, fw, theme.GLOW_STRIP.scale(0.03));
 }
 
 /// The bars' vertical color ramp: deep blue -> electric violet -> DUET
@@ -623,7 +624,7 @@ fn drawCopper(f: *movy.Frame, vs: *VizState) void {
     const fw = f.w;
     const fh = f.h;
     const topf: f32 = @floatFromInt(PX_TOP + 6);
-    const botf: f32 = @floatFromInt(fh - 11);
+    const botf: f32 = @floatFromInt(fh - 9);
     const mid = (topf + botf) * 0.5;
     const range = (botf - topf) * 0.5;
     const t = vs.t;
@@ -727,7 +728,7 @@ fn plasmaPal(p: f32) V3 {
 fn drawPlasma(f: *movy.Frame, vs: *VizState) void {
     const fw = f.w;
     const fh = f.h;
-    const bot = fh - 5;
+    const bot = fh - 3;
     const t = vs.t;
     const drive = 0.26 + @min(vs.rms_smooth * 2.2, 0.58);
     const cx = (@as(f32, @floatFromInt(fw)) / 24.0) * (0.5 + 0.42 * @sin(t * 0.31));

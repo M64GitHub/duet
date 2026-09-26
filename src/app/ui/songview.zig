@@ -35,8 +35,8 @@ const sidrig = duet.sid.rig;
 const itf = duet.it.format;
 const TextCanvas = @import("canvas.zig").TextCanvas;
 
-pub const TOP: usize = 4; // header (3) + the column line
-const BOTTOM: usize = 4; // hint, summary, separator, footer
+pub const TOP: usize = hud.BODY_TOP + 1; // the header band + the column line
+const BOTTOM: usize = 3; // hint, summary, footer (XXVIII A5: no rule)
 
 // --- the order panel's columns, as offsets from its left edge ---------
 const ORD_X: usize = 1; // "000"
@@ -318,9 +318,9 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     hud.drawHeader(c, st);
 
     const m = st.module orelse {
-        c.putStr(3, 4, "(no IT song loaded)", theme.text_dim, theme.bg);
+        c.putStr(3, TOP, "(no IT song loaded)", theme.text_dim, theme.bg);
         if (st.swm != null)
-            c.putStr(3, 6, "TAB for the SID song's order lists", theme.text_dim, theme.bg);
+            c.putStr(3, TOP + 2, "TAB for the SID song's order lists", theme.text_dim, theme.bg);
         footer(c, st, null);
         return;
     };
@@ -337,7 +337,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         // list rather than as a panel of its own. A hairline from the
         // header row down, fading as it goes — the project page's
         // chapter rule, stood up.
-        widgets.panelRule(c, x -| 2, 3, visible + 1);
+        widgets.panelRule(c, x -| 2, TOP - 1, visible + 1);
         drawChannels(c, st, m, x, visible, &buf);
     }
 
@@ -346,8 +346,8 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     var hbuf: [192]u8 = undefined;
     // sized for the room it actually has: the line starts at column 3,
     // so handing it the full width cut its last words off the edge
-    widgets.putJoined(c, 3, h - 4, ordedit.hint(st.song, ctx, w -| 4, &hbuf), theme.text_dim);
-    drawSummary(c, m, &tl, h - 3, &buf);
+    widgets.putJoined(c, 3, h - 3, ordedit.hint(st.song, ctx, w -| 4, &hbuf), theme.text_dim);
+    drawSummary(c, m, &tl, h - 2, &buf);
     footer(c, st, ctx);
 }
 
@@ -361,11 +361,11 @@ fn drawOrders(
     buf: []u8,
 ) void {
     const x0 = PANEL_A;
-    c.putStr(x0 + ORD_X, 3, "ORD", theme.chan_hdr, theme.bg);
-    c.putStr(x0 + PAT_X, 3, "PAT", theme.chan_hdr, theme.bg);
-    c.putStr(x0 + LEN_X, 3, "LEN", theme.chan_hdr, theme.bg);
-    c.putStr(x0 + TIME_X, 3, "TIME", theme.chan_hdr, theme.bg);
-    if (strip_w > 0) drawStripRuler(c, st, x0 + STRIP_X, 3, strip_w);
+    c.putStr(x0 + ORD_X, TOP - 1, "ORD", theme.chan_hdr, theme.bg);
+    c.putStr(x0 + PAT_X, TOP - 1, "PAT", theme.chan_hdr, theme.bg);
+    c.putStr(x0 + LEN_X, TOP - 1, "LEN", theme.chan_hdr, theme.bg);
+    c.putStr(x0 + TIME_X, TOP - 1, "TIME", theme.chan_hdr, theme.bg);
+    if (strip_w > 0) drawStripRuler(c, st, x0 + STRIP_X, TOP - 1, strip_w);
 
     const total = m.orders.len;
     const first = firstVisible(st.song.order, total, visible);
@@ -553,10 +553,10 @@ fn drawChannels(
     visible: usize,
     buf: []u8,
 ) void {
-    c.putStr(x, 3, "CH", theme.chan_hdr, theme.bg);
-    c.putStr(x + CH_VOL, 3, "VOL", theme.chan_hdr, theme.bg);
-    c.putStr(x + CH_PAN, 3, "PAN", theme.chan_hdr, theme.bg);
-    c.putStr(x + CH_ROOM, 3, "STEREO", theme.chan_hdr, theme.bg);
+    c.putStr(x, TOP - 1, "CH", theme.chan_hdr, theme.bg);
+    c.putStr(x + CH_VOL, TOP - 1, "VOL", theme.chan_hdr, theme.bg);
+    c.putStr(x + CH_PAN, TOP - 1, "PAN", theme.chan_hdr, theme.bg);
+    c.putStr(x + CH_ROOM, TOP - 1, "STEREO", theme.chan_hdr, theme.bg);
 
     const n_pcm: usize = st.rig.it_channels;
     const r = chanRows(st, visible);
@@ -766,7 +766,6 @@ fn drawSummary(
 }
 
 fn footer(c: *TextCanvas, st: *const hud.State, ctx: ?ordedit.Ctx) void {
-    c.putRepeat(0, c.h - 2, c.w, '\u{2500}', theme.sep, theme.bg);
     c.fillRow(c.h - 1, theme.text, theme.header_bg);
     c.putStr(1, c.h - 1, st.keyHint(), theme.text, theme.header_bg);
     const tw = hud.drawTimeChip(c, st);

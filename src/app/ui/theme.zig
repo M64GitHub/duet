@@ -640,6 +640,7 @@ pub fn apply(i: usize) void {
     chosen_bg = cursor_bg_blink;
     chosen_fg = cursor_fg;
     button_bg = mix(header_bg, accent, button_tint);
+    dots_off = mix(dots, bg, dots_off_dim);
 }
 
 // ------------------------------------------------------------- text (Rgb)
@@ -682,6 +683,12 @@ pub var fx_col: Rgb = DUET.fx_col;
 /// is, and it is the room's colour on the console's meters.
 pub var fx_duet: Rgb = DUET.fx_duet;
 pub var dots: Rgb = DUET.dots;
+/// THE OFF-BEAT DOTS (XXVIII A6): the empty-cell texture one step toward
+/// the page on every row that is not a beat (nor the cursor bar, the
+/// playhead or a mark), so the beat grid reads at a glance. Re-derived
+/// by apply() from each scheme's own `dots`.
+pub const dots_off_dim: f32 = 0.40;
+pub var dots_off: Rgb = mix(DUET.dots, DUET.bg, dots_off_dim);
 pub var rownum: Rgb = DUET.rownum;
 pub var rownum_beat: Rgb = DUET.rownum_beat;
 

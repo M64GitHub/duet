@@ -40,8 +40,8 @@ pub const GUTTER: usize = 6; // "A DLY " — the send rows name themselves
 /// over it. No knobs — the settings face owns those.
 pub const MINI_W: usize = 2;
 pub const MINI_PIN: usize = fx.N_UNITS * MINI_W + 2;
-const TITLE_ROW: usize = 3;
-const ZONE_TOP: usize = 5;
+const TITLE_ROW: usize = hud.BODY_TOP; // XXVIII A5: no rule under the header band
+const ZONE_TOP: usize = TITLE_ROW + 2;
 /// The return strip's bar, in cells (the console's own is 3 — this one
 /// is the block's anchor, so it gets one more).
 const RET_BAR_W: i32 = 4;
@@ -51,7 +51,7 @@ pub fn faceOf(st: *const hud.State) fxedit.Face {
 }
 
 fn slotRow0(h: usize, face: fxedit.Face) usize {
-    return h - (fxedit.slotRows(face) + 2); // the rows, the rule, the footer
+    return h - (fxedit.slotRows(face) + 1); // the rows, the footer
 }
 
 /// The page's strip context — the console's, plus which face this is.
@@ -235,7 +235,7 @@ fn drawSends(c: *TextCanvas, st: *const hud.State) void {
     }
     c.putRepeat(pin_x + 1, TITLE_ROW + 1, fx.N_UNITS * MINI_W, '─', theme.sep, theme.bg);
     var y: usize = TITLE_ROW;
-    while (y < h - 2) : (y += 1) c.put(pin_x - 1, y, '│', theme.sep, theme.bg);
+    while (y < h - 1) : (y += 1) c.put(pin_x - 1, y, '│', theme.sep, theme.bg);
     if (first + vis < list.len)
         c.put(pin_x - 1, TITLE_ROW, '>', theme.accent, theme.bg);
 
@@ -507,7 +507,6 @@ fn drawRow(c: *TextCanvas, r: Row) void {
 // ----------------------------------------------------------- the footer
 
 fn footer(c: *TextCanvas, st: *const hud.State, list: []const fxedit.Ref) void {
-    c.putRepeat(0, c.h - 2, c.w, '─', theme.sep, theme.bg);
     c.fillRow(c.h - 1, theme.text, theme.header_bg);
     var hbuf: [160]u8 = undefined;
     const cur = cursorOfConst(st);

@@ -2062,8 +2062,8 @@ pub const State = struct {
     /// for all of them at once.
     pub fn oscBandRows(self: *const State, cw: usize, ch: usize) usize {
         if (!self.osc_open or !self.oscLivesHere()) return 0;
-        if (cw < 40 or ch < 3 + OSC_MIN_CONTENT + 2) return 0;
-        const content_h = ch - 5;
+        if (cw < 40 or ch < BODY_TOP + OSC_MIN_CONTENT + FOOT_ROWS) return 0;
+        const content_h = ch - BODY_TOP - FOOT_ROWS;
         const extra: usize = if (self.osc_mod_on) OSC_MOD_ROWS else 0;
         if (self.osc_large) {
             // XVIII.i THE LARGE BAND: the face keeps the rows it USES
@@ -2074,7 +2074,7 @@ pub const State = struct {
             // the ladder below answers: LARGE is never smaller than
             // NORMAL, and a 24-row window has no half to give.
             const half = ch - ch / 2;
-            const keep = @max(insview.paneRowsUsed(self, cw) orelse half, 5 + OSC_MIN_CONTENT);
+            const keep = @max(insview.paneRowsUsed(self, cw) orelse half, BODY_TOP + FOOT_ROWS + OSC_MIN_CONTENT);
             if (ch > keep + OSC_BAND_TALL + extra) return ch - keep;
         }
         if (content_h >= OSC_MIN_CONTENT + OSC_BAND_TALL + extra)
@@ -2087,7 +2087,7 @@ pub const State = struct {
     }
 
     /// ... and the height a FACE may lay out in. A face draws its own
-    /// hairline at h-2 and its footer bar at h-1, so handing it the
+    /// hint at h-2 and its footer bar at h-1, so handing it the
     /// band's top row as its height puts both right above the beam —
     /// the per-field hint you dial against stays on screen, which is
     /// the whole reason the pane shrinks at all (s92: SCROLL BEFORE
@@ -2347,7 +2347,14 @@ pub const State = struct {
     }
 };
 
-pub const PATTERN_TOP: usize = 3; // title, song line, separator
+/// THE BODY (XXVIII A5, m64: *"We win even 2 more terminal rows for
+/// content!"*): the header band is rows 0-1 and the footer band is the
+/// last row — no rule under the one or over the other, the band tint
+/// alone frames. Every page's content starts at BODY_TOP and may run to
+/// `h - FOOT_ROWS - 1`; a page's `▸` hint line sits on `h - 2`.
+pub const BODY_TOP: usize = 2;
+pub const FOOT_ROWS: usize = 1;
+pub const PATTERN_TOP: usize = BODY_TOP; // the channel header line
 pub const CHAN_W: usize = 15; // "C-5 01 v64 A08" + 1 gap — the FULL face
 const ROWS_TOP: usize = PATTERN_TOP + 1; // channel header line sits at PATTERN_TOP
 
@@ -2375,7 +2382,7 @@ pub fn layout(st: *const State, cols: usize) Layout {
 }
 
 pub fn patternHeight(rows: usize) usize {
-    return if (rows > ROWS_TOP + 2) rows - ROWS_TOP - 2 else 1;
+    return if (rows > ROWS_TOP + FOOT_ROWS) rows - ROWS_TOP - FOOT_ROWS else 1;
 }
 
 /// The row the view centers on: the playhead when following, else the cursor.
@@ -2425,7 +2432,10 @@ pub fn drawHeader(c: *TextCanvas, st: *const State) void {
         .project => ":: PROJECT // SONG SETUP",
         .song => ":: SONG // ARRANGE",
         .song_swm => ":: SWM SONG // SID ARRANGE",
-        .pattern => ":: IMPULSE//SID TERMINAL TRACKER",
+        // XXVIII A4 (m64: "STRONGLY AGREE"): the page names itself like
+        // every other one did — and says what the keys do here, the one
+        // fact the slogan never carried
+        .pattern => if (st.edit_mode) ":: PATTERN // EDIT" else ":: PATTERN // JAM",
         .instruments => ":: INSTRUMENTS // IT + SID-WIZARD",
         .mixer => ":: THE MIXER // THE MASTER CONSOLE",
         // the console's two FX faces name themselves apart (XI.2): the
@@ -2498,6 +2508,19 @@ pub fn drawHeader(c: *TextCanvas, st: *const State) void {
             }
         }
     }
+    // THE TRANSPORT GLYPH (XXVIII A4): the state reads before the words
+    // — ■ stopped, ▶ playing, ● playing with EDIT on (recording). It
+    // leads whatever holds the right side, status or the rig cluster.
+    if (right_x >= 13) {
+        const glyph: u21, const gcol = if (!st.playing)
+            .{ 0x25A0, theme.text_dim } // ■
+        else if (st.edit_mode and st.page() == .pattern)
+            .{ 0x25CF, theme.accent_pink } // ●
+        else
+            .{ 0x25B6, theme.accent_hot }; // ▶
+        right_x -= 2;
+        c.put(right_x, 0, glyph, gcol, theme.header_bg);
+    }
     if (11 + tagline.len + 1 <= right_x)
         c.putStr(11, 0, tagline, theme.text_dim, theme.header_bg);
 
@@ -2507,7 +2530,6 @@ pub fn drawHeader(c: *TextCanvas, st: *const State) void {
     // counts live on the instruments page, and the pink footer clock is
     // the third playing-only voice)
     c.fillRow(1, theme.text, theme.header_bg);
-    c.putStr(1, 1, if (st.playing) ">" else " ", theme.accent_hot, theme.header_bg);
     c.putStr(2, 1, "SONG", theme.text_dim, theme.header_bg);
     if (st.swmView()) |sm| {
         const name = if (st.swm_path orelse st.module_path) |p| std.fs.path.basename(p) else "(swm)";
@@ -2532,7 +2554,6 @@ pub fn drawHeader(c: *TextCanvas, st: *const State) void {
     const pinfo = headerInfo(st, &buf);
     if (pinfo.len + mode_s.len + 3 < w)
         c.putStr(w - pinfo.len - mode_s.len - 3, 1, pinfo, theme.text, theme.header_bg);
-    c.putRepeat(0, 2, w, '─', theme.sep, theme.bg);
 }
 
 /// The song line's right side: `[ORD aa/bb ROW rr  ]identity`.
@@ -2707,7 +2728,6 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
     var buf: [192]u8 = undefined;
 
     drawHeader(c, st);
-    c.putRepeat(0, h - 2, w, '─', theme.sep, theme.bg);
 
     // channel header (with scroll indicators); unity grid appends the
     // three SW tracks after the IT channels
@@ -2754,10 +2774,8 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
             theme.sid_hdr
         else
             theme.chan_hdr;
-        // the dotted rule FIRST — it runs to the gap, so the narrow
-        // faces simply have less of it (and NOTE has none); the label
-        // and the phrase caption sit on top of it
-        c.putRepeat(4 + col * cw + 5, PATTERN_TOP, cw -| 6, '·', theme.dots, theme.bg);
+        // the label alone (XXVIII A7, m64: "CH1      "): the dotted rule
+        // that ran to the gap is gone — the row is B3's meter's to share
         c.putStr(4 + col * cw, PATTERN_TOP, label, color, theme.bg);
         if (sw_col_track) |trk| {
             if (st.swm) |sm| {
@@ -3567,7 +3585,12 @@ fn drawPiece(c: *TextCanvas, x: usize, y: usize, s: []const u8, width: usize, fg
     if (s.len > 0) {
         c.putStr(x, y, s, fg, bg);
     } else {
-        c.putRepeat(x, y, width, '·', if (cur) fg else theme.dots, bg);
+        // XXVIII A6 (m64: "a step dimmer"): a row with nothing under it
+        // — its ground is the page's own — wears the dimmer dots, so the
+        // beat rows, the cursor bar, the playhead and a mark read as the
+        // grid's structure
+        const ink = if (cur) fg else if (std.meta.eql(bg, theme.bg)) theme.dots_off else theme.dots;
+        c.putRepeat(x, y, width, '·', ink, bg);
     }
 }
 
@@ -3713,12 +3736,13 @@ pub fn drawPixels(f: *movy.Frame, st: *const State) void {
         f.hline(0, y, fw, theme.BG_TOP.lerp(theme.BG_BOT, ny));
     }
 
-    // breathing glow strip under the header separator (text line 2 -> px 5);
+    // breathing glow strip where the header band ends (text row 2's
+    // first pixel row — the band's tint frames, the light seals it);
     // pulses harder while playing
     const t = @as(f32, @floatFromInt(st.frame_no)) / 60.0;
     const base: f32 = if (st.playing) 0.07 else 0.045;
     const breathe = base + 0.02 * @sin(t * if (st.playing) @as(f32, 4.0) else 1.6);
-    f.ghline(0, 5, fw, theme.GLOW_STRIP.scale(breathe));
+    f.ghline(0, @intCast(BODY_TOP * 2), fw, theme.GLOW_STRIP.scale(breathe));
 
     // XVIII THE SCOPE's band takes the bottom rows, and every layer
     // below this line is laid out in GRID rows — the focus glow, the
@@ -3730,7 +3754,7 @@ pub fn drawPixels(f: *movy.Frame, st: *const State) void {
     const ph_px: i32 = @intCast(ph_rows * 2);
 
     // faint footer strip
-    f.ghline(0, ph_px - 4, fw, theme.GLOW_STRIP.scale(0.03));
+    f.ghline(0, ph_px - 3, fw, theme.GLOW_STRIP.scale(0.03));
 
     // soft glow behind the focus row (cursor, or playhead when following)
     const rows: usize = ph_rows;
@@ -5267,11 +5291,14 @@ test "s141: THE LARGE BAND takes the rows the face does not use, half the screen
     // the grid fills its pane: half the screen (m64's 186x53 window: 26)
     try t.expectEqual(@as(usize, 26), st.oscBandRows(186, 53));
     try t.expectEqual(@as(usize, 20), st.oscBandRows(120, 40));
-    // a short window has no half to give: the ladder's own answer
-    try t.expectEqual(OSC_BAND_SHORT, st.oscBandRows(80, 24));
+    // a short window has no half to give: the ladder's own answer —
+    // the tall band from 24 rows since XXVIII A5 gave every page two
+    // rows, the short one two rows under that
+    try t.expectEqual(OSC_BAND_TALL, st.oscBandRows(80, 24));
+    try t.expectEqual(OSC_BAND_SHORT, st.oscBandRows(80, 22));
     // the instruments page over an S##: SW's default instrument has
     // ONE WF row, six more make seven, drawn as eight with the append
-    // slot — the face needs 11 + 8 + 4 = 23 rows, the band takes 30
+    // slot — the face needs 10 + 8 + 3 = 21 rows, the band takes 32
     var inst = swinst.blankInstrument();
     for (0..6) |r| inst = try swiedit.insertRow(&inst, .wf, r);
     try t.expectEqual(@as(usize, 7), swiedit.rowCount(&inst, .wf));
@@ -5280,13 +5307,13 @@ test "s141: THE LARGE BAND takes the rows the face does not use, half the screen
     st.setPage(.instruments);
     st.ins_sel = st.sidBase();
     try t.expect(st.swiSel() != null);
-    try t.expectEqual(@as(usize, 30), st.oscBandRows(186, 53));
-    try t.expectEqual(@as(usize, 23), st.oscPaneH(186, 53));
+    try t.expectEqual(@as(usize, 32), st.oscBandRows(186, 53));
+    try t.expectEqual(@as(usize, 21), st.oscPaneH(186, 53));
     // one more row in the table: the face grows, the band yields it
     inst = try swiedit.insertRow(&inst, .wf, 7);
     const pool2 = [_]swinst.SwInstrument{inst};
     st.sid_pool = &pool2;
-    try t.expectEqual(@as(usize, 29), st.oscBandRows(186, 53));
+    try t.expectEqual(@as(usize, 31), st.oscBandRows(186, 53));
     // ... and never under the pane's floor: a 31-row table leaves the
     // normal band, not a sliver (the face scrolls, as it always did)
     var long = inst;

@@ -322,7 +322,6 @@ pub fn geom(fw: i32, fh: i32) Geom {
 /// Header + footer chrome (the "empty pattern screen") + the tagline.
 pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     hud.drawHeader(c, st);
-    c.putRepeat(0, c.h - 2, c.w, '─', theme.sep, theme.bg);
     c.fillRow(c.h - 1, theme.text, theme.header_bg);
     c.putStr(1, c.h - 1, st.keyHint(), theme.text, theme.header_bg);
     const tag = "[any key skips]";
@@ -333,7 +332,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     const line = "IMPULSE // SID TERMINAL TRACKER";
     if (g.y0 + g.h > 0) {
         const tr: usize = @intCast(@divTrunc(g.y0 + g.h, 2) + 2);
-        if (tr < c.h - 3 and line.len < c.w)
+        if (tr < c.h - 2 and line.len < c.w)
             c.putStr((c.w - line.len) / 2, tr, line, theme.text_dim, theme.bg);
     }
 }
@@ -349,8 +348,8 @@ pub fn drawPixels(f: *movy.Frame, frame_no: u64) void {
         const ny = @as(f32, @floatFromInt(y)) / @as(f32, @floatFromInt(@max(fh - 1, 1)));
         f.hline(0, y, fw, theme.BG_TOP.lerp(theme.BG_BOT, ny));
     }
-    f.ghline(0, 5, fw, theme.GLOW_STRIP.scale(0.045 + 0.02 * @sin(fr / 60.0 * 1.6)));
-    f.ghline(0, fh - 4, fw, theme.GLOW_STRIP.scale(0.03));
+    f.ghline(0, @intCast(hud.BODY_TOP * 2), fw, theme.GLOW_STRIP.scale(0.045 + 0.02 * @sin(fr / 60.0 * 1.6)));
+    f.ghline(0, fh - 3, fw, theme.GLOW_STRIP.scale(0.03));
     var i: i32 = 0;
     while (i < 40) : (i += 1) {
         const mx = @mod(i * 37, fw);

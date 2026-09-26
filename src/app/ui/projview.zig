@@ -434,7 +434,7 @@ pub const Layout = struct {
     /// The first inventory row (IT SONG, or the SWM line in `[SWM]`).
     files: usize = 0,
     /// The last row this page paints — everything below belongs to the
-    /// ▸ hint (`h - 3`), the page rule (`h - 2`) and the footer.
+    /// ▸ hint (`h - 2`) and the footer (XXVIII A5: no page rule).
     last: usize = 0,
 };
 
@@ -473,13 +473,17 @@ pub fn invRows(shape: Shape, has_swm: bool) usize {
 /// the page the drawing will actually paint: a rung that fits only
 /// because it counted a row nobody draws is a rung that overwrites the
 /// hint line.
+/// What a fitting page leaves under its last row: a clear row, the ▸
+/// hint and the footer (XXVIII A5 took the page rule out of it).
+pub const BELOW: usize = 3;
+
 pub fn layoutInv(h: usize, shape: Shape, chip_rows: usize, syn_rows: usize, inv_rows: usize) Layout {
     var chapters = true; // the SONG rule
     var air: usize = 1; // the blank BELOW a rule (m64's s60 ask)
     var lead: usize = 1; // ... and the one ABOVE it (m64's s40 ask)
     while (true) {
         const l = build(shape, chip_rows + syn_rows, chapters, lead, air, inv_rows);
-        if (l.last + 4 <= h) return l;
+        if (l.last + BELOW <= h) return l;
         if (chapters) {
             chapters = false;
         } else if (air > 0) {
@@ -492,7 +496,7 @@ pub fn layoutInv(h: usize, shape: Shape, chip_rows: usize, syn_rows: usize, inv_
 
 fn build(shape: Shape, chip_rows: usize, chapters: bool, lead: usize, air: usize, inv_rows: usize) Layout {
     var l = Layout{};
-    var y: usize = 3; // under the header's own rule
+    var y: usize = hud.BODY_TOP; // under the header band
     // BOTH SHAPES OPEN ON THE SONG BLOCK since s79 — a `.swm` has a
     // name, an author and settings of its own, and the page that used
     // to start at the buttons was the reason you could not type them.
@@ -570,7 +574,7 @@ pub fn synRowsFor(st: *const hud.State, h: usize) usize {
     const chips = fileOwnedChips(st) orelse sidrig.MAX_SIDS;
     const inv = invFor(st);
     while (want > 0) : (want -= 1) {
-        if (layoutInv(h, .duet, chips, want, inv).last + 4 <= h) return want;
+        if (layoutInv(h, .duet, chips, want, inv).last + BELOW <= h) return want;
     }
     return 0;
 }
@@ -601,7 +605,7 @@ pub fn duskRowsFor(st: *const hud.State, h: usize) usize {
     const syn = synRowsFor(st, h);
     const inv = invFor(st);
     while (want > 0) : (want -= 1) {
-        if (layoutInv(h, .duet, chips, syn + want, inv).last + 4 <= h) return want;
+        if (layoutInv(h, .duet, chips, syn + want, inv).last + BELOW <= h) return want;
     }
     return 0;
 }
@@ -628,10 +632,10 @@ pub fn duskRows(st: *const hud.State) usize {
 pub const MARK_RUNGS: usize = 3;
 
 pub fn markBand(rows: usize, l: Layout, rung: usize) ?struct { top: usize, bot: usize } {
-    // rows - 3 is the ▸ hint; rung 0 keeps two rows off it, rung 1 one,
+    // rows - 2 is the ▸ hint; rung 0 keeps two rows off it, rung 1 one,
     // rung 2 none. The mark and the hint are never on the same ROW in
     // any of them — what is being spent here is air, not safety.
-    const bot_off: usize = if (rung >= 2) 3 else if (rung >= 1) 4 else 5;
+    const bot_off: usize = if (rung >= 2) 2 else if (rung >= 1) 3 else 4;
     const top = l.last + if (rung >= 2) @as(usize, 1) else 2;
     const bot = rows -| bot_off;
     if (bot <= top) return null;
@@ -1058,12 +1062,10 @@ fn parkedCells(st: *const hud.State, chans: [sidrig.VOICES]u8) usize {
 }
 
 pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
-    const w = c.w;
     const h = c.h;
     var buf: [160]u8 = undefined;
 
     hud.drawHeader(c, st);
-    c.putRepeat(0, h - 2, w, '─', theme.sep, theme.bg);
 
     const m = st.module orelse {
         // SWM-only session: the module's OWN song block (s79), then the
@@ -1266,8 +1268,8 @@ fn drawProjectCounts(c: *TextCanvas, st: *const hud.State, y: usize) void {
 /// (m64's rule — the screen explains itself, not the help page).
 fn drawFieldHint(c: *TextCanvas, st: *const hud.State, buf: []u8) void {
     const hint = fieldHint(st, buf) orelse return;
-    c.put(X, c.h - 3, 0x25B8, theme.accent_pink, theme.bg); // ▸
-    c.putStr(X + 2, c.h - 3, hint[0..@min(hint.len, c.w -| (X + 2))], theme.text, theme.bg);
+    c.put(X, c.h - 2, 0x25B8, theme.accent_pink, theme.bg); // ▸
+    c.putStr(X + 2, c.h - 2, hint[0..@min(hint.len, c.w -| (X + 2))], theme.text, theme.bg);
 }
 
 /// XIII — the ARM switch's own line: what a DUST slot is, which
@@ -1643,7 +1645,7 @@ test "layout: nothing ever reaches the hint line" {
             var h: usize = 24;
             while (h <= 80) : (h += 1) {
                 const l = layout(h, shape, chips);
-                try tst.expect(l.last + 4 <= h);
+                try tst.expect(l.last + BELOW <= h);
                 // and the chapters stay in order, with the SIDS table
                 // (header + chips + describe) clearing the FILES rule
                 if (l.song_rule) |ry| try tst.expect(ry < l.name);
@@ -1677,7 +1679,7 @@ test "layout: the DUST rows degrade, and the floor is the pre-DUST page" {
                 const l = layoutRows(h, .duet, chips, syn);
                 // the invariant that matters: with the rows the ladder
                 // ACTUALLY resolved, nothing reaches the hint line
-                if (l.last + 4 <= h) {
+                if (l.last + BELOW <= h) {
                     try tst.expect(l.sids + chips + syn + 1 < l.files_rule);
                 }
             }
@@ -1687,18 +1689,20 @@ test "layout: the DUST rows degrade, and the floor is the pre-DUST page" {
     // DUST shipped against a FOUR-row inventory, where 80x24 had room
     // for neither synth rung; s108 gave the duet three and bought
     // DUST's switch row; XVII.A3 gave it two (the SWI POOL line went)
-    // and bought DUSK's row over it. The four-row page is still the
-    // one a co-play with a module and a project has to fit.
+    // and bought DUSK's row over it. XXVIII A5 took the two rules out of
+    // the page and 80x24 now seats every rung a duet asks for — DUST's
+    // switch row and DUSK's two with the three-row FILES chapter, DUST's
+    // two over the co-play's four.
     const floor = layoutRows(24, .duet, sidrig.MAX_SIDS, 0);
     try tst.expectEqual(layout(24, .duet, sidrig.MAX_SIDS).last, floor.last);
-    try tst.expect(layoutInv(24, .duet, sidrig.MAX_SIDS, 1, 4).last + 4 > 24);
-    try tst.expect(layoutInv(24, .duet, sidrig.MAX_SIDS, 2, 4).last + 4 > 24);
-    try tst.expect(layoutInv(24, .duet, sidrig.MAX_SIDS, 1, 3).last + 4 <= 24);
-    try tst.expect(layoutInv(24, .duet, sidrig.MAX_SIDS, 2, 3).last + 4 > 24);
-    try tst.expect(layoutInv(24, .duet, sidrig.MAX_SIDS, 2, 2).last + 4 <= 24);
+    try tst.expect(layoutInv(24, .duet, sidrig.MAX_SIDS, 2, 4).last + BELOW <= 24);
+    try tst.expect(layoutInv(24, .duet, sidrig.MAX_SIDS, 3, 4).last + BELOW > 24);
+    try tst.expect(layoutInv(24, .duet, sidrig.MAX_SIDS, 3, 3).last + BELOW <= 24);
+    try tst.expect(layoutInv(24, .duet, sidrig.MAX_SIDS, 4, 3).last + BELOW > 24);
+    try tst.expect(layoutInv(24, .duet, sidrig.MAX_SIDS, 4, 2).last + BELOW <= 24);
     // a roomy terminal keeps both, and every row still clears FILES
     const roomy = layoutRows(40, .duet, sidrig.MAX_SIDS, 2);
-    try tst.expect(roomy.last + 4 <= 40);
+    try tst.expect(roomy.last + BELOW <= 40);
     try tst.expect(roomy.sids + sidrig.MAX_SIDS + 2 + 1 < roomy.files_rule);
 }
 
@@ -1734,7 +1738,7 @@ test "layout: the DUSK rows degrade without ever reaching FILES" {
             var h: usize = 24;
             while (h <= 80) : (h += 1) {
                 const l = layoutInv(h, .duet, sidrig.MAX_SIDS, syn + dusk, 3);
-                if (l.last + 4 > h) continue; // below the floor: it clips
+                if (l.last + BELOW > h) continue; // below the floor: it clips
                 // the SIDS header, the chips, both synth blocks and the
                 // arithmetic line all land above the next chapter
                 try tst.expect(l.sids + 1 + sidrig.MAX_SIDS + syn + dusk < l.files_rule);
@@ -1759,8 +1763,10 @@ test "layout: the rhythm degrades in m64's order" {
     try tst.expectEqual(@as(usize, 2), roomy.files - roomy.files_rule);
 
     // the SONG rule goes FIRST: the blank under a rule is what m64 asked
-    // for, the extra chapter is this session's own idea
-    const mid = layout(30, .duet, sidrig.MAX_SIDS);
+    // for, the extra chapter is this session's own idea. XXVIII A5 gave
+    // the page two rows, so every rung arrives two rows earlier than it
+    // did (the SONG rule stays down to 29, the air to 26).
+    const mid = layout(28, .duet, sidrig.MAX_SIDS);
     try tst.expectEqual(@as(?usize, null), mid.song_rule);
     try tst.expectEqual(@as(usize, 2), mid.sids - mid.setup_rule);
 
@@ -1768,18 +1774,19 @@ test "layout: the rhythm degrades in m64's order" {
     // SWI POOL line), so every rung below the top one now arrives ONE
     // ROW LATER: what needed h=28 to stay roomy needs h=28 still, and
     // the air is not spent until 27.
-    const tight = layout(27, .duet, sidrig.MAX_SIDS);
+    const tight = layout(25, .duet, sidrig.MAX_SIDS);
     try tst.expectEqual(@as(usize, 1), tight.sids - tight.setup_rule);
     try tst.expectEqual(@as(usize, 1), tight.verbs - (tight.nums + 1)); // s40's blank survives
-    try tst.expectEqual(@as(usize, 2), layout(28, .duet, sidrig.MAX_SIDS).sids -
-        layout(28, .duet, sidrig.MAX_SIDS).setup_rule);
+    try tst.expectEqual(@as(usize, 2), layout(26, .duet, sidrig.MAX_SIDS).sids -
+        layout(26, .duet, sidrig.MAX_SIDS).setup_rule);
 
-    const floor = layout(24, .duet, sidrig.MAX_SIDS); // the pre-s60 packing
+    // the floor keeps s40's blank now: the pre-s60 packing plus a breath
+    const floor = layout(24, .duet, sidrig.MAX_SIDS);
     try tst.expectEqual(@as(?usize, null), floor.song_rule);
-    try tst.expectEqual(@as(usize, 3), floor.name);
-    try tst.expectEqual(@as(usize, 9), floor.setup_rule);
-    try tst.expectEqual(@as(usize, 10), floor.sids);
-    try tst.expectEqual(@as(usize, 17), floor.files);
+    try tst.expectEqual(@as(usize, 2), floor.name);
+    try tst.expectEqual(@as(usize, 10), floor.setup_rule);
+    try tst.expectEqual(@as(usize, 11), floor.sids);
+    try tst.expectEqual(@as(usize, 19), floor.files);
 }
 
 // The wordmark stands in the room the page has to SPARE — never in a
@@ -1799,7 +1806,7 @@ test "markBand: the wordmark's room clears both ends, and the floor has none" {
     const roomy = layout(40, .duet, sidrig.MAX_SIDS);
     const band = markBand(40, roomy, 0).?;
     try tst.expect(band.top > roomy.last); // clear of the last chapter
-    try tst.expect(band.bot < 40 - 3); // ... and of the ▸ hint
+    try tst.expect(band.bot < 40 - 2); // ... and of the ▸ hint
     try tst.expect(band.bot > band.top);
 }
 
@@ -1815,7 +1822,7 @@ test "markBand: the rungs only ever spend AIR, and each gives more room" {
         for (0..MARK_RUNGS) |rung| {
             const b = markBand(rows, l, rung) orelse continue;
             try tst.expect(b.top > l.last); // never ON the last chapter
-            try tst.expect(b.bot <= rows - 3); // never ON the ▸ hint
+            try tst.expect(b.bot <= rows - 2); // never ON the ▸ hint
             try tst.expect(b.bot > b.top);
             try tst.expect(b.bot - b.top >= prev_h); // roomier, or the same
             prev_h = b.bot - b.top;
@@ -1826,9 +1833,10 @@ test "markBand: the rungs only ever spend AIR, and each gives more room" {
     // row the SWI POOL line used to stand on — a chapter that shortens
     // hands its room straight to the band under it.
     const l36 = layout(36, .duet, sidrig.MAX_SIDS);
-    try tst.expectEqual(@as(usize, 2), markBand(36, l36, 0).?.bot - markBand(36, l36, 0).?.top);
+    // (XXVIII A5's two rows went to the band: four and seven now)
+    try tst.expectEqual(@as(usize, 4), markBand(36, l36, 0).?.bot - markBand(36, l36, 0).?.top);
     const wide = markBand(36, l36, MARK_RUNGS - 1).?;
-    try tst.expectEqual(@as(usize, 5), wide.bot - wide.top);
+    try tst.expectEqual(@as(usize, 7), wide.bot - wide.top);
     try tst.expectEqual(l36.last + 1, wide.top);
 }
 
@@ -1965,3 +1973,4 @@ test "focusOf: the bare launch's cursor finds OPEN in either table" {
         FORM_WIDGETS_SWM[focusOf(&FORM_WIDGETS_SWM, .open)].id,
     );
 }
+

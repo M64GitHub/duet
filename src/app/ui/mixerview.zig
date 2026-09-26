@@ -34,12 +34,12 @@ const TextCanvas = @import("canvas.zig").TextCanvas;
 
 pub const STRIP_W: usize = 9; // columns per strip
 pub const GUTTER: usize = 4; // the slot-name gutter on the left
-const TITLE_ROW: usize = 3;
-const ZONE_TOP: usize = 5; // first meter row; zone ends at slotRow0-1
+const TITLE_ROW: usize = hud.BODY_TOP; // XXVIII A5: no rule under the header band
+const ZONE_TOP: usize = TITLE_ROW + 2; // first meter row; zone ends at slotRow0-1
 const SLOT_ROWS: usize = 8; // LVL · PAN · MUT · SOL · EQ · LO · MID · HI
 
 fn slotRow0(h: usize) usize {
-    return h - (SLOT_ROWS + 2); // the slot rows, the rule, the footer
+    return h - (SLOT_ROWS + 1); // the slot rows, the footer
 }
 
 /// The console's strip context, derived from the session state the
@@ -402,7 +402,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     }
     // the seam: one dim rule between the scroll region and the pin
     var y: usize = TITLE_ROW;
-    while (y < h - 2) : (y += 1) c.put(pin_x - 1, y, '│', theme.sep, theme.bg);
+    while (y < h - 1) : (y += 1) c.put(pin_x - 1, y, '│', theme.sep, theme.bg);
     // ... and THEN the right arrow, into the seam's top cell. It was
     // drawn before the rule for two sessions, which painted over it
     // every frame: the left arrow stood alone in its own gutter and
@@ -538,7 +538,6 @@ fn footer(
     ctx: mixedit.Ctx,
 ) void {
     _ = ctx;
-    c.putRepeat(0, c.h - 2, c.w, '─', theme.sep, theme.bg);
     c.fillRow(c.h - 1, theme.text, theme.header_bg);
     // the hint teaches the cursor's slot (the UI must explain itself)
     const hint: []const u8 = blk: {
