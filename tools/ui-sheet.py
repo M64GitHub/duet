@@ -2,7 +2,7 @@
 """ui-sheet — THE CONTACT SHEET (block XXVIII, s167).
 
 Every visual change in XXVIII is judged BY EYE on before/after sheets
-(plans/XXVIII.md § THE LAWS). This shoots named page states through the
+(HISTORY § The old plans/XXVIII.md, THE LAWS). This shoots named page states through the
 real GUI session (`duet-gui --gui-shot`, the only road that shows the
 pixel layer AND the text colours) for one or more binaries, at several
 window sizes and colour schemes, and lays them out as one labelled PNG
