@@ -69,9 +69,6 @@ pub const Palette = struct {
     env_dot_txt: Rgb = Rgb{ .r = 255, .g = 244, .b = 158 },
     mute_red: Rgb = Rgb{ .r = 235, .g = 84, .b = 74 },
     solo_green: Rgb = Rgb{ .r = 92, .g = 224, .b = 128 },
-    paper_beat: Rgb = Rgb{ .r = 92, .g = 28, .b = 104 },
-    paper_note: Rgb = Rgb{ .r = 22, .g = 74, .b = 142 },
-    paper_note_sid: Rgb = Rgb{ .r = 138, .g = 82, .b = 20 },
     BG_TOP: V3 = v3(0.004, 0.010, 0.030),
     BG_BOT: V3 = v3(0.010, 0.026, 0.058),
     GLOW_STRIP: V3 = v3(0.10, 0.35, 0.80),
@@ -161,8 +158,6 @@ const SIDWIZ: Palette = .{
     .chan_hdr = c(128, 128, 128),
     .phrase_end = c(52, 52, 52),
     .phrase_len = c(96, 96, 96),
-    .paper_beat = c(44, 64, 40),
-    .paper_note = c(36, 58, 64),
     .BG_TOP = v3(0.010, 0.010, 0.010),
     .BG_BOT = v3(0.030, 0.030, 0.030),
     .GLOW_STRIP = v3(0.30, 0.55, 0.25),
@@ -229,8 +224,6 @@ const IMPULSE: Palette = .{
     .chan_hdr = c(180, 148, 120),
     .phrase_end = c(62, 50, 40),
     .phrase_len = c(124, 100, 80),
-    .paper_beat = c(90, 20, 52),
-    .paper_note = c(32, 80, 40),
     .BG_TOP = v3(0.012, 0.010, 0.008),
     .BG_BOT = v3(0.036, 0.028, 0.020),
     .GLOW_STRIP = v3(0.55, 0.40, 0.20),
@@ -298,9 +291,6 @@ const PHOSPHOR: Palette = .{
     .mode_badge = c(255, 232, 128),
     .phrase_end = c(60, 38, 12),
     .phrase_len = c(120, 78, 26),
-    .paper_beat = c(80, 40, 6),
-    .paper_note = c(60, 36, 8),
-    .paper_note_sid = c(90, 58, 10),
     .BG_TOP = v3(0.012, 0.007, 0.002),
     .BG_BOT = v3(0.035, 0.020, 0.005),
     .GLOW_STRIP = v3(0.80, 0.45, 0.10),
@@ -420,9 +410,6 @@ fn derive(k: Keys) Palette {
         .mode_badge = k.sid,
         .phrase_end = darken(k.ground, 0.40 * k.lift),
         .phrase_len = darken(k.dim, 0.80),
-        .paper_beat = darken(k.mark, 0.38),
-        .paper_note = darken(k.accent, 0.40),
-        .paper_note_sid = darken(k.sid, 0.45),
         .BG_TOP = lit(k.ground, 0.014),
         .BG_BOT = lit(k.ground, 0.040),
         .GLOW_STRIP = lit(k.accent, 0.80),
@@ -1135,9 +1122,6 @@ pub var PULSE_NOTE_SID: V3 = DUET.PULSE_NOTE_SID; // SID/SW note flash: amber
 // itself (ZX slang: ink = glyph, paper = the cell behind it). These are
 // the envelope-peak targets the playhead bars lerp toward — dark enough
 // that the ink stays readable at full slam.
-pub var paper_beat: Rgb = DUET.paper_beat; // thump peak: deep magenta
-pub var paper_note: Rgb = DUET.paper_note; // PCM flash peak: ice
-pub var paper_note_sid: Rgb = DUET.paper_note_sid; // SID/SW flash peak: amber
 
 // ---------------------------------------- HALO rasterbar (text layer)
 // HALO mode makes the pulse band read as ONE continuous background

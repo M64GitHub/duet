@@ -118,31 +118,16 @@ pub const canonicalCell = screens.cellOf;
 
 pub const pageTitle = screens.title;
 
-/// Pattern-grid pulse mode (F3 cycles): HALO = the rasterbar ink —
-/// the three-line band around the playhead lit in the cells' own
-/// ground, flash slabs across the bar; CHAR = the rasterbar in CHARACTER cells only: the
-/// same band light painted across the full flanking rows, empty
-/// spaces included, with the pixel pulses off — no half-character
-/// pixels anywhere, all color is char-sized (m64's C64 mode); LINE =
-/// nothing but the playhead line: pixel pulses off, the bar keeps
-/// its color and the note-flash slabs light it as the song plays
-/// (m64's distraction-free mode); PAPER = FULL plus the thump
-/// slamming the playhead line's own text background dark-magenta and
-/// dark note-flash ink; OFF = no pulses. FULL and CLIPPED (the beat
-/// thump as pixel light alone) went in s167: the grid became opaque
-/// (paintCellBg) and their light had only ever shown through its seams
-/// — m64's ruling, "drop FULL and CLIPPED".
-pub const Pulse = enum { halo, char, line, paper, off };
-
-/// Which modes draw the pixel-layer pulses. LINE and CHAR are the
-/// character-resolution modes — their light lives in text cells only,
-/// so the glow layer stays quiet ("no half-character pixels at all").
-pub fn pxPulses(p: Pulse) bool {
-    return switch (p) {
-        .halo, .paper => true,
-        .char, .line, .off => false,
-    };
-}
+/// Pattern-grid pulse mode (F3 cycles): CHAR = the rasterbar in
+/// CHARACTER cells: the band around the playhead lit across its full
+/// rows, empty cells included, and each note's flash a slab on its own
+/// row (m64's C64 mode — all colour character-sized); LINE = nothing
+/// but the playhead line, its note-flash slabs lighting it as the song
+/// plays (m64's distraction-free mode); OFF = no pulses. s167 took the
+/// ring from seven to three by his word ("too many modes are
+/// confusing"): FULL and CLIPPED were pixel light the opaque grid hides,
+/// HALO and PAPER two more ways of saying what CHAR says.
+pub const Pulse = enum { char, line, off };
 
 /// The visualizer screen's modes; LEFT/RIGHT cycle them there.
 pub const Viz = enum {
@@ -982,7 +967,7 @@ pub const State = struct {
     // pattern-grid glow pulses ('g' cycles the mode; main.zig feeds the
     // envelopes each frame, every one decays — nothing accumulates).
     // HALO — the rasterbar — is the boot default (m64's pick).
-    pulse: Pulse = .halo,
+    pulse: Pulse = .char,
     pulse_beat: f32 = 0, // beat-row thump envelope
     pulse_rms: f32 = 0, // master-mix RMS (scales the thump)
     chan_flash: [67]f32 = @splat(0), // per-column note flashes (64 IT + 3 SW)
@@ -2954,7 +2939,7 @@ fn drawPatternRow(c: *TextCanvas, st: *const State, y: usize, row: usize, lay: L
     else
         theme.rownum;
     // label margin joins the full-row bars (playhead > cursor row > beat)
-    const lbg = paperTint(st, null, row, on_playhead, if (on_playhead)
+    const lbg = pulseTint(st, null, row, if (on_playhead)
         theme.playhead_bg
     else if (row == st.cursor_row)
         theme.cursor_row_bg
@@ -2962,11 +2947,9 @@ fn drawPatternRow(c: *TextCanvas, st: *const State, y: usize, row: usize, lay: L
         theme.row_beat_bg
     else
         theme.bg);
-    // the margin is opaque like the grid beside it (paintCellBg, s167),
-    // wearing the same halo-tinted ground its label does
-    const mbg = haloTint(st, null, row, lbg);
-    c.putRepeat(0, y, 4, ' ', theme.text, mbg);
-    c.putStr(1, y, label, lcol, mbg);
+    // the margin is opaque like the grid beside it (paintCellBg, s167)
+    c.putRepeat(0, y, 4, ' ', theme.text, lbg);
+    c.putStr(1, y, label, lcol, lbg);
 
     var col: usize = 0;
     const cw = st.col_view.width();
@@ -3167,10 +3150,8 @@ fn flashIsSid(st: *const State, col: usize) bool {
     return if (st.colChan(col)) |ch| st.isSidChan(ch) else false;
 }
 
-/// Text ink for a row-context background — serves all four ink modes.
-/// PAPER slams any cell on the IT clock line (echo included) toward
-/// the thump's dark paper and inks flashes as dark readable mixes.
-/// HALO/LINE/CHAR ink a firing column's cell at its transport row as
+/// Text ink for a row-context background — the pulse's whole road.
+/// LINE/CHAR ink a firing column's cell at its transport row as
 /// the flash's actual pixel light over the bar (the block is opaque
 /// there — the rasterbar crosses the playhead as a solid slab). CHAR
 /// additionally paints the band's flanking rows as FULL character
@@ -3179,15 +3160,13 @@ fn flashIsSid(st: *const State, col: usize) bool {
 /// size"). `chan = null` for the row-label margin (no channel, no
 /// flash). Gates mirror drawPixels' pulse block exactly, and every
 /// envelope decays per frame, so the paper cools on its own.
-fn paperTint(st: *const State, chan: ?usize, row: usize, on_playhead: bool, base: Rgb) Rgb {
+fn pulseTint(st: *const State, chan: ?usize, row: usize, base: Rgb) Rgb {
     const mode = st.pulse;
     if (mode == .off or !st.playing or
         st.play_pattern != st.pattern_idx)
         return base;
     var out = base;
     var light = theme.V3{};
-    if (mode == .paper and on_playhead and st.pulse_beat > 0.01)
-        out = theme.mix(out, theme.paper_beat, st.pulse_beat);
     if (mode == .char and st.pulse_beat > 0.02) {
         const ph_row = itPlayheadRow(st);
         if (row + 1 == ph_row)
@@ -3202,12 +3181,8 @@ fn paperTint(st: *const State, chan: ?usize, row: usize, on_playhead: bool, base
                 const frow = flashRow(st, ch);
                 const sid = flashIsSid(st, ch);
                 if (row == frow) {
-                    if (mode == .paper) {
-                        out = theme.mix(out, if (sid) theme.paper_note_sid else theme.paper_note, fl);
-                    } else {
-                        const fcol = if (sid) theme.PULSE_NOTE_SID else theme.PULSE_NOTE;
-                        light = light.add(fcol.scale(fl * theme.halo_flash_center));
-                    }
+                    const fcol = if (sid) theme.PULSE_NOTE_SID else theme.PULSE_NOTE;
+                    light = light.add(fcol.scale(fl * theme.halo_flash_center));
                 } else if (mode == .char and frow < st.n_rows and
                     (row + 1 == frow or row == frow + 1))
                 {
@@ -3219,45 +3194,6 @@ fn paperTint(st: *const State, chan: ?usize, row: usize, on_playhead: bool, base
     }
     if (light.r + light.g + light.b > 0.01) out = theme.addLight(out, light);
     return out;
-}
-
-/// HALO mode: the rasterbar. A glyph box inside the band around the
-/// playhead reconstructs the pixel pulses' light at its spot — the
-/// SAME V3 colors and live envelopes drawPixels uses, added in movy's
-/// color space (theme.addLight) — so the band reads as one continuous
-/// background over the three lines, regardless of pixels or text
-/// (m64's spec). Glyph runs only: un-barred gaps stay transparent and
-/// keep the real glow; the playhead bar itself keeps its own color
-/// (its flash slab is paperTint's job). Bright flash = bright paper
-/// under the ink — deliberate, it moves with the song.
-fn haloTint(st: *const State, chan: ?usize, row: usize, base: Rgb) Rgb {
-    if (st.pulse != .halo or !st.playing or st.play_pattern != st.pattern_idx)
-        return base;
-    var light = theme.V3{};
-    if (st.pulse_beat > 0.02) {
-        const ph_row = itPlayheadRow(st);
-        if (row + 1 == ph_row)
-            light = light.add(theme.PULSE_BEAT.scale(st.pulse_beat * theme.halo_thump_up));
-        if (row == ph_row + 1)
-            light = light.add(theme.PULSE_BEAT.scale(st.pulse_beat * theme.halo_thump_down));
-    }
-    if (chan) |ch| {
-        if (ch < st.chan_flash.len) {
-            const fl = st.chan_flash[ch];
-            if (fl > FLASH_MIN) {
-                const frow = flashRow(st, ch);
-                // the flash's own row lights via paperTint (the bar
-                // slab); here the band's flanking lines get its glow.
-                // Beyond-grid flash rows are suppressed like the pixels.
-                if ((row + 1 == frow or row == frow + 1) and frow < st.n_rows) {
-                    const fcol = if (flashIsSid(st, ch)) theme.PULSE_NOTE_SID else theme.PULSE_NOTE;
-                    light = light.add(fcol.scale(fl * theme.halo_flash_side));
-                }
-            }
-        }
-    }
-    if (light.r + light.g + light.b < 0.01) return base;
-    return theme.addLight(base, light);
 }
 
 /// Fill the cell block (plus its trailing gap column, which takes the row
@@ -3395,12 +3331,11 @@ fn drawCell(
             theme.lap_bg
         else
             rowCtxBg(st, row, sw_ph, true, true);
-        const ctx = paperTint(st, col, row, on_playhead, base);
-        // the glyphs, the block and the gap all wear the halo-tinted
-        // ground: the grid is opaque (paintCellBg), so the text tint
-        // carries the whole beat light, seams included
-        const bg = if (cur) bg_cur else haloTint(st, col, row, ctx);
-        paintCellBg(c, cw, x, y, bg, haloTint(st, col, row, ctx));
+        const ctx = pulseTint(st, col, row, base);
+        // the glyphs, the block and the gap all wear one ground: the
+        // grid is opaque (paintCellBg), the pulse lives in the text
+        const bg = if (cur) bg_cur else ctx;
+        paintCellBg(c, cw, x, y, bg, ctx);
         if (face != .cell) {
             drawEndFace(c, x, y, cw, face, tlen, bg);
             return;
@@ -3420,12 +3355,12 @@ fn drawCell(
         // across drifted tracks (same anti-sliver rule as unity)
         const sw_ph = st.playing and col < st.swTracks() and
             swTrackLive(st, col) and row == st.swm_rows[col];
-        const ctx = paperTint(st, col, row, on_playhead, if (!sw_ph and on_playhead)
+        const ctx = pulseTint(st, col, row, if (!sw_ph and on_playhead)
             theme.playhead_echo_bg
         else
             rowCtxBg(st, row, sw_ph, true, false));
-        const bg = if (cur) bg_cur else haloTint(st, col, row, ctx);
-        paintCellBg(c, cw, x, y, bg, haloTint(st, col, row, ctx));
+        const bg = if (cur) bg_cur else ctx;
+        paintCellBg(c, cw, x, y, bg, ctx);
         // the axis is the longest phrase on screen; this column ends at
         // its OWN (M26) — and says so, because empty rows and rows that
         // do not exist looked identical before this line
@@ -3459,12 +3394,12 @@ fn drawCell(
         theme.lap_bg
     else
         rowCtxBg(st, row, on_playhead, sid, sid);
-    var ctx = paperTint(st, col, row, on_playhead, base);
+    var ctx = pulseTint(st, col, row, base);
     // XXI.d THE MARKERS: a sync marker on this cell is an OVERLAY — a
     // wash over the row context, like the mark's, in its own hue
     if (st.markerAt(lr, chan) != null) ctx = theme.mix(ctx, theme.marker_bg, theme.MARKER_TINT);
-    const bg = if (cur) bg_cur else haloTint(st, col, row, ctx);
-    paintCellBg(c, cw, x, y, bg, haloTint(st, col, row, ctx));
+    const bg = if (cur) bg_cur else ctx;
+    paintCellBg(c, cw, x, y, bg, ctx);
 
     // UNITY's axis is the union now (M26), so the IT block can be the
     // SHORT one for the first time — an IT pattern under a longer SW
@@ -3771,53 +3706,6 @@ pub fn drawPixels(f: *movy.Frame, st: *const State) void {
         const line = ROWS_TOP + (focus - first);
         const py: i32 = @intCast(line * 2 + 1);
         f.ghline(0, py, cw, theme.CURSOR_GLOW.scale(if (st.playing) 0.14 else 0.10));
-    }
-
-    // beat-row glow pulses ('g' cycles): the grid thumps with the song.
-    // Every feed is a decaying envelope — one-shot light, never a steady
-    // accumulation, so the glow buffer cannot clamp it flat. The
-    // character-resolution modes (LINE/CHAR) keep this layer quiet.
-    if (pxPulses(st.pulse) and st.playing and st.page() == .pattern and
-        st.play_pattern == st.pattern_idx)
-    {
-        // the beat thump: a pink flash over the playhead line, with a
-        // vertical body so it reads as a thump, not a tint (one-shots
-        // never accumulate, so they must outshine the steady blue line).
-        const ph_row = itPlayheadRow(st); // POLY: the bright lap
-        if (st.pulse_beat > 0.02 and
-            ph_row >= first and ph_row < first + visible)
-        {
-            const tw: i32 = cw;
-            const ppy: i32 = @intCast((ROWS_TOP + (ph_row - first)) * 2 + 1);
-            f.ghline(0, ppy, tw, theme.PULSE_BEAT.scale(st.pulse_beat * 0.90));
-            f.ghline(0, ppy - 1, tw, theme.PULSE_BEAT.scale(st.pulse_beat * 0.34));
-            f.ghline(0, ppy + 1, tw, theme.PULSE_BEAT.scale(st.pulse_beat * 0.34));
-            f.ghline(0, ppy - 2, tw, theme.PULSE_BEAT.scale(st.pulse_beat * 0.12));
-            f.ghline(0, ppy + 2, tw, theme.PULSE_BEAT.scale(st.pulse_beat * 0.12));
-        }
-        // note flashes land at each column's OWN transport row: IT
-        // channels follow the IT playhead, SW tracks their per-track
-        // rows (the SW clock may drift from the IT clock — unity shows
-        // it honestly, and the flash must agree with the green bar)
-        var col: usize = 0;
-        while (col < vis) : (col += 1) {
-            const vcol = lay.colAt(col);
-            if (vcol >= st.chan_flash.len) break;
-            const fl = st.chan_flash[vcol];
-            if (fl < FLASH_MIN) continue;
-            const frow = flashRow(st, vcol);
-            // SW transport rows can run past this grid's length (unity
-            // cuts at the IT pattern, SWM tracks can outrun track 0) —
-            // a flash there has no row to land on, so it must not float
-            // in the void below the grid (m64's shrunk-font discovery)
-            if (frow >= st.n_rows) continue;
-            if (frow < first or frow >= first + visible) continue;
-            const fy: i32 = @intCast((ROWS_TOP + (frow - first)) * 2 + 1);
-            const fcol = if (flashIsSid(st, vcol)) theme.PULSE_NOTE_SID else theme.PULSE_NOTE;
-            const fx: i32 = @intCast(4 + col * chw);
-            f.ghline(fx, fy, @intCast(chw - 1), fcol.scale(fl * 0.85));
-            f.ghline(fx, fy - 1, @intCast(chw - 1), fcol.scale(fl * 0.30));
-        }
     }
 
     // ambient motes over the pattern area (and never under the band)

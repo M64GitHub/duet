@@ -22624,17 +22624,13 @@ fn runSession(
                             },
                             .pulse_toggle => {
                                 st.pulse = switch (st.pulse) {
-                                    .halo => .char,
                                     .char => .line,
-                                    .line => .paper,
-                                    .paper => .off,
-                                    .off => .halo,
+                                    .line => .off,
+                                    .off => .char,
                                 };
                                 st.setStatus(switch (st.pulse) {
-                                    .halo => "GRID PULSE HALO",
                                     .char => "GRID PULSE CHAR",
                                     .line => "GRID PULSE LINE",
-                                    .paper => "GRID PULSE PAPER",
                                     .off => "GRID PULSE OFF",
                                 });
                             },
