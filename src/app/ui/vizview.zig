@@ -430,7 +430,7 @@ pub fn drawPixels(f: *movy.Frame, st: *const hud.State, vs: *VizState) void {
     // per-mode phosphor: the scope's trail IS glow history, so it keeps
     // ~3x the memory (applies from next beginFrame; harmless lag)
     f.glow_decay = if (st.viz == .scope) GLOW_DECAY_SCOPE else GLOW_DECAY_DEFAULT;
-    background(f, st, vs);
+    background(f);
     switch (st.viz) {
         .vu => drawVu(f, st, vs),
         .spectrum => drawSpectrum(f, st, vs),
@@ -443,7 +443,7 @@ pub fn drawPixels(f: *movy.Frame, st: *const hud.State, vs: *VizState) void {
 
 /// Same gradient/strips as the other screens, floor darkened so the
 /// neon reads hotter.
-fn background(f: *movy.Frame, st: *const hud.State, vs: *VizState) void {
+fn background(f: *movy.Frame) void {
     const fw = f.w;
     const fh = f.h;
     var y: i32 = 0;
@@ -453,10 +453,6 @@ fn background(f: *movy.Frame, st: *const hud.State, vs: *VizState) void {
     }
     f.shadeRect(0, PX_TOP, fw, fh - PX_TOP - 3, 0.45);
 
-    const base: f32 = if (st.playing) 0.07 else 0.045;
-    const breathe = base + 0.02 * @sin(vs.t * if (st.playing) @as(f32, 4.0) else 1.6);
-    f.ghline(0, @intCast(hud.BODY_TOP * 2), fw, theme.GLOW_STRIP.scale(breathe));
-    f.ghline(0, fh - 3, fw, theme.GLOW_STRIP.scale(0.03));
 }
 
 /// The bars' vertical color ramp: deep blue -> electric violet -> DUET

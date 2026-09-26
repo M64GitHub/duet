@@ -118,12 +118,9 @@ pub const canonicalCell = screens.cellOf;
 
 pub const pageTitle = screens.title;
 
-/// Pattern-grid glow pulse mode ('g' cycles): FULL = the beat thump
-/// spans every column (the IT clock crossing SW tracks, same language
-/// as the playhead's dim echo bar); HALO = FULL plus the rasterbar
-/// ink — text boxes in the three-line band reconstruct the pixel
-/// pulses' light, flash slabs cross the bar, transparent gaps keep
-/// the real glow; CHAR = the rasterbar in CHARACTER cells only: the
+/// Pattern-grid pulse mode (F3 cycles): HALO = the rasterbar ink —
+/// the three-line band around the playhead lit in the cells' own
+/// ground, flash slabs across the bar; CHAR = the rasterbar in CHARACTER cells only: the
 /// same band light painted across the full flanking rows, empty
 /// spaces included, with the pixel pulses off — no half-character
 /// pixels anywhere, all color is char-sized (m64's C64 mode); LINE =
@@ -131,17 +128,18 @@ pub const pageTitle = screens.title;
 /// its color and the note-flash slabs light it as the song plays
 /// (m64's distraction-free mode); PAPER = FULL plus the thump
 /// slamming the playhead line's own text background dark-magenta and
-/// dark note-flash ink; CLIPPED = the thump stops at the IT block,
-/// so on the unity grid the SW columns only ever light at their own
-/// transport rows; OFF = no pulses.
-pub const Pulse = enum { full, halo, char, line, paper, clipped, off };
+/// dark note-flash ink; OFF = no pulses. FULL and CLIPPED (the beat
+/// thump as pixel light alone) went in s167: the grid became opaque
+/// (paintCellBg) and their light had only ever shown through its seams
+/// — m64's ruling, "drop FULL and CLIPPED".
+pub const Pulse = enum { halo, char, line, paper, off };
 
 /// Which modes draw the pixel-layer pulses. LINE and CHAR are the
 /// character-resolution modes — their light lives in text cells only,
 /// so the glow layer stays quiet ("no half-character pixels at all").
 pub fn pxPulses(p: Pulse) bool {
     return switch (p) {
-        .full, .halo, .paper, .clipped => true,
+        .halo, .paper => true,
         .char, .line, .off => false,
     };
 }
@@ -2964,10 +2962,11 @@ fn drawPatternRow(c: *TextCanvas, st: *const State, y: usize, row: usize, lay: L
         theme.row_beat_bg
     else
         theme.bg);
-    if (!std.meta.eql(lbg, theme.bg)) c.putRepeat(0, y, 4, ' ', theme.text, lbg);
-    // label glyphs take the halo ink; the margin fill stays as-is, so
-    // the flanking rows' margin keeps its transparent pixel glow
-    c.putStr(1, y, label, lcol, haloTint(st, null, row, lbg));
+    // the margin is opaque like the grid beside it (paintCellBg, s167),
+    // wearing the same halo-tinted ground its label does
+    const mbg = haloTint(st, null, row, lbg);
+    c.putRepeat(0, y, 4, ' ', theme.text, mbg);
+    c.putStr(1, y, label, lcol, mbg);
 
     var col: usize = 0;
     const cw = st.col_view.width();
@@ -3182,7 +3181,7 @@ fn flashIsSid(st: *const State, col: usize) bool {
 /// envelope decays per frame, so the paper cools on its own.
 fn paperTint(st: *const State, chan: ?usize, row: usize, on_playhead: bool, base: Rgb) Rgb {
     const mode = st.pulse;
-    if ((mode == .full or mode == .clipped or mode == .off) or !st.playing or
+    if (mode == .off or !st.playing or
         st.play_pattern != st.pattern_idx)
         return base;
     var out = base;
@@ -3262,13 +3261,15 @@ fn haloTint(st: *const State, chan: ?usize, row: usize, base: Rgb) Rgb {
 }
 
 /// Fill the cell block (plus its trailing gap column, which takes the row
-/// context so the bars run continuous) when anything highlights this cell;
-/// plain cells stay transparent so the pixel motes/glow show through.
+/// context so the bars run continuous). PLAIN CELLS FILL TOO (XXVIII,
+/// m64 s167, "(a) opaque"): they used to stay transparent so the motes
+/// and the cursor row's glow showed through — but only the unwritten
+/// seams did, so every field read as a black box with lit seams around
+/// the cursor. The grid's ground is one flat colour now.
 /// The cell's own bar (cursor/playhead/beat) plus the gap column, which
 /// keeps the ROW context instead — that is what makes a highlighted cell
 /// read as a cell and not as a run across the whole line.
 fn paintCellBg(c: *TextCanvas, cw: usize, x: usize, y: usize, block: Rgb, ctx: Rgb) void {
-    if (std.meta.eql(block, theme.bg) and std.meta.eql(ctx, theme.bg)) return;
     c.putRepeat(x, y, cw - 1, ' ', theme.focus_fg, block);
     c.put(x + cw - 1, y, ' ', theme.focus_fg, ctx);
 }
@@ -3395,10 +3396,11 @@ fn drawCell(
         else
             rowCtxBg(st, row, sw_ph, true, true);
         const ctx = paperTint(st, col, row, on_playhead, base);
-        // glyph runs take the halo ink; block/gap fill keeps the raw
-        // context, so un-barred cells stay transparent for the pixels
+        // the glyphs, the block and the gap all wear the halo-tinted
+        // ground: the grid is opaque (paintCellBg), so the text tint
+        // carries the whole beat light, seams included
         const bg = if (cur) bg_cur else haloTint(st, col, row, ctx);
-        paintCellBg(c, cw, x, y, if (cur) bg_cur else ctx, ctx);
+        paintCellBg(c, cw, x, y, bg, haloTint(st, col, row, ctx));
         if (face != .cell) {
             drawEndFace(c, x, y, cw, face, tlen, bg);
             return;
@@ -3423,7 +3425,7 @@ fn drawCell(
         else
             rowCtxBg(st, row, sw_ph, true, false));
         const bg = if (cur) bg_cur else haloTint(st, col, row, ctx);
-        paintCellBg(c, cw, x, y, if (cur) bg_cur else ctx, ctx);
+        paintCellBg(c, cw, x, y, bg, haloTint(st, col, row, ctx));
         // the axis is the longest phrase on screen; this column ends at
         // its OWN (M26) — and says so, because empty rows and rows that
         // do not exist looked identical before this line
@@ -3462,7 +3464,7 @@ fn drawCell(
     // wash over the row context, like the mark's, in its own hue
     if (st.markerAt(lr, chan) != null) ctx = theme.mix(ctx, theme.marker_bg, theme.MARKER_TINT);
     const bg = if (cur) bg_cur else haloTint(st, col, row, ctx);
-    paintCellBg(c, cw, x, y, if (cur) bg_cur else ctx, ctx);
+    paintCellBg(c, cw, x, y, bg, haloTint(st, col, row, ctx));
 
     // UNITY's axis is the union now (M26), so the IT block can be the
     // SHORT one for the first time — an IT pattern under a longer SW
@@ -3736,13 +3738,10 @@ pub fn drawPixels(f: *movy.Frame, st: *const State) void {
         f.hline(0, y, fw, theme.BG_TOP.lerp(theme.BG_BOT, ny));
     }
 
-    // breathing glow strip where the header band ends (text row 2's
-    // first pixel row — the band's tint frames, the light seals it);
-    // pulses harder while playing
-    const t = @as(f32, @floatFromInt(st.frame_no)) / 60.0;
-    const base: f32 = if (st.playing) 0.07 else 0.045;
-    const breathe = base + 0.02 * @sin(t * if (st.playing) @as(f32, 4.0) else 1.6);
-    f.ghline(0, @intCast(BODY_TOP * 2), fw, theme.GLOW_STRIP.scale(breathe));
+    // (the breathing strip under the header rule and the faint one over
+    // the footer went with the rules, XXVIII A5 — with no rule to sit
+    // on, each lit half a row of content: m64, s167, "should not be
+    // like that". The band tint alone frames.)
 
     // XVIII THE SCOPE's band takes the bottom rows, and every layer
     // below this line is laid out in GRID rows — the focus glow, the
@@ -3752,9 +3751,6 @@ pub fn drawPixels(f: *movy.Frame, st: *const State) void {
     const cols_: usize = @intCast(fw);
     const ph_rows = st.oscPaneH(cols_, @intCast(@divTrunc(fh, 2)));
     const ph_px: i32 = @intCast(ph_rows * 2);
-
-    // faint footer strip
-    f.ghline(0, ph_px - 3, fw, theme.GLOW_STRIP.scale(0.03));
 
     // soft glow behind the focus row (cursor, or playhead when following)
     const rows: usize = ph_rows;
@@ -3787,16 +3783,11 @@ pub fn drawPixels(f: *movy.Frame, st: *const State) void {
         // the beat thump: a pink flash over the playhead line, with a
         // vertical body so it reads as a thump, not a tint (one-shots
         // never accumulate, so they must outshine the steady blue line).
-        // CLIPPED mode stops it at the IT block on the unity grid (the
-        // 4px row-label margin always thumps — it is the IT row axis).
         const ph_row = itPlayheadRow(st); // POLY: the bright lap
         if (st.pulse_beat > 0.02 and
             ph_row >= first and ph_row < first + visible)
         {
-            const tw: i32 = if (st.pulse == .clipped and st.unityOn()) blk: {
-                const it_cols = @min(vis, st.unityItChans() -| st.chan_scroll);
-                break :blk @intCast(@min(4 + it_cols * chw, cols));
-            } else cw;
+            const tw: i32 = cw;
             const ppy: i32 = @intCast((ROWS_TOP + (ph_row - first)) * 2 + 1);
             f.ghline(0, ppy, tw, theme.PULSE_BEAT.scale(st.pulse_beat * 0.90));
             f.ghline(0, ppy - 1, tw, theme.PULSE_BEAT.scale(st.pulse_beat * 0.34));

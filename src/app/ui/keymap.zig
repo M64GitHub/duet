@@ -79,7 +79,7 @@ pub const Action = enum {
     split_toggle, // pin the SD block to the right edge (session 17)
     col_view, // channel width: FULL > NOTE+INS > NOTE (session 19)
     follow_toggle,
-    pulse_toggle, // grid pulses: FULL > HALO > CHAR > LINE > PAPER > CLIPPED > OFF
+    pulse_toggle, // grid pulses: HALO > CHAR > LINE > PAPER > OFF
     pattern_next,
     pattern_prev,
     /// ... the same walk, PATTERN HOP patterns at a time (the CH-HOP's

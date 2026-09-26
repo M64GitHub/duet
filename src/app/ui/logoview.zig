@@ -348,8 +348,6 @@ pub fn drawPixels(f: *movy.Frame, frame_no: u64) void {
         const ny = @as(f32, @floatFromInt(y)) / @as(f32, @floatFromInt(@max(fh - 1, 1)));
         f.hline(0, y, fw, theme.BG_TOP.lerp(theme.BG_BOT, ny));
     }
-    f.ghline(0, @intCast(hud.BODY_TOP * 2), fw, theme.GLOW_STRIP.scale(0.045 + 0.02 * @sin(fr / 60.0 * 1.6)));
-    f.ghline(0, fh - 3, fw, theme.GLOW_STRIP.scale(0.03));
     var i: i32 = 0;
     while (i < 40) : (i += 1) {
         const mx = @mod(i * 37, fw);
