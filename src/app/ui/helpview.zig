@@ -1106,7 +1106,7 @@ fn drawProject(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, top: usize)
     y += 2;
     // s166 THE COLOUR SCHEMES — the one switch on this page that is the
     // user's, not the song's, and the section says so
-    sec(p, lx, y, "COLOURS  (the export row, right end)");
+    sec(p, lx, y, "COLOURS  (the first row, right end)");
     y += 1;
     fixed(p, lx, y, "SHIFT+..", "LT/RT walks the ring, DUET first:");
     y += 1;

@@ -158,7 +158,8 @@ pub const Wid = enum(u8) {
     coplay,
     /// THE COLOUR SCHEMES (s166): which palette the screen wears. The
     /// USER's, never the song's — it lives in the config — so it rides
-    /// the export row's free right end, both shapes, and its line says so.
+    /// the first row's free right end (beside SOUNDS or SUBTUNES, s170),
+    /// both shapes, and its line says so.
     scheme,
 };
 
@@ -299,6 +300,7 @@ pub fn rigIsAway(r: *const sidrig.Rig) bool {
 pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.name), .kind = .text, .row = 0, .col = 0 },
     .{ .id = @intFromEnum(Wid.ins_mode), .kind = .button, .row = 0, .col = 1 },
+    .{ .id = @intFromEnum(Wid.scheme), .kind = .cycle, .row = 0, .col = 2 },
     .{ .id = @intFromEnum(Wid.author), .kind = .text, .row = 1, .col = 0 },
     .{ .id = @intFromEnum(Wid.gv), .kind = .num, .row = 1, .col = 1 },
     .{ .id = @intFromEnum(Wid.mv), .kind = .num, .row = 1, .col = 2 },
@@ -317,7 +319,6 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.save_swm_as), .kind = .button, .row = 4, .col = 2 },
     .{ .id = @intFromEnum(Wid.export_wav), .kind = .button, .row = 5, .col = 0 },
     .{ .id = @intFromEnum(Wid.export_swm), .kind = .button, .row = 5, .col = 1 },
-    .{ .id = @intFromEnum(Wid.scheme), .kind = .cycle, .row = 5, .col = 2 },
     .{ .id = @intFromEnum(Wid.home_rig), .kind = .button, .row = 6, .col = 0 },
     // ... and the SAMPLING switch shares that row: the SIDS header line
     // carries the table's two page-level controls, one at each end
@@ -369,6 +370,7 @@ pub const FORM_WIDGETS_SWM = [_]widgets.FormWidget{
     // provides there"*). The page opened on its buttons before, which
     // meant a `.swm` was the one document in DUET you could not NAME.
     .{ .id = @intFromEnum(Wid.sw_name), .kind = .text, .row = 0, .col = 0 },
+    .{ .id = @intFromEnum(Wid.scheme), .kind = .cycle, .row = 0, .col = 1 },
     .{ .id = @intFromEnum(Wid.sw_author), .kind = .text, .row = 1, .col = 0 },
     .{ .id = @intFromEnum(Wid.sw_speed), .kind = .num, .row = 2, .col = 0 },
     .{ .id = @intFromEnum(Wid.sw_hilite), .kind = .num, .row = 2, .col = 1 },
@@ -381,7 +383,6 @@ pub const FORM_WIDGETS_SWM = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.save), .kind = .button, .row = 4, .col = 0 },
     .{ .id = @intFromEnum(Wid.save_as), .kind = .button, .row = 4, .col = 1 },
     .{ .id = @intFromEnum(Wid.export_wav), .kind = .button, .row = 5, .col = 0 },
-    .{ .id = @intFromEnum(Wid.scheme), .kind = .cycle, .row = 5, .col = 1 },
     // the SIDS header row — the module owns the chip COUNT, never how
     // reSID samples them, so the knob is here in this shape too
     .{ .id = @intFromEnum(Wid.quality), .kind = .cycle, .row = 6, .col = 0 },
@@ -751,10 +752,11 @@ pub fn prevPan(pan: i8) i8 {
     return PAN_STOPS[PAN_STOPS.len - 1];
 }
 
-/// THE COLOUR SCHEMES' switch (s166), right-aligned on the export row
-/// the way QUALITY sits on the SIDS header. It SHRINKS before it goes —
-/// the word first, then nothing — so at the 80-column floor it never
-/// writes over the export button to its left (`from` is where that one
+/// THE COLOUR SCHEMES' switch (s166), right-aligned on the song's first
+/// row (the SOUNDS row, s170 — m64 moved it off the export row) the way
+/// QUALITY sits on the SIDS header. It SHRINKS before it goes — the
+/// word first, then nothing — so at the 80-column floor it never
+/// writes over the SOUNDS button to its left (`from` is where that one
 /// ends). The value is padded to the longest name, so the cell does not
 /// reflow as it walks.
 fn drawScheme(c: *TextCanvas, y: usize, from: usize, focused: bool) void {
@@ -1080,9 +1082,8 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         widgets.button(c, VAL_X + 30, L.verbs, "NEW SWM...", fw == .new_swm);
         widgets.button(c, VAL_X + 45, L.verbs, coplayLabel(st), fw == .coplay);
         widgets.button(c, VAL_X, L.verbs + 1, "SAVE", fw == .save);
-        widgets.button(c, VAL_X + 10, L.verbs + 1, "SAVE AS", fw == .save_as);
+        widgets.button(c, VAL_X + 9, L.verbs + 1, "SAVE AS", fw == .save_as);
         widgets.button(c, VAL_X, L.verbs + 2, "EXPORT WAV", fw == .export_wav);
-        drawScheme(c, L.verbs + 2, VAL_X + 15, fw == .scheme);
         c.putStr(X, L.prose, "SWM session - this module brings its own chips; there is no IT song to edit.", theme.text, theme.bg);
         putJoined(c, X, L.prose + 1, std.fmt.bufPrint(&buf, "SAVE writes the {s}" ++ DOT ++
             "SAVE AS picks a new file" ++ DOT ++ "NEW starts over.", .{sessSwExt(st)}) catch
@@ -1123,18 +1124,23 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     widgets.valueChip(c, VAL_X, L.name, NAME_W, name_val, fw == .name, editing and fw == .name);
     // THE SOUNDS SWITCH (I.2d): the value is the word the rack uses —
     // the ins column names P## raw, or I## with the map in front
-    c.putStr(VAL_X + 30, L.name, "SOUNDS", theme.chan_hdr, theme.bg);
-    widgets.button(c, VAL_X + 37, L.name, if (m.flags.instruments) "INSTRUMENTS" else "SAMPLES", fw == .ins_mode);
+    c.putStr(VAL_X + 28, L.name, "SOUNDS", theme.chan_hdr, theme.bg);
+    const sounds = if (m.flags.instruments) "INSTRUMENTS" else "SAMPLES";
+    widgets.button(c, VAL_X + 35, L.name, sounds, fw == .ins_mode);
+    drawScheme(c, L.name, VAL_X + 35 + sounds.len + 5, fw == .scheme);
 
     c.putStr(X, L.author, "AUTHOR", theme.chan_hdr, theme.bg);
     const author_val = if (editing and fw == .author) st.proj_form.editText() else st.author;
     widgets.valueChip(c, VAL_X, L.author, NAME_W, author_val, fw == .author, editing and fw == .author);
     // THE SONG LEVEL (XIX): IT's GLOBAL and MIXING volume, under the
-    // SOUNDS column — the song's two level knobs, every family's now
-    c.putStr(VAL_X + 30, L.author, "GLOBAL VOL", theme.chan_hdr, theme.bg);
-    numChip(c, VAL_X + 41, L.author, st, .gv, m.global_vol);
-    c.putStr(VAL_X + 48, L.author, "MIX VOL", theme.chan_hdr, theme.bg);
-    numChip(c, VAL_X + 56, L.author, st, .mv, m.mix_vol);
+    // SOUNDS column — the song's two level knobs, every family's now.
+    // MIX VOL's chip sits over P-HOP's (s170: the two labels end on
+    // one column), so it stays put when the SOUNDS column moves
+
+    c.putStr(VAL_X + 28, L.author, "GLOBAL VOL", theme.chan_hdr, theme.bg);
+    numChip(c, VAL_X + 39, L.author, st, .gv, m.global_vol);
+    c.putStr(VAL_X + 47, L.author, "MIX VOL", theme.chan_hdr, theme.bg);
+    numChip(c, VAL_X + 55, L.author, st, .mv, m.mix_vol);
 
     // the song's numbers, on one even rhythm (label, chip, two-cell gap).
     // They sit with the fields since s60 — they ARE fields, and the verb
@@ -1163,17 +1169,16 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     widgets.button(c, VAL_X + 30, L.verbs, "NEW SWM...", fw == .new_swm);
     widgets.button(c, VAL_X + 45, L.verbs, coplayLabel(st), fw == .coplay);
     widgets.button(c, VAL_X, L.verbs + 1, "SAVE", fw == .save);
-    widgets.button(c, VAL_X + 10, L.verbs + 1, "SAVE AS", fw == .save_as);
+    widgets.button(c, VAL_X + 9, L.verbs + 1, "SAVE AS", fw == .save_as);
     if (st.swm != null)
-        widgets.button(c, VAL_X + 23, L.verbs + 1, "SAVE SWM AS", fw == .save_swm_as);
+        widgets.button(c, VAL_X + 30, L.verbs + 1, "SAVE SWM AS", fw == .save_swm_as);
     widgets.button(c, VAL_X, L.verbs + 2, "EXPORT WAV", fw == .export_wav);
     if (st.sidChanCount() > 0) {
         // says what it DOES: the SD columns become a real module, and
         // the label names the file the RIG will produce
         var swmb: [32]u8 = undefined;
-        widgets.button(c, VAL_X + 17, L.verbs + 2, swmButtonLabel(st, &swmb), fw == .export_swm);
-        drawScheme(c, L.verbs + 2, VAL_X + 17 + swmButtonLabel(st, &swmb).len + 5, fw == .scheme);
-    } else drawScheme(c, L.verbs + 2, VAL_X + 15, fw == .scheme);
+        widgets.button(c, VAL_X + 18, L.verbs + 2, swmButtonLabel(st, &swmb), fw == .export_swm);
+    }
 
     sectionRule(c, L.setup_rule, " SETUP ");
     drawSids(c, st, &buf, L.sids, synRowsFor(st, h), duskRowsFor(st, h));
@@ -1506,10 +1511,11 @@ fn drawSwmSong(
     // screen is the verb, and a second road to it would be a second
     // implementation. It says the CAP too, because "3" alone does not
     // say whether there is room for another (m64's own rule).
-    c.putStr(VAL_X + 30, L.name, "SUBTUNES", theme.chan_hdr, theme.bg);
-    putJoined(c, VAL_X + 39, L.name, std.fmt.bufPrint(buf, "{d} of {d}", .{
+    c.putStr(VAL_X + 28, L.name, "SUBTUNES", theme.chan_hdr, theme.bg);
+    putJoined(c, VAL_X + 37, L.name, std.fmt.bufPrint(buf, "{d} of {d}", .{
         sm.subtuneCount(), sm.subtuneCap(),
     }) catch "", theme.text_bright);
+    drawScheme(c, L.name, VAL_X + 37 + "999 of 999".len + 1, fw == .scheme);
 
     c.putStr(X, L.author, "AUTHOR", theme.chan_hdr, theme.bg);
     const auth_val = if (editing and fw == .sw_author)
