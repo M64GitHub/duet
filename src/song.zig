@@ -458,6 +458,11 @@ pub const Song = struct {
     /// why). The host's flags (a typed `--sid-model`, `--sid-channels`,
     /// the loose `.swi` arguments) are applied AFTER, by the host — they
     /// are its will, not the file's.
+    ///
+    /// `kind` is a run-time value, so every program that calls `open`
+    /// compiles all three roads — the `.zon` one's `project.parse` and
+    /// `std.zon` with it. A host that only ever opens one kind calls that
+    /// road instead (`openIt`, `openSwm`) and carries no other.
     pub fn open(
         gpa: std.mem.Allocator,
         bytes: []const u8,
@@ -467,24 +472,8 @@ pub const Song = struct {
     ) !*Song {
         if (diag) |d| d.clear();
         switch (kind) {
-            .it => {
-                const m = try itl.load(gpa, bytes);
-                errdefer m.deinit();
-                const self = try create(gpa);
-                self.module = m;
-                // a plain IT session: no chip, the PCM width the song uses
-                self.setRig(legacyRig(@splat(sidrig.UNBOUND), 0, .mos8580, m.usedChannels()));
-                return self;
-            },
-            .swm => {
-                const sm = try swmod.load(gpa, bytes);
-                errdefer sm.deinit();
-                const self = try create(gpa);
-                self.sw_module = sm;
-                self.setRig(legacyRig(@splat(sidrig.UNBOUND), 0, .mos8580, 4));
-                self.adoptSwmChips(); // X.2: the module names its own chips
-                return self;
-            },
+            .it => return openIt(gpa, bytes),
+            .swm => return openSwm(gpa, bytes),
             .zon => {
                 var p = try project.parse(gpa, bytes, diag);
                 defer p.deinit();
@@ -515,6 +504,39 @@ pub const Song = struct {
                 return fromProject(gpa, &p, m, w);
             },
         }
+    }
+
+    /// AN `.it`, AND NO OTHER ROAD COMPILED IN (XXIX.B3): the plain IT
+    /// session `duet song.it` boots into — no chip, the PCM width the
+    /// song uses — and exactly the Song `open(.it)` builds, because
+    /// `open` calls this. It exists for the host that opens nothing else:
+    /// through `open`'s run-time `kind`, DUET POCKET's Teensy firmware
+    /// carried the `.zon` road in Debug — 1.12 MB of code and fourteen
+    /// `f128` helpers its libgcc does not have, so the Debug image could
+    /// not link (DESIGN-LIBDUET § 4.1, "One road per kind"). The release
+    /// modes fold a constant `kind` away; Debug folds nothing.
+    pub fn openIt(gpa: std.mem.Allocator, bytes: []const u8) !*Song {
+        const m = try itl.load(gpa, bytes);
+        errdefer m.deinit();
+        const self = try create(gpa);
+        self.module = m;
+        // a plain IT session: no chip, the PCM width the song uses
+        self.setRig(legacyRig(@splat(sidrig.UNBOUND), 0, .mos8580, m.usedChannels()));
+        return self;
+    }
+
+    /// A SID-Wizard module (`.swm`/`.sws`/`.swt`/`.swq`), and no other
+    /// road compiled in: the session `duet tune.swm` boots into, the
+    /// module's own chips adopted — exactly the Song `open(.swm)` builds,
+    /// because `open` calls this (`openIt` says why the road exists).
+    pub fn openSwm(gpa: std.mem.Allocator, bytes: []const u8) !*Song {
+        const sm = try swmod.load(gpa, bytes);
+        errdefer sm.deinit();
+        const self = try create(gpa);
+        self.sw_module = sm;
+        self.setRig(legacyRig(@splat(sidrig.UNBOUND), 0, .mos8580, 4));
+        self.adoptSwmChips(); // X.2: the module names its own chips
+        return self;
     }
 
     fn fetchSibling(resolver: ?Resolver, name: []const u8, diag: ?*project.Diag) ?[]const u8 {
@@ -999,6 +1021,224 @@ test "song: open(.it) is the plain IT session — no chip, the song's own width"
     try t.expectEqual(@as(usize, 0), s.rig.activeCount());
     try t.expectEqual(@as(usize, 0), s.sid_chan_count);
     try t.expectEqual(sid_eng.Model.mos8580, s.sid_model);
+}
+
+/// An IT module and the one it should equal, as far as anything can
+/// see them: the writer's bytes, plus the three header facts the writer
+/// never reads — the two tracker stamps, and the pattern count the file
+/// DECLARED, which `patternSpan()` plays by.
+fn expectSameModule(gpa: std.mem.Allocator, got: *const itf.Module, want: *const itf.Module) !void {
+    const itw = @import("it/writer.zig");
+    const g = try itw.write(gpa, got);
+    defer gpa.free(g);
+    const w = try itw.write(gpa, want);
+    defer gpa.free(w);
+    try t.expectEqualSlices(u8, w, g);
+    try t.expectEqual(want.cwtv, got.cwtv);
+    try t.expectEqual(want.cmwt, got.cmwt);
+    try t.expectEqual(want.declared_patterns, got.declared_patterns);
+}
+
+/// A SID-Wizard module and the one it should equal, by the writer's bytes.
+fn expectSameSwm(gpa: std.mem.Allocator, got: *const swmod.SwModule, want: *const swmod.SwModule) !void {
+    const sww = @import("sid/swwriter.zig");
+    const g = try sww.write(gpa, got);
+    defer gpa.free(g);
+    const w = try sww.write(gpa, want);
+    defer gpa.free(w);
+    try t.expectEqualSlices(u8, w, g);
+}
+
+/// Every field of `got` but the five a plain open sets (the two modules,
+/// the rig and its chip-0 view, `sid_channels` + `sid_chan_count`) is a
+/// FRESH document's: by its bits (THE PIN's walk, `inplace.expectSame`,
+/// which skips what is declared `undefined`), the pool and the chord
+/// slice by value, since two documents own two of each. The caller pins
+/// the five itself. Nothing here calls `open`, so a road that writes one
+/// field too many fails it.
+fn expectFreshElsewhere(gpa: std.mem.Allocator, got: *const Song) !void {
+    const fresh = try Song.create(gpa);
+    defer fresh.destroy();
+    try t.expectEqualDeep(fresh.swi_pool.insts, got.swi_pool.insts);
+    try t.expectEqualDeep(fresh.swi_pool.names, got.swi_pool.names);
+    try t.expect(got.chords.ptr == &got.chords_buf);
+    const c = try gpa.create(Song);
+    defer gpa.destroy(c); // the scratch copy owns nothing: never `c.destroy()`
+    @memcpy(std.mem.asBytes(c), std.mem.asBytes(got));
+    c.module = fresh.module;
+    c.sw_module = fresh.sw_module;
+    c.rig = fresh.rig;
+    c.sid_channels = fresh.sid_channels;
+    c.sid_chan_count = fresh.sid_chan_count;
+    c.swi_pool = fresh.swi_pool;
+    c.chords = fresh.chords.ptr[0..got.chords.len];
+    try inplace.expectSame(Song, c, fresh);
+}
+
+test "XXIX.B3: openIt is the plain IT session and nothing else — the loader's module, no chip, the song's own width" {
+    const gpa = t.allocator;
+    // Two songs, because the tree has two width laws and they agree on
+    // any song with a cell: `usedChannels` (the road's: an empty song is
+    // MIN_CHANNELS, 4 wide) and `itColsOf` (an empty song is
+    // DEFAULT_IT_CHANNELS, 8). The empty one tells them apart; the
+    // 10-wide one tells the road from the rig's own default (also 4).
+    for ([_]struct { cell_chan: ?usize, width: u8 }{
+        .{ .cell_chan = 9, .width = 10 }, // row 0, channel 10
+        .{ .cell_chan = null, .width = 4 }, // nothing typed in
+    }) |case| {
+        const src = try itf.Module.createSeeded(gpa, "b3-it");
+        if (case.cell_chan) |ch| src.patterns[0].cells[ch] = .{ .note = 60, .ins = 1 };
+        const bytes = try @import("it/writer.zig").write(gpa, src);
+        src.deinit();
+        defer gpa.free(bytes);
+        const s = try Song.openIt(gpa, bytes);
+        defer s.destroy();
+        // the module is what the loader makes of the bytes, and the only one
+        const ref = try itl.load(gpa, bytes);
+        defer ref.deinit();
+        try expectSameModule(gpa, s.module.?, ref);
+        try t.expect(s.sw_module == null);
+        // no chip, and the PCM width the song uses
+        try t.expectEqual(@as(usize, case.width), ref.usedChannels());
+        var rig = sidrig.Rig.init();
+        rig.it_channels = case.width;
+        try inplace.expectSame(sidrig.Rig, &s.rig, &rig);
+        try t.expectEqual(case.width, s.rig.it_channels);
+        try t.expectEqual(@as(usize, 0), s.rig.activeCount());
+        try t.expectEqual(@as(usize, 0), s.sid_chan_count);
+        try t.expectEqualSlices(u8, &@as([3]u8, @splat(sidrig.UNBOUND)), &s.sid_channels);
+        // a plain session, not a container: the content default chip, no
+        // chords, the whole S## address space and every slot of it blank
+        try t.expectEqual(sid_eng.Model.mos8580, s.sid_model);
+        try t.expect(!s.zon);
+        try t.expectEqual(@as(usize, 0), s.chords.len);
+        try t.expectEqual(SwiPool.CAP, s.swi_pool.insts.len);
+        try t.expectEqual(@as(usize, 0), s.swi_pool.count());
+        try expectFreshElsewhere(gpa, s);
+    }
+}
+
+test "XXIX.B3: openSwm is the plain SID-Wizard session and nothing else — the loader's module, the module's own chips" {
+    const gpa = t.allocator;
+    const sm = try swmod.createTemplate(gpa, 2); // a .sws: two chips
+    const bytes = try @import("sid/swwriter.zig").write(gpa, sm);
+    sm.deinit(); // frees the module AND itself (GOTCHAS § Zig 0.15)
+    defer gpa.free(bytes);
+    const s = try Song.openSwm(gpa, bytes);
+    defer s.destroy();
+    const ref = try swmod.load(gpa, bytes);
+    defer ref.deinit();
+    try expectSameSwm(gpa, s.sw_module.?, ref);
+    try t.expect(s.module == null);
+    // the module names its chips: two, live at the content default
+    // (8580), on no channel; four PCM columns
+    try t.expectEqual(@as(usize, 2), ref.chips());
+    var rig = sidrig.Rig.init();
+    for (&rig.chips) |*c| c.chans = @splat(sidrig.UNBOUND);
+    rig.chips[0].model = .mos8580;
+    rig.chips[1].model = .mos8580;
+    rig.it_channels = 4;
+    try inplace.expectSame(sidrig.Rig, &s.rig, &rig);
+    try t.expectEqual(@as(usize, 2), s.rig.activeCount());
+    try t.expectEqual(@as(usize, 0), s.sid_chan_count);
+    try t.expectEqualSlices(u8, &@as([3]u8, @splat(sidrig.UNBOUND)), &s.sid_channels);
+    try t.expectEqual(sid_eng.Model.mos8580, s.sid_model);
+    try t.expect(!s.zon);
+    try t.expectEqual(@as(usize, 0), s.chords.len);
+    try t.expectEqual(SwiPool.CAP, s.swi_pool.insts.len);
+    try t.expectEqual(@as(usize, 0), s.swi_pool.count());
+    try expectFreshElsewhere(gpa, s);
+}
+
+/// THE DISPATCH GUARD's comparison: two Songs opened from the same bytes
+/// are the same document, the modules as `expectSameModule` /
+/// `expectSameSwm` see them, the pool by value and every other field by
+/// its bits. Two opens own two of everything, so the owned pointers are
+/// taken from `want` on a scratch copy of `got` before the walk.
+fn expectSameDocument(gpa: std.mem.Allocator, got: *const Song, want: *const Song) !void {
+    try t.expectEqual(want.module == null, got.module == null);
+    if (got.module) |gm| try expectSameModule(gpa, gm, want.module.?);
+    try t.expectEqual(want.sw_module == null, got.sw_module == null);
+    if (got.sw_module) |gm| try expectSameSwm(gpa, gm, want.sw_module.?);
+    try t.expectEqualDeep(want.swi_pool.insts, got.swi_pool.insts);
+    try t.expectEqualDeep(want.swi_pool.names, got.swi_pool.names);
+    try t.expect(got.chords.ptr == &got.chords_buf);
+    try t.expect(want.chords.ptr == &want.chords_buf);
+    const c = try gpa.create(Song);
+    defer gpa.destroy(c); // the scratch copy owns nothing: never `c.destroy()`
+    @memcpy(std.mem.asBytes(c), std.mem.asBytes(got));
+    c.module = want.module;
+    c.sw_module = want.sw_module;
+    c.swi_pool = want.swi_pool;
+    c.chords = want.chords.ptr[0..got.chords.len];
+    try inplace.expectSame(Song, c, want);
+}
+
+test "XXIX.B3: open's .it/.swm arms add nothing to the road — open(.it) IS openIt, open(.swm) IS openSwm" {
+    // THE DISPATCH GUARD. `open` calls the roads, so the two sides run
+    // the same code and a defect INSIDE a road sits on both: what a road
+    // builds is pinned by the two fact tests above. This one fails when
+    // `open`'s own arm does anything besides call its road.
+    const gpa = t.allocator;
+    {
+        const m = try itf.Module.createSeeded(gpa, "b3-it");
+        const bytes = try @import("it/writer.zig").write(gpa, m);
+        m.deinit();
+        defer gpa.free(bytes);
+        const got = try Song.openIt(gpa, bytes);
+        defer got.destroy();
+        const want = try Song.open(gpa, bytes, .it, null, null);
+        defer want.destroy();
+        try expectSameDocument(gpa, got, want);
+        // a refusal is the same refusal, and nothing is held (the leak gate)
+        try t.expectError(error.NotAnItFile, Song.openIt(gpa, bytes[1..]));
+        try t.expectError(error.NotAnItFile, Song.open(gpa, bytes[1..], .it, null, null));
+    }
+    {
+        const sm = try swmod.createTemplate(gpa, 2);
+        const bytes = try @import("sid/swwriter.zig").write(gpa, sm);
+        sm.deinit(); // frees the module AND itself (GOTCHAS § Zig 0.15)
+        defer gpa.free(bytes);
+        const got = try Song.openSwm(gpa, bytes);
+        defer got.destroy();
+        const want = try Song.open(gpa, bytes, .swm, null, null);
+        defer want.destroy();
+        try expectSameDocument(gpa, got, want);
+        try t.expectError(error.BadMagic, Song.openSwm(gpa, bytes[1..]));
+        try t.expectError(error.BadMagic, Song.open(gpa, bytes[1..], .swm, null, null));
+    }
+}
+
+/// One open and one close through `road`, for the allocation-failure walk.
+fn openAndClose(gpa: std.mem.Allocator, bytes: []const u8, road: enum { open_it, it, open_swm, swm }) !void {
+    const s = switch (road) {
+        .open_it => try Song.open(gpa, bytes, .it, null, null),
+        .it => try Song.openIt(gpa, bytes),
+        .open_swm => try Song.open(gpa, bytes, .swm, null, null),
+        .swm => try Song.openSwm(gpa, bytes),
+    };
+    s.destroy();
+}
+
+test "XXIX.B3: every road gives back all it took when an allocation fails — the loader's module included" {
+    // `std.testing.checkAllAllocationFailures` fails each allocation in
+    // turn and counts the bytes: an `OutOfMemory` anywhere must leave
+    // nothing held, in any build mode. It is what pins the roads'
+    // `errdefer m.deinit()` / `errdefer sm.deinit()`, which only run
+    // when `create` fails after a load succeeded.
+    const gpa = t.allocator;
+    const m = try itf.Module.createSeeded(gpa, "b3-oom");
+    const it_bytes = try @import("it/writer.zig").write(gpa, m);
+    m.deinit();
+    defer gpa.free(it_bytes);
+    const sm = try swmod.createTemplate(gpa, 2);
+    const swm_bytes = try @import("sid/swwriter.zig").write(gpa, sm);
+    sm.deinit(); // frees the module AND itself (GOTCHAS § Zig 0.15)
+    defer gpa.free(swm_bytes);
+    try t.checkAllAllocationFailures(gpa, openAndClose, .{ it_bytes, .it });
+    try t.checkAllAllocationFailures(gpa, openAndClose, .{ it_bytes, .open_it });
+    try t.checkAllAllocationFailures(gpa, openAndClose, .{ swm_bytes, .swm });
+    try t.checkAllAllocationFailures(gpa, openAndClose, .{ swm_bytes, .open_swm });
 }
 
 /// A resolver over a two-entry table — the web host's shape (§ 9).
