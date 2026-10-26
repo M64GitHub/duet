@@ -22,7 +22,11 @@
 # absolute sample, the event, and the road it came in on. When a pin
 # moves, the diff names them; a wav moved with its trace identical =
 # the DSP side (oscillator/SVF/envelope/strip/FX), not the dispatch —
-# chase it with wav_level/wav_pitch vs a stashed build. Goldens:
+# OR THE SONG'S IT SIDE (s171): every row is an IT song, the acid pair
+# plays an IT kit, and s160's IT mixer moved those two pins unseen for
+# eleven sessions. `--render x.wav --stems` with a stashed build and
+# this one names the strip; then wav_level/wav_pitch. So run this after
+# any IT engine change too, not only after touching DUSK. Goldens:
 # tests/golden/dusk/ (traces gzip -n, so an unchanged bless writes
 # unchanged bytes).
 #
@@ -103,7 +107,8 @@ for name in $ROWS; do
     gunzip -c "$G/$name.trace.gz" 2>/dev/null | diff - "$T/$name.trace" | head -12 | sed 's/^/      /'
     echo "      (full diff: gunzip -c $G/$name.trace.gz | diff - $T/$name.trace)"
   elif [ "$w" != "wav ok" ]; then
-    echo "      trace identical = the DSP side moved (osc/SVF/env/strip/FX) — wav_level/wav_pitch vs a stashed build"
+    echo "      trace identical = the DSP side moved (osc/SVF/env/strip/FX) or the song's IT side:"
+    echo "      --stems vs a stashed build names the strip (CHnn = IT), wav_level/wav_pitch measure it"
   fi
 done
 echo "dusk-ab: $wav_ok/$n renders, $trace_ok/$n traces on their pins"

@@ -594,7 +594,8 @@ pinned by `tools/dusk-ab.sh` against `tests/golden/dusk/` — wav
 sha256 + a byte-exact `--dusk-trace` golden (the note engine's
 decision stream, source-attributed), rendered at the song's own
 natural end (no `--seconds`). **The bar: 9/9 renders + 9/9 traces**;
-run it after touching `dusk.zig`/`duskrack.zig`. A moved pin is a
+run it after touching `dusk.zig`/`duskrack.zig`, and after any IT
+engine change (the s171 re-bless below says why). A moved pin is a
 regression or an EXPLICIT `bless` + a note here quoting the diff
 (+ the engine-version conversation if a v1 K## now sounds
 different). Blessed s100 from bytes the census proved identical to
@@ -993,6 +994,32 @@ untouched: their `.zon`s run at tempo 125, whose tick is exactly 960
 samples. NOT an `ENGINE_DUSK_V2` event — no patch, table, envelope or
 filter law moved; the SONG's clock did, and DUSK's own clock (the
 exact real-valued tick it hands its tables) did not move at all.
+
+### The s171 re-bless (two DUSK pins, s160 THE DECLICK moved their IT side)
+
+The same two files, moved by the IT mixer this time, and found eleven
+sessions late. s160's THE DECLICK (M62, the mixer's ramp law) changed
+how the IT side starts and ends a note, and the kit under both acid
+demos is IT. Nobody ran dusk-ab after it, because its rule said to run
+it after touching DUSK. XXIX.B2 ran it and read `7/9 renders, 9/9
+traces`. m64 ruled the re-bless. `bless` quoted:
+`acid-demo` `fd07063c… -> ccb60f36…` and `acid-demo2`
+`ae5f404d… -> f73f6496…`. Peaks (0.373, 0.419) and lengths (22.36 s,
+25.77 s) did not move. **The attribution, by build:** the tag
+`nna-cluster` (s159) renders both files to the old pins byte for byte,
+and the tag `declick` (s160), `6da4d9d` and `ec4b24c` render them to
+the new ones, so s160 moved them and nothing has moved them since.
+**DUSK did not move.** Both `--dusk-trace` decision streams are
+byte-identical across those four builds and to their goldens, and the
+bless rewrote the nine trace goldens unchanged. Rendered with `--stems`,
+every DUSK strip (DUSK1, and DUSK1–3 in `acid-demo2`) is byte-identical
+between `nna-cluster` and today. Only the kit's three sounding channels,
+CH01–CH03, moved (wav_diff corr 0.991–0.9998). In the mix, the change is
+ratio 0.0177 / 0.0169 and corr 0.99984 / 0.99986. NOT an `ENGINE_DUSK_V2`
+event. The other seven DUSK pins and all nine DUST pins did not move:
+their IT channels sound nothing. The lesson is in GOTCHAS § Our own
+architecture, beside DUST v1 IS FROZEN: every song in both batteries is
+an IT song, so an IT engine change can move a pin in either.
 
 ## fx/ — the FX TRANSLATE's reference tunes (opened s110)
 

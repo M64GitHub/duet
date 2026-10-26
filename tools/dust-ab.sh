@@ -19,9 +19,12 @@
 # The trace (--dust-trace) is the AUDITABLE half: when a pin moves, the
 # diff names the register, the sample and the SOURCE that moved. A wav
 # moved with its trace identical = the PCM side (amp ramp / strip / FX),
-# not the register stream — chase it with wav_level/wav_pitch vs a
-# stashed build. Goldens: tests/golden/dust/ (traces gzip -n, so an
-# unchanged bless writes unchanged bytes).
+# not the register stream — OR THE SONG'S IT SIDE (s171): every row is
+# an IT song whose rows and ticks carry the synth's notes. `--render
+# x.wav --stems` with a stashed build and this one names the strip; then
+# wav_level/wav_pitch. So run this after any IT engine change too, not
+# only after touching DUST. Goldens: tests/golden/dust/ (traces gzip
+# -n, so an unchanged bless writes unchanged bytes).
 #
 # Rows + seconds are the MANIFEST's own render commands. Renders are
 # 48 kHz PCM16; peaks in PINS are the printed render-line peaks.
@@ -100,7 +103,8 @@ for row in $ROWS; do
     gunzip -c "$G/$name.trace.gz" 2>/dev/null | diff - "$T/$name.trace" | head -12 | sed 's/^/      /'
     echo "      (full diff: gunzip -c $G/$name.trace.gz | diff - $T/$name.trace)"
   elif [ "$w" != "wav ok" ]; then
-    echo "      trace identical = the PCM side moved (amp/strip/FX) — wav_level/wav_pitch vs a stashed build"
+    echo "      trace identical = the PCM side moved (amp/strip/FX) or the song's IT side:"
+    echo "      --stems vs a stashed build names the strip (CHnn = IT), wav_level/wav_pitch measure it"
   fi
 done
 echo "dust-ab: $wav_ok/$n renders, $trace_ok/$n traces on their pins"

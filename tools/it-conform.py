@@ -99,11 +99,29 @@ A JUDGE MARKED `~` IS STOCHASTIC IN THE ORACLE. Thirteen of the 140
 modules re-roll their own randomness every render (random vibrato or
 panbrello waveforms, RV/RP swing, a random MIDI macro) -- `--dither 0`
 cannot help, because the randomness is the MODULE's, not the
-renderer's. Their `corr` rows move by up to 0.05 between two runs of
-openmpt123 on the same file, so those rows carry a 0.10 DRIFT
-tolerance and their pin is a CENTRE, not a value. Note that `sides`,
-`pitch` and `silent` rows judge OUR render alone and are immune: the
-oracle only ever certified the premise.
+renderer's. s171 measured it: a second render of each of the 140
+references differs from the first in exactly these thirteen. The `~`
+marks the rows whose JUDGE reads that randomness, and it widens only
+`corr`, `side` and `level` (parse_table refuses it on any other judge).
+A `~` row's pin is a CENTRE: the median of many oracle renders with
+ours fixed, never one render (s171, m64's ruling). `--pins` keeps a `~`
+row's pin and says so on stderr.
+  * The four `corr~` rows carry DRIFT_CORR_RANDOM (0.10), except
+    GlobalVolume-Macro: its oracle spreads too far for that, so
+    DRIFT_RANDOM_RULED gives it 0.25, and its note states the cost.
+  * The one `side~` row, RandomWaveform, carries DRIFT_DB_RANDOM
+    (2.5 dB). Over 232 renders the oracle's side RMS moved 3.5 dB, and
+    ours is the same on every run.
+A `~` tolerance is wide, so a small regression of OUR render can hide
+inside it. tools/lib-ab.sh is the net for that: it renders every
+tests/corpus/openmpt-tests/*.it byte for byte against its tag.
+The other eight re-rolling files are not marked, because the re-roll
+does not reach their judge (s171, 30 renders or more each). gxsmp and
+gxsmp2 are `sides` rows, and `sides`, `pitch` and `silent` judge OUR
+render alone: the oracle only ever certified the premise. The `corr`
+of RandomPan moves by less than 0.0001 with the re-roll, test-notes1c's
+by less than 0.00001 and swing1's not at all, all far inside
+DRIFT_CORR (0.03). swing3-5 are not scored.
 
 EVERY row also checks the RENDER LENGTH against the oracle's, because a
 transport divergence makes every other judge untrustworthy and no `corr`
@@ -189,7 +207,7 @@ FilterPortaSmpChange-InsMode      corr    +0.911   0.95  the same in instrument 
 FilterResetPatDelay               corr    +1.000   0.95  the filter reset under a pattern delay. PASSES since s158-d (XXVII.d/3): +0.629 -> +0.999 — its own wiki text defers to PatternDelay-NoteDelay (a delayed note is re-triggered on every SEx repetition, so its filter resets on each), and that law was the whole gap. s160 THE DECLICK moved it +0.999 -> +1.000 inside the tolerance (the mixer's ramp shapes, F19)
 FineVolColSlide                   corr    +0.984   0.95  the volume column's fine slides run once per ROW, never on SEx's repetitions. PASSES since s158-d (XXVII.d/2, ITTECH's chart: a repetition is "update-effects", not a row start). Was `sides` +0.475; with the fix our two channels come out SAMPLE-IDENTICAL — the file's own assertion met exactly — which makes `sides` vacuous, so the row is judged against the oracle like freqreset-noins (the tag's render read corr 0.776 and 4.5 dB quiet, so this judge sees the defect too; level now within 0.02 dB). s160 THE DECLICK moved it +0.985 -> +0.984 inside the tolerance (the mixer's ramp shapes, F19)
 GlobalVolFirstTick                corr    +1.000   0.95  Vxx applies on the row's first tick
-GlobalVolume-Macro                corr~   +0.600   0.95  the global/channel volume MIDI macros. GAP. RE-PINNED s147 XXV.k: OUR render never moved, the pin did -- +0.555 was one low roll of a `~` row whose oracle re-rolls a random MIDI macro every render. Six rolls measured +0.591 +0.654 +0.662 +0.666 +0.694 +0.695, so the CENTRE is +0.650 and every roll sits inside the 0.10 tolerance. s160 THE DECLICK moved it +0.650 -> +0.600 inside the tolerance (the mixer's ramp shapes, F19)
+GlobalVolume-Macro                corr~   +0.642   0.95  the global/channel volume MIDI macros. GAP. RE-PINNED s147 XXV.k: OUR render never moved, the pin did -- +0.555 was one low roll of a `~` row whose oracle re-rolls a random MIDI macro every render. Six rolls measured +0.591 +0.654 +0.662 +0.666 +0.694 +0.695, so the CENTRE is +0.650 and every roll sits inside the 0.10 tolerance. s160 THE DECLICK moved it +0.650 -> +0.600 inside the tolerance (the mixer's ramp shapes, F19). s171 (m64's ruling): RE-CENTRED +0.600 -> +0.642 AND WIDENED to 0.25 (DRIFT_RANDOM_RULED). +0.600 was one render (s160). Over 200 the oracle reads +0.449 .. +0.807 (median +0.642, sd 0.075), and 0.10 flagged 58 of 200 correct renders around +0.600 (38 around +0.642). THE COST is a weak judge. Synthetic defects of ours over the same 200 renders: Mxx channel volume ignored (rows 02-07, 26-2B) DRIFTs on 28, the second pattern 6 dB down on 1, the instrument global volume ignored (+6 dB, rows 12-17, 36-3B) on 0, a whole-render level change on none (corr is scale-invariant), and Schism's whole render in place of ours on 0. tools/lib-ab.sh renders this file byte for byte against its tag, and that is the net for our render
 InitialNoteMemory                 silent   -61.6  -55.5  a channel's initial last-note memory is C-0. PASSES since s159 (XXVII.b, F13): a lone instrument number re-plays the channel's last PATTERN note, which starts as C-0 — -21.5 -> -61.6 dBFS (Schism -58.4)
 InitialNoteMemoryInstrMode        silent   -57.9  -51.7  the same in instrument mode. PASSES since s159 (XXVII.b, F14): an instrument number that falls in an empty map slot leaves the channel's instrument volume where it was — none, on a fresh channel — so the instrument-less notes after it are silent; -14.5 -> -57.9 dBFS (Schism -57.6)
 InstrAfterMultisamplePorta        silent   -30.4  -55.4  an instrument number after a portamento across a multisample map. GAP: 25 dB over the oracle (-24.5 -> -24.6 with s149's bare instrument number, XXVI.a/3; -24.6 -> -30.4 with s162's glide that keeps its sample, XXVII.c -- CONTESTED, Schism -53.6)
@@ -229,7 +247,7 @@ PortaSample                       pitch90 +9.0   20.0  JUDGE p90 (the coordinato
 PortaSampleCompat                 pitch90 +1.2   20.0  JUDGE p90 (the coordinator, s162): the median PASSED the old wrong render too (0.1 c), so it could not fail; the p90 reads it 502.9 c and the right render the same with compatible Gxx. JUDGE CHANGED s162 (XXVII.c): the `corr` judge PASSED the wrong render (+0.960: a sample swap, +4.7 dB and 500 cents off openmpt's left from 0.24 s) and read the right one +0.000 at a -1000 ms lag -- its two channels carry the SAME tone, so the mono fold's envelope is the phase between them (Schism's correct render read +0.143, the same artifact). The file is L-vs-R over a pitch effect, VibratoDouble's judge. Its median is blind to the old render (0.1 c); p90 is not: oracle 4.7 c, Schism 3.4, the declick tag 502.9, HEAD 3.4
 PortaSmpSwap                      sides   +0.912   0.95  the sample swap glitch. GAP by 0.032 against the oracle's 0.974. s160 THE DECLICK moved it +0.918 -> +0.912 inside the tolerance (the mixer's ramp shapes, F19)
 RandomPan                         corr    +0.996   0.95  pan swing must not be overridden by instrument pan or a pan envelope. s160 THE DECLICK moved it +0.995 -> +0.996 inside the tolerance (the mixer's ramp shapes, F19)
-RandomWaveform                    side      +0.0    3.0  panbrello's random waveform HOLDS for `speed` ticks -- vibrato and tremolo do not. JUDGE CHANGED s164b (F48), corr -> side: the file is ONE constant-level tone under a random panbrello (envelope CV 0.001), so its corr +0.995 was openmpt123's end fade correlating with our stop and NOTHING ELSE -- cut at the song's end the correlation is noise against noise (+0.205; Schism's +0.065 was the same artefact, its render ending 100 ms before the oracle's). The oracle re-rolls the random waveform (F68), so no per-window judge can see the HOLD; the side signal's RMS sees the DEPTH: ours +0.03 dB (Schism -2.23). The hold itself is player.zig's own (pan_rnd_val, ITTECH's DELAY nibble)
+RandomWaveform                    side~     +0.6    3.0  panbrello's random waveform HOLDS for `speed` ticks -- vibrato and tremolo do not. JUDGE CHANGED s164b (F48), corr -> side: the file is ONE constant-level tone under a random panbrello (envelope CV 0.001), so its corr +0.995 was openmpt123's end fade correlating with our stop and NOTHING ELSE -- cut at the song's end the correlation is noise against noise (+0.205; Schism's +0.065 was the same artefact, its render ending 100 ms before the oracle's). The oracle re-rolls the random waveform (F68), so no per-window judge can see the HOLD; the side signal's RMS sees the DEPTH: ours +0.03 dB (Schism -2.23). The hold itself is player.zig's own (pan_rnd_val, ITTECH's DELAY nibble). s171 (m64's ruling, XXIX.H): MARKED `~` AND RE-PINNED +0.0 -> +0.6, the CENTRE. OUR render never moved; +0.0 was one oracle render. Over 232 of them ours-minus-ref read -0.95 .. +2.52 dB (median +0.64, sd 0.61), and one cached render read +2.0 against the old pin, which DRIFT_DB (1.5) flagged as a DRIFT. DRIFT_DB_RANDOM (2.5) holds all 232. A pan-depth defect still shows: our side shifted +4 dB reads GAP on all 232 renders, and -4 dB reads GAP on 165 and GAP or DRIFT on 230. A regression of OUR side smaller than that is lib-ab's to see: tools/lib-ab.sh renders this file byte for byte against its tag. THE BAR AND THE FENCE COLLIDE: DRIFT fires past +3.1 and the bar at 3.0, so an oracle render between +3.0 and +3.1 reads GAP with no DRIFT and moves the PASS count with no engine change. The highest of 472 renders (232 here, 240 in review 2) read +2.69, so it is rare, and the bar stays 3.0 until ruled
 ResetEnvNoteOffOldFx              sides   +0.986   0.95  envelopes on note-off with Old Effects ON. -0.280 -> +0.816 with s149's three old-effects clauses (XXVI.a/5); PASSES since s159 (XXVII.b, F17): `=== nn` naming a DIFFERENT instrument hands the playing note that instrument's envelopes (not its global volume, not its waveform) — +0.816 -> +0.988 (Schism +0.986, the oracle 0.987). s160 THE DECLICK moved it +0.988 -> +0.986 inside the tolerance (the mixer's ramp shapes, F19)
 ResetEnvNoteOffOldFx2             corr    +1.000   0.95  the second half of the same law. PASSES since s164b THE END CUT (F47): what was left after s149's old-effects clauses (XXVI.a/5; +0.122 -> +0.076 -> +0.677) was openmpt123's 100 ms fade past the end scored against our padding -- cut at our song's end +1.000, and the porta-cluster tag's render reads the same there: never an engine defect since s149. Schism +0.109 under the cut; the witness fails it
 S7B_StillAppliesFilter            silent   -56.8  -50.8  a filter envelope stopped by S7B before its first tick still filters. PASSES since s164 (XXVII.e): the envelope stopped at position 0 applies modifier 0 -- "a filter cutoff equivalent to the midway envelope value" (the file's own paragraph; openmpt's ProcessPitchFilterEnvelope) -- where DUET applied nothing and the note played unfiltered. -19.7 -> -56.8 dBFS (Schism -56.7)
@@ -304,9 +322,9 @@ swing4                            swing      0.0    0.0  the same, second shape
 swing5                            swing      0.0    0.0  the same, third shape
 test-notes1c                      corr    +1.000   0.95  schism's 2010 note tests. THE LEN-DIFF WAS THE SUITE'S, NOT THE ENGINE'S (s148, XXVI.b): this is the ONE file of the 140 with more than one subsong (five), and openmpt123's default `--subsong -1` played all five consecutively -- 60 s against our 8 s of subsong 0, which is what Impulse Tracker plays and what DUET plays (GOTCHAS SS openmpt123's duration and render CONCATENATE HIDDEN SUBSONGS). The oracle now renders with `--subsong 0` and the two agree to 0.08 s
 tickdelay                         sides   +0.998   0.95  a note delay against a tick delay
-tremolo                           corr~   +0.982   0.95  Rxy's waveform tables. +0.870 -> +0.914 with XXV.k/2 (IT's own tables: the SQUARE was the whole of it), then PASSES at +0.976 with s149's two (XXVI.a/7, FINDINGS F73): a fresh `Rxy` reads entry 0 on its own first tick and steps afterwards, and a new note does not rewind the position. s160 THE DECLICK moved it +0.976 -> +0.982 inside the tolerance (the mixer's ramp shapes, F19)
-vibrato                           corr~   +0.839   0.95  Hxy's waveform tables with Old Effects OFF. +0.511 -> +0.875 with XXV.k/2. Still a GAP: the fourth pattern is the RANDOM waveform, stochastic in both engines, which is why it-ab's own row cuts this file at 11 s. s160 THE DECLICK moved it +0.875 -> +0.839 inside the tolerance (the mixer's ramp shapes, F19)
-vibrato-oldfx                     corr~   +0.911   0.95  the same tables with Old Effects ON, where IT plays the vibrato BACKWARDS and TWICE AS DEEP. +0.095 -> +0.880 with XXV.k/1 (ITTECH's `if (OldEffects) depth <<= 1`, never implemented until then) -> +0.918 with XXV.k/2's tables beside it. Still a GAP for the same random-waveform reason as `vibrato`. s160 THE DECLICK moved it +0.918 -> +0.911 inside the tolerance (the mixer's ramp shapes, F19)
+tremolo                           corr~   +0.984   0.95  Rxy's waveform tables. +0.870 -> +0.914 with XXV.k/2 (IT's own tables: the SQUARE was the whole of it), then PASSES at +0.976 with s149's two (XXVI.a/7, FINDINGS F73): a fresh `Rxy` reads entry 0 on its own first tick and steps afterwards, and a new note does not rewind the position. s160 THE DECLICK moved it +0.976 -> +0.982 inside the tolerance (the mixer's ramp shapes, F19). s171: RE-CENTRED +0.982 -> +0.984, the median of 200 oracle renders (+0.975 .. +0.990, sd 0.003); 0 of 200 drift
+vibrato                           corr~   +0.880   0.95  Hxy's waveform tables with Old Effects OFF. +0.511 -> +0.875 with XXV.k/2. Still a GAP: the fourth pattern is the RANDOM waveform, stochastic in both engines, which is why it-ab's own row cuts this file at 11 s. s160 THE DECLICK moved it +0.875 -> +0.839 inside the tolerance (the mixer's ramp shapes, F19). s171: RE-CENTRED +0.839 -> +0.880. +0.839 was one render (s160); 200 read +0.828 .. +0.930 (median +0.880, sd 0.021); 0 of 200 drift
+vibrato-oldfx                     corr~   +0.923   0.95  the same tables with Old Effects ON, where IT plays the vibrato BACKWARDS and TWICE AS DEEP. +0.095 -> +0.880 with XXV.k/1 (ITTECH's `if (OldEffects) depth <<= 1`, never implemented until then) -> +0.918 with XXV.k/2's tables beside it. Still a GAP for the same random-waveform reason as `vibrato`. s160 THE DECLICK moved it +0.918 -> +0.911 inside the tolerance (the mixer's ramp shapes, F19). s171: RE-CENTRED +0.911 -> +0.923, the median of 200 oracle renders (+0.898 .. +0.945, sd 0.009); 0 of 200 drift. THE BAR IS CLOSE: the highest oracle render seen reads +0.9445 (200 here; review 2's 320 topped at +0.9441) against the 0.95 bar, so GAP is stable today, but if OUR render improves by 0.006 or more this row will flip between PASS and GAP with the oracle's roll
 vol-env-carry                     sides   +0.997   0.95  volume envelope carry. PASSES since s149 (XXVI.a/6 THE CARRY IS THE INSTRUMENT'S OWN): from its row 0x10 on the file switches instrument 01 for 03, both with carry set, and the envelope must RESTART. +0.351 -> +0.999. s160 THE DECLICK moved it +0.999 -> +0.997 inside the tolerance (the mixer's ramp shapes, F19)
 weirdloop                         corr    +1.000   0.95  a pattern loop with a strange target
 """
@@ -343,7 +361,33 @@ LEN_RULED = {
 DRIFT_CORR = 0.03            # it-ab's tolerance, one board over
 DRIFT_CORR_RANDOM = 0.10     # a `~` row: the oracle re-rolls, measured
 DRIFT_DB = 1.5
+# A `~` row on a dB judge that reads the oracle (`side`, `level`). s171
+# measured RandomWaveform's `side` over 232 oracle renders with ours fixed:
+# -0.95 .. +2.52 dB, median +0.64, sd 0.61. Around its +0.6 centre the
+# widest roll is 1.92 dB off, so 2.5 is that plus a 0.58 dB margin.
+DRIFT_DB_RANDOM = 2.5
 DRIFT_CENTS = 3.0
+# The judges a `~` may mark: their VALUE reads the oracle's render and they
+# have a `~` tolerance. `sides`, `pitch`, `pitch90` and `silent` read ours
+# alone; `pitchvs` reads the oracle but no re-rolling file uses it.
+RANDOM_JUDGES = ("corr", "side", "level")
+# THE RULED RANDOM TOLERANCES (s171, m64's ruling). A `~` row takes its
+# family's tolerance (DRIFT_CORR_RANDOM, DRIFT_DB_RANDOM) unless the
+# oracle's own spread outgrows it. Then the row is named here with its
+# judge, its tolerance in that judge's unit and the measurement that set
+# it. parse_table refuses a name that is not a `~` row of THE TABLE, and
+# a judge that is not the row's, so a judge change cannot quietly turn
+# a correlation into dB.
+DRIFT_RANDOM_RULED = {
+    "GlobalVolume-Macro": (
+        "corr",
+        0.25,
+        "200 oracle renders with ours fixed: corr +0.449 .. +0.807, "
+        "median +0.642 (the pin), sd 0.075. The widest is 0.193 from the "
+        "centre, and 0.25 is that plus a 0.057 margin (30 %, the margin "
+        "DRIFT_DB_RANDOM has). DRIFT_CORR_RANDOM (0.10) flagged 58 of 200.",
+    ),
+}
 PITCH_OPT = {"from": 0.0, "to": 0.0, "hop": 10.0, "win": 40.0, "band": None,
              "fmin": 55.0, "fmax": 2400.0, "gate_db": -55.0, "bar": 10.0,
              "csv": False}
@@ -490,21 +534,45 @@ def parse_table():
         parts = line.split(None, 4)
         name, judge, pin, bar = parts[0], parts[1], parts[2], parts[3]
         note = parts[4] if len(parts) > 4 else ""
+        # the `~` widens a tolerance, so it is fenced to the judges whose
+        # value reads the oracle's roll (s171): anywhere else it would
+        # widen nothing, or widen a judge the roll cannot move
+        if judge.endswith("~") and judge.rstrip("~") not in RANDOM_JUDGES:
+            sys.exit(f"it-conform: THE TABLE: {name}: `~` on `{judge}`, but a `~` "
+                     f"widens only {', '.join(RANDOM_JUDGES)}")
         rows.append((name, judge, float(pin), float(bar), note))
+    marked = {r[0]: r[1].rstrip("~") for r in rows if r[1].endswith("~")}
+    for name, (judge, _, _) in DRIFT_RANDOM_RULED.items():
+        if name not in marked:
+            sys.exit(f"it-conform: DRIFT_RANDOM_RULED names {name}, "
+                     "which is not a `~` row of THE TABLE")
+        if marked[name] != judge:
+            sys.exit(f"it-conform: DRIFT_RANDOM_RULED rules {name} as `{judge}`, "
+                     f"but THE TABLE judges it `{marked[name]}`: re-measure its tolerance")
     return rows
 
 
-def judge_row(judge, pin, bar, m, who="o"):
+def judge_row(judge, pin, bar, m, who="o", name=None):
     """-> (value, unit, passed, drift, premise) for one row.
 
     `who` picks the render the judge reads: "o" is OURS (the pinned
     engine — DRIFT means something), "s" is THE SECOND WITNESS (s158:
     the same judge and bar on Schism's render, no pin, so `drift` is
-    always False there)."""
+    always False there). `name` finds a ruled tolerance
+    (DRIFT_RANDOM_RULED) for a `~` row."""
     premise = ""
     rnd = judge.endswith("~")
     judge = judge.rstrip("~")
-    tol = DRIFT_CORR_RANDOM if rnd else DRIFT_CORR
+    ruled = DRIFT_RANDOM_RULED[name][1] if rnd and name in DRIFT_RANDOM_RULED else None
+    # a `~` widens only the judge it marks, never `sides` (s171)
+    if rnd and judge == "corr":
+        tol = ruled if ruled is not None else DRIFT_CORR_RANDOM
+    else:
+        tol = DRIFT_CORR
+    if rnd and judge in ("side", "level"):
+        db_tol = ruled if ruled is not None else DRIFT_DB_RANDOM
+    else:
+        db_tol = DRIFT_DB
     pinned = who == "o"
     if judge == "sides":
         ours = m["sides_" + who]
@@ -539,10 +607,10 @@ def judge_row(judge, pin, bar, m, who="o"):
         return ours, "dB", ours <= bar, pinned and abs(ours - pin) > DRIFT_DB, premise
     if judge == "side":
         ours = m["side_" + who] - m["side_r"]
-        return ours, "dB", abs(ours) <= bar, pinned and abs(ours - pin) > DRIFT_DB, premise
+        return ours, "dB", abs(ours) <= bar, pinned and abs(ours - pin) > db_tol, premise
     if judge == "level":
         ours = m["rms_" + who] - m["rms_r"]
-        return ours, "dB", abs(ours) <= bar, pinned and abs(ours - pin) > DRIFT_DB, premise
+        return ours, "dB", abs(ours) <= bar, pinned and abs(ours - pin) > db_tol, premise
     return 0.0, "", None, False, premise
 
 
@@ -561,6 +629,14 @@ def emit_pins(d, rows):
         nbar = bar
         if j == "silent":
             nbar = round(m["rms_r"] + SILENCE_BAR_MARGIN, 1)
+        if judge.endswith("~"):
+            # a `~` pin is a CENTRE over many renders (s171): keep it, so
+            # pasting this back never re-pins the row from ONE render
+            fmt = "+.3f" if unit == "" else "+.1f"    # as THE TABLE prints it
+            print(f"it-conform --pins: {name} is a `~` row: its pin "
+                  f"{pin:{fmt}} is kept (one render reads {ours:{fmt}}); "
+                  "re-pin it from the median of many renders", file=sys.stderr)
+            ours = pin
         if unit == "":
             print(f"{name:<34}{judge:<8}{ours:+.3f} {nbar:>6.2f}  {note}")
         else:
@@ -610,7 +686,7 @@ def main():
             verdict = "n/a"
             ours_s = "-"
         else:
-            ours, unit, ok, drift, premise = judge_row(judge, pin, bar, m)
+            ours, unit, ok, drift, premise = judge_row(judge, pin, bar, m, name=name)
             ours_s = f"{ours:+.3f}" if unit == "" else f"{ours:+.1f}"
             verdict = "PASS" if ok else "GAP"
             if lendiff:
