@@ -85,7 +85,7 @@ test "VU follows the sound of a retriggered long sample; triggers count" {
 
     const p = try gpa.create(pl.Player);
     defer gpa.destroy(p);
-    p.* = pl.Player.init(m, 48000);
+    p.init(m, 48000);
     p.playing.store(true, .release);
 
     var out: [1920]f32 = undefined; // 20 ms stereo
@@ -136,7 +136,7 @@ test "note_trig: a Gxx glide row with a note counts, a bare Gxx does not" {
 
     const p = try gpa.create(pl.Player);
     defer gpa.destroy(p);
-    p.* = pl.Player.init(m, 48000);
+    p.init(m, 48000);
     p.playing.store(true, .release);
     var out: [1920]f32 = undefined;
     var trigs: usize = 0;
@@ -166,7 +166,7 @@ test "audition: the preview sample slot plays, then hands the slot back" {
     defer m.deinit();
     const p = try gpa.create(pl.Player);
     defer gpa.destroy(p);
-    p.* = pl.Player.init(m, 48000);
+    p.init(m, 48000);
 
     var sq: [4000]i16 = undefined;
     for (&sq, 0..) |*s, i| s.* = if ((i / 40) % 2 == 0) 20000 else -20000;
@@ -227,7 +227,7 @@ test "M17 transparency: virgin room is bit-identical; the sum fader is exact" {
 
     const players = try gpa.alloc(pl.Player, 3);
     defer gpa.free(players);
-    for (players) |*p| p.* = pl.Player.init(m, 48000);
+    for (players) |*p| p.init(m, 48000);
     players[1].wireRoom(&room_virgin, &gen_virgin);
     players[2].wireRoom(&room_armed, &gen_armed);
 
@@ -279,7 +279,7 @@ test "I.3c transparency: bypassed-dialed EQ is bit-identical; armed EQ shapes" {
 
     const players = try gpa.alloc(pl.Player, 3);
     defer gpa.free(players);
-    for (players) |*p| p.* = pl.Player.init(m, 48000);
+    for (players) |*p| p.init(m, 48000);
     players[1].wireRoom(&room_dialed, &gen_dialed);
     players[2].wireRoom(&room_armed, &gen_armed);
 
@@ -320,7 +320,7 @@ test "createEmpty + appendSample + a note = audible PCM" {
     m.patterns[0].cells[0] = .{ .note = 61, .ins = 1 }; // row 0 ch 1: C-5 P01
     const p = try gpa.create(pl.Player);
     defer gpa.destroy(p);
-    p.* = pl.Player.init(m, 48000);
+    p.init(m, 48000);
     p.playing.store(true, .release);
     var out: [9600]f32 = undefined; // ~100 ms stereo
     p.render(out[0..]);
@@ -345,7 +345,7 @@ test "DUST: an armed slot renders, an unarmed rack writes nothing at all" {
     var bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
     const rack = try gpa.create(dustrack.DustRack);
     defer gpa.destroy(rack);
-    rack.* = dustrack.DustRack.init(48000);
+    rack.init(48000);
     defer rack.deinit();
 
     // BORN UNARMED: enabled, nothing armed, and the buffer is untouched
@@ -406,7 +406,7 @@ test "XV: a DUST slot's chip model swaps LIVE, mid-note, and is audible" {
     for ([_]sidrig.Model{ .mos6581, .mos8580 }, 0..) |m, i| {
         const rack = try gpa.create(dustrack.DustRack);
         defer gpa.destroy(rack);
-        rack.* = dustrack.DustRack.init(48000);
+        rack.init(48000);
         defer rack.deinit();
         rack.enabled.store(true, .release);
         try rack.arm(0, &bank, 0, m, .interpolate);
@@ -433,7 +433,7 @@ test "XV: a DUST slot's chip model swaps LIVE, mid-note, and is audible" {
     // nothing is reset — the swap lands at the next span head.
     const rack = try gpa.create(dustrack.DustRack);
     defer gpa.destroy(rack);
-    rack.* = dustrack.DustRack.init(48000);
+    rack.init(48000);
     defer rack.deinit();
     rack.enabled.store(true, .release);
     try rack.arm(0, &bank, 0, .mos6581, .interpolate);
@@ -471,7 +471,7 @@ test "XV.1: the SAMPLING knob reaches DUST's own rack" {
     var bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
     const rack = try gpa.create(dustrack.DustRack);
     defer gpa.destroy(rack);
-    rack.* = dustrack.DustRack.init(48000);
+    rack.init(48000);
     defer rack.deinit();
     rack.enabled.store(true, .release);
     try rack.arm(0, &bank, 0, .mos6581, .interpolate);
@@ -514,7 +514,7 @@ test "XV: the hush silences the rack without disturbing what it holds" {
     var bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
     const rack = try gpa.create(dustrack.DustRack);
     defer gpa.destroy(rack);
-    rack.* = dustrack.DustRack.init(48000);
+    rack.init(48000);
     defer rack.deinit();
     rack.enabled.store(true, .release);
     try rack.arm(0, &bank, 0, .mos6581, .interpolate);
@@ -601,7 +601,7 @@ test "DUST: the strip is transparent until it is dialed, then it is not" {
     for ([_]bool{ false, true }) |wired| {
         const rack = try gpa.create(dustrack.DustRack);
         defer gpa.destroy(rack);
-        rack.* = dustrack.DustRack.init(48000);
+        rack.init(48000);
         defer rack.deinit();
         rack.enabled.store(true, .release);
         if (wired) rack.wireRoom(&room, &gen);
@@ -617,7 +617,7 @@ test "DUST: the strip is transparent until it is dialed, then it is not" {
     // the meter says the fader is doing something
     const rack = try gpa.create(dustrack.DustRack);
     defer gpa.destroy(rack);
-    rack.* = dustrack.DustRack.init(48000);
+    rack.init(48000);
     defer rack.deinit();
     rack.enabled.store(true, .release);
     rack.wireRoom(&room, &gen);
@@ -684,14 +684,14 @@ test "DUST: a restart does not eat the note on the row it restarts into" {
     var bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
     const rack = try gpa.create(dustrack.DustRack);
     defer gpa.destroy(rack);
-    rack.* = dustrack.DustRack.init(48000);
+    rack.init(48000);
     defer rack.deinit();
     try rack.arm(0, &bank, 0, .mos6581, .interpolate);
     rack.enabled.store(true, .release);
 
     const p = try gpa.create(pl.Player);
     defer gpa.destroy(p);
-    p.* = pl.Player.init(m, 48000);
+    p.init(m, 48000);
     p.dust[0] = &rack.slots[0];
     p.dust_mask = @as(u64, 1) << @intCast(SYN1);
     p.dust_render_fn = dustrack.DustRack.renderFn;
@@ -737,14 +737,14 @@ test "DUST: a SYN column's note plays, and the IT side never sees it" {
     var bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
     const rack = try gpa.create(dustrack.DustRack);
     defer gpa.destroy(rack);
-    rack.* = dustrack.DustRack.init(48000);
+    rack.init(48000);
     defer rack.deinit();
     try rack.arm(0, &bank, 0, .mos6581, .interpolate);
     rack.enabled.store(true, .release);
 
     const p = try gpa.create(pl.Player);
     defer gpa.destroy(p);
-    p.* = pl.Player.init(m, 48000);
+    p.init(m, 48000);
     p.dust[0] = &rack.slots[0];
     p.dust_mask = @as(u64, 1) << @intCast(SYN1);
     p.dust_render_fn = dustrack.DustRack.renderFn;
@@ -794,7 +794,7 @@ test "stop: the kill silences a long one-shot a release would let ring" {
 
     const p = try gpa.create(pl.Player);
     defer gpa.destroy(p);
-    p.* = pl.Player.init(m, 48000);
+    p.init(m, 48000);
 
     var out: [4800]f32 = undefined; // 50 ms stereo, transport STOPPED
     p.jamPush(true, 61, pl.JAM_RAW_SAMPLE | num);
@@ -899,14 +899,14 @@ test "DUST: the SYN column's vol and fx reach the synth, and only it" {
     bank[0].macros[0] = .{ .dest = .cutoff, .min = 0, .max = 1500 };
     const rack = try gpa.create(dustrack.DustRack);
     defer gpa.destroy(rack);
-    rack.* = dustrack.DustRack.init(48000);
+    rack.init(48000);
     defer rack.deinit();
     try rack.arm(0, &bank, 0, .mos6581, .interpolate);
     rack.enabled.store(true, .release);
 
     const p = try gpa.create(pl.Player);
     defer gpa.destroy(p);
-    p.* = pl.Player.init(m, 48000);
+    p.init(m, 48000);
     p.dust[0] = &rack.slots[0];
     p.dust_mask = @as(u64, 1) << @intCast(SYN1);
     p.dust_render_fn = dustrack.DustRack.renderFn;
@@ -951,14 +951,14 @@ test "DUST: SDx delays the whole cell, and a glide is not an arrival" {
     bank[0].hard_restart = .full; // the restart must follow the delay
     const rack = try gpa.create(dustrack.DustRack);
     defer gpa.destroy(rack);
-    rack.* = dustrack.DustRack.init(48000);
+    rack.init(48000);
     defer rack.deinit();
     try rack.arm(0, &bank, 0, .mos6581, .interpolate);
     rack.enabled.store(true, .release);
 
     const p = try gpa.create(pl.Player);
     defer gpa.destroy(p);
-    p.* = pl.Player.init(m, 48000);
+    p.init(m, 48000);
     p.dust[0] = &rack.slots[0];
     p.dust_mask = @as(u64, 1) << @intCast(SYN1);
     p.dust_render_fn = dustrack.DustRack.renderFn;
@@ -1037,7 +1037,8 @@ test "s104: a synth note sharing its row with a SEND letter still fires" {
     var dbank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
     var dslot = dustm.Slot{ .bank = &dbank };
 
-    var p = pl.Player.init(m, 48000);
+    var p: pl.Player = undefined;
+    p.init(m, 48000);
     p.dusk[0] = &kslot;
     p.dusk_mask = @as(u64, 1) << @intCast(rig.DUSK_BASE);
     p.dust[0] = &dslot;
@@ -1072,7 +1073,7 @@ test "s104: a unity preview reproduces the buffer's level; dialogs stay scaled" 
     m.mix_vol = 48; // the corpus songs' own MV — the loudest tell
     const p = try gpa.create(pl.Player);
     defer gpa.destroy(p);
-    p.* = pl.Player.init(m, 48000);
+    p.init(m, 48000);
 
     var sq: [16000]i16 = undefined; // stereo interleaved square
     for (&sq, 0..) |*s, i| s.* = if (((i / 2) / 40) % 2 == 0) 20000 else -20000;
@@ -1143,9 +1144,9 @@ test "XIX: a rack renders at the song level, sample for sample" {
     defer gpa.destroy(a);
     const b = try gpa.create(dustrack.DustRack);
     defer gpa.destroy(b);
-    a.* = dustrack.DustRack.init(48000);
+    a.init(48000);
     defer a.deinit();
-    b.* = dustrack.DustRack.init(48000);
+    b.init(48000);
     defer b.deinit();
     for ([_]*dustrack.DustRack{ a, b }) |r| {
         r.enabled.store(true, .release);
@@ -1182,7 +1183,7 @@ test "XIX: the render hook carries the song level, GV live through the want" {
     m.mix_vol = 128;
     const p = try gpa.create(pl.Player);
     defer gpa.destroy(p);
-    p.* = pl.Player.init(m, 48000);
+    p.init(m, 48000);
     const Seen = struct {
         var level: f32 = -1;
         fn hook(_: *anyopaque, _: []f32, _: fxm.Taps, level_in: f32) void {
@@ -1232,7 +1233,7 @@ test "s119: the SID probe feeds the scope on every strip path, the SENDING one i
 
     const eng = try gpa.create(sidm.SidEngine);
     defer gpa.destroy(eng);
-    eng.* = sidm.SidEngine.init(48000);
+    eng.init(48000);
     defer eng.deinit();
     eng.enabled.store(true, .release);
     try eng.setSid(0, .mos6581, .fast);
@@ -1352,9 +1353,11 @@ test "XXI.d: a bare reSID chip renders the same samples whatever the call size" 
 test "XXI.d: the SID rack renders the same samples whatever the span size" {
     const std = @import("std");
     const eng = @import("sid/engine.zig");
-    var a = eng.SidEngine.init(48000);
+    var a: eng.SidEngine = undefined;
+    a.init(48000);
     defer a.deinit();
-    var b = eng.SidEngine.init(48000);
+    var b: eng.SidEngine = undefined;
+    b.init(48000);
     defer b.deinit();
     _ = try a.addSid(.mos8580, .interpolate);
     _ = try b.addSid(.mos8580, .interpolate);
@@ -1378,6 +1381,45 @@ test "XXI.d: the SID rack renders the same samples whatever the span size" {
     var off: usize = 0;
     while (off < small.len) : (off += 100 * 2) b.renderAt(small[off..@min(off + 100 * 2, small.len)], .{}, 1.0);
     try std.testing.expectEqualSlices(f32, &big, &small);
+}
+
+test "XXIX.B2: the DUST rack built in place is its own default literal, field by field" {
+    // THE PIN (src/inplace.zig), the DUST rack's: see the SID engine's below
+    const std = @import("std");
+    const dustrack = @import("sid/dustrack.zig");
+    const inplace = @import("inplace.zig");
+    const gpa = std.testing.allocator;
+    const a = try gpa.create(dustrack.DustRack);
+    defer gpa.destroy(a);
+    const b = try gpa.create(dustrack.DustRack);
+    defer gpa.destroy(b);
+    @memset(std.mem.asBytes(a), 0x5A);
+    @memset(std.mem.asBytes(b), 0xA5);
+    a.init(44100);
+    b.* = .{ .sample_rate = 44100 };
+    for (&b.dc) |*d| d.config(44100);
+    try inplace.expectSame(dustrack.DustRack, a, b);
+}
+
+test "XXIX.B2: the SID engine built in place is its own default literal, field by field" {
+    // THE PIN (src/inplace.zig): different garbage under each copy, one
+    // built through the pointer, one by the literal plus what `init`
+    // derives (the DC blockers' corner) — the way `init` returned it BY
+    // VALUE until XXIX.B2. `undefined` scratch is skipped.
+    const std = @import("std");
+    const sidm = @import("sid/engine.zig");
+    const inplace = @import("inplace.zig");
+    const gpa = std.testing.allocator;
+    const a = try gpa.create(sidm.SidEngine);
+    defer gpa.destroy(a);
+    const b = try gpa.create(sidm.SidEngine);
+    defer gpa.destroy(b);
+    @memset(std.mem.asBytes(a), 0x5A);
+    @memset(std.mem.asBytes(b), 0xA5);
+    a.init(44100);
+    b.* = .{ .sample_rate = 44100 };
+    for (&b.chip_dc) |*d| d.config(44100);
+    try inplace.expectSame(sidm.SidEngine, a, b);
 }
 
 // XXV.k/4 THE CHIPS' DC — internal_docs/BACKLOG.md's top shelf since
@@ -1421,7 +1463,7 @@ test "XXV.k: the chip strip blocks DC, and the raw chip proves there is some" {
     // blocker is a filter, not a subtraction.
     const eng = try gpa.create(sidm.SidEngine);
     defer gpa.destroy(eng);
-    eng.* = sidm.SidEngine.init(48000);
+    eng.init(48000);
     defer eng.deinit();
     eng.enabled.store(true, .release);
     _ = try eng.addSid(.mos6581, .interpolate);

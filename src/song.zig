@@ -38,6 +38,7 @@ const duskm = @import("sid/dusk.zig"); // DUSK (XIV) — the wavetable core
 const dsp = @import("audio/dsp.zig");
 const project = @import("project.zig");
 const events = @import("events.zig"); // THE MARKERS' type (XXI.d)
+const inplace = @import("inplace.zig"); // XXIX.B2: the document is built through a pointer
 
 // ------------------------------------------------------------ the pool
 
@@ -418,7 +419,11 @@ pub const Song = struct {
     pub fn create(gpa: std.mem.Allocator) !*Song {
         const self = try gpa.create(Song);
         errdefer gpa.destroy(self);
-        self.* = .{ .gpa = gpa };
+        // IN PLACE (XXIX.B2): every field its declared default through
+        // the pointer — the two patch banks are 113 KB of one default
+        // patch repeated, and `self.* = .{…}` copied a constant image of
+        // them on every open
+        inplace.init(self, .{ .gpa = gpa });
         self.chords = self.chords_buf[0..0];
         self.swi_pool = try SwiPool.init(gpa, &.{}, &.{});
         return self;
@@ -594,12 +599,17 @@ pub const Song = struct {
     /// shadow owns nothing it points at; `destroy` knows.
     pub fn shadow(gpa: std.mem.Allocator, src: *const Song, bare: bool) !*Song {
         const self = try gpa.create(Song);
-        self.* = .{
+        // IN PLACE (XXIX.B2): the small parts by value, the room and the
+        // two banks copied straight across after — never a whole Song
+        // built on the stack. The banks (113 KB) are what had to leave
+        // the args; the room (1.9 KB) would fit under inplace.BIG, and
+        // copying it straight from `src` spares one copy through them
+        inplace.init(self, .{
             .gpa = gpa,
             .shared = true,
             .module = src.module,
             .sw_module = src.sw_module,
-            .swi_pool = .{ .insts = src.swi_pool.insts, .names = &.{} },
+            .swi_pool = SwiPool{ .insts = src.swi_pool.insts, .names = &.{} },
             .rig = src.rig,
             .sid_channels = src.sid_channels,
             .sid_chan_count = src.sid_chan_count,
@@ -610,11 +620,14 @@ pub const Song = struct {
             .chan_hop = src.chan_hop,
             .pat_hop = src.pat_hop,
             .sid_mute = if (bare) 0 else src.sid_mute,
-            .room = if (bare) .{} else src.room,
-            .dust_bank = src.dust_bank,
-            .dusk_bank = src.dusk_bank,
+            .room = undefined,
+            .dust_bank = undefined,
+            .dusk_bank = undefined,
             .zon = src.zon,
-        };
+        });
+        if (bare) inplace.set(&self.room, .{}) else self.room = src.room;
+        @memcpy(&self.dust_bank, &src.dust_bank);
+        @memcpy(&self.dusk_bank, &src.dusk_bank);
         // the chord slice into the shadow's OWN buffer (the chips point
         // here), its bases derived from the bytes
         self.chords = self.chords_buf[0..src.chords.len];
@@ -783,7 +796,7 @@ pub const Song = struct {
     /// audio thread reads `dust_bank` live, and a project's arena dies
     /// with the project (THE STALE JAM).
     pub fn adoptDustBank(self: *Song, bank: []const dustm.Patch) void {
-        self.dust_bank = @splat(dustm.defaultPatch());
+        inplace.set(&self.dust_bank, @splat(dustm.defaultPatch())); // XXIX.B2: patch by patch
         for (bank, 0..) |p, i| {
             if (i >= dustm.PATCHES) break;
             self.dust_bank[i] = p;
@@ -792,7 +805,7 @@ pub const Song = struct {
 
     /// XIV — TAKE A PROJECT'S K## BANK (the same contract, one bank over).
     pub fn adoptDuskBank(self: *Song, bank: []const duskm.Patch) void {
-        self.dusk_bank = @splat(duskm.defaultPatch());
+        inplace.set(&self.dusk_bank, @splat(duskm.defaultPatch())); // XXIX.B2: patch by patch
         for (bank, 0..) |p, i| {
             if (i >= duskm.PATCHES) break;
             self.dusk_bank[i] = p;
@@ -885,6 +898,93 @@ test "song: a fresh document is the full S## address space, the default banks, a
     try t.expect(s.dust_bank[31].isBlank());
     try t.expectEqual(@as(usize, 0), s.rig.activeCount());
     try t.expect(!s.zon);
+}
+
+test "XXIX.B2: the Song built in place is its own default literal, field by field — and so is its shadow" {
+    // THE PIN (src/inplace.zig): `create` against the struct's literal,
+    // garbage under the reference so a field the in-place road forgot
+    // cannot match by luck. The two fields `create` DERIVES (the pool it
+    // allocates, the chord slice into its own buffer) are handed across
+    // and checked on their own.
+    const gpa = t.allocator;
+    const a = try Song.create(gpa);
+    defer a.destroy();
+    const b = try gpa.create(Song);
+    defer gpa.destroy(b);
+    @memset(std.mem.asBytes(b), 0xA5);
+    b.* = .{ .gpa = gpa };
+    b.chords = a.chords;
+    b.swi_pool = a.swi_pool;
+    try t.expect(a.chords.ptr == &a.chords_buf);
+    try inplace.expectSame(Song, a, b);
+
+    // ... a refilled bank is the default bank again, patch by patch
+    a.dust_bank[3].amp = 1;
+    a.dusk_bank[30].sample = 7;
+    a.adoptDustBank(&.{});
+    a.adoptDuskBank(&.{});
+    try inplace.expectSame(Song, a, b);
+
+    // ... and the shadow is the literal the old road built by value.
+    // EVERY field it copies gets a value no default gives it first, or
+    // a dropped copy would read back the default and pass.
+    a.module = try itf.Module.createSeeded(gpa, "shadow-pin");
+    a.sw_module = try swmod.createTemplate(gpa, 1);
+    a.setRig(legacyRig(.{ 4, 5, 6 }, 3, .mos6581, 4));
+    a.sid_model = .mos6581;
+    a.subtune = 3;
+    a.chords_buf[0] = 0x0C;
+    a.chords_buf[1] = 0x7E;
+    a.chords = a.chords_buf[0..2];
+    a.export_cfg.seconds = 42;
+    a.export_cfg.stems_len = 2;
+    a.chan_hop = project.DEFAULT_CHAN_HOP + 3;
+    a.pat_hop = 9;
+    a.sid_mute = 0b101;
+    a.room.master.fader.db = -6;
+    a.dust_bank[5].amp = 9;
+    a.dusk_bank[6].sample = 2;
+    a.zon = true;
+    try t.expect(a.setMarker(.{ .pattern = 2, .chan = 3, .row = 7, .value = 9 }));
+    const Ref = struct {
+        /// the shadow `shadow` built by value until XXIX.B2, plus what it
+        /// derives after (the chord slice, the bases, the markers)
+        fn build(r: *Song, src: *const Song, sh_: *const Song, bare: bool) void {
+            r.* = .{
+                .gpa = src.gpa,
+                .shared = true,
+                .module = src.module,
+                .sw_module = src.sw_module,
+                .swi_pool = .{ .insts = src.swi_pool.insts, .names = &.{} },
+                .rig = src.rig,
+                .sid_channels = src.sid_channels,
+                .sid_chan_count = src.sid_chan_count,
+                .sid_model = src.sid_model,
+                .subtune = src.subtune,
+                .chords_buf = src.chords_buf,
+                .export_cfg = src.export_cfg,
+                .chan_hop = src.chan_hop,
+                .pat_hop = src.pat_hop,
+                .sid_mute = if (bare) 0 else src.sid_mute,
+                .room = if (bare) .{} else src.room,
+                .dust_bank = src.dust_bank,
+                .dusk_bank = src.dusk_bank,
+                .zon = src.zon,
+            };
+            r.chords = sh_.chords; // the slice into the shadow's OWN buffer
+            swmod.computeChordBases(src.chords, &r.chord_bases);
+            r.adoptMarkers(src.markerSlice());
+        }
+    };
+    for ([_]bool{ false, true }) |bare| {
+        const sh = try Song.shadow(gpa, a, bare);
+        defer sh.destroy();
+        @memset(std.mem.asBytes(b), 0xA5);
+        Ref.build(b, a, sh, bare);
+        try t.expect(sh.chords.ptr == &sh.chords_buf);
+        try t.expectEqualSlices(events.Marker, a.markerSlice(), sh.markerSlice());
+        try inplace.expectSame(Song, sh, b);
+    }
 }
 
 test "song: open(.it) is the plain IT session — no chip, the song's own width" {

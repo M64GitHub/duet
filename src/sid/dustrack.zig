@@ -39,6 +39,7 @@ const engine = @import("engine.zig");
 const sidrig = @import("rig.zig");
 const dsp = @import("../audio/dsp.zig");
 const tapm = @import("../audio/tap.zig"); // XVIII THE SCOPE: the probe
+const inplace = @import("../inplace.zig"); // XXIX.B2: the rack is built through a pointer
 
 pub const MAX = sidrig.MAX_DUST;
 
@@ -213,10 +214,13 @@ pub const DustRack = struct {
     tmp: [4096]i16 = undefined,
     ftmp: [4096]f32 = undefined,
 
-    pub fn init(sample_rate: u32) DustRack {
-        var r = DustRack{ .sample_rate = sample_rate };
-        for (&r.dc) |*d| d.config(sample_rate);
-        return r;
+    /// Build the rack IN PLACE (XXIX.B2): every field its declared
+    /// default through the pointer — never a 62 KB value returned on the
+    /// stack, never a constant image of the struct — then the blockers'
+    /// corner for this rate.
+    pub fn init(self: *DustRack, sample_rate: u32) void {
+        inplace.init(self, .{ .sample_rate = sample_rate });
+        for (&self.dc) |*d| d.config(sample_rate);
     }
 
     /// UI thread, BEFORE the device runs: hand the rack the console.

@@ -13,6 +13,7 @@
 
 const std = @import("std");
 const atomic64 = @import("../atomic.zig"); // THE 64-BIT ATOMIC (XXII.a): a u64 the render thread shares is never std.atomic.Value on wasm32
+const inplace = @import("../inplace.zig"); // XXIX.B2: the big structs are built through a pointer
 const itf = @import("../it/format.zig");
 pub const tables = @import("tables.zig"); // pub: the FX TRANSLATE searches them (duet.player.tables)
 const swhy = @import("../sid/swhybrid.zig");
@@ -521,20 +522,17 @@ pub const VisitedMap = struct {
     const TABLE_LEN = 1 << 14; // (order,row,counts) triples; full = end
 
     /// bit per (order<<8 | row): the row was reached at least once
-    visited: [8192]u8,
+    visited: [8192]u8 = @splat(0),
     /// bit per position: count-state entries exist for it in the table
-    has_states: [8192]u8,
+    has_states: [8192]u8 = @splat(0),
     /// open-addressed key set; 0 = empty slot
-    table: [TABLE_LEN]u64,
+    table: [TABLE_LEN]u64 = @splat(0),
 
-    pub const fresh: VisitedMap = .{
-        .visited = @splat(0),
-        .has_states = @splat(0),
-        .table = @splat(0),
-    };
-
+    /// Empty the map IN PLACE (XXIX.B2): three `@memset`s through the
+    /// pointer, never a 147 KB constant copied over it — the restart
+    /// that calls this runs inside the render.
     pub fn reset(self: *VisitedMap) void {
-        self.* = fresh;
+        inplace.init(self, .{});
     }
 
     /// THE AVALANCHE (s154, C5b). The map is a hash SET — an entry is
@@ -1008,13 +1006,16 @@ pub const Player = struct {
     swm_elapsed: u32 = 0, // samples rendered into the current tick
     swm_sub_idx: u32 = 1, // next sub-call (1..fspeed-1; == fspeed: done)
 
-    pub fn init(mod: *const itf.Module, rate: u32) Player {
-        var p = Player{ .mod = mod, .rate = rate };
-        p.speed = mod.speed;
-        p.tempo = mod.tempo;
-        p.global_vol = mod.global_vol;
-        p.loadChannelSetup();
-        return p;
+    /// Build the player IN PLACE (XXIX.B2): every field its declared
+    /// default through `inplace.init` — never a 135 KB value returned on
+    /// the stack, never a constant image of the struct — then what the
+    /// module says. `restart` re-inits through here on the render thread.
+    pub fn init(self: *Player, mod: *const itf.Module, rate: u32) void {
+        inplace.init(self, .{ .mod = mod, .rate = rate });
+        self.speed = mod.speed;
+        self.tempo = mod.tempo;
+        self.global_vol = mod.global_vol;
+        self.loadChannelSetup();
     }
 
     /// Copy the module's per-channel pan/volume/mute into the live
@@ -1247,7 +1248,10 @@ pub const Player = struct {
         const trace_fn = self.trace_fn; // XXVII.b: the trace survives a rewind
         const trace_ctx = self.trace_ctx;
         const trace_state_mask = self.trace_state_mask;
-        self.* = Player.init(mod, rate);
+        // IN PLACE (XXIX.B2): the captures above are a few words each,
+        // and the player itself is never a value on this stack — this
+        // runs inside the audio interrupt on DUET POCKET
+        self.init(mod, rate);
         self.trace_fn = trace_fn;
         self.trace_ctx = trace_ctx;
         self.trace_state_mask = trace_state_mask;
@@ -5826,7 +5830,7 @@ test "peekNextPosition predicts every row transition (jump/loop/delay corpus)" {
 
         const p = try gpa.create(Player);
         defer gpa.destroy(p);
-        p.* = Player.init(m, 48000);
+        p.init(m, 48000);
         p.loop_song = false;
         p.playing.store(true, .release);
 
@@ -5994,7 +5998,7 @@ test "M7 oracle: hybrid binding is call-exact vs the SWM transport (speed 6)" {
     };
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(&it_mod, 48000);
+    p.init(&it_mod, 48000);
     p.loop_song = true;
     p.playing.store(true, .release);
     p.sids[0] = &hs;
@@ -6246,7 +6250,7 @@ test "SD FX oracle: dialect FX dispatch is call-exact vs the SWM transport" {
     };
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(&it_mod, 48000);
+    p.init(&it_mod, 48000);
     p.loop_song = true;
     p.playing.store(true, .release);
     p.sids[0] = &hs;
@@ -6373,7 +6377,7 @@ test "EXPORT oracle: the exported .swm replays the duet's SD stream" {
     };
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(&it_mod, 48000);
+    p.init(&it_mod, 48000);
     p.loop_song = true;
     p.playing.store(true, .release);
     p.sids[0] = &hs;
@@ -6522,7 +6526,7 @@ test "EXPORT oracle: a TWO-CHIP rig exports a .sws that replays both chips" {
     for (&hs1.chip.voices) |*v| v.sid_amount = 2;
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(&it_mod, 48000);
+    p.init(&it_mod, 48000);
     p.loop_song = true;
     p.playing.store(true, .release);
     p.sids[0] = &hs0;
@@ -6624,7 +6628,7 @@ test "PCM jam: voices sound while the transport is stopped, release decays" {
 
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(m, 48000);
+    p.init(m, 48000);
     // NOT playing: the idle path must carry the jam
 
     const Meter = struct {
@@ -6693,7 +6697,7 @@ test "F3 pattern loop: rows wrap in-pattern, jumps land inside, peek mirrors" {
 
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(&it_mod, 48000);
+    p.init(&it_mod, 48000);
     p.loop_song = true;
     p.playing.store(true, .release);
     // enter pattern mode the way render() does for a request
@@ -6763,7 +6767,7 @@ const FX_S = 'S' - 'A' + 1;
 
 fn patloopPlayer(gpa: std.mem.Allocator, mod: *const itf.Module) !struct { p: *Player, vm: *VisitedMap } {
     const p = try gpa.create(Player);
-    p.* = Player.init(mod, 48000);
+    p.init(mod, 48000);
     const vm = try gpa.create(VisitedMap);
     p.wireVisited(vm);
     p.loop_song = false;
@@ -7001,7 +7005,7 @@ test "C5a: an order past the pattern span is skipped like +++, a declared empty 
     // before C5a this returned null, i.e. "the song ends here".
     const p2 = try gpa.create(Player);
     defer gpa.destroy(p2);
-    p2.* = Player.init(&it_mod, 48000);
+    p2.init(&it_mod, 48000);
     p2.loop_song = false;
     p2.process_order = 0;
     p2.cur_order = 0;
@@ -7030,7 +7034,7 @@ test "song screen: order_request starts there (+++ skipped), chan setup is live"
 
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(&it_mod, 48000);
+    p.init(&it_mod, 48000);
     var out: [960]f32 = @splat(0); // 10 ms stereo — one render, one request
 
     // F7 on order 3 lands on ITS pattern, and the transport starts
@@ -7087,7 +7091,7 @@ test "a rewind keeps the IT side's SOLO glance (m64's s109 report)" {
 
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(m, 48000);
+    p.init(m, 48000);
 
     // SOLO channel 2: every other PCM channel gets a glance bit, which
     // is exactly what publishMixMasks composes for a channel solo.
@@ -7173,7 +7177,7 @@ test "M8 oracle: tick-locked SWM transport == absolute 50 Hz lane (fspeed 1)" {
 
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(&it_mod, 48000);
+    p.init(&it_mod, 48000);
     p.loop_song = true;
     p.playing.store(true, .release);
     p.swm_call_fn = coHookFor(swplayer.SwPlayer);
@@ -7245,7 +7249,7 @@ test "M8 oracle: multispeed sub-calls land at sub-tick offsets (fspeed 2)" {
 
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(&it_mod, 48000);
+    p.init(&it_mod, 48000);
     p.loop_song = true;
     p.playing.store(true, .release);
     p.swm_call_fn = coHookFor(swplayer.SwPlayer);
@@ -7306,7 +7310,7 @@ test "M8: Txx bends the SWM transport with the tracker clock" {
 
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(&it_mod, 48000);
+    p.init(&it_mod, 48000);
     p.loop_song = true;
     p.playing.store(true, .release);
     p.swm_call_fn = coHookFor(swplayer.SwPlayer);
@@ -7363,7 +7367,7 @@ test "hybrid corpus demo drives all three SID voices (loop wrap included)" {
     var hs = swhy.HybridSid{ .pool = &insts, .write_fn = Cap.writeFn };
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(m, 48000);
+    p.init(m, 48000);
     p.loop_song = true; // wraps after 64 rows -> peek walks the order loop
     p.playing.store(true, .release);
     p.sids[0] = &hs;
@@ -7431,7 +7435,7 @@ test "rig: two chips play independently off one row clock" {
     var b = swhy.HybridSid{ .pool = &insts, .write_fn = Cap.w1 };
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(m, 48000);
+    p.init(m, 48000);
     p.playing.store(true, .release);
     p.sids[0] = &a;
     p.sids[1] = &b;
@@ -7476,7 +7480,7 @@ test "rig: two chips play independently off one row clock" {
     var c = swhy.HybridSid{ .pool = &insts, .write_fn = Solo.w };
     const q = try gpa.create(Player);
     defer gpa.destroy(q);
-    q.* = Player.init(m, 48000);
+    q.init(m, 48000);
     q.playing.store(true, .release);
     q.sids[0] = &c;
     q.sid_mask = 0b000111;
@@ -7513,7 +7517,7 @@ test "I.2e: PPS pans by mapped-note distance; a plain instrument stays zeroed" {
     };
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
 
     // C-5 (61) == PPC -> no shift; +-8 semitones at PPS 32 -> hard +-32
     p.noteOn(&p.channels[0], 61, 1);
@@ -7547,8 +7551,8 @@ test "I.2e: RV/RP swings are bounded, deterministic, and vary across triggers" {
     defer gpa.destroy(p1);
     const p2 = try gpa.create(Player);
     defer gpa.destroy(p2);
-    p1.* = Player.init(&mod, 48000);
-    p2.* = Player.init(&mod, 48000);
+    p1.init(&mod, 48000);
+    p2.init(&mod, 48000);
 
     var vols: [8]i32 = undefined;
     var distinct = false;
@@ -7594,7 +7598,7 @@ test "XVIII the probe: a jam-armed ring holds the keyboard's own samples" {
     };
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
 
     var out: [128 * 2]f32 = @splat(0);
     // ARMED, transport stopped: the keyboard is the only thing making
@@ -7642,7 +7646,7 @@ test "I.2e: the envelope dot follows the newest watched voice" {
     };
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
 
     // nothing watched: a trigger + ticks publish nothing
     p.noteOn(&p.channels[0], 61, 1);
@@ -7704,7 +7708,7 @@ test "I.2e: the dot lights in a fresh duet - live-armed envelope, ring jam, idle
 
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(mod, 48000); // the +I## rebuild built THIS player
+    p.init(mod, 48000); // the +I## rebuild built THIS player
 
     // ... and only now the envelope is armed, live, through the same
     // storeSafe ordering envedit uses (points, count, bands, on LAST)
@@ -7752,7 +7756,7 @@ test "M33: the grid's sends move the strip's gains, and only while playing" {
 
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(m, 48000);
+    p.init(m, 48000);
     p.wireRoom(&room, &gen);
     p.wireAuto(&auto);
     p.playing.store(true, .release);
@@ -7805,7 +7809,7 @@ test "M33: an SD column's send is its CHIP's, and never reaches the chip" {
     var auto = fxm.Auto{};
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(m, 48000);
+    p.init(m, 48000);
     p.playing.store(true, .release);
     p.sids[0] = &a;
     p.sids[1] = &b;
@@ -7935,7 +7939,7 @@ test "s147: a tick is floor(2.5*rate/tempo) on every tick, never a carry" {
         .{ .rate = 44100, .tempo = 125, .want = 882 }, // exact
     };
     for (cases) |c| {
-        p.* = Player.init(m, c.rate);
+        p.init(m, c.rate);
         p.tempo = c.tempo;
         // the floor the two reference players compute, restated here so
         // a changed formula has to disagree with arithmetic, not with
@@ -7953,7 +7957,7 @@ test "s147: a tick is floor(2.5*rate/tempo) on every tick, never a carry" {
     // divide underflows still hands the mixer a whole sample, so the
     // render loop can never spin on a zero-length tick. (No device runs
     // at 50 Hz; the branch exists so nothing has to prove it cannot.)
-    p.* = Player.init(m, 50);
+    p.init(m, 50);
     p.tempo = 255;
     try std.testing.expectEqual(@as(u32, 1), p.nextTickSamples());
 }
@@ -7985,7 +7989,7 @@ test "s147: surround is a centred voice with an inverted right, and every pan co
 
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
 
     // THE HEADER'S 100 arms the flag and leaves the pan CENTRED: no pan
     // position describes surround, so the position must stay neutral
@@ -8091,7 +8095,7 @@ test "s147: a default pan borrows the channel's pan and the next note gives it b
 
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
     const sur = &p.channels[0];
     const ch = &p.channels[1];
 
@@ -8174,7 +8178,7 @@ test "s147: a default pan borrows the channel's pan and the next note gives it b
     };
     mod.flags.instruments = true;
     mod.instruments = &insts;
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
     const isur = &p.channels[0];
     try std.testing.expect(isur.surround);
     p.noteOn(isur, 61, 2); // instrument 2: DfP 0 with bit 7 CLEAR = hard left
@@ -8238,7 +8242,7 @@ test "s147: S9F plays backward — the seek, the three loop ends, and what clear
     };
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
     const one: u64 = 1 << 32; // one whole frame in 32.32
 
     // ---- THE SEEK. A voice still at 0 with a NOTE on the row jumps to
@@ -8385,7 +8389,7 @@ test "s148 an empty map slot eats the whole cell" {
     };
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
     const B = Player.fxIdx('B'); // position jump — what NoMapEffects drops
 
     // ---- THE INITIAL MEMORY IS C-0, NOT SILENCE. A fresh channel
@@ -8491,7 +8495,7 @@ test "s147: panbrello oscillates the pan, holds its last value, and keeps its ow
     };
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
     const ch = &p.channels[0];
 
     const Y = Player.fxIdx('Y');
@@ -8732,7 +8736,7 @@ test "s147: the volume column's vibrato wins the depth, and the two columns add 
     };
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
     const ch = &p.channels[0];
     const H = Player.fxIdx('H');
 
@@ -8839,7 +8843,7 @@ test "s147/s160: a voice that ENDS zeroes its ramp, and a sounding one leaves a 
     };
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
     const ch = &p.channels[0];
 
     // ---- A SOUNDING VOICE LEAVES A TAIL, and the new note rises from 0.
@@ -8925,7 +8929,7 @@ test "s147: OLD EFFECTS doubles the vibrato depth, from every road" {
         };
         const p = try gpa.create(Player);
         defer gpa.destroy(p);
-        p.* = Player.init(&mod, 48000);
+        p.init(&mod, 48000);
         const ch = &p.channels[0];
         const want: u8 = if (old) 2 else 1;
 
@@ -9019,7 +9023,7 @@ test "s149: a note fade is not a key-off, and in sample mode it is nothing" {
     };
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
     const ch = &p.channels[0];
 
     // ---- INSTRUMENT MODE: the fade starts, the key stays down.
@@ -9086,7 +9090,7 @@ test "s149: SCx is ^^^ — it ends the voice, and the volume column's porta stay
     };
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
     const ch = &p.channels[0];
     const S = Player.fxIdx('S');
 
@@ -9149,7 +9153,7 @@ test "s149: a bare instrument number re-plays only what is not sounding, and Oxx
     };
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
     const ch = &p.channels[0];
     const O = Player.fxIdx('O');
 
@@ -9261,7 +9265,7 @@ test "s149: a key-off never stops a sample, and a looping envelope fades" {
     };
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
     const ch = &p.channels[0];
 
     // ---- INSTRUMENT MODE: a LOOPING volume envelope fades on key-off.
@@ -9340,7 +9344,7 @@ test "s158: S78 turns on an envelope the instrument left OFF (and S7A, S7C alike
     };
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
     const ch = &p.channels[0];
 
     // a plain note: flat — the envelope neither applies nor advances
@@ -9410,7 +9414,7 @@ test "XXVII.b: the duplicate check pairs the INSTRUMENT with the sample, and com
     };
     const p = try std.testing.allocator.create(Player);
     defer std.testing.allocator.destroy(p);
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
     const ch = &p.channels[0];
 
     // the same sample under ANOTHER instrument is no duplicate: I01's
@@ -9458,7 +9462,7 @@ test "XXVII.b: an instrument swapped in under a tone portamento brings its own N
     };
     const p = try std.testing.allocator.create(Player);
     defer std.testing.allocator.destroy(p);
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
     const ch = &p.channels[0];
 
     p.noteOn(ch, 61, 1);
@@ -9485,7 +9489,7 @@ test "XXVII.b: a ^^^ ends the voice and keeps its volume for the next instrument
     };
     const p = try std.testing.allocator.create(Player);
     defer std.testing.allocator.destroy(p);
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
     const ch = &p.channels[0];
     ch.cell = .{ .note = 61, .ins = 1 };
     p.triggerCell(ch);
@@ -9523,7 +9527,7 @@ test "XXVII.b: a fresh channel's lone instrument number plays C-0, and the re-pl
     };
     const p = try std.testing.allocator.create(Player);
     defer std.testing.allocator.destroy(p);
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
     const ch = &p.channels[0];
     ch.cell = .{ .ins = 1 };
     p.triggerCell(ch);
@@ -9539,7 +9543,7 @@ test "XXVII.b: a fresh channel's lone instrument number plays C-0, and the re-pl
     insts[1].note_map[60].sample = 2;
     mod.flags.instruments = true;
     mod.instruments = &insts;
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
     ch.cell = .{ .note = 61, .ins = 1 };
     p.triggerCell(ch);
     try std.testing.expectEqual(@as(u8, 73), ch.v.note); // C-6 sounds
@@ -9570,7 +9574,7 @@ test "XXVII.b: an instrument number that fell in a map hole leaves the instrumen
     };
     const p = try std.testing.allocator.create(Player);
     defer std.testing.allocator.destroy(p);
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
     const ch = &p.channels[0];
     ch.cell = .{ .ins = 1 }; // lands on C-0, the channel's first memory
     p.processRowEffects(false);
@@ -9616,7 +9620,7 @@ test "XXVII.b: in instrument mode an instrument number that names no instrument 
     };
     const p = try std.testing.allocator.create(Player);
     defer std.testing.allocator.destroy(p);
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
     const ch = &p.channels[0];
     ch.cell = .{ .note = 61, .ins = 1 };
     p.triggerCell(ch);
@@ -9666,7 +9670,7 @@ test "XXVII.b: a note on an EMPTY sample still gives the old voice its NNA" {
     };
     const p = try std.testing.allocator.create(Player);
     defer std.testing.allocator.destroy(p);
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
     const ch = &p.channels[0];
     p.noteOn(ch, 61, 1);
     p.noteOn(ch, 63, 1);
@@ -9701,7 +9705,7 @@ test "XXVII.b: under Old Effects, `=== nn` naming another instrument hands the p
     };
     const p = try std.testing.allocator.create(Player);
     defer std.testing.allocator.destroy(p);
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
     const ch = &p.channels[0];
     ch.cell = .{ .note = 61, .ins = 1 };
     p.triggerCell(ch);
@@ -9730,7 +9734,7 @@ test "s160 THE DECLICK: a rise takes 363 us, a fall 952 us, a slide the whole ti
     const p = try std.testing.allocator.create(Player);
     defer std.testing.allocator.destroy(p);
     for ([_][3]u32{ .{ 48000, 17, 46 }, .{ 44100, 16, 42 } }) |c| {
-        p.* = Player.init(&mod, c[0]);
+        p.init(&mod, c[0]);
         var v = Voice{ .active = true };
         v.tgt_l = 0.5; // from silence: up
         p.armRamp(&v, 960);
@@ -9763,7 +9767,7 @@ test "s160 THE DECLICK: a rise takes 363 us, a fall 952 us, a slide the whole ti
     p.armRamp(&v, 960);
     try std.testing.expectEqual(@as(u32, 42), v.ramp_n);
     // and the mixer walks it to the target EXACTLY, across calls
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
     var dc = [_]i16{16384} ** 64;
     var dsmp = [1]itf.Sample{.{ .length = 64, .data = &dc, .flags = .{ .loop = true }, .loop_begin = 0, .loop_end = 64 }};
     var w = Voice{ .active = true, .smp = &dsmp[0], .out_freq = 8363, .cur_l = 0.5, .tgt_l = 0.25 };
@@ -9796,7 +9800,7 @@ test "s160 THE DECLICK: under NNA CONTINUE the new note rises from zero beside t
     };
     const p = try std.testing.allocator.create(Player);
     defer std.testing.allocator.destroy(p);
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
     const ch = &p.channels[0];
     ch.cell = .{ .note = 61, .ins = 1 };
     p.triggerCell(ch);
@@ -9835,7 +9839,7 @@ test "XXVII.b: a cut RAMPS the sound out, though the voice ends at once" {
     };
     const p = try std.testing.allocator.create(Player);
     defer std.testing.allocator.destroy(p);
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
     const ch = &p.channels[0];
     ch.cell = .{ .note = 61, .ins = 1 };
     p.triggerCell(ch);
@@ -9892,7 +9896,7 @@ test "XXVII.b: THE IT TRACE names a birth, the NNA move it causes, a duplicate-c
     };
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
 
     const Log = struct {
         evs: std.ArrayList(TraceEv) = .{},
@@ -10013,7 +10017,7 @@ test "s149: OLD EFFECTS re-arms the envelopes from a note-less cell and takes th
     };
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
     const ch = &p.channels[0];
 
     // ---- (1) A BARE INSTRUMENT NUMBER RE-ARMS THE ENVELOPES.
@@ -10123,7 +10127,7 @@ test "s149: the envelope carry is the instrument's own" {
     };
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
     const ch = &p.channels[0];
 
     // ---- THE SAME INSTRUMENT CARRIES.
@@ -10170,7 +10174,7 @@ test "s149: the tremolo reads before it steps, and a new note does not rewind it
     };
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
     const ch = &p.channels[0];
     const R = Player.fxIdx('R');
 
@@ -10227,7 +10231,7 @@ test "s153: a mono-flagged song centres every pan, surround and panbrello includ
 
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
 
     for (0..4) |i| p.noteOn(&p.channels[i], 61, 1);
     p.updateVoices();
@@ -10303,7 +10307,7 @@ test "s158-d: Vxx above 80h leaves the global volume alone" {
     };
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
     const ch = &p.channels[0];
     const V = Player.fxIdx('V');
 
@@ -10365,7 +10369,7 @@ const DelayRig = struct {
             .samples = &self.samples,
             .speed = speed,
         };
-        self.p = Player.init(&self.mod, 48000);
+        self.p.init(&self.mod, 48000);
         self.p.playing.store(true, .release);
     }
 
@@ -11150,7 +11154,7 @@ test "s162: under Compatible Gxx a glide with an instrument number re-arms the e
     };
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
     const ch = &p.channels[0];
     for ([_]bool{ true, false }) |compat| {
         for ([_]u8{ 1, 0 }) |ins| {
@@ -11191,7 +11195,7 @@ test "s162: an Oxx beside a tone-portamento glide moves the gliding voice's samp
     };
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
-    p.* = Player.init(&mod, 48000);
+    p.init(&mod, 48000);
     const ch = &p.channels[0];
     ch.cell = .{ .note = 61, .ins = 1 };
     p.triggerCell(ch);
@@ -11242,7 +11246,7 @@ const PortaMapRig = struct {
             .samples = &self.samples,
             .instruments = &self.insts,
         };
-        self.p = Player.init(&self.mod, 48000);
+        self.p.init(&self.mod, 48000);
     }
 
     fn play(self: *PortaMapRig, cell: itf.Cell, porta: bool) void {
@@ -11389,4 +11393,168 @@ test "s162: a volume-column e/f beside an effect-column G or L does not rewrite 
     // up 16 a tick from f01 (4*4), down 4 from G at rate 1: net up
     const f1 = r.p.channels[0].v.freq;
     try std.testing.expectEqual(slideFreq(true, slideFreq(true, slideFreq(true, slideFreq(true, slideFreq(true, slideFreq(true, f0, 16), -4), 16), -4), 16), -4), f1);
+}
+
+test "XXIX.B2: the player built in place is its own default literal, field by field" {
+    // THE PIN (src/inplace.zig): both copies start as different garbage,
+    // one is built through the pointer, the other by the struct's own
+    // literal plus what `init` derives from the module — the way `init`
+    // returned it BY VALUE until XXIX.B2. A field the in-place road
+    // forgets reads as garbage here; a field declared `= undefined` is
+    // skipped.
+    const gpa = std.testing.allocator;
+    const m = try itf.Module.createSeeded(gpa, "t");
+    defer m.deinit();
+    m.speed = 3;
+    m.tempo = 150;
+    m.global_vol = 100;
+    m.chan_pan[1] = 100; // surround
+    m.chan_pan[2] = 128 | 16; // a saved mute
+    m.chan_vol[3] = 20;
+    const a = try gpa.create(Player);
+    defer gpa.destroy(a);
+    const b = try gpa.create(Player);
+    defer gpa.destroy(b);
+    @memset(std.mem.asBytes(a), 0x5A);
+    @memset(std.mem.asBytes(b), 0xA5);
+    a.init(m, 44100);
+    b.* = .{ .mod = m, .rate = 44100 };
+    b.speed = m.speed;
+    b.tempo = m.tempo;
+    b.global_vol = m.global_vol;
+    b.loadChannelSetup();
+    try inplace.expectSame(Player, a, b);
+
+    const va = try gpa.create(VisitedMap);
+    defer gpa.destroy(va);
+    @memset(std.mem.asBytes(va), 0x5A);
+    va.reset();
+    const vb = try gpa.create(VisitedMap);
+    defer gpa.destroy(vb);
+    vb.* = .{};
+    try inplace.expectSame(VisitedMap, va, vb);
+}
+
+test "XXIX.B2: restart re-inits in place and its keep-list survives, field for field" {
+    // `restart` is an OPT-IN KEEP-LIST (GOTCHAS § Our own architecture):
+    // it captures these, re-inits the player, and puts them back. Every
+    // kept field gets a value `init` would never give it; a rewind must
+    // hand each one back, and must still reset what it does not keep.
+    const gpa = std.testing.allocator;
+    const m = try itf.Module.createSeeded(gpa, "t");
+    defer m.deinit();
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.init(m, 48000);
+
+    var room: dsp.Room = .{};
+    var room_gen = std.atomic.Value(u32).init(1);
+    var auto: fxm.Auto = .{};
+    auto.setChan(4, .delay, 0x20);
+    const vm = try gpa.create(VisitedMap);
+    defer gpa.destroy(vm);
+    vm.reset();
+    vm.visited[7] = 0xFF;
+    var ring: events.Ring = .{};
+    var probe: tapm.Probe = .{};
+    var markers: [events.MAX_MARKERS]events.Marker = undefined;
+    var n_markers = std.atomic.Value(u16).init(0);
+    var dbank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
+    var dslot = dustm.Slot{ .bank = &dbank };
+    const Ctx = struct {
+        fn render(_: *anyopaque, _: []f32, _: fxm.Taps, _: f32) void {}
+        fn call(_: *anyopaque) void {}
+        fn trace(_: *anyopaque, _: u64, _: TraceEv) void {}
+    };
+    var ctx_word: u32 = 0;
+    const ctx: *anyopaque = &ctx_word;
+    const fake_fx: *fxm.FxRack = @ptrFromInt(0x10000); // stored, never read by a rewind
+    // a chip of the hybrid and a DUSK slot, on the heap: a rewind keeps
+    // both pointers, HARD-RESETS the chip and asks the slot to go silent
+    const hs = try gpa.create(swhy.HybridSid);
+    defer gpa.destroy(hs);
+    hs.* = .{};
+    hs.cur_ins = .{ 1, 2, 3 };
+    const ks = try gpa.create(duskm.Slot);
+    defer gpa.destroy(ks);
+    inplace.init(ks, .{});
+
+    p.loop_song = false;
+    p.playing.store(true, .release);
+    p.sid_mask = 0b111 << 20;
+    p.sid_voice_chan[1] = .{ 20, 21, 22 };
+    p.sid_render_fn = Ctx.render;
+    p.sid_render_ctx = ctx;
+    p.sids[1] = hs;
+    p.dust[2] = &dslot;
+    p.dusk[5] = ks;
+    p.dust_mask = 1 << 50;
+    p.dust_render_fn = Ctx.render;
+    p.dust_render_ctx = ctx;
+    p.dusk_mask = 1 << 41;
+    p.dusk_render_fn = Ctx.render;
+    p.dusk_render_ctx = ctx;
+    p.swm_call_fn = Ctx.call;
+    p.swm_call_ctx = ctx;
+    p.swm_fspeed = 3;
+    p.wireRoom(&room, &room_gen);
+    p.fx = fake_fx;
+    p.auto = &auto;
+    p.probe = &probe;
+    p.events = &ring;
+    p.markers = &markers;
+    p.n_markers = &n_markers;
+    p.visited = vm;
+    p.loop_times = 2;
+    p.loops_left = 0;
+    p.glance_mute.store(0b1010, .monotonic);
+    p.trace_fn = Ctx.trace;
+    p.trace_ctx = ctx;
+    p.trace_state_mask = 0b11;
+    // ... and a few things a rewind must NOT keep
+    p.row = 17;
+    p.global_vol = 3;
+    p.frames_done = 12345;
+
+    p.restart();
+
+    try std.testing.expect(p.mod == m);
+    try std.testing.expectEqual(@as(u32, 48000), p.rate);
+    try std.testing.expect(!p.loop_song);
+    try std.testing.expect(p.playing.load(.acquire));
+    try std.testing.expect(p.sids[1] == hs and p.sids[0] == null);
+    try std.testing.expectEqual([3]u8{ 0, 0, 0 }, hs.cur_ins); // ... hard-reset
+    try std.testing.expectEqual(@as(u64, 0b111 << 20), p.sid_mask);
+    try std.testing.expectEqual([3]u8{ 20, 21, 22 }, p.sid_voice_chan[1]);
+    try std.testing.expectEqual([3]u8{ 255, 255, 255 }, p.sid_voice_chan[0]);
+    try std.testing.expect(p.sid_render_fn == Ctx.render and p.sid_render_ctx == ctx);
+    try std.testing.expect(p.dust[2] == &dslot and p.dust[0] == null);
+    try std.testing.expect(dslot.reset_request.load(.acquire)); // ... and asked to go silent
+    try std.testing.expectEqual(@as(u64, 1 << 50), p.dust_mask);
+    try std.testing.expect(p.dust_render_fn == Ctx.render and p.dust_render_ctx == ctx);
+    try std.testing.expect(p.dusk[5] == ks and p.dusk[0] == null);
+    try std.testing.expect(ks.reset_request.load(.acquire)); // ... and asked to go silent
+    try std.testing.expectEqual(@as(u64, 1 << 41), p.dusk_mask);
+    try std.testing.expect(p.dusk_render_fn == Ctx.render and p.dusk_render_ctx == ctx);
+    try std.testing.expect(p.swm_call_fn == Ctx.call and p.swm_call_ctx == ctx);
+    try std.testing.expectEqual(@as(u32, 3), p.swm_fspeed);
+    try std.testing.expect(p.room == &room and p.room_gen == &room_gen);
+    try std.testing.expectEqual(std.math.maxInt(u32), p.room_seen); // re-read at the next render
+    try std.testing.expect(p.fx == fake_fx);
+    try std.testing.expect(p.auto == &auto);
+    try std.testing.expectEqual(fxm.AUTO_NONE, auto.chan[4][0]); // ... cleared, not dropped
+    try std.testing.expect(p.probe == &probe);
+    try std.testing.expect(p.events == &ring);
+    try std.testing.expect(p.markers == &markers and p.n_markers == &n_markers);
+    try std.testing.expect(p.visited == vm);
+    try std.testing.expectEqual(@as(u8, 0), vm.visited[7]); // ... emptied, not dropped
+    try std.testing.expectEqual(@as(u32, 2), p.loop_times);
+    try std.testing.expectEqual(@as(u32, 2), p.loops_left); // re-armed from loop_times
+    try std.testing.expectEqual(@as(u64, 0b1010), p.glance_mute.load(.monotonic));
+    try std.testing.expect(p.channels[1].muted and !p.channels[0].muted);
+    try std.testing.expect(p.trace_fn == Ctx.trace and p.trace_ctx == ctx);
+    try std.testing.expectEqual(@as(u64, 0b11), p.trace_state_mask);
+    try std.testing.expectEqual(@as(u32, 0), p.row);
+    try std.testing.expectEqual(@as(i32, m.global_vol), p.global_vol);
+    try std.testing.expectEqual(@as(u64, 0), p.frames_done);
 }

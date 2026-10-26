@@ -52,6 +52,7 @@ const sidrig = @import("rig.zig");
 const itf = @import("../it/format.zig");
 const dsp = @import("../audio/dsp.zig");
 const tapm = @import("../audio/tap.zig"); // XVIII THE SCOPE: the probe
+const inplace = @import("../inplace.zig"); // XXIX.B2: the rack is built through a pointer
 
 pub const MAX = sidrig.MAX_DUSK;
 
@@ -148,12 +149,16 @@ pub const DuskRack = struct {
     scratch: [4096]f32 = undefined,
     scratch_r: [4096]f32 = undefined,
 
-    pub fn init(sample_rate: u32, a: std.mem.Allocator) DuskRack {
-        var r = DuskRack{ .sample_rate = sample_rate, .a = a };
-        for (&r.dc) |*pair| {
+    /// Build the rack IN PLACE (XXIX.B2): every field its declared
+    /// default through the pointer — never a 200 KB value returned on
+    /// the stack (Debug reserved it in `Engine.wireDusk`'s frame on every
+    /// build, DUSK or not), never a constant image of the struct — then
+    /// the blockers' corner for this rate.
+    pub fn init(self: *DuskRack, sample_rate: u32, a: std.mem.Allocator) void {
+        inplace.init(self, .{ .sample_rate = sample_rate, .a = a });
+        for (&self.dc) |*pair| {
             for (pair) |*d| d.config(sample_rate);
         }
-        return r;
     }
 
     /// UI thread, BEFORE the device runs: hand the rack the console
@@ -289,14 +294,17 @@ pub const DuskRack = struct {
     /// rack's frame sets.
     pub fn arm(self: *DuskRack, slot: usize, bank: *const [dusk.PATCHES]dusk.Patch, patch: u8) !void {
         if (slot >= MAX) return error.DuskSlotOutOfRange;
-        self.slots[slot] = .{
+        // IN PLACE (XXIX.B2): a slot is 16,776 bytes on the host, 16,256
+        // of them the instance pool — a literal here copied a constant
+        // image of the whole slot
+        inplace.init(&self.slots[slot], .{
             .bank = bank,
             .sets = &self.sets,
             .patch_idx = @min(patch, dusk.PATCHES - 1),
-            .sample_rate = @floatFromInt(@max(self.sample_rate, 1)),
+            .sample_rate = @as(f64, @floatFromInt(@max(self.sample_rate, 1))),
             // fixed per slot, never from a clock: THE DETERMINISM LAW
             .seed = 0x5EED_D05C ^ (@as(u32, @intCast(slot)) *% 0x9E37_79B9),
-        };
+        });
         for (&self.dc[slot]) |*d| {
             d.config(self.sample_rate);
             d.reset();
@@ -308,7 +316,7 @@ pub const DuskRack = struct {
     pub fn park(self: *DuskRack, slot: usize) void {
         if (slot >= MAX) return;
         self.on[slot] = false;
-        self.slots[slot] = .{};
+        inplace.init(&self.slots[slot], .{}); // XXIX.B2: arm's law
         self.peak_pub[slot].store(0, .monotonic);
         self.env_pub[slot].store(0, .monotonic);
         self.mod_pub[slot].store(0, .monotonic);
@@ -535,8 +543,58 @@ pub const DuskRack = struct {
 
 const t = std.testing;
 
+test "XXIX.B2: the DUSK rack built in place is its own default literal, field by field" {
+    // THE PIN (src/inplace.zig): different garbage under each copy, one
+    // built through the pointer, one by the literal plus the blockers'
+    // corner — the way `init` returned it BY VALUE until XXIX.B2.
+    const a = try t.allocator.create(DuskRack);
+    defer t.allocator.destroy(a);
+    const b = try t.allocator.create(DuskRack);
+    defer t.allocator.destroy(b);
+    @memset(std.mem.asBytes(a), 0x5A);
+    @memset(std.mem.asBytes(b), 0xA5);
+    a.init(44100, t.allocator);
+    b.* = .{ .sample_rate = 44100, .a = t.allocator };
+    for (&b.dc) |*pair| {
+        for (pair) |*d| d.config(44100);
+    }
+    try inplace.expectSame(DuskRack, a, b);
+}
+
+test "XXIX.B2: arm and park build the DUSK slot in place, field for field the literals they replaced" {
+    // THE PIN for `dusk.Slot` (16 KB) on its own: `arm`'s in-place
+    // build against the five-field literal it replaced, garbage under
+    // both; then `park`'s against `.{}`
+    // (48 kHz, not the slot's own 44,100 default: a dropped
+    // `.sample_rate` must read as a difference)
+    const r = try t.allocator.create(DuskRack);
+    defer t.allocator.destroy(r);
+    r.init(48000, t.allocator);
+    defer r.deinit();
+    var bank: [dusk.PATCHES]dusk.Patch = @splat(dusk.defaultPatch());
+    const want = try t.allocator.create(dusk.Slot);
+    defer t.allocator.destroy(want);
+    @memset(std.mem.asBytes(&r.slots[2]), 0x5A);
+    @memset(std.mem.asBytes(want), 0xA5);
+    try r.arm(2, &bank, 7);
+    want.* = .{
+        .bank = &bank,
+        .sets = &r.sets,
+        .patch_idx = 7,
+        .sample_rate = 48000,
+        .seed = 0x5EED_D05C ^ (@as(u32, 2) *% 0x9E37_79B9),
+    };
+    try inplace.expectSame(dusk.Slot, &r.slots[2], want);
+    @memset(std.mem.asBytes(&r.slots[2]), 0x5A);
+    r.park(2);
+    want.* = .{};
+    try inplace.expectSame(dusk.Slot, &r.slots[2], want);
+}
+
 test "duskrack: buildSets converts an S## (mono-ized, floored, tail dropped)" {
-    var rack = DuskRack.init(44100, t.allocator);
+    const rack = try t.allocator.create(DuskRack);
+    defer t.allocator.destroy(rack);
+    rack.init(44100, t.allocator);
     defer rack.deinit();
     var bank: [dusk.PATCHES]dusk.Patch = @splat(dusk.defaultPatch());
     bank[0].sample = 1;
@@ -579,7 +637,9 @@ test "duskrack: buildSets converts an S## (mono-ized, floored, tail dropped)" {
 
 test "duskrack: the strip is born bypassed (virgin room = the unwired loop)" {
     var bank: [dusk.PATCHES]dusk.Patch = @splat(dusk.defaultPatch());
-    var a = DuskRack.init(44100, t.allocator);
+    const a = try t.allocator.create(DuskRack);
+    defer t.allocator.destroy(a);
+    a.init(44100, t.allocator);
     defer a.deinit();
     a.buildSets(&bank, &.{});
     try a.arm(0, &bank, 0);
@@ -588,7 +648,9 @@ test "duskrack: the strip is born bypassed (virgin room = the unwired loop)" {
     var out_a: [512 * 2]f32 = @splat(0);
     a.render(&out_a, .{});
 
-    var b = DuskRack.init(44100, t.allocator);
+    const b = try t.allocator.create(DuskRack);
+    defer t.allocator.destroy(b);
+    b.init(44100, t.allocator);
     defer b.deinit();
     var room = dsp.Room{};
     var gen = std.atomic.Value(u32).init(1);
@@ -609,7 +671,9 @@ test "duskrack: the strip is born bypassed (virgin room = the unwired loop)" {
     // right EXACTLY the centred value — attenuate-only, never a boost
     room.dusk_bal[0] = 100;
     _ = gen.fetchAdd(1, .release);
-    var c = DuskRack.init(44100, t.allocator);
+    const c = try t.allocator.create(DuskRack);
+    defer t.allocator.destroy(c);
+    c.init(44100, t.allocator);
     defer c.deinit();
     c.wireRoom(&room, &gen);
     c.buildSets(&bank, &.{});
@@ -629,7 +693,9 @@ test "duskrack: the strip is born bypassed (virgin room = the unwired loop)" {
 }
 
 test "duskrack: a rebuild resets the pools (no instance survives a set swap)" {
-    var rack = DuskRack.init(44100, t.allocator);
+    const rack = try t.allocator.create(DuskRack);
+    defer t.allocator.destroy(rack);
+    rack.init(44100, t.allocator);
     defer rack.deinit();
     var bank: [dusk.PATCHES]dusk.Patch = @splat(dusk.defaultPatch());
     rack.buildSets(&bank, &.{});
@@ -647,7 +713,9 @@ test "duskrack: XIV.e - width reaches the BUS as real stereo, through the strip"
     bank[0].detune = .{ 0, 9, 0, 0, 0, 0, 0, 0 };
     bank[0].phase = .aligned;
     bank[0].width = dusk.WIDTH_MAX;
-    var rack = DuskRack.init(44100, t.allocator);
+    const rack = try t.allocator.create(DuskRack);
+    defer t.allocator.destroy(rack);
+    rack.init(44100, t.allocator);
     defer rack.deinit();
     // the strip fully dialed: EQ + fader run ON THE PAIR (B11 kept)
     var room = dsp.Room{};

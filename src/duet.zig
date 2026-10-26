@@ -116,5 +116,6 @@ test {
     _ = @import("sid/tests.zig");
     _ = @import("tests.zig");
     _ = @import("atomic.zig"); // THE 64-BIT ATOMIC's two pins (XXII.a)
+    _ = @import("inplace.zig"); // BIG STRUCTS BUILT IN PLACE: the mechanism's pins (XXIX.B2)
     _ = @import("grid.zig"); // THE GRID SPELLING's own pins (XXIII.d)
 }

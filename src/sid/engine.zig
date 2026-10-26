@@ -77,6 +77,7 @@ const dsp = @import("../audio/dsp.zig");
 // numbers to reason about. dust.zig is the PURE core (std + atomic +
 // rig, no reSID, no dsp), so this import adds no cycle and no weight.
 const dust = @import("dust.zig");
+const inplace = @import("../inplace.zig"); // XXIX.B2: the engine is built through a pointer
 const tapm = @import("../audio/tap.zig"); // XVIII THE SCOPE: the probe // THE ROOM (M17) — per-chip faders
 
 pub const PAL_CLOCK: f64 = 985248.0;
@@ -363,10 +364,13 @@ pub const SidEngine = struct {
     /// bits ride along on the forced gate-off)
     ctrl_shadow: [MAX_SIDS][3]u8 = @splat(@splat(0)),
 
-    pub fn init(sample_rate: u32) SidEngine {
-        var e: SidEngine = .{ .sample_rate = sample_rate };
-        for (&e.chip_dc) |*d| d.config(sample_rate);
-        return e;
+    /// Build the engine IN PLACE (XXIX.B2): 57 KB of scratch and state
+    /// through the pointer, every field its declared default — the
+    /// Engine holds it BY VALUE, so a returned value was a stack
+    /// temporary of its size on every `Engine.create`.
+    pub fn init(self: *SidEngine, sample_rate: u32) void {
+        inplace.init(self, .{ .sample_rate = sample_rate });
+        for (&self.chip_dc) |*d| d.config(sample_rate);
     }
 
     /// UI thread, BEFORE the device runs: hand the engine the room.

@@ -34,6 +34,7 @@
 const std = @import("std");
 const atomic64 = @import("../atomic.zig"); // THE 64-BIT ATOMIC (XXII.a): a u64 the render thread shares is never std.atomic.Value on wasm32
 const dsp = @import("dsp.zig");
+const inplace = @import("../inplace.zig"); // XXIX.B2: the rack is built through a pointer
 /// M33 only: the four `.it` effect bytes the grid's sends ride, kept
 /// where the format spells them (a pure module — no cycle here).
 const itf = @import("../it/format.zig");
@@ -644,7 +645,7 @@ fn Allpass(comptime N: usize) type {
         }
 
         pub fn reset(self: *Self) void {
-            self.buf = @splat(0);
+            @memset(&self.buf, 0); // XXIX.B2: never a constant of the line
             self.w = 0;
         }
     };
@@ -692,7 +693,9 @@ pub const DelayUnit = struct {
     }
 
     pub fn reset(self: *DelayUnit) void {
-        self.buf = @splat(@splat(0));
+        // XXIX.B2: the 768 KB of line cleared through the pointer — an
+        // assignment from `@splat` copies a constant image of its size
+        @memset(std.mem.asBytes(&self.buf), 0);
         self.w = 0;
         for (&self.tone) |*tl| tl.reset();
     }
@@ -810,9 +813,9 @@ pub const PlateUnit = struct {
         self.ap1.reset();
         self.ap2.reset();
         self.ap3.reset();
-        self.pre = @splat(0);
+        @memset(&self.pre, 0); // XXIX.B2: DelayUnit.reset's law
         self.pre_w = 0;
-        self.line = @splat(@splat(0));
+        @memset(std.mem.asBytes(&self.line), 0);
         self.lw = 0;
         self.damp_z = @splat(0);
         self.hp_z = 0;
@@ -921,7 +924,7 @@ pub const ChorusUnit = struct {
     }
 
     pub fn reset(self: *ChorusUnit) void {
-        self.line = @splat(@splat(0));
+        @memset(std.mem.asBytes(&self.line), 0); // XXIX.B2: DelayUnit.reset's law
         self.w = 0;
         self.lfo = .{ 0, 0.25, 0.5, 0.75 };
         self.tone.reset();
@@ -1128,6 +1131,15 @@ pub const FxRack = struct {
     /// The delay's resolved time in frames, published for the page's
     /// readout (a number has to say what it is relative to — s64).
     time_pub: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+
+    /// Build the rack IN PLACE (XXIX.B2): 1.2 MB of buses and lines
+    /// through the pointer, every field its declared default — never
+    /// `rack.* = .{}`, which copies a constant image of the whole rack
+    /// (its `seen` and `ret_tgt` defaults are not zero, so even
+    /// ReleaseFast kept all 1,216,884 bytes of it).
+    pub fn init(self: *FxRack) void {
+        inplace.init(self, .{});
+    }
 
     pub fn wire(
         self: *FxRack,
@@ -1405,8 +1417,31 @@ fn rms(buf: []const f32) f32 {
 
 fn heapRack() !*FxRack {
     const r = try t.allocator.create(FxRack);
-    r.* = .{};
+    r.init();
     return r;
+}
+
+test "XXIX.B2: the rack built in place is its own default literal, field by field" {
+    // THE PIN (src/inplace.zig): different garbage under each, one built
+    // through the pointer, one by the literal; `undefined` is skipped
+    const a = try t.allocator.create(FxRack);
+    defer t.allocator.destroy(a);
+    const b = try t.allocator.create(FxRack);
+    defer t.allocator.destroy(b);
+    @memset(std.mem.asBytes(a), 0x5A);
+    @memset(std.mem.asBytes(b), 0xA5);
+    a.init();
+    b.* = .{};
+    try inplace.expectSame(FxRack, a, b);
+    // ... and a unit's reset clears its lines without a constant: dirty
+    // them, reset, and they are the default's zeroes again
+    a.delay.buf[1][DELAY_CAP - 1] = 1;
+    a.plate.line[3][7] = 1;
+    a.plate.pre[9] = 1;
+    a.plate.ap2.buf[5] = 1;
+    a.chorus.line[2][11] = 1;
+    a.reset();
+    try inplace.expectSame(FxRack, a, b);
 }
 
 test "a virgin rack is silent and taps nothing" {

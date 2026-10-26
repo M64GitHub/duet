@@ -5318,7 +5318,7 @@ fn runSwiTest(
 
     const engine = try allocator.create(sid_eng.SidEngine);
     defer allocator.destroy(engine);
-    engine.* = sid_eng.SidEngine.init(SAMPLE_RATE);
+    engine.init(SAMPLE_RATE);
     defer engine.deinit();
     _ = try engine.addSid(model, @enumFromInt(@intFromEnum(quality)));
     engine.setLane(0, 50.0);
@@ -5407,7 +5407,7 @@ fn runDustTest(
     var bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
     const rack = try allocator.create(dustrack.DustRack);
     defer allocator.destroy(rack);
-    rack.* = dustrack.DustRack.init(SAMPLE_RATE);
+    rack.init(SAMPLE_RATE);
     defer rack.deinit();
     try rack.arm(0, &bank, 0, DUST_TEST_MODEL, quality);
     rack.enabled.store(true, .release);
@@ -5485,7 +5485,7 @@ fn runDuskTest(allocator: std.mem.Allocator, maybe_wav: ?[]const u8) !void {
     var bank: [duskm.PATCHES]duskm.Patch = @splat(duskm.defaultPatch());
     const rack = try allocator.create(duskrack.DuskRack);
     defer allocator.destroy(rack);
-    rack.* = duskrack.DuskRack.init(SAMPLE_RATE, allocator);
+    rack.init(SAMPLE_RATE, allocator);
     defer rack.deinit();
     rack.buildSets(&bank, &.{}); // no song: every K## is the built-in
     try rack.arm(0, &bank, 0);
@@ -5584,7 +5584,7 @@ fn runSidTest(
 ) !void {
     const engine = try allocator.create(sid_eng.SidEngine);
     defer allocator.destroy(engine);
-    engine.* = sid_eng.SidEngine.init(SAMPLE_RATE);
+    engine.init(SAMPLE_RATE);
     defer engine.deinit();
     // s64: the diagnostics honour --sid-quality too, so the three
     // sampling methods can be A/B'd from the one path that plays a
@@ -5700,15 +5700,15 @@ fn runBench(allocator: std.mem.Allocator) !void {
     // a 2 s untimed spin first: the M-series scheduler boosts the core
     // under sustained load, and the first stage must not pay for the
     // ramp (measured: the same code read 66x cold and 108x warm)
-    p.* = pl.Player.init(m, SAMPLE_RATE);
+    p.init(m, SAMPLE_RATE);
     p.playing.store(true, .release);
     _ = Stage.run(p, SAMPLE_RATE * 2, &buf);
 
-    p.* = pl.Player.init(m, SAMPLE_RATE);
+    p.init(m, SAMPLE_RATE);
     p.playing.store(true, .release);
     Stage.line("PCM 52 voices, virgin", Stage.run(p, frames_total, &buf), frames_total);
 
-    p.* = pl.Player.init(m, SAMPLE_RATE);
+    p.init(m, SAMPLE_RATE);
     p.wireRoom(&room, &room_gen);
     room.it_sum.fader = .{ .on = true, .db = -3.0 };
     p.playing.store(true, .release);
@@ -5719,7 +5719,7 @@ fn runBench(allocator: std.mem.Allocator) !void {
     room.it_sum.eq = .{ .on = true, .lo_db = 2, .mid_db = -1, .hi_db = 1 };
     for (0..52) |ci| room.chan_eq[ci] = .{ .on = true, .lo_db = 3, .hi_db = -2 };
     _ = room_gen.fetchAdd(1, .release);
-    p.* = pl.Player.init(m, SAMPLE_RATE);
+    p.init(m, SAMPLE_RATE);
     p.wireRoom(&room, &room_gen);
     p.playing.store(true, .release);
     Stage.line("PCM 52 voices, 52 CH EQs+SUM EQ", Stage.run(p, frames_total, &buf), frames_total);
@@ -5782,7 +5782,7 @@ fn runBench(allocator: std.mem.Allocator) !void {
     {
         const rack = try allocator.create(fx.FxRack);
         defer allocator.destroy(rack);
-        rack.* = .{};
+        rack.init();
         rack.wire(&room, &room_gen, SAMPLE_RATE);
         const Fx = struct {
             fn run(r: *fx.FxRack, total: usize, b: []f32) u64 {
@@ -5833,7 +5833,7 @@ fn runBench(allocator: std.mem.Allocator) !void {
     // ---- reSID: four chips, gated saw on every voice, faders on/off
     const engine = try allocator.create(sid_eng.SidEngine);
     defer allocator.destroy(engine);
-    engine.* = sid_eng.SidEngine.init(SAMPLE_RATE);
+    engine.init(SAMPLE_RATE);
     defer engine.deinit();
     for (0..4) |ci| try engine.setSid(ci, .mos8580, .interpolate);
     for (0..4) |ci| {
@@ -5887,7 +5887,7 @@ fn runBench(allocator: std.mem.Allocator) !void {
         var bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
         const drack = try allocator.create(dustrack.DustRack);
         defer allocator.destroy(drack);
-        drack.* = dustrack.DustRack.init(SAMPLE_RATE);
+        drack.init(SAMPLE_RATE);
         defer drack.deinit();
         const Dust = struct {
             fn run(d: *dustrack.DustRack, total: usize, b: []f32) u64 {
@@ -5989,7 +5989,7 @@ fn runBench(allocator: std.mem.Allocator) !void {
         var kbank: [duskm.PATCHES]duskm.Patch = @splat(duskm.defaultPatch());
         const krack = try allocator.create(duskrack.DuskRack);
         defer allocator.destroy(krack);
-        krack.* = duskrack.DuskRack.init(SAMPLE_RATE, allocator);
+        krack.init(SAMPLE_RATE, allocator);
         defer krack.deinit();
         kbank[0].adsr = 0x00FF; // 24 s tails: the instances pile up
         krack.buildSets(&kbank, &.{});

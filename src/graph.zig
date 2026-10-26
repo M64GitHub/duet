@@ -59,6 +59,7 @@ const duskm = @import("sid/dusk.zig"); // DUSK (XIV) — the wavetable core
 const duskrack = @import("sid/duskrack.zig"); // ... and its frame-memory side
 const song_mod = @import("song.zig"); // THE SONG IS ONE (XXI.b) — the document the Engine binds
 const events = @import("events.zig"); // XXI.d THE EVENT RING
+const inplace = @import("inplace.zig"); // XXIX.B2: the Engine is built through a pointer
 
 // ------------------------------------------------------------ the glue
 // Moved verbatim from render.zig (XXI.a), which had them verbatim from
@@ -577,13 +578,7 @@ pub const Engine = struct {
     /// swap only rebuilds the players around the persistent chip.
     pub fn create(gpa: std.mem.Allocator, song: *const song_mod.Song, glances: Glances, opts: Opts) !*Engine {
         const self = try gpa.create(Engine);
-        self.* = .{
-            .gpa = gpa,
-            .opts = opts,
-            .song = song,
-            .glances = glances,
-            .sid = sid_eng.SidEngine.init(opts.sample_rate),
-        };
+        self.initFields(gpa, song, glances, opts);
         errdefer self.destroy();
         if (opts.jam) {
             // one SID (8580 default for SW content, --sid-model
@@ -602,6 +597,22 @@ pub const Engine = struct {
         self.vmap = try gpa.create(pl.VisitedMap);
         try self.build(song, glances);
         return self;
+    }
+
+    /// `create`'s first step: the Engine's own fields IN PLACE (XXIX.B2)
+    /// — 280 KB of chips, rings and the scope's probe through the
+    /// pointer, every field its declared default. `self.* = .{…}` built
+    /// the whole Engine on the stack first and copied constant images of
+    /// the tap feed and the event ring. THE PIN's subject.
+    fn initFields(self: *Engine, gpa: std.mem.Allocator, song: *const song_mod.Song, glances: Glances, opts: Opts) void {
+        inplace.init(self, .{
+            .gpa = gpa,
+            .opts = opts,
+            .song = song,
+            .glances = glances,
+            .sid = undefined, // ... built in place, next line
+        });
+        self.sid.init(opts.sample_rate);
     }
 
     /// Undo `create`: the graph torn down, the racks, the map and the
@@ -651,7 +662,7 @@ pub const Engine = struct {
         if (song.module) |m| {
             const p = try a.create(pl.Player);
             self.player = p;
-            p.* = pl.Player.init(m, rate);
+            p.init(m, rate);
             p.loop_song = self.opts.loop == .forever;
             p.loop_times = switch (self.opts.loop) {
                 .times => |n| n,
@@ -800,7 +811,7 @@ pub const Engine = struct {
         // the room's units simply never sound.
         if (self.fx == null) {
             if (a.create(fxm.FxRack)) |rack| {
-                rack.* = .{};
+                rack.init();
                 self.fx = rack;
             } else |_| {}
         }
@@ -920,7 +931,7 @@ pub const Engine = struct {
         const want = rig.dustCount() > 0;
         if (want and self.dust == null) {
             const r = self.gpa.create(dustrack.DustRack) catch return;
-            r.* = dustrack.DustRack.init(self.opts.sample_rate);
+            r.init(self.opts.sample_rate);
             self.dust = r;
         }
         const rack = self.dust orelse return;
@@ -973,7 +984,7 @@ pub const Engine = struct {
         const want = rig.duskCount() > 0;
         if (want and self.dusk == null) {
             const r = self.gpa.create(duskrack.DuskRack) catch return;
-            r.* = duskrack.DuskRack.init(self.opts.sample_rate, self.gpa);
+            r.init(self.opts.sample_rate, self.gpa);
             self.dusk = r;
         }
         const rack = self.dusk orelse return;
@@ -1768,6 +1779,27 @@ fn testSong(gpa: std.mem.Allocator) !*song_mod.Song {
     const doc = try song_mod.Song.create(gpa);
     doc.module = m;
     return doc;
+}
+
+test "XXIX.B2: the Engine built in place is its own default literal, field by field" {
+    // THE PIN (src/inplace.zig): `create`'s own first step against the
+    // literal it replaced (and the SID engine's literal inside it),
+    // different garbage under each, `undefined` skipped.
+    const gpa = t.allocator;
+    const doc = try testSong(gpa);
+    defer doc.destroy();
+    const a = try gpa.create(Engine);
+    defer gpa.destroy(a);
+    const b = try gpa.create(Engine);
+    defer gpa.destroy(b);
+    @memset(std.mem.asBytes(a), 0x5A);
+    @memset(std.mem.asBytes(b), 0xA5);
+    const opts: Opts = .{ .sample_rate = 44100, .jam = true };
+    a.initFields(gpa, doc, .{ .sid_mute = 3 }, opts);
+    b.* = .{ .gpa = gpa, .opts = opts, .song = doc, .glances = .{ .sid_mute = 3 }, .sid = undefined };
+    b.sid = .{ .sample_rate = 44100 };
+    for (&b.sid.chip_dc) |*d| d.config(44100);
+    try inplace.expectSame(Engine, a, b);
 }
 
 test "graph: two Engines in one process do not share a tap (DESIGN-LIBDUET § 7.4)" {
