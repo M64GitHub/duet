@@ -25,11 +25,14 @@
  * setters — require that no render is running and none starts until
  * they return. The library is otherwise not thread-safe.
  *
- * THE CHUNK LAW: a song renders the same samples whatever the buffer
- * sizes — samples, SID chips, DUST and DUSK alike; a register write
- * between two calls lands on the exact instant the calls met at. `duet
- * --render` uses 4096-frame chunks, and a bounce in any chunking
- * reproduces it byte for byte (examples/cplay.c does).
+ * THE CHUNK LAW: a register write between two calls lands on the exact
+ * instant the calls met at — samples, SID chips, DUST and DUSK alike.
+ * `duet --render` uses 4096-frame chunks, and a bounce in the same
+ * chunks reproduces it byte for byte (examples/cplay.c does). Other
+ * buffer sizes render the same bytes for most songs but not all: three
+ * known cases (a filtered IT voice falling silent mid-tick, a DUST
+ * level ramp, the call a song ends in) depend on where the calls fall —
+ * docs/dev/libduet.md § Rendering.
  *
  * License: GPL-2.0-or-later (reSID is vendored).
  */
@@ -283,8 +286,8 @@ void duet_engine_position(const duet_engine *eng, duet_position *out);
  *  an event at every dispatch it makes, stamped with the output clock
  *  at the tick's own boundary (a row can start anywhere inside a
  *  buffer: the stamp says where); ONE host thread drains it. 4096
- *  events deep; when nobody drains it the newest are DROPPED and
- *  counted. */
+ *  events deep by default (a compile-time size of the library build);
+ *  when nobody drains it the newest are DROPPED and counted. */
 typedef enum duet_event_kind {
     DUET_EVENT_ROW = 0,            /* a row entered — THE SYNC WORKHORSE (order/pattern/row) */
     DUET_EVENT_ORDER = 1,          /* the order walk moved */

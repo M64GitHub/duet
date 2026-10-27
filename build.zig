@@ -32,7 +32,34 @@ const resid_sources = [_][]const u8{
 /// public one, so the wasm instance is `createModule`d.
 const ModuleShape = struct { public: bool = true, single_threaded: ?bool = null };
 
-fn duetModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, shape: ModuleShape) *std.Build.Module {
+/// THE COMPILE-TIME SIZES (XXIX.B5, src/options.zig): the module's
+/// `duet_options` import, ONE for every instance this file builds. It
+/// carries only the sizes `-D` named, so a plain `zig build` (the app,
+/// the tests, the C ABI, the web player, the examples) and a
+/// `b.dependency("duet", …)` that names none get a module with nothing
+/// in it, and the library's own defaults stand. A package consumer sizes
+/// its Engine with dependency args of the same names
+/// (`b.dependency("duet", .{ .span_frames = 128 })`); a program that
+/// builds the module from the tree by path adds this import itself
+/// (DUET POCKET's build does). The names, defaults and laws (a span of at
+/// least one frame, the three capacities powers of two) are
+/// src/options.zig's, which refuses anything else at compile time.
+const size_options = [_]struct { []const u8, []const u8 }{
+    .{ "span_frames", "Frames per render span: the Engine slices longer host blocks, and every span buffer is this big (default 4096)" },
+    .{ "tap_ring_frames", "Stereo frames in each of the tap feed's two rings, the visualizer's and the scope's (power of two, default 8192)" },
+    .{ "event_ring_cap", "Events the event ring holds before it drops (power of two, default 4096)" },
+    .{ "song_end_table_len", "Entries in the song-end map's key table; a .once render ends where it fills (power of two, default 16384)" },
+};
+
+fn duetOptions(b: *std.Build) *std.Build.Module {
+    const o = b.addOptions();
+    for (size_options) |k| {
+        if (b.option(usize, k[0], k[1])) |v| o.addOption(usize, k[0], v);
+    }
+    return o.createModule();
+}
+
+fn duetModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, shape: ModuleShape, options: *std.Build.Module) *std.Build.Module {
     const opts: std.Build.Module.CreateOptions = .{
         .root_source_file = b.path("src/duet.zig"),
         .target = target,
@@ -42,6 +69,7 @@ fn duetModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         .single_threaded = shape.single_threaded,
     };
     const mod = if (shape.public) b.addModule("duet", opts) else b.createModule(opts);
+    mod.addImport("duet_options", options);
     mod.addIncludePath(b.path("vendor/resid"));
     mod.addIncludePath(b.path("src/sid"));
     for (resid_sources) |src| {
@@ -156,7 +184,9 @@ pub fn build(b: *std.Build) void {
     const dep_movy = b.dependency("movy", .{ .target = target, .optimize = optimize });
     const mod_movy = dep_movy.module("movy");
 
-    const mod_duet = duetModule(b, target, optimize, .{});
+    // THE COMPILE-TIME SIZES (XXIX.B5): one options module, both instances
+    const duet_options = duetOptions(b);
+    const mod_duet = duetModule(b, target, optimize, .{}, duet_options);
 
     // ---- duet (the terminal frontend) ------------------------------------
     // movy's terminal/input layer is termios-based, so this exe exists on
@@ -343,7 +373,7 @@ pub fn build(b: *std.Build) void {
     {
         const wasm_optimize: std.builtin.OptimizeMode = if (optimize_opt != null or b.release_mode != .off) optimize else .ReleaseSmall;
         const wasm_target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi });
-        const mod_duet_wasm = duetModule(b, wasm_target, wasm_optimize, .{ .public = false, .single_threaded = true });
+        const mod_duet_wasm = duetModule(b, wasm_target, wasm_optimize, .{ .public = false, .single_threaded = true }, duet_options);
         const wasm_mod = b.createModule(.{
             .root_source_file = b.path("src/wasm.zig"),
             .target = wasm_target,

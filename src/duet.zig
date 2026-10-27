@@ -109,6 +109,13 @@ pub const Marker = events.Marker;
 /// One constant, three faces (s80) — and the C ABI's `duet_version()`.
 pub const version = @import("version.zig");
 
+/// THE COMPILE-TIME SIZES (XXIX.B5): the span, the tap feed's rings, the
+/// event ring and the song-end map's table, as this build of the module
+/// has them. The module's `duet_options` import chooses them (DUET's
+/// `build.zig` passes `-Dspan_frames=…` and the rest through, and only
+/// those); every size not chosen is today's (`options.defaults`).
+pub const options = @import("options.zig");
+
 test {
     // THE LIBRARY TESTS ITSELF: the loaders' corpus walk (it/), the SW
     // formats and their drivers (sid/), and the engine's own root
@@ -117,5 +124,6 @@ test {
     _ = @import("tests.zig");
     _ = @import("atomic.zig"); // THE 64-BIT ATOMIC's two pins (XXII.a)
     _ = @import("inplace.zig"); // BIG STRUCTS BUILT IN PLACE: the mechanism's pins (XXIX.B2)
+    _ = @import("options.zig"); // THE COMPILE-TIME SIZES: the defaults' pin (XXIX.B5)
     _ = @import("grid.zig"); // THE GRID SPELLING's own pins (XXIII.d)
 }

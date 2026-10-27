@@ -158,7 +158,7 @@ pub const DustRack = struct {
     /// The placed stereo contribution, built only for a slot whose send
     /// is actually dialed — so the tap and the mix add read the same
     /// samples (the chip's `stmp`, one synth over).
-    stmp: [4096 * 2]f32 = undefined,
+    stmp: [dsp.SPAN_FRAMES * 2]f32 = undefined,
 
     // ---- XIII.f: THE TRACE (offline only) ---------------------------
     //
@@ -211,8 +211,9 @@ pub const DustRack = struct {
     acc_steps: [MAX]u32 = @splat(0),
     acc_peak: [MAX]u32 = @splat(0),
 
-    tmp: [4096]i16 = undefined,
-    ftmp: [4096]f32 = undefined,
+    /// one slot's span at a time (THE SPAN, `dsp.SPAN_FRAMES`, XXIX.B5)
+    tmp: [dsp.SPAN_FRAMES]i16 = undefined,
+    ftmp: [dsp.SPAN_FRAMES]f32 = undefined,
 
     /// Build the rack IN PLACE (XXIX.B2): every field its declared
     /// default through the pointer — never a 62 KB value returned on the

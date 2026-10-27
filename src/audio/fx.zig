@@ -49,11 +49,17 @@ pub const Unit = enum(u8) { delay, reverb, chorus, drive };
 /// 0..100, and the gain is linear — 50 really is half of the strip.
 pub const SEND_MAX: u8 = 100;
 
-/// The longest span a bus can hold. The live callback asks for a few
-/// hundred frames and `render.CHUNK` is 4096; at 8192 the rack has
-/// never been asked for more than half of it. An oversized call is not
-/// a crash: `begin` refuses the whole callback (see there).
-pub const FX_SPAN: usize = 8192;
+/// The longest span a bus can hold, and the slice `Engine.render` cuts a
+/// longer host block into: TWICE THE SPAN (`dsp.SPAN_FRAMES`, a
+/// compile-time size since XXIX.B5, `src/options.zig`), 8,192 frames by
+/// default. The live callback asks for a few hundred frames and
+/// `bounce.CHUNK` is 4,096, so the rack has never been asked for more than
+/// half of it; the factor is kept because the Engine's slice is a host
+/// chunk, and THE CHUNK LAW is not exact on every song (GOTCHAS § Our own
+/// architecture): at FX_SPAN = the span, a host asking 8,192 frames a call
+/// was measured hearing other bytes than before. An oversized call is
+/// not a crash: `begin` refuses the whole callback (see there).
+pub const FX_SPAN: usize = 2 * dsp.SPAN_FRAMES;
 
 /// The rack is built for DUET's own rate. Everything time-based clamps
 /// against the buffer it actually has, so a device that hands us
@@ -1470,9 +1476,10 @@ test "an oversized buffer is refused whole, never written past" {
     try t.expect(!rack.begin(FX_SPAN + 1));
     try t.expectEqual(@as(usize, 0), rack.span);
     try t.expect(!rack.taps(0, 16).any);
-    // ... and the next honest one works again
-    try t.expect(rack.begin(256));
-    try t.expect(rack.taps(0, 256).any);
+    // ... and the next honest one works again (a small build's span may
+    // be under 256: the bound is FX_SPAN's, src/options.zig)
+    try t.expect(rack.begin(@min(256, FX_SPAN)));
+    try t.expect(rack.taps(0, @min(256, FX_SPAN)).any);
 }
 
 test "taps: a strip's send lands in its unit's bus and nowhere else" {
@@ -1682,29 +1689,23 @@ test "the rack: a live unit returns wet, and SOLO drops the dry" {
     const rack = try heapRack();
     defer t.allocator.destroy(rack);
     rack.wire(&room, &gen, 48000);
-    _ = rack.begin(2400);
-    const tp = rack.taps(0, 2400);
     var strip: [2400 * 2]f32 = @splat(0);
     strip[0] = 1.0;
     strip[1] = 1.0;
     var g: [N_UNITS]f32 = @splat(0);
     g[0] = 1.0;
-    tp.addStrip(&strip, g);
     var out: [2400 * 2]f32 = @splat(0);
     out[0] = 1.0; // the dry the strip also wrote into the bus
     out[1] = 1.0;
-    rack.process(&out);
+    _ = feed(rack, &strip, g, &out);
     try t.expectEqual(@as(f32, 1.0), out[0]); // dry untouched
     try t.expectApproxEqAbs(@as(f32, 1.0), out[480 * 2], 0.001); // the echo
     // SOLO: the dry goes, the wet stays — an audition, not a mute
     rack.solo.store(0b1111, .monotonic); // the group gesture = all four
-    _ = rack.begin(2400);
-    const tp2 = rack.taps(0, 2400);
-    tp2.addStrip(&strip, g);
     var out2: [2400 * 2]f32 = @splat(0);
     out2[0] = 1.0;
     out2[1] = 1.0;
-    rack.process(&out2);
+    _ = feed(rack, &strip, g, &out2);
     try t.expectEqual(@as(f32, 0), out2[0]);
     try t.expect(out2[480 * 2] > 0.5);
 }
@@ -1730,10 +1731,8 @@ test "the return strips: mute drops what comes back, the unit keeps running" {
 
     const Run = struct {
         fn probe(r: *FxRack, s: *[2400 * 2]f32, gains: [N_UNITS]f32) f32 {
-            _ = r.begin(2400);
-            r.taps(0, 2400).addStrip(s, gains);
             var out: [2400 * 2]f32 = @splat(DRY);
-            r.process(&out);
+            _ = feed(r, s, gains, &out);
             return out[2000 * 2];
         }
     };
@@ -1784,10 +1783,8 @@ test "the return strips: the EQ shapes what comes back, ahead of the fader" {
 
     const peak = struct {
         fn of(r: *FxRack, s: *[2400 * 2]f32, gains: [N_UNITS]f32) f32 {
-            _ = r.begin(2400);
-            r.taps(0, 2400).addStrip(s, gains);
             var out: [2400 * 2]f32 = @splat(0);
-            r.process(&out);
+            _ = feed(r, s, gains, &out);
             var p: f32 = 0;
             for (out[1200 * 2 ..]) |v| p = @max(p, @abs(v));
             return p;
@@ -1810,6 +1807,25 @@ test "the return strips: the EQ shapes what comes back, ahead of the fader" {
     try t.expectApproxEqAbs(flat, peak(rack, &strip, g), 0.0001);
 }
 
+/// One pass of `strip` through the rack into `out`, in spans of at most
+/// `FX_SPAN` — the way `Engine.render` slices a long block (XXIX.B5: at
+/// the default span every pass here is ONE span, as these tests always
+/// drove it; at a small build's span it is many) — and the peak the
+/// reverb's input bus held over the pass.
+fn feed(rack: *FxRack, strip: []const f32, g: [N_UNITS]f32, out: []f32) f32 {
+    var rev: f32 = 0;
+    var off: usize = 0;
+    while (off < out.len) {
+        const n: usize = @min(out.len - off, FX_SPAN * 2);
+        _ = rack.begin(n / 2);
+        rack.taps(0, n / 2).addStrip(strip[off .. off + n], g);
+        rack.process(out[off .. off + n]);
+        for (rack.bus[@intFromEnum(Unit.reverb)][0..n]) |s| rev = @max(rev, @abs(s));
+        off += n;
+    }
+    return rev;
+}
+
 test "the rack: DUCK 0 is exactly the return, and depth really bows it" {
     var room: dsp.Room = .{};
     room.fx.chorus = .{ .on = true, .depth = 0, .rate = 0, .voices = 2, .fdbk = 0 };
@@ -1822,20 +1838,16 @@ test "the rack: DUCK 0 is exactly the return, and depth really bows it" {
     var g: [N_UNITS]f32 = @splat(0);
     g[@intFromEnum(Unit.chorus)] = 1.0;
 
-    _ = rack.begin(4800);
-    rack.taps(0, 4800).addStrip(&strip, g);
     var dry: [4800 * 2]f32 = @splat(0.5); // a LOUD dry mix
-    rack.process(&dry);
+    _ = feed(rack, &strip, g, &dry);
     var plain: f32 = 0;
     for (dry[4000 * 2 ..]) |s| plain = @max(plain, @abs(s));
 
     room.fx.chorus.duck = 100;
     _ = gen.fetchAdd(1, .release);
     rack.chorus.reset();
-    _ = rack.begin(4800);
-    rack.taps(0, 4800).addStrip(&strip, g);
     var dry2: [4800 * 2]f32 = @splat(0.5);
-    rack.process(&dry2);
+    _ = feed(rack, &strip, g, &dry2);
     var ducked: f32 = 0;
     for (dry2[4000 * 2 ..]) |s| ducked = @max(ducked, @abs(s));
     try t.expect(ducked < plain); // the return bowed out of the way
@@ -1856,25 +1868,15 @@ test "the rack: the delay pours into the reverb only when asked" {
     var g: [N_UNITS]f32 = @splat(0);
     g[@intFromEnum(Unit.delay)] = 1.0; // ONLY the delay is fed
 
-    _ = rack.begin(4800);
-    rack.taps(0, 4800).addStrip(&strip, g);
     var out: [4800 * 2]f32 = @splat(0);
-    rack.process(&out);
-    var dry_rev: f32 = 0;
-    for (rack.bus[@intFromEnum(Unit.reverb)][0 .. 4800 * 2]) |s|
-        dry_rev = @max(dry_rev, @abs(s));
+    const dry_rev = feed(rack, &strip, g, &out);
 
     room.fx.delay.to_rev = 100;
     _ = gen.fetchAdd(1, .release);
     rack.reset();
     rack.wire(&room, &gen, 48000);
-    _ = rack.begin(4800);
-    rack.taps(0, 4800).addStrip(&strip, g);
     var out2: [4800 * 2]f32 = @splat(0);
-    rack.process(&out2);
-    var wet_rev: f32 = 0;
-    for (rack.bus[@intFromEnum(Unit.reverb)][0 .. 4800 * 2]) |s|
-        wet_rev = @max(wet_rev, @abs(s));
+    const wet_rev = feed(rack, &strip, g, &out2);
     try t.expect(wet_rev > dry_rev);
 }
 

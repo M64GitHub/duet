@@ -15,15 +15,20 @@
 //! audio callback law (no lock, no allocation — a store and two
 //! atomics), never blocking. When the host falls behind the ring DROPS
 //! the newest event and says so (`dropped` counts; the host reads it
-//! beside `pop`). Four thousand events is ~100 KB and a few seconds of
-//! the busiest song; a host that drains once per frame never sees a
-//! drop. The `--dust-trace`/`--dusk-trace` roads keep their own
+//! beside `pop`). Four thousand events (the default `CAP`) is ~100 KB
+//! and a few seconds of the busiest song; a host that drains once per
+//! frame never sees a drop — over 185 real songs the busiest 128-frame
+//! block holds 130 events and the busiest 60 Hz frame's worth 152
+//! (XXIX.B5, the measurement behind a small build's `event_ring_cap`).
+//! The `--dust-trace`/`--dusk-trace` roads keep their own
 //! attribution streams (offline, synchronous — the oracles); this is
 //! the LIVE stream, a change of law and not a refactor.
 
 const std = @import("std");
 
-pub const CAP: usize = 4096;
+/// The ring's capacity in events: 4,096 unless the build chooses
+/// (`src/options.zig` `event_ring_cap`, XXIX.B5), a power of two.
+pub const CAP: usize = @import("options.zig").event_ring_cap;
 
 /// THE MARKERS (m64's s125b ruling, § 5.3): a song can carry INAUDIBLE
 /// sync points with a VALUE — *"callbacks for demo sync, or purposes we

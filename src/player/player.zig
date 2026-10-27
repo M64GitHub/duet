@@ -519,7 +519,13 @@ const Channel = struct {
 /// passes before its counts cycle). Fixed storage, no allocation; wired
 /// by the offline render paths only. Live playback and F3 never look.
 pub const VisitedMap = struct {
-    const TABLE_LEN = 1 << 14; // (order,row,counts) triples; full = end
+    /// (order,row,counts) triples; FULL = END: a new arrival the table
+    /// has no slot for reads as a repeat, so the song ends at the row
+    /// where it filled. 16,384 unless the build chooses (`src/options.zig`
+    /// `song_end_table_len`, XXIX.B5); the most any of 185 real songs
+    /// fills is 2,560. The two bitmaps are the format's own bound (256
+    /// orders x 256 rows) and keep their size.
+    const TABLE_LEN: usize = @import("../options.zig").song_end_table_len;
 
     /// bit per (order<<8 | row): the row was reached at least once
     visited: [8192]u8 = @splat(0),
@@ -613,6 +619,12 @@ pub const VisitedMap = struct {
     /// song? No inserts, no bit flips — the transport's two-tick SID
     /// lookahead must not announce a row the map is about to kill
     /// (stage-A register writes for a phantom row would land).
+    /// It answers for a FULL table too (XXIX.B5, review 1 — the table's
+    /// size is a build choice now, so FULL = END is a law): every key
+    /// `visit` would insert must find a free slot, or `visit` reads the
+    /// arrival as a repeat. A row gaining its first state after a plain
+    /// visit inserts TWO keys, `key(pos, 0)` then `key(pos, sh)`, so the
+    /// second needs a free slot besides the one the first takes.
     pub fn wouldEnd(self: *const VisitedMap, order: u32, row: u32, channels: []const Channel) bool {
         const pos: u32 = ((order & 255) << 8) | (row & 255);
         const byte = pos >> 3;
@@ -620,8 +632,32 @@ pub const VisitedMap = struct {
         const was_visited = (self.visited[byte] >> bit) & 1 != 0;
         const had_states = (self.has_states[byte] >> bit) & 1 != 0;
         const sh = stateHash(channels);
-        if (!had_states and sh == 0 and was_visited) return true;
-        if (had_states and self.find(key(pos, sh)).hit) return true;
+        // no state now and none recorded: a plain repeat ends, a first
+        // plain visit records nothing
+        if (!had_states and sh == 0) return was_visited;
+        const ks = key(pos, sh);
+        const ps = self.find(ks);
+        if (had_states and ps.hit) return true;
+        if (!had_states and was_visited) {
+            const k0 = key(pos, 0);
+            const p0 = self.find(k0);
+            if (!p0.hit) {
+                if (self.table[p0.idx] != 0) return true; // full: key(pos, 0) refused
+                // key(pos, 0) takes p0.idx; key(pos, sh) needs another slot
+                return !ps.hit and ks != k0 and !self.freeBesides(p0.idx);
+            }
+        }
+        return !ps.hit and self.table[ps.idx] != 0; // full: key(pos, sh) refused
+    }
+
+    /// Is there an empty slot other than `skip`? (wouldEnd's two-key
+    /// case: a scan that stops at the first one, so it is long only when
+    /// the table is nearly full.)
+    fn freeBesides(self: *const VisitedMap, skip: usize) bool {
+        var idx = (skip + 1) & (TABLE_LEN - 1);
+        while (idx != skip) : (idx = (idx + 1) & (TABLE_LEN - 1)) {
+            if (self.table[idx] == 0) return true;
+        }
         return false;
     }
 
@@ -1523,7 +1559,7 @@ pub const Player = struct {
                 // PCM (M17) — same routing as mixPcmSpan, jam-only
                 var off: usize = 0;
                 while (off < span.len) {
-                    const m = @min(span.len - off, self.sum_buf.len);
+                    const m: usize = @min(span.len - off, self.sum_buf.len); // usize: @min narrows to the bound (GOTCHAS)
                     const sb = self.sum_buf[0..m];
                     @memset(sb, 0);
                     for (&self.bg) |*v| {
@@ -5283,7 +5319,7 @@ pub const Player = struct {
         }
         var off: usize = 0;
         while (off < out.len) {
-            const n = @min(out.len - off, self.sum_buf.len);
+            const n: usize = @min(out.len - off, self.sum_buf.len); // usize: @min narrows to the bound (GOTCHAS)
             const span = out[off .. off + n];
             const sub = if (sending) taps.sub(off / 2, n / 2) else fxm.Taps{};
             const dest = if (sum_stage) d: {
@@ -6811,7 +6847,9 @@ test "s154 C5b THE VISITED MAP'S KEYS: a pattern loop's arrivals are all DISTINC
 
     // (2) THE WHOLE LATTICE a pattern loop walks: one order, 192 rows,
     // counts 1..32. 6144 arrivals, every one of them new. (The table
-    // holds 16384, so nothing here is a capacity test.)
+    // holds TABLE_LEN, so nothing here is a capacity test as long as
+    // TABLE_LEN >= 8192 — the floor this test sets for a build's
+    // `song_end_table_len`, src/options.zig; the default is 16384.)
     vm.reset();
     for (1..33) |c| {
         chans[0].patloop_count = @intCast(c);
@@ -6849,6 +6887,79 @@ test "s154 C5b THE VISITED MAP'S KEYS: a pattern loop's arrivals are all DISTINC
     try std.testing.expect(vm.visit(0, 5, &chans));
     chans[0].patloop_count = 6;
     try std.testing.expect(!vm.visit(0, 5, &chans));
+}
+
+test "XXIX.B5: a FULL song-end table ends the song where it filled — the rule a smaller table lives by" {
+    // The key table's size is a compile-time choice now
+    // (`song_end_table_len`, src/options.zig), so what happens PAST it is
+    // a law, not an accident: `insert` finds no free slot, `visit` reads
+    // the new arrival as a repeat, and a `.once` render ends at that row.
+    // Every one of the table's entries is usable first: exactly
+    // TABLE_LEN distinct loop-state arrivals are new, the next one ends.
+    // And the lookahead says so FIRST (review 1): `wouldEnd` is visit's
+    // pure twin, and the transport's peek must never announce a row the
+    // map then kills — on a full table it used to answer "plays".
+    const gpa = std.testing.allocator;
+    const vm = try gpa.create(VisitedMap);
+    defer gpa.destroy(vm);
+    var chans: [64]Channel = @splat(.{});
+    vm.reset();
+    // one key per arrival: a fresh position with a count in flight
+    // (positions 0..65533 run order-major, never (255, 254) or (255, 255),
+    // which phase two keeps for itself; past them the count tells
+    // arrivals apart)
+    const arrival = struct {
+        fn at(i: usize, ch: []Channel) struct { order: u32, row: u32 } {
+            const p = i % 65534;
+            ch[0].patloop_count = @intCast(1 + i / 65534);
+            return .{ .order = @intCast(p / 256), .row = @intCast(p % 256) };
+        }
+    }.at;
+    for (0..VisitedMap.TABLE_LEN) |i| {
+        const a = arrival(i, &chans);
+        if (vm.wouldEnd(a.order, a.row, &chans) or vm.visit(a.order, a.row, &chans)) {
+            std.debug.print("arrival {d} of {d} read as a repeat\n", .{ i, VisitedMap.TABLE_LEN });
+            return error.TableFilledEarly;
+        }
+    }
+    var used: usize = 0;
+    for (vm.table) |k| used += @intFromBool(k != 0);
+    try std.testing.expectEqual(VisitedMap.TABLE_LEN, used);
+    // full: the next NEW arrival is the end, and the lookahead knew it
+    const next = arrival(VisitedMap.TABLE_LEN, &chans);
+    try std.testing.expect(vm.wouldEnd(next.order, next.row, &chans));
+    try std.testing.expect(vm.visit(next.order, next.row, &chans));
+    // and an arrival already in the table is still a repeat, as ever
+    const first = arrival(0, &chans);
+    try std.testing.expect(vm.wouldEnd(first.order, first.row, &chans));
+    try std.testing.expect(vm.visit(first.order, first.row, &chans));
+
+    // PHASE TWO — ONE SLOT LEFT, AND A ROW THAT NEEDS TWO. A row reached
+    // plainly, then again with a loop in flight, records its plain visit
+    // as the empty state too: `visit` inserts `key(pos, 0)` (it takes the
+    // last slot) and then `key(pos, sh)` (refused), so the arrival ends
+    // the song. One slot fits a one-key arrival, and not this one. With
+    // room the same two-key arrival PLAYS (review 2): a lookahead that
+    // called every two-key arrival an end would kill real rows.
+    vm.reset();
+    chans[0].patloop_count = 0;
+    try std.testing.expect(!vm.visit(255, 255, &chans)); // the plain visits
+    try std.testing.expect(!vm.visit(255, 254, &chans));
+    chans[0].patloop_count = 1;
+    try std.testing.expect(!vm.wouldEnd(255, 254, &chans)); // two keys, room: plays
+    try std.testing.expect(!vm.visit(255, 254, &chans)); // ... and takes two slots
+    for (0..VisitedMap.TABLE_LEN - 3) |i| {
+        const a = arrival(i, &chans);
+        if (vm.visit(a.order, a.row, &chans)) return error.TableFilledEarly;
+    }
+    const one = arrival(VisitedMap.TABLE_LEN - 1, &chans);
+    try std.testing.expect(!vm.wouldEnd(one.order, one.row, &chans)); // one key, one slot: plays
+    chans[0].patloop_count = 1;
+    try std.testing.expect(vm.wouldEnd(255, 255, &chans)); // two keys, one slot: ends
+    try std.testing.expect(vm.visit(255, 255, &chans));
+    used = 0;
+    for (vm.table) |k| used += @intFromBool(k != 0);
+    try std.testing.expectEqual(VisitedMap.TABLE_LEN, used); // key(pos, 0) took the last slot
 }
 
 test "I.3d+ SBx: a beaten loop still arms, the count carries through B00, the state map ends the song" {

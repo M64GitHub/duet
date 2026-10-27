@@ -28,7 +28,7 @@ for (let i = 0; i < args.length; i++) {
   else if (a === '-m') model = Number(v), i++;
   else if (a === '-t') subtune = Number(v), i++;
   else if (a === '-e') nEvents = Number(v), i++;
-  else if (a === '-c') chunk = Number(v), i++; // frames per render call (4096 = --render's; 128 = a worklet's quantum) — a timing knob, the bytes are the same
+  else if (a === '-c') chunk = Number(v), i++; // frames per render call (4096 = --render's; 128 = a worklet's quantum) — a timing knob; the bytes are --render's for every song only at 4096 (docs/dev/libduet.md § Rendering: three known cases differ at other sizes)
   else if (a === '--stop') stopAt = Number(v), i++; // duet_engine_stop at N seconds, then keep rendering to the cap: the wav shows what a stop leaves (s136e)
   else pos.push(a);
 }

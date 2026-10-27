@@ -1253,7 +1253,9 @@ test "s119: the SID probe feeds the scope on every strip path, the SENDING one i
     eng.wireProbe(&probe);
     _ = probe.arm(.sid_chip, 0);
 
-    const FRAMES = 480;
+    // one render span, held whole by the probe's ring: 480 frames, or
+    // a small build's span or ring if either is shorter (XXIX.B5)
+    const FRAMES: usize = @min(480, @min(tapm.RING_FRAMES, @import("audio/dsp.zig").SPAN_FRAMES));
     var out: [FRAMES * 2]f32 = undefined;
     var bus: [FRAMES * 2]f32 = undefined;
     var ring: [FRAMES * 2]f32 = undefined;

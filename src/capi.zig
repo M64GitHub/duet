@@ -68,8 +68,9 @@ const Song = struct {
     }
 };
 
-/// `duet_engine`: the graph plus the s16 road's scratch — ONE FX span,
-/// the slice `Engine.render` cuts a longer buffer into anyway. The size
+/// `duet_engine`: the graph plus the s16 road's scratch — ONE FX span
+/// (`fx.FX_SPAN`, twice THE SPAN since XXIX.B5), the slice
+/// `Engine.render` cuts a longer buffer into anyway. The size
 /// is the scratch's, not the bytes': since s135 (THE CHIP CLOCK SLACK)
 /// a chip is chunk-exact, so the call pattern is no longer a property
 /// of the sound (THE CHUNK LAW, § 11 A4.5 — taken).

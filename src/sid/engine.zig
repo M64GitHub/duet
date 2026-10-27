@@ -290,7 +290,10 @@ pub const SidEngine = struct {
     /// Atomic since M17: the mixer's pan pot edits it LIVE (a single
     /// byte, read once per span — no device stop for a knob).
     pan: [MAX_SIDS]std.atomic.Value(i8) = @splat(std.atomic.Value(i8).init(0)),
-    tmp: [4096]i16 = undefined,
+    /// THE SPAN's buffers (`tmp`, `ftmp`, `stmp`): one chip's span at a
+    /// time, `dsp.SPAN_FRAMES` frames (a compile-time size since XXIX.B5;
+    /// the render below slices at it and at the lanes).
+    tmp: [dsp.SPAN_FRAMES]i16 = undefined,
     /// Per-CHIP, per-voice envelope counters, published after each render
     /// for the UI's VU bars (audio thread writes, UI reads). Was SID 0
     /// only — with a rig of up to four chips that left chips 2-4 reading
@@ -332,12 +335,12 @@ pub const SidEngine = struct {
     chip_dc: [MAX_SIDS]dust.DcBlock = @splat(.{}),
     /// f32 twin of `tmp` for the EQ path (the biquads run on floats;
     /// the bypassed loops keep converting inline, untouched).
-    ftmp: [4096]f32 = undefined,
+    ftmp: [dsp.SPAN_FRAMES]f32 = undefined,
     /// THE SENDS (M32): a chip that feeds an FX bus renders through
     /// `stmp` — its own stereo contribution, placed in the room — so
     /// the tap and the mix add read the same samples. Zeroed sends
     /// never reach this path: the three loops below stay the old code.
-    stmp: [4096 * 2]f32 = undefined,
+    stmp: [dsp.SPAN_FRAMES * 2]f32 = undefined,
     chip_send: [MAX_SIDS][dsp.fx.N_UNITS]f32 = @splat(@splat(0)),
     chip_sending: [MAX_SIDS]bool = @splat(false),
     /// Per-chip strip meter: peak |sample| of the chip's last span,

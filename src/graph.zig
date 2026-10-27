@@ -1300,14 +1300,16 @@ pub const Engine = struct {
     /// STRUCTURAL-class: it builds a graph (a DUSK song rebuilds its
     /// frame memory), so never from the render thread, and it costs the
     /// render time of the song at the machine's speed. A host caches it.
+    /// The dry run NEVER builds the send-FX rack (XXIX.B5, m64's word):
+    /// the rack shapes what a song sounds like, never how long it
+    /// plays, so the answer is the one a dry run with the rack gives —
+    /// for 1.2 MB less, whatever the host's own `send_fx`.
     pub fn duration(self: *const Engine, cap_frames: u64) !u64 {
         const dry = try Engine.create(self.gpa, self.song, .{ .sid_mute = self.glances.sid_mute }, .{
             .sample_rate = self.opts.sample_rate,
             .loop = .once,
             .jam = false,
-            // the host's own budget: a rack-less Engine's dry run asks
-            // for no rack either (the length never depends on one)
-            .send_fx = self.opts.send_fx,
+            .send_fx = false,
         });
         defer dry.destroy();
         dry.start();
@@ -1741,8 +1743,11 @@ pub const Engine = struct {
     /// (the player-less roads: a standalone SWM, the keyboard in a
     /// chipless song) → `fx.process` → the master chain → the
     /// visualizer's tap. Interleaved stereo f32, ANY length: a host
-    /// buffer longer than the FX bus is sliced here, so the rack never
-    /// has to refuse a span whole. ONE thread; no lock, no allocation.
+    /// buffer longer than the FX bus (`fx.FX_SPAN`, twice THE SPAN —
+    /// both compile-time sizes since XXIX.B5) is sliced here, so the
+    /// rack never has to refuse a span whole, and every stage below
+    /// slices its own work at THE SPAN, its buffers' size. ONE thread;
+    /// no lock, no allocation.
     pub fn render(self: *Engine, out: []f32) void {
         if (self.paused.load(.acquire)) {
             // THE FREEZE: silence out, nothing advanced — the output
@@ -2632,8 +2637,9 @@ test "XXIX.B4: the verbs on an Engine with no rack — mute, solo, stop, rewind,
     for (buf) |v| peak = @max(peak, @abs(v));
     try t.expect(peak > 0.01);
 
-    // THE LENGTH: the dry run inherits the switch and asks for no rack,
-    // and the answer is today's (a length never depends on the sends)
+    // THE LENGTH: the dry run asks for no rack (since XXIX.B5 it never
+    // does, whatever the host's switch), and the answer is today's (a
+    // length never depends on the sends)
     {
         const song = try testSong(gpa);
         defer song.destroy();
@@ -2649,6 +2655,139 @@ test "XXIX.B4: the verbs on an Engine with no rack — mute, solo, stop, rewind,
         try t.expectEqual(before + 3, off_a.n); // the dry run's Engine, map and player, here ...
         for (off_a.recorded()) |n| try t.expect(n != @sizeOf(fxm.FxRack)); // ... and no rack
     }
+}
+
+// ------------------------------------------- XXIX.B5 THE SMALL ENGINE
+
+test "XXIX.B5: every span buffer and every ring is the size its compile-time knob says, and a long block is sliced at the FX bus" {
+    // src/options.zig's four sizes reach every buffer they govern — so a
+    // build that chooses them (DUET POCKET's) gets them everywhere, and
+    // the default build is today's (options.zig's own test pins those).
+    const o = @import("options.zig");
+    const span = o.span_frames;
+    const len = struct {
+        fn of(comptime T: type, comptime field: []const u8) usize {
+            return @typeInfo(@FieldType(T, field)).array.len;
+        }
+    }.of;
+    try t.expectEqual(span, dsp.SPAN_FRAMES);
+    // the FX bus, and the Engine's slice: twice the span (today's 8,192)
+    try t.expectEqual(2 * span, fxm.FX_SPAN);
+    // the IT player's scratch
+    try t.expectEqual(span * 2, len(pl.Player, "sum_buf"));
+    try t.expectEqual(span * 2, len(pl.Player, "eq_scratch"));
+    // the chips (inside the Engine, by value), DUST's and DUSK's racks
+    try t.expectEqual(span, len(sid_eng.SidEngine, "tmp"));
+    try t.expectEqual(span, len(sid_eng.SidEngine, "ftmp"));
+    try t.expectEqual(span * 2, len(sid_eng.SidEngine, "stmp"));
+    try t.expectEqual(span, len(dustrack.DustRack, "tmp"));
+    try t.expectEqual(span, len(dustrack.DustRack, "ftmp"));
+    try t.expectEqual(span * 2, len(dustrack.DustRack, "stmp"));
+    try t.expectEqual(span * 2, len(duskrack.DuskRack, "stmp"));
+    try t.expectEqual(span, len(duskrack.DuskRack, "scratch"));
+    try t.expectEqual(span, len(duskrack.DuskRack, "scratch_r"));
+    // the FX rack's buses and its ducker's scratch
+    try t.expectEqual(fxm.FX_SPAN * 2, @typeInfo(@typeInfo(@FieldType(fxm.FxRack, "bus")).array.child).array.len);
+    try t.expectEqual(fxm.FX_SPAN, len(fxm.FxRack, "duck_scratch"));
+    // the three capacities
+    try t.expectEqual(o.tap_ring_frames * 2, len(tapm.Tap, "buf"));
+    try t.expectEqual(o.event_ring_cap, len(events.Ring, "buf"));
+    try t.expectEqual(o.song_end_table_len, len(pl.VisitedMap, "table"));
+
+    // A HOST BLOCK BIGGER THAN THE FX BUS IS SLICED AT IT: the armed
+    // rack holds the frames of the last span it began, so a block of
+    // three buses and 17 frames leaves it at 17 — and the samples are the
+    // ones the same frames rendered in 17-frame calls make (THE CHUNK
+    // LAW's pin, on a project it holds for)
+    const gpa = t.allocator;
+    const doc = try openCorpusZon(gpa, "tests/corpus", "sends.zon");
+    defer doc.destroy();
+    const frames = fxm.FX_SPAN * 3 + 17;
+    const big = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000 });
+    defer big.destroy();
+    const one = try renderFrames(gpa, big, frames, frames);
+    defer gpa.free(one);
+    try t.expect(big.fx.?.live[@intFromEnum(fxm.Unit.reverb)]); // the project's one unit, armed
+    try t.expectEqual(@as(usize, 17), big.fx.?.span);
+    const small = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000 });
+    defer small.destroy();
+    const many = try renderFrames(gpa, small, frames, 17);
+    defer gpa.free(many);
+    try t.expectEqualSlices(f32, one, many);
+}
+
+/// `duration`'s dry run as it stood before XXIX.B5, over an Engine with
+/// the send-FX rack (the reference the new one must equal).
+fn dryRunWithRack(gpa: std.mem.Allocator, song: *const song_mod.Song, sid_mute: u16, rate: u32, cap_frames: u64) !u64 {
+    const dry = try Engine.create(gpa, song, .{ .sid_mute = sid_mute }, .{ .sample_rate = rate, .loop = .once, .jam = false, .send_fx = true });
+    defer dry.destroy();
+    try t.expect(dry.fx != null);
+    dry.start();
+    var buf: [1024 * 2]f32 = undefined;
+    var done: u64 = 0;
+    while (!dry.ended() and done < cap_frames) : (done += 1024) dry.render(&buf);
+    if (!dry.ended()) return cap_frames;
+    if (dry.player != null) return dry.framesMixed();
+    return dry.frames.load(.monotonic);
+}
+
+test "XXIX.B5: duration()'s dry run never builds the rack, and measures what a dry run with the rack measures" {
+    // m64's word: the rack shapes the sound, never the length. So the
+    // private dry run is rack-less WHATEVER the host's `send_fx` — B4
+    // made it inherit the switch, which still built 1.2 MB for every
+    // `duration` a desktop host asked. The pin, per song: a host Engine
+    // WITH a rack makes the rack-less requests for its dry run, and the
+    // answer is the old dry run's (with a rack, armed where the song
+    // arms one) and the rack-less host's, to the frame. The songs: the
+    // two-beep IT song that ends after one pass (the B4 test's), the
+    // three corpus projects that SEND (PCM, chip, DUSK: a rack that is
+    // live in the old dry run), and a standalone SID-Wizard module (no
+    // map: its own end).
+    const gpa = t.allocator;
+    const CAP: u64 = 20 * 48000;
+    const Case = struct { doc: *song_mod.Song, cap: u64, ends: bool };
+    var cases: [5]Case = undefined;
+    cases[0] = .{ .doc = try testSong(gpa), .cap = 10 * PASS_FRAMES, .ends = true };
+    defer cases[0].doc.destroy();
+    cases[1] = .{ .doc = try openCorpusZon(gpa, "tests/corpus", "sends.zon"), .cap = CAP, .ends = true };
+    defer cases[1].doc.destroy();
+    cases[2] = .{ .doc = try openCorpusZon(gpa, "tests/corpus/hybrid", "sending-demo.zon"), .cap = CAP, .ends = true };
+    defer cases[2].doc.destroy();
+    cases[3] = .{ .doc = try openCorpusZon(gpa, "tests/corpus/dusk", "dusk-strips.zon"), .cap = CAP, .ends = true };
+    defer cases[3].doc.destroy();
+    {
+        const swm = std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swm/congabeat.swm", 1 << 20) catch return error.SkipZigTest;
+        defer gpa.free(swm);
+        cases[4] = .{ .doc = try song_mod.Song.openSwm(gpa, swm), .cap = CAP, .ends = false };
+    }
+    defer cases[4].doc.destroy();
+    var rack_live_somewhere = false;
+    for (cases) |cs| {
+        const doc = cs.doc;
+        var on_a = CountingAlloc{ .parent = gpa };
+        const on = try Engine.create(on_a.allocator(), doc, .{ .sid_mute = doc.sid_mute }, .{ .sample_rate = 48000 });
+        defer on.destroy();
+        try t.expect(on.fx != null); // the host keeps its rack ...
+        var off_a = CountingAlloc{ .parent = gpa };
+        const off = try Engine.create(off_a.allocator(), doc, .{ .sid_mute = doc.sid_mute }, .{ .sample_rate = 48000, .send_fx = false });
+        defer off.destroy();
+
+        const on_before = on_a.n;
+        const len = try on.duration(cs.cap);
+        // ... and its dry run asked for exactly what a rack-less Engine
+        // asks for — the same requests in the same order, no rack
+        try t.expect(on_a.n <= on_a.sizes.len);
+        try t.expectEqualSlices(usize, off_a.recorded(), on_a.recorded()[on_before..]);
+        for (on_a.recorded()[on_before..]) |n| try t.expect(n != @sizeOf(fxm.FxRack));
+        // the length is the old dry run's, rack and all, and the
+        // rack-less host's
+        try t.expectEqual(try dryRunWithRack(gpa, doc, doc.sid_mute, 48000, cs.cap), len);
+        try t.expectEqual(try off.duration(cs.cap), len);
+        if (cs.ends) try t.expect(len < cs.cap); // a real end, not the cap
+        if (doc.room.fx.delay.on or doc.room.fx.reverb.on or doc.room.fx.chorus.on or doc.room.fx.drive.on)
+            rack_live_somewhere = true;
+    }
+    try t.expect(rack_live_somewhere); // the old dry run's rack was armed, so it could have mattered
 }
 
 // ------------------------------------------------- XXI.d THE EVENT RING's pins

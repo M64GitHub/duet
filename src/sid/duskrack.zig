@@ -129,7 +129,7 @@ pub const DuskRack = struct {
     /// The placed stereo contribution, built only for a slot whose send
     /// is dialed — the tap and the mix add read the same samples
     /// (dustrack's `stmp`, one bank over).
-    stmp: [4096 * 2]f32 = undefined,
+    stmp: [dsp.SPAN_FRAMES * 2]f32 = undefined,
     /// The loudest live instance's amp-envelope counter (0-255) — the
     /// strip meter's second bar, `dust.env_pub`'s twin from the
     /// software ladder instead of a reSID.
@@ -145,9 +145,10 @@ pub const DuskRack = struct {
     /// column VU and the coming strip meter. f32 bits; the UI swaps to 0.
     peak_pub: [MAX]std.atomic.Value(u32) = @splat(std.atomic.Value(u32).init(0)),
 
-    /// the slot's planar PAIR (XIV.e) — L and R lanes through the strip
-    scratch: [4096]f32 = undefined,
-    scratch_r: [4096]f32 = undefined,
+    /// the slot's planar PAIR (XIV.e) — L and R lanes through the strip,
+    /// one span at a time (THE SPAN, `dsp.SPAN_FRAMES`, XXIX.B5)
+    scratch: [dsp.SPAN_FRAMES]f32 = undefined,
+    scratch_r: [dsp.SPAN_FRAMES]f32 = undefined,
 
     /// Build the rack IN PLACE (XXIX.B2): every field its declared
     /// default through the pointer — never a 200 KB value returned on

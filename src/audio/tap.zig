@@ -20,8 +20,11 @@ const std = @import("std");
 const atomic64 = @import("../atomic.zig"); // THE 64-BIT ATOMIC (XXII.a): a u64 the render thread shares is never std.atomic.Value on wasm32
 
 /// Ring capacity in stereo frames (power of two; ~170 ms at 48 kHz —
-/// enough for a full scope sweep + FFT window with slack).
-pub const RING_FRAMES: usize = 8192;
+/// enough for a full scope sweep + FFT window with slack). A
+/// compile-time size since XXIX.B5 (`src/options.zig`
+/// `tap_ring_frames`): 8,192 unless the build chooses, and each of
+/// the feed's two rings is this big.
+pub const RING_FRAMES: usize = @import("../options.zig").tap_ring_frames;
 
 pub const Tap = struct {
     buf: [RING_FRAMES * 2]f32 = @splat(0),

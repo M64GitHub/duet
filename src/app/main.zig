@@ -148,6 +148,32 @@ const helpview = @import("ui/helpview.zig");
 const vizview = @import("ui/vizview.zig");
 const oscview = @import("ui/oscview.zig"); // XVIII THE SCOPE — the panel
 const scope_mod = @import("ui/scope.zig"); // ... and its engine
+
+/// The two windows this file copies straight out of the master tap: the
+/// beat pulse's RMS (~11 ms) and the MASTER strip meter's peak/RMS.
+const PULSE_TAP_FRAMES = 512;
+const METER_TAP_FRAMES = 1600;
+
+// THE TAP'S READERS FIT ITS RINGS (XXIX.B5, review 1). The ring is a
+// compile-time size now (`-Dtap_ring_frames`, src/options.zig), and
+// `Tap.copyLatest` wraps SILENTLY when asked for more than it holds, so
+// an app built with a ring shorter than any of its four readers' windows
+// is refused here instead of drawing a scope out of overwritten frames.
+// The test roots never reach main.zig, so `zig build test` at DUET
+// POCKET's 128-frame ring still runs; building the APP there does not.
+comptime {
+    const ring = duet.audio.tap.RING_FRAMES;
+    const readers = .{
+        .{ "the scope's window (ui/scope.zig WIN)", scope_mod.WIN },
+        .{ "the visualizer's window (ui/vizview.zig WIN)", vizview.WIN },
+        .{ "the beat pulse's window (PULSE_TAP_FRAMES)", PULSE_TAP_FRAMES },
+        .{ "the MASTER meter's window (METER_TAP_FRAMES)", METER_TAP_FRAMES },
+    };
+    for (readers) |r| if (r[1] > ring) @compileError(std.fmt.comptimePrint(
+        "{s} is {d} frames, past the tap ring's {d} (-Dtap_ring_frames, src/options.zig): the app reads its rings whole",
+        .{ r[0], r[1], ring },
+    ));
+}
 const logoview = @import("ui/logoview.zig");
 const keymap = @import("ui/keymap.zig");
 const configm = @import("config.zig");
@@ -20965,7 +20991,7 @@ fn runSession(
 
     // beat-row glow pulse state ('g' toggles the effect; envelopes are
     // computed every frame so toggling on lands mid-song without a pop)
-    var pulse_buf: [1024]f32 = undefined; // ~11 ms RMS window off the tap
+    var pulse_buf: [PULSE_TAP_FRAMES * 2]f32 = undefined; // ~11 ms RMS window off the tap
     var prev_lvl: [67]f32 = @splat(0);
     var prev_trig: [67]u8 = @splat(0); // player note-trigger counters
     var prev_play_row: usize = std.math.maxInt(usize);
@@ -23660,12 +23686,12 @@ fn runSession(
             }
             // MASTER: the tap is post-master by placement — the meter
             // hears exactly what leaves the room
-            var tapbuf: [1600 * 2]f32 = undefined;
+            var tapbuf: [METER_TAP_FRAMES * 2]f32 = undefined;
             sess.eng.tap.master.copyLatest(&tapbuf);
             var pl_: f32 = 0;
             var pr_: f32 = 0;
             var ti: usize = 0;
-            while (ti < 1600) : (ti += 1) {
+            while (ti < METER_TAP_FRAMES) : (ti += 1) {
                 pl_ = @max(pl_, @abs(tapbuf[ti * 2]));
                 pr_ = @max(pr_, @abs(tapbuf[ti * 2 + 1]));
             }

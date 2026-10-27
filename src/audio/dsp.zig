@@ -31,8 +31,11 @@ pub const MAX_CHANNELS = 64; // mirrors itf.MAX_CHANNELS (rig's rule)
 
 /// Frames per DSP slice: a strip/sum buffer's capacity. Spans longer
 /// than this are sliced by the routing loops; the BYPASSED paths are
-/// never sliced (they are the old code, untouched).
-pub const SPAN_FRAMES = 4096;
+/// never sliced (they are the old code, untouched). THE SPAN (XXIX.B5):
+/// a compile-time size, 4,096 unless the build chooses
+/// (`src/options.zig`). `Engine.render` slices a host block at twice it
+/// (`fx.FX_SPAN`, the FX bus) and each stage slices its own work here.
+pub const SPAN_FRAMES: usize = @import("../options.zig").span_frames;
 
 // ------------------------------------------------------------ the state
 
