@@ -3067,3 +3067,84 @@ test "ring: a standalone SWM's rows ride the rack's lane clock, chunk-independen
     try t.expectEqual(ea.len, eb.len);
     for (ea, eb) |x, y| try t.expect(std.meta.eql(x, y));
 }
+
+// ---- XXXI THE WAV SHEET, through the real Engine ---------------------
+
+const sheet_mod = @import("sheet.zig");
+
+const SheetCollect = struct {
+    data: std.ArrayList(f32) = .{},
+    gpa: std.mem.Allocator,
+    fn write(ctx: *anyopaque, s: []const f32) anyerror!void {
+        const self: *SheetCollect = @ptrCast(@alignCast(ctx));
+        try self.data.appendSlice(self.gpa, s);
+    }
+    fn sink(self: *SheetCollect) sheet_mod.Sink {
+        return .{ .ctx = self, .write = write };
+    }
+};
+
+fn sheetRun(gpa: std.mem.Allocator, doc: *const song_mod.Song, target: Jam, first: u8, notes: u8, out: *SheetCollect) !sheet_mod.Stats {
+    const job = try sheet_mod.Job.create(gpa, .{
+        .song = doc,
+        .target = target,
+        .first_sw = first,
+        .notes = notes,
+        .note_frames = 4410,
+        .tail_frames = 8820,
+        .sample_rate = 44100,
+        .sink = out.sink(),
+    });
+    defer job.destroy();
+    return job.runToEnd();
+}
+
+test "XXXI: a wav sheet's slice is the note played alone, equal slices, the tail rings and fades" {
+    const gpa = t.allocator;
+    const doc = try familySong(gpa, .dust);
+    defer doc.destroy();
+    const target: Jam = .{ .dust = .{ .slot = 0, .note = 0, .patch = 0 } };
+    var all = SheetCollect{ .gpa = gpa };
+    defer all.data.deinit(gpa);
+    const st = try sheetRun(gpa, doc, target, 37, 3, &all); // C-4, C#4, D-4
+    const slice: usize = 4410 + 8820;
+    try t.expectEqual(@as(u32, 3), st.slices);
+    try t.expectEqual(@as(u64, slice), st.slice_frames);
+    try t.expectEqual(slice * 2 * 3, all.data.items.len);
+    try t.expect(st.peak > 0.01);
+    // EVERY SLICE IS THE NOTE ALONE: slice k == a one-note sheet at key k
+    for (0..3) |k| {
+        var one = SheetCollect{ .gpa = gpa };
+        defer one.data.deinit(gpa);
+        _ = try sheetRun(gpa, doc, target, @intCast(37 + k), 1, &one);
+        try t.expectEqualSlices(f32, one.data.items, all.data.items[k * slice * 2 .. (k + 1) * slice * 2]);
+    }
+    // the TAIL rings past the note-off (the default patch's release) and
+    // the fade lands the slice on silence
+    const s0 = all.data.items[0 .. slice * 2];
+    var after: f32 = 0;
+    for (s0[4410 * 2 .. 6000 * 2]) |x| after = @max(after, @abs(x));
+    try t.expect(after > 1e-4);
+    try t.expect(@abs(s0[s0.len - 1]) < 1e-6 and @abs(s0[s0.len - 2]) < 1e-6);
+    // ... and the notes differ: a semitone apart, not one note three times
+    try t.expect(!std.mem.eql(f32, all.data.items[0..slice * 2], all.data.items[slice * 2 .. slice * 4]));
+}
+
+test "XXXI: every family sounds through the sheet's keyboard road" {
+    const gpa = t.allocator;
+    const cases = [_]struct { fam: ChunkFamily, target: Jam }{
+        .{ .fam = .pcm, .target = .{ .pcm = .{ .note = 0, .ins = 1 } } },
+        .{ .fam = .sw, .target = .{ .sw = .{ .note = 0, .ins = 0 } } },
+        .{ .fam = .dust, .target = .{ .dust = .{ .slot = 0, .note = 0, .patch = 0 } } },
+        .{ .fam = .dusk, .target = .{ .dusk = .{ .slot = 0, .note = 0, .patch = 0 } } },
+    };
+    for (cases) |c| {
+        const doc = try familySong(gpa, c.fam);
+        defer doc.destroy();
+        var out = SheetCollect{ .gpa = gpa };
+        defer out.data.deinit(gpa);
+        const st = try sheetRun(gpa, doc, c.target, 37, 2, &out);
+        try t.expectEqual(@as(u32, 2), st.slices);
+        try t.expect(st.peak > 0.001);
+    }
+}

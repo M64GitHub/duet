@@ -22,7 +22,8 @@ const std = @import("std");
 const duet = @import("duet"); // THE LIBRARY (XXI.c) — every engine name comes through the module
 const movy = @import("movy");
 const audio = @import("device.zig");
-const wavfile = @import("wavfile.zig"); // XXI.e THE I/O PURGE — the wav writer, uniquePath, the bounce sinks, the file writers
+const wavfile = @import("wavfile.zig");
+const wavsheet = @import("wavsheet.zig"); // XXXI THE WAV SHEET // XXI.e THE I/O PURGE — the wav writer, uniquePath, the bounce sinks, the file writers
 const fmrender = @import("fmrender.zig"); // XXX — DUST FM's sound lab, `--fm-render`
 const hud = @import("ui/hud.zig");
 const theme = @import("ui/theme.zig");
@@ -238,6 +239,7 @@ const Mode = union(enum) {
     resave: []const u8, // load the .it, write it back out (M8b save path)
     save_proj: []const u8, // write <out>.zon + <out>.it from the session (M9)
     export_swm: []const u8, // the duet's SD columns as a real .swm
+    wav_sheet: []const u8, // XXXI: an instrument as a multisample wav
 };
 
 /// THE S## POOL — an ADDRESS SPACE (M27/VIII.3b), the document's since
@@ -440,6 +442,9 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
         return fmrender.main(allocator, args[0], args[2..]);
 
     var mode: Mode = .run;
+    // XXXI: --wav-sheet's shape (the instrument is required)
+    var sheet_ins: ?wavsheet.Ins = null;
+    var sheet_opts: wavsheet.Opts = .{ .ins = .{ .kind = .p, .num = 1 } };
     var subtune: u8 = 0; // --subtune N (SWM playback, 0-based)
     // --sid-model override; per-mode defaults otherwise (SW content =
     // 8580, SID-Wizard's home chip; --sid-test stays 6581 = the M5
@@ -602,6 +607,43 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             render_path = args[i + 1];
             mode = .render;
             i += 1;
+        } else if (std.mem.eql(u8, a, "--wav-sheet")) {
+            // XXXI THE WAV SHEET (m64, s174): the instrument as a
+            // multisample — the flags below shape it (plans/XXXI.md)
+            if (i + 1 >= args.len or !std.ascii.endsWithIgnoreCase(args[i + 1], ".wav"))
+                return usageError("--wav-sheet <out.wav> --ins P01|I01|S01|D01|K01 [--notes 16|32] [--len 1/8] [--tail 1/8] [--oct 3] [--mixer on|off] [--rate 44100|48000] [--mono] [--normalize]");
+            mode = .{ .wav_sheet = args[i + 1] };
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--ins") or std.mem.eql(u8, a, "--notes") or
+            std.mem.eql(u8, a, "--len") or
+            std.mem.eql(u8, a, "--oct") or std.mem.eql(u8, a, "--mixer") or
+            std.mem.eql(u8, a, "--rate"))
+        {
+            if (i + 1 >= args.len) return usageError("--wav-sheet's option needs a value");
+            const v = args[i + 1];
+            if (std.mem.eql(u8, a, "--ins")) {
+                sheet_ins = wavsheet.parseIns(v) orelse return usageError("--ins P01|I01|S01|D01|K01 (the slot in hex)");
+            } else if (std.mem.eql(u8, a, "--notes")) {
+                sheet_opts.notes = std.fmt.parseInt(u8, v, 10) catch 0;
+                if (sheet_opts.notes != 16 and sheet_opts.notes != 32) return usageError("--notes 16|32");
+            } else if (std.mem.eql(u8, a, "--len")) {
+                const lv = duet.sheet.Value.parse(v) orelse return usageError("--len 1/16|1/8|1/4|1/2|1/1");
+                if (lv == .none) return usageError("--len 1/16|1/8|1/4|1/2|1/1");
+                sheet_opts.len = lv;
+            } else if (std.mem.eql(u8, a, "--oct")) {
+                sheet_opts.oct = std.fmt.parseInt(u8, v, 10) catch 99;
+                if (sheet_opts.oct > 7) return usageError("--oct 0-7 (the jam octave)");
+            } else if (std.mem.eql(u8, a, "--mixer")) {
+                sheet_opts.mixer = !std.mem.eql(u8, v, "off");
+            } else {
+                sheet_opts.rate = std.fmt.parseInt(u32, v, 10) catch 0;
+                if (sheet_opts.rate != 44100 and sheet_opts.rate != 48000) return usageError("--rate 44100|48000");
+            }
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--mono")) {
+            sheet_opts.mono = true;
+        } else if (std.mem.eql(u8, a, "--normalize")) {
+            sheet_opts.normalize = true;
         } else if (std.mem.eql(u8, a, "--subtune")) {
             if (i + 1 >= args.len) return usageError("--subtune <n> (0-based)");
             subtune = try std.fmt.parseInt(u8, args[i + 1], 10);
@@ -654,10 +696,19 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             bounce_block_arg = args[i + 1];
             i += 1;
         } else if (std.mem.eql(u8, a, "--tail")) {
-            if (i + 1 >= args.len) return usageError("--tail <seconds>");
-            bounce_tail_secs = std.fmt.parseFloat(f32, args[i + 1]) catch
-                return usageError("--tail <seconds>");
-            bounce_tail_set = true;
+            // ONE WORD, TWO FEATURES, read by the value's shape: a note
+            // value (`1/8`, `none`) is the wav sheet's tail (XXXI), a
+            // number the block bounce's seconds (M39)
+            if (i + 1 >= args.len) return usageError("--tail <seconds> (a block bounce) or <1/16..1/1|none> (a wav sheet)");
+            const v = args[i + 1];
+            if (std.mem.indexOfScalar(u8, v, '/') != null or std.mem.eql(u8, v, "none") or std.mem.eql(u8, v, "--")) {
+                sheet_opts.tail = duet.sheet.Value.parse(v) orelse
+                    return usageError("--tail none|1/16|1/8|1/4|1/2|1/1 (a wav sheet)");
+            } else {
+                bounce_tail_secs = std.fmt.parseFloat(f32, v) catch
+                    return usageError("--tail <seconds> (a block bounce) or <1/16..1/1|none> (a wav sheet)");
+                bounce_tail_set = true;
+            }
             i += 1;
         } else if (std.mem.eql(u8, a, "--dust-trace")) {
             if (i + 1 >= args.len) return usageError("--dust-trace <out.trace>");
@@ -1489,6 +1540,34 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             try std.fs.File.stdout().writeAll(text);
         },
         .audio_test => try runAudioTest(),
+        .wav_sheet => |path| {
+            sheet_opts.ins = sheet_ins orelse return usageError("--wav-sheet needs --ins P01|I01|S01|D01|K01");
+            const r = wavsheet.write(allocator, song, sheet_opts, path) catch |e| {
+                std.debug.print("wav-sheet: {s}\n", .{switch (e) {
+                    error.NoSuchInstrument => "no such instrument in this song",
+                    error.NoArmedSlot => "no armed slot for that patch - arm one on the PROJECT page (or pass a .zon that arms it)",
+                    else => @errorName(e),
+                }});
+                std.process.exit(1);
+            };
+            var nb: [3]u8 = undefined;
+            var nb2: [3]u8 = undefined;
+            const first = wavsheet.firstSw(sheet_opts.oct);
+            std.debug.print("wav sheet {c}{X:0>2}: {d} slices x {d} frames ({s}{s}{s}) {s}..{s}, {d} Hz {s}{s}{s}, peak {d:.3}  -> {s}\n", .{
+                sheet_opts.ins.letter(),                 sheet_opts.ins.num,
+                r.stats.slices,                          r.stats.slice_frames,
+                sheet_opts.len.label(),
+                @as([]const u8, if (sheet_opts.tail == .none) "" else " + "),
+                if (sheet_opts.tail == .none) "" else sheet_opts.tail.label(),
+                wavsheet.noteName(first, &nb),           wavsheet.noteName(@intCast(@min(@as(u16, first) + r.stats.slices - 1, duet.sheet.SW_TOP)), &nb2),
+                sheet_opts.rate,                         @as([]const u8, if (sheet_opts.mono) "mono" else "stereo"),
+                @as([]const u8, if (sheet_opts.mixer) "" else ", no mixer"),
+                @as([]const u8, if (sheet_opts.normalize) ", normalized" else ""),
+                r.stats.peak * r.gain,                   path,
+            });
+            if (r.stats.capped > 0)
+                std.debug.print("wav-sheet: {d} key(s) past the top of the piano were held at its top note\n", .{r.stats.capped});
+        },
         .bench => try runBench(allocator),
         .dump => {
             // IT first when both are loaded (IT is the timing master)
@@ -4329,6 +4408,19 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --tail <secs>        with --bounce-block: a note-off (===) on every
         \\                       column at the block's end, then this much release
         \\                       and effect ring-out (0 = exact cut)
+        \\  --wav-sheet <out.wav> an instrument as a multisample for a sampler (the
+        \\                       M8, a DAW): --notes keys a semitone apart from the
+        \\                       --oct octave's C, each alone in an equal slice of
+        \\                       --len + --tail, a 5 ms fade at each slice's end
+        \\    --ins <X##>        the instrument: P01 I01 S01 D01 K01 (hex)
+        \\    --notes <16|32>    how many keys (default 16)
+        \\    --len <v>          held for 1/16 1/8 1/4 1/2 1/1 at the song's tempo
+        \\                       (4 rows a beat; default 1/8)
+        \\    --tail <v>         then this much release: none (default) .. 1/1
+        \\    --oct <0-7>        the jam octave (default 3)
+        \\    --mixer <on|off>   off = the raw instrument, no strip, sends or master
+        \\    --rate <hz>        44100 (default, the M8's) or 48000
+        \\    --mono, --normalize  L+R to one channel; one gain to -1 dBFS peak
         \\  --it-trace <out>     the IT player's decision stream: rows, cells, notes,
         \\                       NNA moves, duplicate checks, key-offs, ends (XXVII)
         \\  --it-trace-chan <l>  ... plus a per-tick state line (freq, vol, fade,

@@ -7,6 +7,7 @@
 
 test {
     _ = @import("undo.zig"); // THE UNDO STORE — scopes, gestures, no branches
+    _ = @import("wavsheet.zig"); // XXXI THE WAV SHEET — addresses, names
     _ = @import("ui/keymap.zig");
     _ = @import("ui/vizmath.zig"); // visualizer FFT/ballistics/geometry
     _ = @import("ui/scope.zig"); // XVIII THE SCOPE — trigger, timebase, volts

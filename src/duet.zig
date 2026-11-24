@@ -95,6 +95,11 @@ pub const Engine = graph.Engine;
 pub const bounce = @import("bounce.zig");
 pub const Bounce = bounce.Job;
 
+/// THE WAV SHEET (XXXI, s174): an instrument as a multisample — N notes a
+/// semitone apart in equal slices of NOTE + TAIL, each the note alone
+/// (a fresh Engine per note), through the bounce's own `Sink`.
+pub const sheet = @import("sheet.zig");
+
 /// THE GRID SPELLING (XXIII.d): `Cell` — a pattern cell in any of the
 /// three dialects — and `spell`/`format`, the ONE place it becomes the
 /// characters DUET draws. The tracker's grid and the C ABI's
@@ -128,4 +133,5 @@ test {
     _ = @import("inplace.zig"); // BIG STRUCTS BUILT IN PLACE: the mechanism's pins (XXIX.B2)
     _ = @import("options.zig"); // THE COMPILE-TIME SIZES: the defaults' pin (XXIX.B5)
     _ = @import("grid.zig"); // THE GRID SPELLING's own pins (XXIII.d)
+    _ = @import("sheet.zig"); // THE WAV SHEET's pure pins (XXXI)
 }
