@@ -15726,6 +15726,12 @@ fn fxPickCommit(
     e: fxpick.Entry,
 ) void {
     var buf: [192]u8 = undefined;
+    // THE TAIL HAS ITS OWN BUFFER (s174, m64's crash): it is an ARGUMENT
+    // of the line formatted into `buf` from 0, and a tail parked at
+    // `buf[64..]` was overwritten by its own copy once `name: desc` ran
+    // past 64 characters — `@memcpy arguments alias` in Debug, picking
+    // `freq_1` (69) or any FM destination into a route. GOTCHAS § Zig.
+    var tbuf: [96]u8 = undefined;
     // s143c — THE MARK PICKER (the chord face) and THE SPECIAL-BYTE
     // PICKER (the S## tables): neither lands in a pattern cell
     if (st.fxpick.kind == .chord_mark) {
@@ -15757,7 +15763,7 @@ fn fxPickCommit(
                 )
             ];
             break :blk if (rt.dst == .none) "" else std.fmt.bufPrint(
-                buf[64..],
+                &tbuf,
                 " ({d} {s})",
                 .{ rt.amount, rt.dst.unit() },
             ) catch "";
@@ -15780,7 +15786,7 @@ fn fxPickCommit(
         else if (st.dust_ed.face == .macro) blk: {
             const b = dustedit.bindAt(patch, st.dust_ed.mac_row);
             break :blk if (b.dest == .none) "" else std.fmt.bufPrint(
-                buf[64..],
+                &tbuf,
                 " ({d}..{d} {s})",
                 .{ b.min, b.max, b.dest.unit() },
             ) catch "";
@@ -15792,7 +15798,7 @@ fn fxPickCommit(
                 )
             ];
             break :blk if (rt.dst == .none) "" else std.fmt.bufPrint(
-                buf[64..],
+                &tbuf,
                 " ({d} {s})",
                 .{ rt.amount, rt.dst.unit() },
             ) catch "";
