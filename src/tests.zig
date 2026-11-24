@@ -471,6 +471,37 @@ test "XXX: DUST FM moves the sound on all three voices, stays finite, and needs 
     }
 }
 
+test "XXX.2c: a route into an FM link or ratio plays exactly what dialing it does" {
+    // velocity is exactly 1.0 on a pushed note, so a route from it is a
+    // constant offset — and the offset in the face's own units must give
+    // the very bytes the dialed number gives: 100 % + 50 % into the SID is
+    // 150 %, OP2's 1.000 + 500 thousandths is 1.500
+    const std = @import("std");
+    const dustm = @import("sid/dust.zig");
+    const gpa = std.testing.allocator;
+    var plain: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
+    plain[0].wave_base = @splat(0x10);
+    plain[0].fm.on = true; // SID LAST: op3>op2, op2>op1 1.50, op1>sid 100
+    var dialed = plain;
+    dialed[0].fm.amt[2] = 150;
+    dialed[0].fm.ops[1].ratio = 1.5;
+    var routed = plain;
+    routed[0].routes[0] = .{ .src = .velocity, .dst = .fm_link_3, .amount = 50 };
+    routed[0].routes[1] = .{ .src = .velocity, .dst = .fm_ratio_2, .amount = 500 };
+    const a = try gpa.alloc(f32, 960 * 40);
+    defer gpa.free(a);
+    const b = try gpa.alloc(f32, 960 * 40);
+    defer gpa.free(b);
+    try dustFmRender(gpa, &dialed, true, a);
+    try dustFmRender(gpa, &routed, true, b);
+    for (a, b) |x, y| try std.testing.expectEqual(x, y);
+    // ... and it is a move: the plain section sounds otherwise
+    try dustFmRender(gpa, &plain, true, b);
+    var diff: f64 = 0;
+    for (a, b) |x, y| diff += @abs(@as(f64, x) - y);
+    try std.testing.expect(diff > 1.0);
+}
+
 // XV THE LIVE KNOBS — the three things a knob has to prove, through a
 // REAL reSID: that it reaches the chip at all, that it reaches it while
 // a note is sounding, and that what comes out is actually different.

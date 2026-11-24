@@ -1,0 +1,49 @@
+// XXX.2c FM AS DESTINATIONS (s174): m64's DIGITAL bass — the first patch
+// he dialed on the FM face ("this sounds INSANE!!") — with the pattern
+// turning its FM per row (`python3 tools/mkit.py dust-fm-macro`).
+//
+//   duet tests/corpus/dust/dust-fm-macro.zon
+//
+// M01 DEPTH  fm_link_1  (OP2>OP1)    -750..0  rows 0-31:  Z00..Z7F = index 0 -> 7.50
+// M02 ROLL   fm_ratio_2 (OP2 RATIO)  0..+500  rows 33-63: Z12..Z7F = 1.001 -> 1.501
+//
+// Unbind the two (DEST -> none on the MACRO face) and the same notes play
+// the bass as dialed: that is the A/B.
+.{
+    .version = 14,
+    .name = "dust-fm-macro",
+    .it = "dust-fm-macro.it",
+    .it_channels = 8,
+    .dust = .{
+        .slots = .{
+            .{ .slot = 1, .patch = 1 },
+        },
+        .patches = .{
+            .{
+                .idx = 1,
+                .engine = 2,
+                .name = "INSANE BASS",
+                .wave_base = .{ 0x10, 0x10, 0x10 },
+                .macros = .{
+                    .{ .idx = 1, .label = "DEPTH", .dest = .fm_link_1, .min = -750, .max = 0 },
+                    .{ .idx = 2, .label = "ROLL", .dest = .fm_ratio_2, .min = 0, .max = 500 },
+                },
+                .fm = .{
+                    .on = true,
+                    .algo = .digital,
+                    .amt = .{ 7.5, 60, 2, 0 },
+                    .fb = .{ 0.11, 0.8, 0.5, 0 },
+                    .out = .{ 0.7, 0, 0, 0, 0.7 },
+                    .carrier = 1.5,
+                    .floor = .reflect,
+                    .ops = .{
+                        .{ .wave = .saw, .ratio = 2.001, .env = .{ 0, 0, 100, 1700 } },
+                        .{ .ratio = 1.001, .env = .{ 0, 0, 100, 1700 } },
+                        .{ .ratio = 3, .env = .{ 0, 0, 100, 1700 } },
+                        .{ .ratio = 2.5, .env = .{ 0, 0, 100, 1700 } },
+                    },
+                },
+            },
+        },
+    },
+}

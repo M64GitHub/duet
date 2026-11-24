@@ -368,9 +368,15 @@ pub const DustRack = struct {
             if (st.live) fmStop(&self.slots[s], sid, st);
             return null;
         }
-        if (!st.live or !std.meta.eql(st.cached, p.fm)) {
-            st.cached = p.fm;
-            const g = p.fm.graph();
+        // XXX.2c — what the routes and macros add rides on top: the rack
+        // plays the EFFECTIVE section, and a moved amount re-tunes like an
+        // edit does (phases, envelopes and history kept). With nothing
+        // routed it is the dialed section, bit for bit.
+        const m = &self.slots[s].mods;
+        const eff = p.fm.withMods(m.fm_link, m.fm_ratio);
+        if (!st.live or !std.meta.eql(st.cached, eff)) {
+            st.cached = eff;
+            const g = eff.graph();
             const gb = fm.withoutBend(g);
             for (0..3) |v| st.voices[v].retune(if (v == 0) g else gb);
             if (!st.live) {

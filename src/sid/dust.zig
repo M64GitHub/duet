@@ -682,6 +682,42 @@ pub const ModDest = enum(u6) {
     /// playback possible on a 6581 and exactly what you do not want
     /// under a velocity (m64, s88).
     amp,
+    // XXX.2c — DUST'S FM, AS DESTINATIONS (m64, s174: per operator). The
+    // four LINK amounts in the order the FM face draws them (the picked
+    // algorithm's edges), and each operator's RATIO — so a `Zxx` moves FM
+    // depth, or rolls a ratio a hair off the integer, per pattern row.
+    // Appended, ZON spells them by name: `.zon` v14 (new vocabulary
+    // ships with a bump). On a patch with FM off they move nothing.
+    fm_link_1,
+    fm_link_2,
+    fm_link_3,
+    fm_link_4,
+    fm_ratio_1,
+    fm_ratio_2,
+    fm_ratio_3,
+    fm_ratio_4,
+
+    /// The FM link a destination moves (0..3), or null.
+    pub fn fmLink(self: ModDest) ?usize {
+        return switch (self) {
+            .fm_link_1 => 0,
+            .fm_link_2 => 1,
+            .fm_link_3 => 2,
+            .fm_link_4 => 3,
+            else => null,
+        };
+    }
+
+    /// The operator whose ratio a destination moves (0..3), or null.
+    pub fn fmRatio(self: ModDest) ?usize {
+        return switch (self) {
+            .fm_ratio_1 => 0,
+            .fm_ratio_2 => 1,
+            .fm_ratio_3 => 2,
+            .fm_ratio_4 => 3,
+            else => null,
+        };
+    }
 
     pub fn label(self: ModDest) []const u8 {
         return switch (self) {
@@ -712,6 +748,14 @@ pub const ModDest = enum(u6) {
             .sync_gate => "sync_gate",
             .ring_gate => "ring_gate",
             .amp => "amp",
+            .fm_link_1 => "fm_link_1",
+            .fm_link_2 => "fm_link_2",
+            .fm_link_3 => "fm_link_3",
+            .fm_link_4 => "fm_link_4",
+            .fm_ratio_1 => "fm_ratio_1",
+            .fm_ratio_2 => "fm_ratio_2",
+            .fm_ratio_3 => "fm_ratio_3",
+            .fm_ratio_4 => "fm_ratio_4",
         };
     }
 
@@ -735,6 +779,14 @@ pub const ModDest = enum(u6) {
             .grain_rate, .grain_spread => "the grain clock",
             .sync_gate, .ring_gate => "all voices",
             .amp => "the patch out",
+            .fm_link_1 => "FM link 1",
+            .fm_link_2 => "FM link 2",
+            .fm_link_3 => "FM link 3",
+            .fm_link_4 => "FM link 4",
+            .fm_ratio_1 => "FM op1",
+            .fm_ratio_2 => "FM op2",
+            .fm_ratio_3 => "FM op3",
+            .fm_ratio_4 => "FM op4",
         };
     }
 
@@ -753,6 +805,8 @@ pub const ModDest = enum(u6) {
             .grain_spread => "% of the grain period the voices stand apart",
             .sync_gate, .ring_gate => "a switch: above 0 ON, below 0 OFF",
             .amp => "level steps (0-64), 64 being the patch at full",
+            .fm_link_1, .fm_link_2, .fm_link_3, .fm_link_4 => "the LINK's own steps: 0.01 of an FM index, or 1 % of the note into the SID",
+            .fm_ratio_1, .fm_ratio_2, .fm_ratio_3, .fm_ratio_4 => "thousandths of the ratio (1000 = +1.000)",
         };
     }
 
@@ -773,6 +827,8 @@ pub const ModDest = enum(u6) {
             .grain_spread => 20,
             .sync_gate, .ring_gate => 1,
             .amp => 16,
+            .fm_link_1, .fm_link_2, .fm_link_3, .fm_link_4 => 100,
+            .fm_ratio_1, .fm_ratio_2, .fm_ratio_3, .fm_ratio_4 => 10,
         };
     }
 
@@ -790,6 +846,8 @@ pub const ModDest = enum(u6) {
             .grain_spread => 100,
             .sync_gate, .ring_gate => 1,
             .amp => AMP_MAX,
+            .fm_link_1, .fm_link_2, .fm_link_3, .fm_link_4 => 10000,
+            .fm_ratio_1, .fm_ratio_2, .fm_ratio_3, .fm_ratio_4 => 32000,
         };
     }
 
@@ -807,6 +865,8 @@ pub const ModDest = enum(u6) {
             .grain_spread => 10,
             .sync_gate, .ring_gate => 1,
             .amp => 8,
+            .fm_link_1, .fm_link_2, .fm_link_3, .fm_link_4 => 10,
+            .fm_ratio_1, .fm_ratio_2, .fm_ratio_3, .fm_ratio_4 => 100,
         };
     }
 
@@ -831,6 +891,8 @@ pub const ModDest = enum(u6) {
             .sync_gate => "forces every voice's SYNC bit on (positive) or off (negative) - hard sync, switched",
             .ring_gate => "forces every voice's RING bit on (positive) or off (negative) - ring mod, switched",
             .amp => "the patch's own level before the mixer - smooth, no clicks",
+            .fm_link_1, .fm_link_2, .fm_link_3, .fm_link_4 => "an FM LINK's amount, in the order the FM face draws them - over the dialed one",
+            .fm_ratio_1, .fm_ratio_2, .fm_ratio_3, .fm_ratio_4 => "this FM operator's RATIO, over the dialed one - a hair off the integer rolls",
         };
     }
 };
@@ -935,6 +997,28 @@ pub const FmPatch = struct {
         var out = self.out;
         for (&out) |*x| x.* = if (std.math.isFinite(x.*)) std.math.clamp(x.*, -16, 16) else 0;
         return fm.graphFrom(@intFromEnum(self.algo), ops, amt, fb, out, self.floor, self.lock);
+    }
+
+    /// XXX.2c — the section the rack PLAYS: this one plus what the routes
+    /// and the macros add (`Mods.fm_link`/`fm_ratio`). Link k is the k-th
+    /// edge the picked algorithm draws, in the face's own steps — 1 % of
+    /// the note into the SID, 0.01 of an index anywhere else; a ratio in
+    /// thousandths. Nothing added IS the dialed section, bit for bit, so
+    /// an unmodulated patch re-tunes exactly as it did before.
+    pub fn withMods(self: *const FmPatch, links: [fm.MAX_OPS]f32, ratios: [fm.MAX_OPS]f32) FmPatch {
+        var e = self.*;
+        const a = fm.ALGOS[@min(@intFromEnum(self.algo), fm.ALGOS.len - 1)];
+        var k: usize = 0;
+        for (a.edges, 0..) |edge, i| {
+            const ed = edge orelse continue;
+            if (k < links.len and links[k] != 0 and std.math.isFinite(links[k]))
+                e.amt[i] += links[k] * (if (ed.to == .sid) @as(f32, 1) else 0.01);
+            k += 1;
+        }
+        for (&e.ops, ratios) |*o, r| {
+            if (r != 0 and std.math.isFinite(r)) o.ratio += r / 1000;
+        }
+        return e;
     }
 
     pub fn carrierRatio(self: *const FmPatch) f64 {
@@ -1464,6 +1548,12 @@ pub const Mods = struct {
     ring: f32 = 0,
     /// XIII.e+ — level steps on the patch's own gain, 64 being unity.
     amp: f32 = 0,
+    /// XXX.2c — the FM section: the four LINKs in the face's own steps
+    /// (0.01 of an index, or 1 % into the SID) and each operator's RATIO
+    /// in thousandths. Read by the rack (`FmPatch.withMods`), never by
+    /// the funnel: FM's frequency writes are the rack's own.
+    fm_link: [fm.MAX_OPS]f32 = @splat(0),
+    fm_ratio: [fm.MAX_OPS]f32 = @splat(0),
 
     /// Is anything at all moving? (`emit`'s attribution and the panel's
     /// "live" tell both hang off this.)
@@ -2906,6 +2996,8 @@ pub const Slot = struct {
             .sync_gate => m.sync += v,
             .ring_gate => m.ring += v,
             .amp => m.amp += v,
+            .fm_link_1, .fm_link_2, .fm_link_3, .fm_link_4 => m.fm_link[d.fmLink().?] += v,
+            .fm_ratio_1, .fm_ratio_2, .fm_ratio_3, .fm_ratio_4 => m.fm_ratio[d.fmRatio().?] += v,
         }
     }
 
@@ -5870,4 +5962,56 @@ test "dust fm: born off is v1; on is written v2; an unknown engine is kept and s
     q.setAlgo(.digital);
     try t.expectEqual(@as(usize, 2), q.graph().n);
     try t.expectEqual(@as(f32, 0.7), q.out[0]);
+}
+
+test "XXX.2c: FM as destinations - the face's own units, and a Zxx moves a link" {
+    // nothing added IS the dialed section, bit for bit
+    var f = FmPatch{ .on = true };
+    try t.expect(std.meta.eql(f, f.withMods(@splat(0), @splat(0))));
+    // SID LAST's links in the face's order: op3>op2, op2>op1 (indices),
+    // op1>sid (% of the note) — one step is 0.01 of an index or 1 %
+    const e = f.withMods(.{ 0, 50, 20, 99 }, .{ 0, 500, 0, 0 });
+    try t.expectApproxEqAbs(f.amt[1] + 0.5, e.amt[1], 1e-6);
+    try t.expectEqual(f.amt[2] + 20, e.amt[2]);
+    try t.expectEqual(f.amt[3], e.amt[3]); // no fourth edge: nothing moves
+    try t.expectEqual(@as(f32, 1.5), e.ops[1].ratio); // thousandths
+    try t.expectEqual(f.ops[0].ratio, e.ops[0].ratio);
+    // BEND's three edges: link 3 is op3>bend, an index
+    f.setAlgo(.bend);
+    try t.expectApproxEqAbs(f.amt[2] + 1.0, f.withMods(.{ 0, 0, 100, 0 }, @splat(0)).amt[2], 1e-6);
+    // a NaN from anywhere moves nothing
+    try t.expect(std.meta.eql(f, f.withMods(.{ std.math.nan(f32), 0, 0, 0 }, .{ 0, std.math.inf(f32), 0, 0 })));
+
+    // the eight say what they are, in their own units, on their own rails
+    for (std.enums.values(ModDest)) |d| {
+        if (d.fmLink() == null and d.fmRatio() == null) continue;
+        try t.expect(d.label().len > 0 and d.label().len <= 12);
+        try t.expect(d.unit().len > 0 and d.desc().len > 0 and d.target().len > 0);
+        try t.expect(d.defaultAmount() > 0 and d.defaultAmount() <= d.amountMax());
+        try t.expect(d.amountMax() <= std.math.maxInt(i16) and d.coarse() > 0);
+    }
+    try t.expectEqual(@as(?usize, 3), ModDest.fm_link_4.fmLink());
+    try t.expectEqual(@as(?usize, 1), ModDest.fm_ratio_2.fmRatio());
+    try t.expectEqual(@as(?usize, null), ModDest.amp.fmLink());
+
+    // ... and the column reaches them: a binding's range, sent by Zxx,
+    // lands in the slot's FM offsets — and the funnel writes nothing for it
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].fm.on = true;
+    bank[0].macros[0] = .{ .dest = .fm_link_3, .min = 0, .max = 100 };
+    bank[0].macros[1] = .{ .dest = .fm_ratio_2, .min = 0, .max = 1000 };
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+    s.row(.{ .note = 61, .ins = 1 });
+    try t.expectEqual(@as(f32, 0), s.mods.fm_link[2]); // never sent: absent
+    const regs = cap.regs;
+    s.row(.{ .fx = FX_Z, .param = 127 });
+    try t.expectEqual(@as(f32, 100), s.mods.fm_link[2]);
+    try t.expectEqual(regs, cap.regs);
+    s.row(.{ .fx = FX_S, .param = 0xF1 });
+    s.row(.{ .fx = FX_Z, .param = 127 });
+    try t.expectEqual(@as(f32, 1000), s.mods.fm_ratio[1]);
+    s.row(.{ .fx = FX_Z, .param = 0 });
+    try t.expectEqual(@as(f32, 0), s.mods.fm_ratio[1]);
+    try t.expectEqual(@as(f32, 100), s.mods.fm_link[2]); // the other slot holds
 }

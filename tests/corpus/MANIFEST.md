@@ -561,8 +561,24 @@ MIDDLE and D06 FEEDBACK are there to jam on. Every patch is `.engine =
 2` with an `.fm` block (`.version = 13`). **The file is the A/B,
 measured**: the same project with every `.fm.on` false renders 4.9 dB
 apart (mean |dB| over third-octave bands, 7 s, 1 s windows). NOT pinned
-in `tools/dust-ab.sh` yet — DUST's FM is still moving (the editor's FM
-face is next); it joins the pins when FM freezes, the way the nine did.
+in `tools/dust-ab.sh` yet — DUST's FM is still moving; it joins the pins
+when FM freezes, the way the nine did.
+
+`dust-fm-macro.it` + `dust-fm-macro.zon` (XXX.2c, session 174) are **FM
+moved from the grid** (`python3 tools/mkit.py dust-fm-macro`): m64's own
+DIGITAL bass — the first patch he dialed on the FM face, *"this sounds
+INSANE!!"* — on SYN1, a bass line played twice. Rows 0-31: M01 DEPTH is
+bound to `fm_link_1` (OP2>OP1) over −750..0 and each note's `Zxx` climbs
+`Z00`..`Z7F`, index 0 -> the dialed 7.50. Row 33 `SF1`, then M02 ROLL,
+`fm_ratio_2` over 0..+500, walks OP2 from 1.001 to 1.501. `.version =
+14` (the FM destinations are new vocabulary). **The A/B, measured**
+(the same notes with both bindings unbound; per note, third-octave
+bands, 0.4 s held): the depth half 3.5–7.9 dB apart, the roll half
+3.3–5.8 dB, and the two notes that ARE the dialed patch — `Z7F`, and
+the roll's first at 1.001 — 0.0 dB, which is the offset landing
+exactly. The first cut aimed DEPTH at OP3>SID and measured 0.4–2.5 dB:
+OP1's saw at index 7.5 masks it, so the demo moved to the link that
+shapes this bass. NOT pinned (FM is still moving).
 
 ### The golden pins (XIII.f, session 90) — these nine files are FROZEN
 

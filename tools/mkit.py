@@ -1421,6 +1421,43 @@ def dust_dialect(path):
     print(f"wrote {path} ({n} bytes)")
 
 
+def dust_fm_macro(path):
+    """XXX.2c FM AS DESTINATIONS: m64's DIGITAL bass (s174, "this sounds
+    INSANE!!") on SYN1, with the pattern turning its FM per row.
+
+    Rows 0-31: M01 (selected from the start, `SF0` is the default) is
+    bound to `fm_link_1`, OP2>OP1, over -750..0 — so `Z00` is index 0 (OP1
+    a bare saw) and `Z7F` the dialed 7.50, and every note's `Zxx` climbs
+    one step: the bass opens up under the line. Row 33 `SF1` picks M02,
+    bound to `fm_ratio_2` (OP2's RATIO, 0..+500 thousandths), and the
+    second half's `Zxx` walks OP2 from 1.001 to 1.501 — off the integer
+    and into the inharmonic.
+
+    The A/B is the same file with the two bindings unbound: the `Zxx`
+    then send into nothing and the bass plays as dialed (an unsent
+    macro is an absence, not a zero).
+
+    Play with:  duet tests/corpus/dust/dust-fm-macro.zon
+    """
+    s = Song("xxx.2c fm macros", speed=6, tempo=125)
+    p = s.pattern(rows=64)
+    SYN1 = 48  # THE FIXED HOME, 0-based
+    line = ["C-2", "C-2", "C-3", "C-2", "D#2", "C-2", "G-1", "A#1"]
+    zs = [0x00, 0x12, 0x24, 0x36, 0x48, 0x5A, 0x6C, 0x7F]
+    # ---- the depth: OP2>OP1, index 0 -> 7.50 ----------------------------
+    for i, (n, z) in enumerate(zip(line, zs)):
+        p.set(i * 4, SYN1, note=n, ins=1, fx="Z%02X" % z)
+    # ---- the roll: OP2's ratio, 1.001 -> 1.501 --------------------------
+    p.set(32, SYN1, note=line[0], ins=1)
+    p.set(33, SYN1, fx="SF1")
+    for i, (n, z) in enumerate(zip(line[1:], zs[1:])):
+        p.set(36 + i * 4, SYN1, note=n, ins=1, fx="Z%02X" % z)
+    p.set(63, SYN1, note="===")
+    s.orders = [0]
+    n = s.write(path)
+    print(f"wrote {path} ({n} bytes)")
+
+
 def dust_ampenv(path):
     """XIII.e++ THE AMP ENVELOPE: the three things `SRC env` can say that
     nothing before it could, one armed slot each.
@@ -3078,6 +3115,9 @@ def main():
         return
     if len(sys.argv) == 3 and sys.argv[1] == "dust-dialect":
         dust_dialect(sys.argv[2])
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "dust-fm-macro":
+        dust_fm_macro(sys.argv[2])
         return
     if len(sys.argv) == 3 and sys.argv[1] == "dust-ampenv":
         dust_ampenv(sys.argv[2])
