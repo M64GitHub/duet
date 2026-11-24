@@ -306,6 +306,12 @@ pub const Addr = union(enum) {
     /// slots. Same argument as the three above: a binding is ADDRESSED
     /// and then RANGED, which is three presses on one object.
     du_bind: u8,
+    // ---- DUST's FM (XXX.2b) -----------------------------------------
+    /// The patch's WHOLE FM section (`dust.FmPatch`) as a blob: an
+    /// algorithm is picked and then dialed, and the object is the
+    /// section. DUST-only — DUSK has no FM, so the class has no
+    /// scope fork to grow.
+    du_fm,
 };
 
 /// The block verbs a `pat_block` record can carry. The names are the
@@ -1095,6 +1101,58 @@ fn describeBind(scope: ?Scope, where: []const u8, blob: []const u8, buf: []u8) [
     }) catch fallback;
 }
 
+/// XXX.2b — an FM record is the whole section twice over, so the line is
+/// the DIFF: the first thing that changed, in the face's own words
+/// (`FM  OP1 RATIO 1.000 > 2.760`, `FM  ALGO SID LAST > BEND`).
+fn describeFm(scope: ?Scope, where: []const u8, before: []const u8, after: []const u8, buf: []u8) []const u8 {
+    const fallback = std.fmt.bufPrint(buf, "{s}", .{where}) catch where;
+    if (scope != null and scope.? != .dust) return fallback;
+    if (before.len != @sizeOf(dustm.FmPatch) or after.len != @sizeOf(dustm.FmPatch)) return fallback;
+    var a: dustm.FmPatch = undefined;
+    var b: dustm.FmPatch = undefined;
+    @memcpy(std.mem.asBytes(&a), before);
+    @memcpy(std.mem.asBytes(&b), after);
+    const fmc = duet.sid.fm;
+    const onoff = struct {
+        fn s(x: bool) []const u8 {
+            return if (x) "on" else "off";
+        }
+    }.s;
+    if (a.on != b.on) return std.fmt.bufPrint(buf, "{s}  {s} > {s}", .{ where, onoff(a.on), onoff(b.on) }) catch fallback;
+    if (a.algo != b.algo) return std.fmt.bufPrint(buf, "{s}  ALGO {s} > {s}", .{
+        where, fmc.ALGOS[@min(@intFromEnum(a.algo), 5)].name, fmc.ALGOS[@min(@intFromEnum(b.algo), 5)].name,
+    }) catch fallback;
+    if (a.carrier != b.carrier) return std.fmt.bufPrint(buf, "{s}  CARRIER {d:.2} > {d:.2}", .{ where, a.carrier, b.carrier }) catch fallback;
+    if (a.floor != b.floor) return std.fmt.bufPrint(buf, "{s}  FLOOR {s} > {s}", .{ where, @tagName(a.floor), @tagName(b.floor) }) catch fallback;
+    if (a.lock != b.lock) return std.fmt.bufPrint(buf, "{s}  LOCK {s} > {s}", .{ where, onoff(a.lock), onoff(b.lock) }) catch fallback;
+    for (a.amt, b.amt, 0..) |x, y, k| {
+        if (x == y) continue;
+        const edge = fmc.ALGOS[@min(@intFromEnum(b.algo), 5)].edges[k];
+        const into_sid = edge != null and edge.?.to == .sid;
+        return (if (into_sid)
+            std.fmt.bufPrint(buf, "{s}  LINK {d}  {d:.0} > {d:.0} %", .{ where, k + 1, x, y })
+        else
+            std.fmt.bufPrint(buf, "{s}  LINK {d}  {d:.2} > {d:.2}", .{ where, k + 1, x, y })) catch fallback;
+    }
+    for (a.ops, b.ops, 0..) |x, y, i| {
+        const n = i + 1;
+        if (x.wave != y.wave or x.duty != y.duty)
+            return std.fmt.bufPrint(buf, "{s}  OP{d} WAVE {s} > {s}", .{ where, n, @tagName(x.wave), @tagName(y.wave) }) catch fallback;
+        if (x.ratio != y.ratio) return std.fmt.bufPrint(buf, "{s}  OP{d} RATIO {d:.3} > {d:.3}", .{ where, n, x.ratio, y.ratio }) catch fallback;
+        if (x.hz != y.hz) return std.fmt.bufPrint(buf, "{s}  OP{d} FIXED {d:.1} > {d:.1} Hz", .{ where, n, x.hz, y.hz }) catch fallback;
+        if (x.detune != y.detune) return std.fmt.bufPrint(buf, "{s}  OP{d} DETUNE {d} > {d}", .{ where, n, x.detune, y.detune }) catch fallback;
+        const env_names = [4][]const u8{ "A", "D", "S", "R" };
+        for (x.env, y.env, env_names) |ex, ey, en| {
+            if (ex != ey) return std.fmt.bufPrint(buf, "{s}  OP{d} {s} {d} > {d}", .{ where, n, en, ex, ey }) catch fallback;
+        }
+        if (a.fb[i] != b.fb[i]) return std.fmt.bufPrint(buf, "{s}  OP{d} FDBK {d:.2} > {d:.2}", .{ where, n, a.fb[i], b.fb[i] }) catch fallback;
+        if (a.out[i] != b.out[i]) return std.fmt.bufPrint(buf, "{s}  OP{d} HEARD {d:.2} > {d:.2}", .{ where, n, a.out[i], b.out[i] }) catch fallback;
+    }
+    const s = fmc.MAX_OPS;
+    if (a.out[s] != b.out[s]) return std.fmt.bufPrint(buf, "{s}  SID HEARD {d:.2} > {d:.2}", .{ where, a.out[s], b.out[s] }) catch fallback;
+    return fallback;
+}
+
 /// DUST's four tables, by the names the face draws (XIII.b).
 fn dustTableName(tb: u8) []const u8 {
     return switch (tb) {
@@ -1154,6 +1212,7 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
             "VELOCITY"
         else
             std.fmt.bufPrint(buf, "MACRO {X:0>2}", .{@as(usize, i)}) catch "macro",
+        .du_fm => "FM",
         .du_clock => |tb| std.fmt.bufPrint(buf, "{s} CLOCK", .{dustTableName(tb)}) catch "clock",
         .du_step => |s2| std.fmt.bufPrint(buf, "{s} {X:0>2}", .{ dustTableName(s2.tab), s2.row }) catch "step",
         .du_table => |tb| std.fmt.bufPrint(buf, "{s} TABLE", .{dustTableName(tb)}) catch "table",
@@ -1460,6 +1519,7 @@ pub fn describeIn(scope: ?Scope, rec: Record, buf: []u8) []const u8 {
         // press actually did
         .du_route => describeRoute(scope, where, valText(rec.after), buf),
         .du_bind => describeBind(scope, where, valText(rec.after), buf),
+        .du_fm => describeFm(scope, where, valText(rec.before), valText(rec.after), buf),
         // the record is the whole sequence twice over, so the line can
         // be the DIFF: the one entry that changed, appeared or went —
         // in the matrix's own glyphs, jump operands as row numbers
@@ -2491,4 +2551,29 @@ test "describe: an swm_pat_len blob pair reads as the two lengths" {
     var nbuf: [32]u8 = undefined;
     // 1-BASED, the phrase convention (patterns[0] IS pattern number 1)
     try t.expectEqualStrings("SW PHRASE 01", scopeName(.{ .swm_pattern = 0 }, &nbuf));
+}
+
+test "XXX.2b: an FM record reads back as the one thing that changed" {
+    // the record is the whole section twice over (`du_fm`), so the line
+    // is a DIFF in the face's own words — and an ALGO pick, which moves
+    // the amounts and the mix with it, reads as the pick
+    var a: dustm.FmPatch = .{ .on = true };
+    var b = a;
+    b.ops[1].ratio = 2.5;
+    var buf: [128]u8 = undefined;
+    const sc: Scope = .{ .dust = 0 };
+    try t.expectEqualStrings("FM  OP2 RATIO 1.000 > 2.500", describeFm(sc, "FM", std.mem.asBytes(&a), std.mem.asBytes(&b), &buf));
+    b = a;
+    b.setAlgo(.bend);
+    try t.expectEqualStrings("FM  ALGO SID LAST > BEND", describeFm(sc, "FM", std.mem.asBytes(&a), std.mem.asBytes(&b), &buf));
+    b = a;
+    b.amt[2] = 80; // SID LAST's op1>sid: a % of the note
+    try t.expectEqualStrings("FM  LINK 3  100 > 80 %", describeFm(sc, "FM", std.mem.asBytes(&a), std.mem.asBytes(&b), &buf));
+    b = a;
+    b.out[4] = 0.5;
+    try t.expectEqualStrings("FM  SID HEARD 1.00 > 0.50", describeFm(sc, "FM", std.mem.asBytes(&a), std.mem.asBytes(&b), &buf));
+    // a blob of another size is not decoded: the line is the address
+    try t.expectEqualStrings("FM", describeFm(sc, "FM", "xx", "yy", &buf));
+    // ... and the class names itself
+    try t.expectEqualStrings("FM", addrText(.du_fm, &buf));
 }

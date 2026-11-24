@@ -899,7 +899,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 return usageError("--chan-view <full|ins|note>");
             i += 1;
         } else if (std.mem.eql(u8, a, "--dust-face")) {
-            if (i + 1 >= args.len) return usageError("--dust-face <voice|tables|mod|macro>");
+            if (i + 1 >= args.len) return usageError("--dust-face <voice|tables|mod|macro|fm>");
             const df = args[i + 1];
             start_dust_face = if (std.mem.eql(u8, df, "voice"))
                 .voice
@@ -909,8 +909,10 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 .mod
             else if (std.mem.eql(u8, df, "macro"))
                 .macro
+            else if (std.mem.eql(u8, df, "fm"))
+                .fm
             else
-                return usageError("--dust-face <voice|tables|mod|macro>");
+                return usageError("--dust-face <voice|tables|mod|macro|fm>");
             start_page = .instruments; // the flag names a face OF a D##
             page_set = true;
             i += 1;
@@ -4277,8 +4279,8 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --ins-page <p>       boot inside the I## editor's sub-page:
         \\                       gen|map|vol|pan|pit (implies --page ins)
         \\  --dust-face <f>      boot inside a D## (DUST) patch's page:
-        \\                       voice|tables|mod|macro (implies --page ins; needs an
-        \\                       armed DUST slot)
+        \\                       voice|tables|mod|macro|fm (implies --page ins; needs
+        \\                       an armed DUST slot)
         \\  --dusk-face <f>      boot inside a K## (DUSK) patch's page:
         \\                       voice|tables|mod|macro (implies --page ins; needs an
         \\                       armed DUSK slot)
@@ -11616,6 +11618,23 @@ fn dustApply(sess: *Session, st: *hud.State, out: *const dustm.Patch, what: dust
             );
             lb.* = ob.*;
         },
+        // XXX.2b — the WHOLE FM section, one object per record (an
+        // algorithm is picked, then dialed): the blob is `FmPatch`, and
+        // the rack re-tunes from it at its next span (`fmCheck`)
+        .fm => {
+            const b = std.mem.asBytes(&live.fm);
+            @memcpy(before_buf[0..b.len], b);
+            const a = std.mem.asBytes(&out.fm);
+            @memcpy(after_buf[0..a.len], a);
+            if (scope) |sc| sess.undo.push(
+                sc,
+                .du_fm,
+                .{ .blob = before_buf[0..b.len] },
+                .{ .blob = after_buf[0..a.len] },
+                undoRun(st),
+            );
+            live.fm = out.fm;
+        },
     }
     st.dirty = true;
 }
@@ -13941,6 +13960,9 @@ fn undoRun(st: *const hud.State) u64 {
     h = h *% 31 +% st.dust_ed.col;
     h = h *% 31 +% st.dust_ed.cur;
     h = h *% 31 +% st.dust_ed.head_row * 4 + st.dust_ed.head_col;
+    // XXX.2b — the FM face is ONE object (`du_fm`), so its cell has to
+    // be in here or two cells' edits fold into one record
+    h = h *% 31 +% st.dust_ed.fm_row * 16 + st.dust_ed.fm_col;
     h = h *% 31 +% @intFromEnum(st.swi_ed.cur.pane);
     h = h *% 31 +% st.swi_ed.cur.idx;
     h = h *% 31 +% st.swi_ed.cur.col;
@@ -14754,6 +14776,20 @@ fn applyUndoRecord(
                     st.dust_ed.face = .macro;
                     st.dust_ed.zone = .steps;
                     st.dust_ed.mac_row = i;
+                },
+                // XXX.2b — the FM section, restored whole; the face comes
+                // up (the cursor stays where it was on it)
+                .du_fm => {
+                    const bytes = switch (v) {
+                        .blob => |b| b,
+                        else => return,
+                    };
+                    const dst = std.mem.asBytes(&patch.fm);
+                    if (bytes.len != dst.len) return;
+                    @memcpy(dst, bytes);
+                    st.dust_ed.face = .fm;
+                    st.dust_ed.zone = .steps;
+                    dustedit.clamp(&st.dust_ed, patch);
                 },
                 else => return,
             }

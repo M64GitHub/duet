@@ -32,6 +32,7 @@ const duskm = duet.sid.dusk; // DUSK (XIV) — the K## bank
 const duskedit = @import("duskedit.zig"); // ... and its faces
 const sidrig = duet.sid.rig; // ... and MAX_DUST, for the slot selector
 const dustedit = @import("dustedit.zig"); // ... and its faces
+const fm = duet.sid.fm; // XXX.2b — the FM face reads its operator count
 const envedit = @import("envedit.zig");
 const canvas = @import("canvas.zig");
 const TextCanvas = canvas.TextCanvas;
@@ -2478,7 +2479,18 @@ fn dtabW(w: usize) usize {
 /// stop you can reach but not see is the defect s92 fixed. At the
 /// 80-column floor the strip row is exactly the pre-s108 one.
 const BANNER_DX: usize = 6; // "DUST" + two columns of air
-const STRIP_W: usize = 32; // VOICE TABLES MOD MACRO + its padding
+
+/// What a bank's face strip takes: each label with a column of padding
+/// either side and one of air, plus one more (the gap before [OSC]). A
+/// BANK'S OWN SUM since XXX.2b: DUST's fifth face, FM, made the two
+/// strips different widths (DUSK's four are 32, DUST's five 37).
+fn stripFacesW(comptime F: type) usize {
+    comptime var n: usize = 1;
+    inline for (comptime std.enums.values(F)) |f| n += comptime f.label().len + 3;
+    return n;
+}
+const DUST_OSC_DX: usize = stripFacesW(dustedit.Face);
+const DUSK_OSC_DX: usize = stripFacesW(duskedit.Face);
 
 /// How far the face strip is pushed over on THIS width: the banner's
 /// columns when the right-hand block still fits after them, else none
@@ -2502,23 +2514,25 @@ fn drawSynthBanner(c: *TextCanvas, x: usize, name: []const u8) void {
 /// s83's rule is to orient on what is already there.
 const OSC_CHIP: []const u8 = "[OSC]";
 
-/// Where [OSC] sits: one face-gap past MACRO, the same three columns
-/// of air the faces keep between themselves.
-const OSC_DX: usize = STRIP_W;
-
+/// Where [OSC] sits: one face-gap past the last face, the same three
+/// columns of air the faces keep between themselves — per bank
+/// (`DUST_OSC_DX` / `DUSK_OSC_DX`).
+///
 /// ... so this is what the row's LEFT side costs, which is what the
 /// banner and the slot chip have to clear.
-const STRIP_FULL: usize = OSC_DX + OSC_CHIP.len + 1;
+fn stripFull(osc_dx: usize) usize {
+    return osc_dx + OSC_CHIP.len + 1;
+}
 
 /// The [OSC] chip itself, drawn where the strip ends.
-fn drawStripOsc(c: *TextCanvas, st: *const hud.State, x: usize, on: bool) void {
+fn drawStripOsc(c: *TextCanvas, st: *const hud.State, x: usize, osc_dx: usize, on: bool) void {
     // the toggle says its state in the colour, like every other chip on
     // this row: hot while the band is on screen
     const fg = if (on)
         theme.focus_fg
     else if (st.osc_open) theme.accent_hot else theme.text_bright;
     const bg = if (on) theme.focus_bg else theme.button_bg;
-    widgets.chip(c, x + OSC_DX, DUST_STRIP_Y, OSC_CHIP, fg, bg);
+    widgets.chip(c, x + osc_dx, DUST_STRIP_Y, OSC_CHIP, fg, bg);
 }
 
 /// What the strip row's right-hand block costs. WITH the `D##`/`K##`
@@ -2532,7 +2546,11 @@ fn synthStripW(tag_len: usize, pick_len: usize, with_tag: bool) usize {
 }
 
 /// ... and the block itself: `D01  SLOT ◀ 1/8 ▶`, right-aligned. ONE
-/// function for both banks, which drew the same block twice.
+/// function for both banks, which drew the same block twice. THREE
+/// TIERS since XXX.2b: the tag goes first, then the word `SLOT` (DUST's
+/// fifth face left the 80-column floor one column short of `SLOT`, and
+/// the word is a label where the chip is the control), and the chip
+/// itself last of all.
 fn drawSynthStripRight(
     c: *TextCanvas,
     w: usize,
@@ -2544,7 +2562,13 @@ fn drawSynthStripRight(
 ) void {
     const full = synthStripW(tag.len, pick.len, true);
     const with_tag = strip_end + full + 1 < w;
-    const total = if (with_tag) full else synthStripW(tag.len, pick.len, false);
+    const with_word = with_tag or strip_end + synthStripW(tag.len, pick.len, false) + 1 < w;
+    const total = if (with_tag)
+        full
+    else if (with_word)
+        synthStripW(tag.len, pick.len, false)
+    else
+        pick.len + 4;
     // dropped rather than overlapped when even that does not fit (the
     // footer tag's rule) — below the 80-column floor, where nothing on
     // this row fits anyway
@@ -2557,8 +2581,10 @@ fn drawSynthStripRight(
     // SLOT, not the synth's name (s108): the banner on the left already
     // says which synth this is, and what these arrows pick is WHICH
     // ARMED INSTANCE the pane looks through
-    c.putStr(cx, DUST_STRIP_Y, "SLOT", theme.chan_hdr, theme.bg);
-    cx += 5;
+    if (with_word) {
+        c.putStr(cx, DUST_STRIP_Y, "SLOT", theme.chan_hdr, theme.bg);
+        cx += 5;
+    }
     const sfg = if (on_chip)
         theme.focus_fg
     else if (many) theme.accent_hot else theme.text_dim;
@@ -2611,16 +2637,16 @@ fn drawDustDetail(c: *TextCanvas, st: *const hud.State, di: usize, w: usize) voi
     }) catch "?";
     const tag = std.fmt.bufPrint(&buf, "D{X:0>2}", .{di + 1}) catch "";
     // ... and the BANNER only when the block still has its seat after it
-    const banner = synthBannerDx(x, STRIP_FULL, synthStripW(tag.len, pick.len, true), w);
+    const banner = synthBannerDx(x, stripFull(DUST_OSC_DX), synthStripW(tag.len, pick.len, true), w);
     if (banner > 0) drawSynthBanner(c, x, "DUST");
     dustFaceStrip(c, st, x + banner);
-    drawStripOsc(c, st, x + banner, st.ins_focus == .editor and ed.zone == .osc);
+    drawStripOsc(c, st, x + banner, DUST_OSC_DX, st.ins_focus == .editor and ed.zone == .osc);
     // a cursor STOP of its own (s92): two RIGHTs past the last face —
     // lit exactly like the subtune picker's chip when stood on
     drawSynthStripRight(
         c,
         w,
-        x + banner + STRIP_FULL,
+        x + banner + stripFull(DUST_OSC_DX),
         tag,
         pick,
         st.rig.dustCount() > 1,
@@ -2649,6 +2675,7 @@ fn drawDustDetail(c: *TextCanvas, st: *const hud.State, di: usize, w: usize) voi
         .tables => drawDustTables(c, st, p, w),
         .mod => drawDustMod(c, st, p, w),
         .macro => drawDustMacro(c, st, p, w),
+        .fm => drawDustFm(c, st, p, w),
     }
 
     // ---- the hint line: what the cursor is standing on ---------------
@@ -2686,7 +2713,7 @@ fn drawDuskDetail(c: *TextCanvas, st: *const hud.State, ki: usize, w: usize) voi
 
     // the banner (when the block keeps its seat after it), then the face
     // strip (VOICE · TABLES · MOD · MACRO)
-    const banner = synthBannerDx(x, STRIP_FULL, synthStripW(tag.len, pick.len, true), w);
+    const banner = synthBannerDx(x, stripFull(DUSK_OSC_DX), synthStripW(tag.len, pick.len, true), w);
     if (banner > 0) drawSynthBanner(c, x, "DUSK");
     {
         const on = st.ins_focus == .editor and ed.zone == .strip;
@@ -2703,11 +2730,11 @@ fn drawDuskDetail(c: *TextCanvas, st: *const hud.State, ki: usize, w: usize) voi
             dx += lbl.len + 3;
         }
     }
-    drawStripOsc(c, st, x + banner, st.ins_focus == .editor and ed.zone == .osc);
+    drawStripOsc(c, st, x + banner, DUSK_OSC_DX, st.ins_focus == .editor and ed.zone == .osc);
     drawSynthStripRight(
         c,
         w,
-        x + banner + STRIP_FULL,
+        x + banner + stripFull(DUSK_OSC_DX),
         tag,
         pick,
         st.rig.duskCount() > 1,
@@ -4857,6 +4884,174 @@ fn dmacCell(
     c.putStr(dx, y, text[0..@min(text.len, wid)], fg, bg);
 }
 
+// --------------------------------------------------------------- THE FM FACE
+//
+// XXX Phase 2b, layout B (m64's ruling, s173): the patch's `.fm` section —
+// the switch and the algorithm, the SID's own three knobs, the algorithm's
+// line and its LINKs, then ONE ROW PER OPERATOR and the SID's level under
+// the HEARD column. Below 100 columns the operator table scrolls SIDEWAYS
+// under the cursor with OP pinned (s92's SCROLL BEFORE SACRIFICE): the
+// first column drawn is `dustedit.fmFirstCol` of the cursor and the width,
+// nothing remembered (s116's law).
+
+/// the LINK row's slots: the edge's name, then its amount
+const FM_LINK_X: usize = 8;
+const FM_LINK_SLOT: usize = 16;
+const FM_LINK_AMT_DX: usize = 9;
+
+fn drawDustFm(c: *TextCanvas, st: *const hud.State, p: *const dustm.Patch, w: usize) void {
+    var buf: [96]u8 = undefined;
+    const x = DETAIL_X;
+    const pane = w -| x;
+    const y0 = DTAB_TOP;
+    const on = p.fm.on;
+    const into_sid = dustedit.fmIntoSid(p);
+    // a label is the house's blue while it applies, grey while it cannot
+    const lab = struct {
+        fn col(lit: bool) Rgb {
+            return if (lit) theme.chan_hdr else theme.text_dim;
+        }
+    }.col;
+
+    // ---- row 0: the switch and the algorithm
+    c.putStr(x, y0, "FM", theme.chan_hdr, theme.bg);
+    dfmCell(c, st, p, .on, x + 8, y0, 3, &buf, false);
+    c.putStr(x + 16, y0, "ALGO", lab(on), theme.bg);
+    dfmCell(c, st, p, .algo, x + 22, y0, 10, &buf, !on);
+
+    // ---- row 1: the SID's own three — its pitch, and what its register
+    // does at 0 Hz (only where something goes INTO it)
+    c.putStr(x, y0 + 1, "CARRIER", lab(on), theme.bg);
+    dfmCell(c, st, p, .carrier, x + 8, y0 + 1, 5, &buf, !on);
+    c.putStr(x + 16, y0 + 1, "FLOOR", lab(on and into_sid), theme.bg);
+    dfmCell(c, st, p, .floor, x + 22, y0 + 1, 7, &buf, !on or !into_sid);
+    c.putStr(x + 31, y0 + 1, "LOCK", lab(on and into_sid), theme.bg);
+    dfmCell(c, st, p, .lock, x + 36, y0 + 1, 3, &buf, !on or !into_sid);
+
+    // ---- the algorithm's own line, dim — wrapped at a word when the
+    // pane is narrower than the sentence (it explains the LINK row)
+    const hint = dustedit.fmAlgo(p).hint;
+    const room = pane -| 8;
+    var hy = y0 + 2;
+    if (hint.len <= room or room < 12) {
+        c.putStr(x + 8, hy, hint[0..@min(hint.len, room)], theme.text_dim, theme.bg);
+    } else {
+        var cut = room;
+        while (cut > 0 and hint[cut] != ' ') cut -= 1;
+        if (cut == 0) cut = room;
+        c.putStr(x + 8, hy, hint[0..cut], theme.text_dim, theme.bg);
+        hy += 1;
+        const rest = std.mem.trimLeft(u8, hint[cut..], " ");
+        c.putStr(x + 8, hy, rest[0..@min(rest.len, room)], theme.text_dim, theme.bg);
+    }
+
+    // ---- the LINKs: the picked algorithm's edges, and nothing else
+    const ly = hy + 1;
+    c.putStr(x, ly, "LINK", lab(on), theme.bg);
+    const ne = dustedit.fmEdgeCount(p);
+    for (0..ne) |k| {
+        const sx = x + FM_LINK_X + k * FM_LINK_SLOT;
+        if (sx + FM_LINK_AMT_DX + 1 > w) break;
+        var nb: [12]u8 = undefined;
+        const name = dustedit.fmEdgeName(p, @intCast(k), &nb);
+        const cell: dustedit.FmCell = .{ .link = @intCast(k) };
+        const off = dustedit.fmCellOff(p, cell);
+        c.putStr(sx, ly, name, if (on and !off) theme.text else theme.text_dim, theme.bg);
+        dfmCell(c, st, p, cell, sx + FM_LINK_AMT_DX, ly, @min(6, w -| (sx + FM_LINK_AMT_DX)), &buf, !on or off);
+    }
+
+    // ---- THE OPERATOR TABLE: OP pinned, the rest from the first column
+    // the cursor needs (all ten from 100 columns up)
+    const ty = ly + 2;
+    const first = dustedit.fmFirstCol(dustedit.fmTableCol(&st.dust_ed), pane);
+    const shown = dustedit.fmColsShown(first, pane);
+    const colX = struct {
+        fn at(px: usize, f: u8, k: usize) usize {
+            return px + dustedit.FM_TAB_OP_W + dustedit.FM_COL_X[k] - dustedit.FM_COL_X[f];
+        }
+    }.at;
+    c.putStr(x, ty, "OP", theme.table_hdr, theme.bg);
+    for (first..first + shown) |k|
+        c.putStr(colX(x, first, k), ty, dustedit.FM_COL_HDR[k], theme.table_hdr, theme.bg);
+    // the scroll says where the rest of the table is
+    if (first > 0) c.put(x + dustedit.FM_TAB_OP_W - 2, ty, '<', theme.text_dim, theme.bg);
+    if (first + shown < dustedit.FM_OP_COLS) {
+        const last = first + shown - 1;
+        const ex = colX(x, first, last) + dustedit.FM_COL_W[last] + 1;
+        if (ex < w) c.put(ex, ty, '>', theme.text_dim, theme.bg);
+    }
+    for (0..fm.MAX_OPS) |i| {
+        const y = ty + 1 + i;
+        const used = on and dustedit.fmOpUsed(p, i);
+        const tag = std.fmt.bufPrint(buf[0..4], "OP{d}", .{i + 1}) catch "OP?";
+        c.putStr(x, y, tag, if (used) theme.rownum else theme.value_off, theme.bg);
+        for (first..first + shown) |k| {
+            const cell: dustedit.FmCell = .{ .op = .{ .i = @intCast(i), .col = @enumFromInt(k) } };
+            // FDBK and HEARD stay lit on an unused operator: they are the
+            // two that would bring it into the sound
+            const col_lit = used or (on and (k == @intFromEnum(dustedit.FmCol.fdbk) or
+                k == @intFromEnum(dustedit.FmCol.heard)));
+            dfmCell(c, st, p, cell, colX(x, first, k), y, dustedit.FM_COL_W[k], &buf, !col_lit or dustedit.fmCellOff(p, cell));
+        }
+    }
+    // ---- the SID: heard (or not) after any bend, under HEARD
+    const sy = ty + 1 + fm.MAX_OPS;
+    c.putStr(x, sy, "SID", if (on) theme.sid_hdr else theme.value_off, theme.bg);
+    const hk: usize = @intFromEnum(dustedit.FmCol.heard);
+    const heard_shown = hk >= first and hk < first + shown;
+    // ... and its WAVE, READ-ONLY under the operators' WAVE column (m64,
+    // s174: "we can not set the sid waveform?"). The VOICE face owns the
+    // byte; FM rewrites only the frequency, so what the chip plays is
+    // whatever that row (and the wave table) says — shown here, not a
+    // second owner of it. It scrolls with WAVE, like every column.
+    const note_end = if (heard_shown) colX(x, first, hk) -| 1 else w;
+    var nx = x + dustedit.FM_TAB_OP_W;
+    if (first == 0) {
+        const wave = dustedit.sidWaveText(p, buf[0..48]);
+        if (nx + wave.len <= note_end) {
+            c.putStr(nx, sy, wave, if (on) theme.text_dim else theme.value_off, theme.bg);
+            nx += wave.len + 2;
+        }
+    }
+    const note = "set on VOICE (WAVE row), heard after any bend";
+    if (nx + note.len <= note_end)
+        c.putStr(nx, sy, note, theme.text_dim, theme.bg)
+    else if (nx + "set on VOICE".len <= note_end)
+        c.putStr(nx, sy, "set on VOICE", theme.text_dim, theme.bg);
+    if (heard_shown)
+        dfmCell(c, st, p, .sid_heard, colX(x, first, hk), sy, dustedit.FM_COL_W[hk], &buf, !on or dustedit.fmCellOff(p, .sid_heard));
+}
+
+fn dfmCell(
+    c: *TextCanvas,
+    st: *const hud.State,
+    p: *const dustm.Patch,
+    cell: dustedit.FmCell,
+    dx: usize,
+    y: usize,
+    wid: usize,
+    buf: []u8,
+    grey: bool,
+) void {
+    const ed = &st.dust_ed;
+    const at = st.ins_focus == .editor and ed.face == .fm and ed.zone == .steps and
+        std.meta.eql(dustedit.fmAt(p, ed.fm_row, ed.fm_col), cell);
+    const text = dustedit.fmText(p, cell, buf);
+    // the switch reads like every flag on these faces: lit when on
+    const flag = cell == .on or cell == .lock;
+    const fg = if (at)
+        theme.bg
+    else if (grey)
+        theme.value_off
+    else if (flag)
+        (if (dustedit.fmValue(p, cell) != 0) theme.note_col else theme.value_off)
+    else
+        theme.text;
+    const bg = if (at) theme.focus_bg else theme.bg;
+    c.putRepeat(dx, y, wid, ' ', fg, bg);
+    c.putStr(dx, y, text[0..@min(text.len, wid)], fg, bg);
+}
+
 fn shortBindCurve(cv: dustm.BindCurve) []const u8 {
     return switch (cv) {
         .lin => "lin",
@@ -5798,29 +5993,40 @@ test "the synth banner steps aside before the slot chip does" {
     // banner is what the row gives up first, and at the 80-column floor
     // the strip row is exactly the one it was before the banner existed.
     // XVIII.h put a SECOND control on that row and s116b sat it BESIDE
-    // MACRO, so it rides with the faces: `STRIP_FULL` is what the left
-    // side costs and the chip has to clear it.
+    // MACRO, so it rides with the faces: `stripFull` is what the left
+    // side costs and the chip has to clear it. XXX.2b gave DUST a fifth
+    // face, so each bank has its own (DUSK's four, DUST's five).
     const full = synthStripW(3, "1/4".len, true);
-    try tst.expectEqual(@as(usize, 0), synthBannerDx(DETAIL_X, STRIP_FULL, full, 80));
-    try tst.expectEqual(BANNER_DX, synthBannerDx(DETAIL_X, STRIP_FULL, full, 120));
-    // ... and wherever it IS drawn, the block still clears the strip
-    var w: usize = 80;
-    while (w <= 200) : (w += 1) {
-        const b = synthBannerDx(DETAIL_X, STRIP_FULL, full, w);
-        if (b == 0) continue;
-        try tst.expect(DETAIL_X + b + STRIP_FULL + full + 1 < w);
+    for ([_]usize{ DUST_OSC_DX, DUSK_OSC_DX }) |osc| {
+        const sf = stripFull(osc);
+        try tst.expectEqual(@as(usize, 0), synthBannerDx(DETAIL_X, sf, full, 80));
+        try tst.expectEqual(BANNER_DX, synthBannerDx(DETAIL_X, sf, full, 120));
+        // ... and wherever it IS drawn, the block still clears the strip
+        var w: usize = 80;
+        while (w <= 200) : (w += 1) {
+            const b = synthBannerDx(DETAIL_X, sf, full, w);
+            if (b == 0) continue;
+            try tst.expect(DETAIL_X + b + sf + full + 1 < w);
+        }
     }
-    // [OSC] SITS PAST MACRO AND NOTHING SITS ON IT: the faces end at
-    // `dx = 31` (four cells plus their gaps) and the chip opens at 32,
-    // the same three columns of air the faces keep between themselves
-    try tst.expectEqual(@as(usize, 32), OSC_DX);
-    try tst.expect(OSC_DX >= 5 + 3 + 6 + 3 + 3 + 3 + 5 + 2);
+    // [OSC] SITS PAST THE LAST FACE AND NOTHING SITS ON IT: DUSK's four
+    // faces end at `dx = 31` and the chip opens at 32, the same three
+    // columns of air the faces keep between themselves; DUST's FM adds
+    // its own five (" FM " and a gap)
+    try tst.expectEqual(@as(usize, 32), DUSK_OSC_DX);
+    try tst.expect(DUSK_OSC_DX >= 5 + 3 + 6 + 3 + 3 + 3 + 5 + 2);
+    try tst.expectEqual(@as(usize, 37), DUST_OSC_DX);
+    try tst.expect(DUST_OSC_DX >= 5 + 3 + 6 + 3 + 3 + 3 + 5 + 3 + 2 + 2);
     // AND THE TWO CONTROLS SURVIVE THE 80-COLUMN FLOOR, which is what
-    // dropping the `D##` tag buys: a stop you can reach but not see is
-    // the defect s92 fixed, and XVIII.h added a stop to this row.
+    // dropping the `D##` tag buys on DUSK: a stop you can reach but not
+    // see is the defect s92 fixed, and XVIII.h added a stop to this row.
     const lean = synthStripW(3, "1/4".len, false);
-    try tst.expect(DETAIL_X + STRIP_FULL + lean + 1 < 80);
-    try tst.expect(DETAIL_X + STRIP_FULL + full + 1 >= 80); // ... it had to
+    try tst.expect(DETAIL_X + stripFull(DUSK_OSC_DX) + lean + 1 < 80);
+    try tst.expect(DETAIL_X + stripFull(DUSK_OSC_DX) + full + 1 >= 80); // ... it had to
+    // DUST's FM face costs the word `SLOT` at 80 (the third tier, a label
+    // again), never the chip: `◀ 1/4 ▶` alone still clears [OSC]
+    try tst.expect(DETAIL_X + stripFull(DUST_OSC_DX) + lean + 1 >= 80);
+    try tst.expect(DETAIL_X + stripFull(DUST_OSC_DX) + "1/4".len + 4 + 1 < 80);
 }
 
 // ------------------------------------------- XVIII.h THE PANE SCROLL

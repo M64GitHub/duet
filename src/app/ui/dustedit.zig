@@ -48,6 +48,8 @@ pub const Face = enum {
     tables,
     mod,
     macro,
+    /// XXX Phase 2b — the patch's FM section (layout B, m64's s173 ruling)
+    fm,
 
     pub fn label(self: Face) []const u8 {
         return switch (self) {
@@ -55,6 +57,7 @@ pub const Face = enum {
             .tables => "TABLES",
             .mod => "MOD",
             .macro => "MACRO",
+            .fm => "FM",
         };
     }
 
@@ -65,7 +68,7 @@ pub const Face = enum {
     /// (§4.2's dispatch key) may well arrive with a face of its own.
     pub fn pending(self: Face) ?[]const u8 {
         return switch (self) {
-            .voice, .tables, .mod, .macro => null,
+            .voice, .tables, .mod, .macro, .fm => null,
         };
     }
 };
@@ -748,6 +751,593 @@ pub fn macroStore(p: *Patch, row: u8, col: u8, raw: i32) void {
     }
 }
 
+// ------------------------------------------------------------ THE FM FACE
+//
+// XXX Phase 2b (m64's ruling, s173: LAYOUT B, one row per operator). The
+// patch's `.fm` section on one page, in reading order:
+//
+//     FM      on      ALGO  BEND                  row 0
+//     CARRIER 1.00    FLOOR clamp  LOCK on        row 1
+//             the algorithm's own line, dim
+//     LINK    OP2>OP1 0.00    OP1>BEND 4.00 ...    row 2: its edges only
+//
+//     OP   WAVE   RATIO   FIXED   DETUNE A  D  S  R  FDBK  HEARD
+//     OP1  sine   2.760   --      0      ...                  rows 3..6
+//     SID                                            1.00     row 7
+//
+// Every number is FIXED-POINT on screen and the digits shift in the way
+// every face's do (`2760` is a ratio of 2.760): the float lives in the
+// patch, the integer is the face's. Below 100 columns the operator table
+// scrolls SIDEWAYS under the cursor with OP pinned (s92's SCROLL BEFORE
+// SACRIFICE) — and the scroll is STATELESS (s116's law: the cursor is the
+// only input), `fmFirstCol` is the whole of it.
+
+const fm = duet.sid.fm;
+
+pub const FM_ROWS: u8 = 8;
+pub const FM_LINK_ROW: u8 = 2;
+pub const FM_OP_ROW: u8 = 3; // OP1; OP2..OP4 follow
+pub const FM_SID_ROW: u8 = 7;
+pub const FM_OP_COLS: u8 = 10;
+pub const FmCol = enum(u8) { wave, ratio, fixed, detune, a, d, s, r, fdbk, heard };
+
+/// THE OPERATOR TABLE'S GEOMETRY, pane-relative: OP sits at 0 (pinned),
+/// the ten value columns at these offsets and widths. It lives beside the
+/// reducer because the sideways scroll is a pure function of it, pinned
+/// by the reducer's own tests; the view draws from the same numbers.
+pub const FM_TAB_OP_W: usize = 5; // "OP1" + two columns of air
+pub const FM_COL_X = [FM_OP_COLS]usize{ 5, 12, 20, 28, 36, 42, 48, 53, 59, 66 };
+pub const FM_COL_W = [FM_OP_COLS]usize{ 6, 6, 7, 6, 5, 5, 3, 5, 6, 6 };
+pub const FM_COL_HDR = [FM_OP_COLS][]const u8{ "WAVE", "RATIO", "FIXED", "DETUNE", "A", "D", "S", "R", "FDBK", "HEARD" };
+/// the whole table, OP to HEARD's right edge
+pub const FM_TAB_W: usize = FM_COL_X[FM_OP_COLS - 1] + FM_COL_W[FM_OP_COLS - 1];
+
+/// THE SIDEWAYS SCROLL: the first value column drawn, for a cursor on
+/// column `cur` (null = the cursor is not in the table) in a pane `pane`
+/// columns wide. Everything fits: 0. Otherwise the smallest first column
+/// that still shows the cursor's whole cell — so walking RIGHT pushes the
+/// table left only when it has to, and walking back LEFT gives it back as
+/// soon as it can. No state: the same cursor and width draw the same page.
+pub fn fmFirstCol(cur: ?u8, pane: usize) u8 {
+    if (pane >= FM_TAB_W) return 0;
+    const c = @min(cur orelse return 0, FM_OP_COLS - 1);
+    const view = pane -| FM_TAB_OP_W;
+    const right = FM_COL_X[c] + FM_COL_W[c];
+    var f: u8 = 0;
+    while (f < c and right - FM_COL_X[f] > view) f += 1;
+    return f;
+}
+
+/// ... and how many columns from `first` fit whole in the pane.
+pub fn fmColsShown(first: u8, pane: usize) u8 {
+    const view = pane -| FM_TAB_OP_W;
+    var n: u8 = 0;
+    var k: usize = first;
+    while (k < FM_OP_COLS) : (k += 1) {
+        if (FM_COL_X[k] + FM_COL_W[k] - FM_COL_X[first] > view) break;
+        n += 1;
+    }
+    return n;
+}
+
+/// One stop on the FM face. A LINK cell names the k-th edge the picked
+/// algorithm DRAWS (its non-null edges, in its own order).
+pub const FmCell = union(enum) {
+    on,
+    algo,
+    carrier,
+    floor,
+    lock,
+    link: u8,
+    op: struct { i: u8, col: FmCol },
+    sid_heard,
+};
+
+/// The picked algorithm, load-clamped.
+pub fn fmAlgo(p: *const Patch) fm.Algo {
+    return fm.ALGOS[@min(@intFromEnum(p.fm.algo), fm.ALGOS.len - 1)];
+}
+
+/// How many LINK cells the picked algorithm draws.
+pub fn fmEdgeCount(p: *const Patch) u8 {
+    var n: u8 = 0;
+    for (fmAlgo(p).edges) |e| {
+        if (e != null) n += 1;
+    }
+    return n;
+}
+
+/// The k-th drawn edge's index into `edges` / `amt`.
+pub fn fmEdgeIndex(p: *const Patch, k: u8) ?usize {
+    var n: u8 = 0;
+    for (fmAlgo(p).edges, 0..) |e, i| {
+        if (e == null) continue;
+        if (n == k) return i;
+        n += 1;
+    }
+    return null;
+}
+
+pub fn fmEdge(p: *const Patch, k: u8) ?fm.Edge {
+    return fmAlgo(p).edges[fmEdgeIndex(p, k) orelse return null];
+}
+
+/// Does anything in the picked algorithm go INTO the SID's register?
+/// FLOOR and LOCK act there and nowhere else.
+pub fn fmIntoSid(p: *const Patch) bool {
+    for (fmAlgo(p).edges) |e| {
+        if (e) |ed| if (ed.to == .sid) return true;
+    }
+    return false;
+}
+
+/// THE GREY RULE for an operator row: the algorithm draws no edge from or
+/// to it, it does not feed itself, and it is not heard — so nothing it is
+/// set to can reach the sound.
+pub fn fmOpUsed(p: *const Patch, i: usize) bool {
+    if (i >= fm.MAX_OPS) return false;
+    if (p.fm.fb[i] != 0 or p.fm.out[i] != 0) return true;
+    for (fmAlgo(p).edges) |e| {
+        if (e) |ed| if (@intFromEnum(ed.from) == i or @intFromEnum(ed.to) == i) return true;
+    }
+    return false;
+}
+
+pub fn fmCols(p: *const Patch, row: u8) u8 {
+    return switch (row) {
+        0 => 2,
+        1 => 3,
+        FM_LINK_ROW => @max(fmEdgeCount(p), 1),
+        FM_SID_ROW => 1,
+        else => FM_OP_COLS,
+    };
+}
+
+/// The cell at a cursor position. The SID row has one cell, HEARD, which
+/// sits under the operators' HEARD column — so `col` is ignored there and
+/// the column the cursor came down on is kept for the way back up.
+pub fn fmAt(p: *const Patch, row: u8, col: u8) FmCell {
+    return switch (row) {
+        0 => if (col == 0) .on else .algo,
+        1 => switch (col) {
+            0 => .carrier,
+            1 => .floor,
+            else => .lock,
+        },
+        FM_LINK_ROW => .{ .link = @min(col, fmCols(p, FM_LINK_ROW) - 1) },
+        FM_SID_ROW => .sid_heard,
+        else => .{ .op = .{
+            .i = @min(row, FM_SID_ROW - 1) - FM_OP_ROW,
+            .col = @enumFromInt(@min(col, FM_OP_COLS - 1)),
+        } },
+    };
+}
+
+/// The cursor's table column, or null when it is not in the table (the
+/// scroll's input). The SID row reads its HEARD.
+pub fn fmTableCol(ed: *const Editor) ?u8 {
+    if (onStrip(ed.zone) or ed.face != .fm) return null;
+    if (ed.fm_row == FM_SID_ROW) return @intFromEnum(FmCol.heard);
+    if (ed.fm_row < FM_OP_ROW) return null;
+    return @min(ed.fm_col, FM_OP_COLS - 1);
+}
+
+/// Does a LINK cell write the SID's register (% of the note) rather than
+/// an operator's phase (an FM index)?
+pub fn fmLinkIntoSid(p: *const Patch, k: u8) bool {
+    const e = fmEdge(p, k) orelse return false;
+    return e.to == .sid;
+}
+
+/// THE EIGHT WAVES the WAVE cell cycles: the four shapes, then a pulse at
+/// four duties. A pulse at any other duty (a `.zon` can carry one) shows
+/// `pNN` and sits on the cycle at its nearest neighbour.
+pub const FM_WAVES = 8;
+const PULSE_DUTIES = [4]u8{ 10, 25, 75, 90 };
+
+pub fn fmWaveIndex(o: *const dust.FmOp) i32 {
+    return switch (o.wave) {
+        .sine => 0,
+        .tri => 1,
+        .saw => 2,
+        .square => 3,
+        .pulse => if (o.duty < 18) 4 else if (o.duty <= 50) 5 else if (o.duty < 83) 6 else 7,
+    };
+}
+
+fn fmSetWave(o: *dust.FmOp, idx: i32) void {
+    switch (idx) {
+        0 => o.wave = .sine,
+        1 => o.wave = .tri,
+        2 => o.wave = .saw,
+        3 => o.wave = .square,
+        else => {
+            o.wave = .pulse;
+            o.duty = PULSE_DUTIES[@intCast(std.math.clamp(idx, 4, 7) - 4)];
+        },
+    }
+}
+
+/// One FM cell's alphabet and rails, in the face's own fixed-point units:
+/// CARRIER x100, RATIO x1000, FIXED x10 Hz, a LINK x100 as an FM index or
+/// whole % into the SID, FDBK and HEARD x100. Coarse is SHIFT+UP/DOWN.
+pub fn fmSpec(p: *const Patch, c: FmCell) Slot {
+    const d: Field = .name; // this face has no `Field` (the MACRO idiom)
+    return switch (c) {
+        .on, .lock => .{ .f = d, .row = 0, .col = 0, .kind = .flag, .max = 1, .coarse = 1 },
+        .algo => .{ .f = d, .row = 0, .col = 0, .kind = .cycle, .max = fm.ALGOS.len - 1, .coarse = 1 },
+        .floor => .{ .f = d, .row = 0, .col = 0, .kind = .cycle, .max = 2, .coarse = 1 },
+        .carrier => .{ .f = d, .row = 0, .col = 0, .kind = .dec, .min = 1, .max = 6400, .coarse = 100 },
+        .link => |k| if (fmLinkIntoSid(p, k))
+            .{ .f = d, .row = 0, .col = 0, .kind = .sdec, .min = -10000, .max = 10000, .coarse = 10 }
+        else
+            .{ .f = d, .row = 0, .col = 0, .kind = .sdec, .min = -6400, .max = 6400, .coarse = 100 },
+        .sid_heard => .{ .f = d, .row = 0, .col = 0, .kind = .sdec, .min = -1600, .max = 1600, .coarse = 10 },
+        .op => |o| switch (o.col) {
+            .wave => .{ .f = d, .row = 0, .col = 0, .kind = .cycle, .max = FM_WAVES - 1, .coarse = 1 },
+            .ratio => .{ .f = d, .row = 0, .col = 0, .kind = .dec, .min = 1, .max = 64000, .coarse = 1000 },
+            .fixed => .{ .f = d, .row = 0, .col = 0, .kind = .dec, .min = 0, .max = 200000, .coarse = 100 },
+            .detune => .{ .f = d, .row = 0, .col = 0, .kind = .sdec, .min = -2400, .max = 2400, .coarse = 100 },
+            .a, .d, .r => .{ .f = d, .row = 0, .col = 0, .kind = .dec, .min = 0, .max = 65535, .coarse = 100 },
+            .s => .{ .f = d, .row = 0, .col = 0, .kind = .dec, .min = 0, .max = 100, .coarse = 10 },
+            .fdbk => .{ .f = d, .row = 0, .col = 0, .kind = .sdec, .min = -6400, .max = 6400, .coarse = 10 },
+            .heard => .{ .f = d, .row = 0, .col = 0, .kind = .sdec, .min = -1600, .max = 1600, .coarse = 10 },
+        },
+    };
+}
+
+/// A float as the face's integer: scaled, rounded, railed — and a NaN or
+/// an infinity from a hand-edited `.zon` reads 0, never a trap
+/// (`@intFromFloat` out of range is undefined: GOTCHAS, `Slot.modI`).
+fn fixOf(x: f32, scale: f64, s: Slot) i32 {
+    if (!std.math.isFinite(x)) return std.math.clamp(0, s.min, s.max);
+    const v = std.math.clamp(@round(@as(f64, x) * scale), @as(f64, @floatFromInt(s.min)), @as(f64, @floatFromInt(s.max)));
+    return @intFromFloat(v);
+}
+
+fn linkScale(p: *const Patch, k: u8) f64 {
+    return if (fmLinkIntoSid(p, k)) 1 else 100;
+}
+
+pub fn fmValue(p: *const Patch, c: FmCell) i32 {
+    const s = fmSpec(p, c);
+    const f = &p.fm;
+    return switch (c) {
+        .on => @intFromBool(f.on),
+        .lock => @intFromBool(f.lock),
+        .algo => @min(@intFromEnum(f.algo), fm.ALGOS.len - 1),
+        .floor => @intFromEnum(f.floor),
+        .carrier => fixOf(f.carrier, 100, s),
+        .link => |k| if (fmEdgeIndex(p, k)) |e| fixOf(f.amt[e], linkScale(p, k), s) else 0,
+        .sid_heard => fixOf(f.out[fm.MAX_OPS], 100, s),
+        .op => |o| blk: {
+            const op = &f.ops[@min(o.i, fm.MAX_OPS - 1)];
+            const i = @min(o.i, fm.MAX_OPS - 1);
+            break :blk switch (o.col) {
+                .wave => fmWaveIndex(op),
+                .ratio => fixOf(op.ratio, 1000, s),
+                .fixed => fixOf(op.hz, 10, s),
+                .detune => std.math.clamp(op.detune, s.min, s.max),
+                .a => op.env[0],
+                .d => op.env[1],
+                .s => @min(op.env[2], 100),
+                .r => op.env[3],
+                .fdbk => fixOf(f.fb[i], 100, s),
+                .heard => fixOf(f.out[i], 100, s),
+            };
+        },
+    };
+}
+
+/// ... and back in: the one cell, railed, written as the patch's float.
+/// ALGO goes through `FmPatch.setAlgo`, so a fresh pick brings its own
+/// amounts and mix (an algorithm's links are not another's).
+pub fn fmStore(p: *Patch, c: FmCell, raw: i32) void {
+    const s = fmSpec(p, c);
+    const v = std.math.clamp(raw, s.min, s.max);
+    const vf: f32 = @floatFromInt(v);
+    const f = &p.fm;
+    switch (c) {
+        .on => f.on = v != 0,
+        .lock => f.lock = v != 0,
+        .algo => {
+            const a: dust.FmAlgo = @enumFromInt(@as(u8, @intCast(v)));
+            if (a != f.algo) f.setAlgo(a);
+        },
+        .floor => f.floor = @enumFromInt(@as(u2, @intCast(v))),
+        .carrier => f.carrier = vf / 100,
+        .link => |k| if (fmEdgeIndex(p, k)) |e| {
+            f.amt[e] = @floatCast(@as(f64, vf) / linkScale(p, k));
+        },
+        .sid_heard => f.out[fm.MAX_OPS] = vf / 100,
+        .op => |o| {
+            const i = @min(o.i, fm.MAX_OPS - 1);
+            const op = &f.ops[i];
+            switch (o.col) {
+                .wave => fmSetWave(op, v),
+                .ratio => op.ratio = vf / 1000,
+                .fixed => op.hz = vf / 10,
+                .detune => op.detune = @intCast(v),
+                .a => op.env[0] = @intCast(v),
+                .d => op.env[1] = @intCast(v),
+                .s => op.env[2] = @intCast(v),
+                .r => op.env[3] = @intCast(v),
+                .fdbk => f.fb[i] = vf / 100,
+                .heard => f.out[i] = vf / 100,
+            }
+        },
+    }
+}
+
+/// What BACKSPACE, DELETE and `.` put back: the operator's own default
+/// (`dust.FmOp{}`), and 0 for an amount — a link, a feedback or a level
+/// at 0 is OFF, which is what clearing one means. ALGO has no clear.
+fn fmClearValue(c: FmCell) ?i32 {
+    const o0: dust.FmOp = .{};
+    return switch (c) {
+        .algo => null,
+        .on => 0,
+        .lock => 1,
+        .floor => 0,
+        .carrier => 100,
+        .link, .sid_heard => 0,
+        .op => |o| switch (o.col) {
+            .wave => 0,
+            .ratio => 1000,
+            .fixed, .detune, .fdbk, .heard => 0,
+            .a => o0.env[0],
+            .d => o0.env[1],
+            .s => o0.env[2],
+            .r => o0.env[3],
+        },
+    };
+}
+
+/// Is this cell's value OFF — a link, a feedback or a level at 0, a FIXED
+/// that follows the note? The face greys it (`theme.value_off`).
+pub fn fmCellOff(p: *const Patch, c: FmCell) bool {
+    return switch (c) {
+        .link, .sid_heard => fmValue(p, c) == 0,
+        .op => |o| switch (o.col) {
+            .fixed, .fdbk, .heard => fmValue(p, c) == 0,
+            // a fixed frequency overrides the ratio
+            .ratio => fmValue(p, .{ .op = .{ .i = o.i, .col = .fixed } }) != 0,
+            else => false,
+        },
+        else => false,
+    };
+}
+
+/// A signed fixed-point integer as text: `-1.50`, `2.760`, `0.00`.
+fn fixText(buf: []u8, v: i32, decimals: u8) []const u8 {
+    const mag: u32 = @abs(v);
+    const sign: []const u8 = if (v < 0) "-" else "";
+    return switch (decimals) {
+        1 => std.fmt.bufPrint(buf, "{s}{d}.{d}", .{ sign, mag / 10, mag % 10 }),
+        3 => std.fmt.bufPrint(buf, "{s}{d}.{d:0>3}", .{ sign, mag / 1000, mag % 1000 }),
+        else => std.fmt.bufPrint(buf, "{s}{d}.{d:0>2}", .{ sign, mag / 100, mag % 100 }),
+    } catch "?";
+}
+
+pub fn floorName(fl: fm.Floor) []const u8 {
+    return switch (fl) {
+        .clamp => "clamp",
+        .reflect => "reflect",
+        .wrap => "wrap",
+    };
+}
+
+pub fn fmWaveName(o: *const dust.FmOp, buf: []u8) []const u8 {
+    return switch (o.wave) {
+        .sine => "sine",
+        .tri => "tri",
+        .saw => "saw",
+        .square => "square",
+        .pulse => std.fmt.bufPrint(buf, "p{d}", .{@min(o.duty, 99)}) catch "pulse",
+    };
+}
+
+/// The cell as the face draws it.
+pub fn fmText(p: *const Patch, c: FmCell, buf: []u8) []const u8 {
+    const v = fmValue(p, c);
+    return switch (c) {
+        .on, .lock => if (v != 0) "on" else "--",
+        .algo => fmAlgo(p).name,
+        .floor => floorName(p.fm.floor),
+        .carrier => fixText(buf, v, 2),
+        .link => |k| if (fmLinkIntoSid(p, k))
+            std.fmt.bufPrint(buf, "{d}", .{v}) catch "?"
+        else
+            fixText(buf, v, 2),
+        .sid_heard => fixText(buf, v, 2),
+        .op => |o| switch (o.col) {
+            .wave => fmWaveName(&p.fm.ops[@min(o.i, fm.MAX_OPS - 1)], buf),
+            .ratio => fixText(buf, v, 3),
+            .fixed => if (v == 0) "--" else fixText(buf, v, 1),
+            .detune => std.fmt.bufPrint(buf, "{s}{d}", .{ @as([]const u8, if (v > 0) "+" else ""), v }) catch "?",
+            .a, .d, .s, .r => std.fmt.bufPrint(buf, "{d}", .{v}) catch "?",
+            .fdbk, .heard => fixText(buf, v, 2),
+        },
+    };
+}
+
+/// A node as the face spells it: `OP1`, `SID`, `BEND`.
+pub fn nodeName(n: fm.Node) []const u8 {
+    return switch (n) {
+        .op1 => "OP1",
+        .op2 => "OP2",
+        .op3 => "OP3",
+        .op4 => "OP4",
+        .sid => "SID",
+        .bend => "BEND",
+    };
+}
+
+/// THE SID'S WAVE, as the SID row shows it — READ-ONLY on this face: the
+/// VOICE face's WAVE row owns the $D404 byte (one fact, one owner, s86),
+/// and FM rewrites only the frequency register. One name when the three
+/// voices agree (`tri`), each voice's when they do not (`tri / saw / tri`);
+/// a combined waveform in the VOICE face's own letters (`PS`), and the
+/// ring, sync and test bits as words, because under FM they change the
+/// sound as much as the shape does.
+pub fn sidWaveText(p: *const Patch, buf: []u8) []const u8 {
+    const same = p.wave_base[0] == p.wave_base[1] and p.wave_base[1] == p.wave_base[2];
+    var n: usize = 0;
+    for (0..3) |v| {
+        if (same and v > 0) break;
+        if (v > 0) n += (std.fmt.bufPrint(buf[n..], " / ", .{}) catch return buf[0..n]).len;
+        n += (sidWaveName(p.wave_base[v], buf[n..]) catch return buf[0..n]).len;
+    }
+    return buf[0..n];
+}
+
+fn sidWaveName(b: u8, buf: []u8) ![]const u8 {
+    // a combination spells its bits in the VOICE face's letters
+    var lb: [4]u8 = undefined;
+    var k: usize = 0;
+    for (0..4) |i| {
+        if (b & (@as(u8, 0x80) >> @intCast(i)) != 0) {
+            lb[k] = WAVE_BITS[i];
+            k += 1;
+        }
+    }
+    const shape: []const u8 = switch (b & 0xF0) {
+        0x00 => "none",
+        0x10 => "tri",
+        0x20 => "saw",
+        0x40 => "pulse",
+        0x80 => "noise",
+        else => lb[0..k],
+    };
+    var n = (try std.fmt.bufPrint(buf, "{s}", .{shape})).len;
+    if (b & 0x04 != 0) n += (try std.fmt.bufPrint(buf[n..], " ring", .{})).len;
+    if (b & 0x02 != 0) n += (try std.fmt.bufPrint(buf[n..], " sync", .{})).len;
+    if (b & 0x08 != 0) n += (try std.fmt.bufPrint(buf[n..], " test", .{})).len;
+    return buf[0..n];
+}
+
+/// `OP2>OP1`, the k-th edge's name.
+pub fn fmEdgeName(p: *const Patch, k: u8, buf: []u8) []const u8 {
+    const e = fmEdge(p, k) orelse return "";
+    return std.fmt.bufPrint(buf, "{s}>{s}", .{ nodeName(e.from), nodeName(e.to) }) catch "?";
+}
+
+fn fmKey(ed: *Editor, p: *const Patch, out: *Patch, ch: u8) Action {
+    const c = fmAt(p, ed.fm_row, ed.fm_col);
+    const s = fmSpec(p, c);
+    switch (s.kind) {
+        .cycle, .flag => {
+            if (ch == '.') {
+                fmStore(out, c, fmClearValue(c) orelse return .pass);
+                return .{ .write = .fm };
+            }
+            const d = hexNibble(ch) orelse return .pass;
+            if (d > s.max) return .pass;
+            fmStore(out, c, d);
+            return .{ .write = .fm };
+        },
+        else => {
+            if (ch == '.') {
+                fmStore(out, c, fmClearValue(c) orelse 0);
+                ed.typing = false;
+                return .{ .write = .fm };
+            }
+            if (ch == '-' and s.kind == .sdec) {
+                fmStore(out, c, -fmValue(p, c));
+                return .{ .write = .fm };
+            }
+            if (ch < '0' or ch > '9') return .pass;
+            const d: i32 = ch - '0';
+            const old: i32 = if (ed.typing) fmValue(p, c) else 0;
+            const neg = old < 0;
+            const mag = @as(i32, @intCast(@abs(old))) * 10 + d;
+            fmStore(out, c, if (neg) -mag else mag);
+            ed.typing = true;
+            ed.digits +|= 1;
+            return .{ .write = .fm };
+        },
+    }
+}
+
+/// SHIFT+arrows on the FM face — LSDJ everywhere: LEFT/RIGHT one raw step
+/// (0.001 of a ratio, 0.01 of an index), UP/DOWN the cell's coarse step
+/// (a whole ratio, a whole index, a semitone, 100 ms). The enums cycle.
+fn fmNudge(ed: *Editor, p: *const Patch, out: *Patch, delta: i32, coarse: bool) Action {
+    const c = fmAt(p, ed.fm_row, ed.fm_col);
+    const s = fmSpec(p, c);
+    const step: i32 = if (coarse) s.coarse else 1;
+    const v = fmValue(p, c) + delta * step;
+    const next = if (s.kind == .cycle or s.kind == .flag)
+        @mod(v, s.max + 1)
+    else
+        std.math.clamp(v, s.min, s.max);
+    fmStore(out, c, next);
+    return .{ .write = .fm };
+}
+
+/// The FM face's hint line: what the cell is, and what its number is
+/// relative to (m64's rule — a number says what it is relative to).
+fn describeFm(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
+    const c = fmAt(p, ed.fm_row, ed.fm_col);
+    const off = !p.fm.on and c != .on;
+    if (off and c != .algo)
+        return "dim: FM is off (top left) - the patch is plain DUST";
+    return switch (c) {
+        .on => if (p.fm.on)
+            "FM on: the operators below play this patch (saved v2)"
+        else
+            "FM off: plain DUST, saved v1 - 1 or SHIFT+arrows turns it on",
+        .algo => "a new ALGO resets the LINK amounts and HEARD levels",
+        .carrier => "the SID's pitch: the note x this (the operators keep the note)",
+        .floor => if (!fmIntoSid(p))
+            "dim: nothing in this ALGO goes into the SID's register"
+        else
+            "at 0 Hz the SID's register clamps, reflects or wraps (the 6502's add)",
+        .lock => if (!fmIntoSid(p))
+            "dim: nothing in this ALGO goes into the SID's register"
+        else
+            "PITCH LOCK: deep FM into the SID keeps the note in tune",
+        .link => |k| blk: {
+            const e = fmEdge(p, k) orelse break :blk "a link";
+            var nb: [12]u8 = undefined;
+            const name = fmEdgeName(p, k, &nb);
+            const from = nodeName(e.from);
+            if (name.len == 0) break :blk "a link";
+            break :blk switch (e.to) {
+                .sid => if (e.from == .sid)
+                    std.fmt.bufPrint(buf, "{s} - the SID's sound into its own frequency: % of the note (100 = 0 Hz)", .{name})
+                else
+                    std.fmt.bufPrint(buf, "{s} - {s} into the SID's frequency: % of the note (100 = 0 Hz)", .{ name, from }),
+                .bend => std.fmt.bufPrint(buf, "{s} - {s} bends the SID's output after the chip: an FM index (0 = off)", .{ name, from }),
+                else => std.fmt.bufPrint(buf, "{s} - {s} moves {s}'s phase: an FM index (0 = off)", .{
+                    name, if (e.from == .sid) "the SID's sound" else from, nodeName(e.to),
+                }),
+            } catch "a link";
+        },
+        .sid_heard => "the SID's level in the mix: 1.00 full, 0 not heard - its wave is set on VOICE",
+        .op => |o| blk: {
+            const n = @as(usize, o.i) + 1;
+            if (!fmOpUsed(p, o.i) and o.col != .fdbk and o.col != .heard)
+                break :blk std.fmt.bufPrint(buf, "dim: OP{d} is not in this ALGO - give it FDBK or HEARD to use it", .{n}) catch "dim";
+            break :blk switch (o.col) {
+                .wave => std.fmt.bufPrint(buf, "OP{d}'s wave: sine tri saw square, or a pulse at a duty (p10 p25 p75 p90)", .{n}),
+                .ratio => if (fmCellOff(p, c))
+                    std.fmt.bufPrint(buf, "dim: OP{d} has a FIXED frequency, so the ratio is not used", .{n})
+                else
+                    std.fmt.bufPrint(buf, "OP{d}'s frequency: the note x this ratio (1.000 = the note)", .{n}),
+                .fixed => std.fmt.bufPrint(buf, "OP{d} at a fixed frequency, Hz - -- follows the note (. clears it)", .{n}),
+                .detune => std.fmt.bufPrint(buf, "OP{d}'s detune, cents (100 = a semitone)", .{n}),
+                .a => std.fmt.bufPrint(buf, "OP{d}'s attack, ms - from 0 to full", .{n}),
+                .d => std.fmt.bufPrint(buf, "OP{d}'s decay, ms - from full down to S", .{n}),
+                .s => std.fmt.bufPrint(buf, "OP{d}'s sustain, % of full - held while the note is", .{n}),
+                .r => std.fmt.bufPrint(buf, "OP{d}'s release, ms - after the note ends", .{n}),
+                .fdbk => std.fmt.bufPrint(buf, "OP{d} feeds back into its own phase: an FM index (0 = off)", .{n}),
+                .heard => std.fmt.bufPrint(buf, "OP{d}'s level in the mix: 1.00 = a full SID voice, 0 = not heard", .{n}),
+            } catch "the operator";
+        },
+    };
+}
+
 /// The LFO rails, in whichever unit the rate is spelled.
 pub fn clampLfoRate(v: f32, mode: dust.RateMode) f32 {
     return switch (mode) {
@@ -801,6 +1391,11 @@ pub const Editor = struct {
     mac_row: u8 = 0,
     mac_col: u8 = 0,
     mac_scroll: u8 = 0,
+    /// FM (XXX.2b): the eight-row face — FM/ALGO, CARRIER/FLOOR/LOCK, the
+    /// LINKs, OP1..OP4, the SID — and the column. There is no scroll to
+    /// keep: the sideways one is computed from these (`fmFirstCol`).
+    fm_row: u8 = 0,
+    fm_col: u8 = 0,
     /// How many characters of the cursor's LABEL have been typed (the
     /// patch name's own rule, one field over).
     label_len: u8 = 0,
@@ -840,6 +1435,8 @@ pub fn clamp(ed: *Editor, p: *const Patch) void {
     ed.mac_row = @min(ed.mac_row, MACRO_ROWS - 1);
     ed.mac_col = @min(ed.mac_col, MACRO_COLS - 1);
     ed.label_len = @intCast(bindAt(p, ed.mac_row).labelTrim().len);
+    ed.fm_row = @min(ed.fm_row, FM_ROWS - 1);
+    if (ed.fm_row != FM_SID_ROW) ed.fm_col = @min(ed.fm_col, fmCols(p, ed.fm_row) - 1);
     if (ed.face != .tables and ed.zone == .head) ed.zone = .steps;
 }
 
@@ -891,6 +1488,23 @@ pub fn moveVert(ed: *Editor, p: *const Patch, dy: i8) bool {
             ed.mac_row = @min(ed.mac_row + 1, MACRO_ROWS - 1);
         }
         ed.label_len = @intCast(bindAt(p, ed.mac_row).labelTrim().len);
+        return true;
+    }
+    if (ed.face == .fm) {
+        // eight rows straight down. A row with fewer cells clamps the
+        // column (the MOD face's rule); the SID row keeps it, because its
+        // one cell sits under the HEARD column and UP should land back
+        // where DOWN left
+        if (dy < 0) {
+            if (ed.fm_row == 0) {
+                ed.zone = .strip;
+                return true;
+            }
+            ed.fm_row -= 1;
+        } else {
+            ed.fm_row = @min(ed.fm_row + 1, FM_ROWS - 1);
+        }
+        if (ed.fm_row != FM_SID_ROW) ed.fm_col = @min(ed.fm_col, fmCols(p, ed.fm_row) - 1);
         return true;
     }
     if (ed.face != .tables) {
@@ -971,7 +1585,7 @@ pub fn moveHoriz(ed: *Editor, p: *const Patch, dx: i8) bool {
             ed.zone = .osc;
             return true;
         }
-        ed.face = @enumFromInt(@as(u2, @intCast(i)));
+        ed.face = @enumFromInt(@as(u3, @intCast(i)));
         clamp(ed, p);
         return true;
     }
@@ -987,6 +1601,15 @@ pub fn moveHoriz(ed: *Editor, p: *const Patch, dx: i8) bool {
         if (want < 0) return false; // off the left edge: back to the rack
         if (want < MACRO_COLS) ed.mac_col = @intCast(want);
         ed.label_len = @intCast(bindAt(p, ed.mac_row).labelTrim().len);
+        return true;
+    }
+    if (ed.face == .fm) {
+        // the SID row is one cell: it holds (LEFT out of it would land
+        // in the rack from the far right of the table)
+        if (ed.fm_row == FM_SID_ROW) return true;
+        const want = @as(i32, ed.fm_col) + dx;
+        if (want < 0) return false; // off the left edge: back to the rack
+        if (want < fmCols(p, ed.fm_row)) ed.fm_col = @intCast(want);
         return true;
     }
     if (ed.face != .tables) {
@@ -1049,6 +1672,10 @@ pub const What = union(enum) {
     /// macro is addressed and then ranged, which is three presses on
     /// one object. Row 0 is VELOCITY's.
     bind: u8,
+    /// XXX.2b — the WHOLE FM section, one object per record: an
+    /// algorithm is picked and then dialed, and the record is the
+    /// section before and after (`FmPatch`, ~150 bytes).
+    fm,
 };
 
 pub const Action = union(enum) {
@@ -1091,6 +1718,7 @@ pub fn key(ed: *Editor, p: *const Patch, out: *Patch, ch: u8) Action {
     if (onStrip(ed.zone)) return .pass;
     if (ed.face == .macro) return macroKey(ed, p, out, ch);
     if (ed.face == .mod) return modKey(ed, p, out, ch);
+    if (ed.face == .fm) return fmKey(ed, p, out, ch);
     if (ed.face == .voice) return voiceKey(ed, p, out, ch);
     if (ed.zone == .head) return headKey(ed, p, out, ch);
     return stepKey(ed, p, out, ch);
@@ -1644,6 +2272,7 @@ pub fn nudge(ed: *Editor, p: *const Patch, out: *Patch, delta: i32, coarse: bool
     ed.digits = 0;
     if (ed.face == .macro) return macroNudge(ed, p, out, delta, coarse);
     if (ed.face == .mod) return modNudge(ed, p, out, delta, coarse);
+    if (ed.face == .fm) return fmNudge(ed, p, out, delta, coarse);
     if (ed.face == .voice) {
         const s = slotOf(ed.cur);
         if (s.kind == .text) return .pass;
@@ -1823,6 +2452,17 @@ pub fn command(ed: *Editor, p: *const Patch, out: *Patch, cmd: Cmd) Action {
         macroStore(out, row, col, 0);
         return .{ .write = .{ .bind = row } };
     }
+    if (ed.face == .fm) {
+        // the three clearing verbs put the cell back: an amount to 0
+        // (OFF), an operator field to `FmOp{}`'s own. ENTER inserts
+        // nothing here — there are no rows to make.
+        if (cmd != .clear and cmd != .delete and cmd != .backspace) return .pass;
+        const c = fmAt(p, ed.fm_row, ed.fm_col);
+        fmStore(out, c, fmClearValue(c) orelse return .pass);
+        ed.typing = false;
+        ed.digits = 0;
+        return .{ .write = .fm };
+    }
     if (ed.face == .mod) {
         // BACKSPACE / DELETE clears the cell under the cursor — and on a
         // route's DESTINATION that is how a route is switched off, since
@@ -1958,6 +2598,7 @@ pub fn describe(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
         return "OSC: the scope band - normal, large, held scale, off - it draws what the keyboard plays (ALT+O does the same)";
     if (ed.face == .mod) return describeMod(p, ed, buf);
     if (ed.face == .macro) return describeMacro(p, ed, buf);
+    if (ed.face == .fm) return describeFm(p, ed, buf);
     if (ed.face == .voice) return describeField(p, slotOf(ed.cur).f);
     if (ed.zone == .head) return describeHead(p, ed, buf);
     return describeStep(p, ed, buf);
@@ -2371,11 +3012,12 @@ test "dustedit: the faces, and the strip is a cursor stop" {
     try t.expect(!moveHoriz(&ed, &p, -1));
     try t.expectEqual(Face.voice, ed.face);
     // ... and one RIGHT past the LAST face lands on XVIII.h's [OSC],
-    // which m64 put BESIDE MACRO (s116b) — so the cursor's walk is the
-    // order the row reads. It is on the strip row for every road that
+    // which m64 put BESIDE the faces (s116b) — so the cursor's walk is
+    // the order the row reads. It is on the strip row for every road that
     // asks: no digit, no nudge, no picker, and UP leaves for the rack.
-    for (0..4) |_| _ = moveHoriz(&ed, &p, 1);
-    try t.expectEqual(Face.macro, ed.face);
+    // XXX.2b's FM is the last face now, one past MACRO.
+    for (0..5) |_| _ = moveHoriz(&ed, &p, 1);
+    try t.expectEqual(Face.fm, ed.face);
     try t.expectEqual(Zone.osc, ed.zone);
     try t.expect(onStrip(ed.zone));
     try t.expect(!moveVert(&ed, &p, -1));
@@ -2393,15 +3035,15 @@ test "dustedit: the faces, and the strip is a cursor stop" {
     try t.expectEqual(Zone.osc, ed.zone);
     _ = moveHoriz(&ed, &p, -1);
     try t.expectEqual(Zone.strip, ed.zone);
-    try t.expectEqual(Face.macro, ed.face);
+    try t.expectEqual(Face.fm, ed.face);
     // DOWN from the chip steps into the face like the strip does
     ed.zone = .syn;
     try t.expect(moveVert(&ed, &p, 1));
     try t.expectEqual(Zone.steps, ed.zone);
     ed.zone = .strip;
     ed.face = .voice;
-    // ... and as of XIII.e every one of the four is BUILT: nothing on
-    // this strip is a card that names a letter any more
+    // ... and as of XIII.e every face is BUILT (XXX.2b's FM with them):
+    // nothing on this strip is a card that names a letter any more
     for (std.enums.values(Face)) |f|
         try t.expectEqual(@as(?[]const u8, null), f.pending());
 }
@@ -3233,4 +3875,309 @@ test "s102: onTextField — NAME and the macro LABEL are text, the rest is the p
         }
     }
     try t.expect(found_text);
+}
+
+// ------------------------------------------------------- XXX.2b THE FM FACE
+
+fn fmPatch() Patch {
+    var p = dust.defaultPatch();
+    p.fm.on = true;
+    p.fm.setAlgo(.bend);
+    p.fm.ops[0].ratio = 2.76;
+    return p;
+}
+
+fn fmEd(row: u8, col: u8) Editor {
+    return .{ .face = .fm, .zone = .steps, .fm_row = row, .fm_col = col };
+}
+
+test "dustedit: the FM face walks eight rows, the SID row keeps the column" {
+    var p = fmPatch();
+    var ed = Editor{ .face = .fm, .zone = .strip };
+    // DOWN off the strip lands on row 0, UP from row 0 goes back to it
+    try t.expect(moveVert(&ed, &p, 1));
+    try t.expectEqual(Zone.steps, ed.zone);
+    try t.expectEqual(FmCell.on, fmAt(&p, ed.fm_row, ed.fm_col));
+    _ = moveHoriz(&ed, &p, 1);
+    try t.expectEqual(FmCell.algo, fmAt(&p, ed.fm_row, ed.fm_col));
+    _ = moveHoriz(&ed, &p, 1); // row 0 has two cells: the edge holds
+    try t.expectEqual(FmCell.algo, fmAt(&p, ed.fm_row, ed.fm_col));
+    _ = moveVert(&ed, &p, 1);
+    try t.expectEqual(FmCell.floor, fmAt(&p, ed.fm_row, ed.fm_col));
+    _ = moveHoriz(&ed, &p, 1);
+    try t.expectEqual(FmCell.lock, fmAt(&p, ed.fm_row, ed.fm_col));
+    // the LINK row is the algorithm's three edges (BEND: op2>op1,
+    // op1>bend, op3>bend), so column 2 survives the step down
+    _ = moveVert(&ed, &p, 1);
+    try t.expectEqual(FmCell{ .link = 2 }, fmAt(&p, ed.fm_row, ed.fm_col));
+    // ... into the table, across it to HEARD
+    _ = moveVert(&ed, &p, 1);
+    try t.expectEqual(FM_OP_ROW, ed.fm_row);
+    for (0..20) |_| _ = moveHoriz(&ed, &p, 1);
+    try t.expectEqual(@as(u8, FM_OP_COLS - 1), ed.fm_col);
+    // walk the column back to DETUNE, then down to the SID: its ONE cell
+    // is HEARD, LEFT/RIGHT hold there, and UP returns to DETUNE
+    for (0..6) |_| _ = moveHoriz(&ed, &p, -1);
+    try t.expectEqual(@as(u8, @intFromEnum(FmCol.detune)), ed.fm_col);
+    for (0..10) |_| _ = moveVert(&ed, &p, 1);
+    try t.expectEqual(FM_SID_ROW, ed.fm_row);
+    try t.expectEqual(FmCell.sid_heard, fmAt(&p, ed.fm_row, ed.fm_col));
+    try t.expect(moveHoriz(&ed, &p, -1));
+    try t.expectEqual(FM_SID_ROW, ed.fm_row);
+    try t.expectEqual(@as(?u8, @intFromEnum(FmCol.heard)), fmTableCol(&ed));
+    _ = moveVert(&ed, &p, -1);
+    try t.expectEqual(FmCell{ .op = .{ .i = 3, .col = .detune } }, fmAt(&p, ed.fm_row, ed.fm_col));
+    // LEFT off the table's first column leaves for the rack
+    for (0..3) |_| _ = moveHoriz(&ed, &p, -1);
+    try t.expect(!moveHoriz(&ed, &p, -1));
+    // UP from row 0 is the strip
+    ed.fm_row = 0;
+    _ = moveVert(&ed, &p, -1);
+    try t.expectEqual(Zone.strip, ed.zone);
+}
+
+test "dustedit: FM cells type fixed-point and nudge LSDJ, on their own rails" {
+    var p = fmPatch();
+    var out = p;
+    // RATIO x1000: `2760` is 2.760, the digits shift in
+    var ed = fmEd(FM_OP_ROW + 1, @intFromEnum(FmCol.ratio));
+    for ("2760") |ch| {
+        try t.expectEqual(Action{ .write = .fm }, key(&ed, &p, &out, ch));
+        p = out;
+    }
+    try t.expectApproxEqAbs(@as(f32, 2.76), p.fm.ops[1].ratio, 1e-6);
+    var buf: [32]u8 = undefined;
+    try t.expectEqualStrings("2.760", fmText(&p, fmAt(&p, ed.fm_row, ed.fm_col), &buf));
+    // fine is one raw step, coarse a whole ratio; the rails hold
+    _ = nudge(&ed, &p, &out, 1, false);
+    p = out;
+    try t.expectEqualStrings("2.761", fmText(&p, fmAt(&p, ed.fm_row, ed.fm_col), &buf));
+    _ = nudge(&ed, &p, &out, 1, true);
+    p = out;
+    try t.expectEqualStrings("3.761", fmText(&p, fmAt(&p, ed.fm_row, ed.fm_col), &buf));
+    for (0..100) |_| {
+        _ = nudge(&ed, &p, &out, -1, true);
+        p = out;
+    }
+    try t.expectEqualStrings("0.001", fmText(&p, fmAt(&p, ed.fm_row, ed.fm_col), &buf));
+    for (0..100) |_| {
+        _ = nudge(&ed, &p, &out, 1, true);
+        p = out;
+    }
+    try t.expectEqualStrings("64.000", fmText(&p, fmAt(&p, ed.fm_row, ed.fm_col), &buf));
+    // `.` clears to the operator's own default
+    _ = key(&ed, &p, &out, '.');
+    p = out;
+    try t.expectEqual(@as(f32, 1), p.fm.ops[1].ratio);
+
+    // every coarse step the spec names, one nudge each
+    const Case = struct { cell: FmCell, coarse: i32 };
+    const cases = [_]Case{
+        .{ .cell = .carrier, .coarse = 100 }, // 1.00
+        .{ .cell = .{ .link = 0 }, .coarse = 100 }, // OP2>OP1: an index, 1.00
+        .{ .cell = .{ .op = .{ .i = 0, .col = .detune } }, .coarse = 100 }, // a semitone
+        .{ .cell = .{ .op = .{ .i = 0, .col = .a } }, .coarse = 100 }, // ms
+        .{ .cell = .{ .op = .{ .i = 0, .col = .s } }, .coarse = 10 },
+        .{ .cell = .{ .op = .{ .i = 0, .col = .fdbk } }, .coarse = 10 }, // 0.10
+        .{ .cell = .{ .op = .{ .i = 0, .col = .heard } }, .coarse = 10 },
+        .{ .cell = .sid_heard, .coarse = 10 },
+    };
+    for (cases) |cs| try t.expectEqual(cs.coarse, fmSpec(&p, cs.cell).coarse);
+    // a link INTO the SID is whole % (±10000) with a coarse step of 10
+    var q = p;
+    q.fm.setAlgo(.sid_last); // op3>op2, op2>op1, op1>sid
+    try t.expect(fmLinkIntoSid(&q, 2));
+    try t.expectEqual(@as(i32, 10), fmSpec(&q, .{ .link = 2 }).coarse);
+    try t.expectEqual(@as(i32, 10000), fmSpec(&q, .{ .link = 2 }).max);
+    try t.expectEqualStrings("100", fmText(&q, .{ .link = 2 }, &buf));
+    try t.expectEqualStrings("1.50", fmText(&q, .{ .link = 1 }, &buf));
+    // S stops at 100, a signed cell takes `-`
+    ed = fmEd(FM_OP_ROW, @intFromEnum(FmCol.s));
+    for (0..20) |_| {
+        _ = nudge(&ed, &p, &out, 1, true);
+        p = out;
+    }
+    try t.expectEqual(@as(u16, 100), p.fm.ops[0].env[2]);
+    ed = fmEd(FM_OP_ROW, @intFromEnum(FmCol.fdbk));
+    for ("150") |ch| {
+        _ = key(&ed, &p, &out, ch);
+        p = out;
+    }
+    _ = key(&ed, &p, &out, '-');
+    p = out;
+    try t.expectApproxEqAbs(@as(f32, -1.5), p.fm.fb[0], 1e-6);
+    try t.expectEqualStrings("-1.50", fmText(&p, fmAt(&p, ed.fm_row, ed.fm_col), &buf));
+    // FIXED: 0 follows the note and reads `--`; x10 Hz otherwise
+    ed = fmEd(FM_OP_ROW, @intFromEnum(FmCol.fixed));
+    try t.expectEqualStrings("--", fmText(&p, fmAt(&p, ed.fm_row, ed.fm_col), &buf));
+    for ("4400") |ch| {
+        _ = key(&ed, &p, &out, ch);
+        p = out;
+    }
+    try t.expectEqual(@as(f32, 440), p.fm.ops[0].hz);
+    try t.expectEqualStrings("440.0", fmText(&p, fmAt(&p, ed.fm_row, ed.fm_col), &buf));
+    // ... and the RATIO beside it greys: a fixed frequency overrides it
+    try t.expect(fmCellOff(&p, .{ .op = .{ .i = 0, .col = .ratio } }));
+    // a NaN from a hand-edited file reads 0 and never traps
+    p.fm.carrier = std.math.nan(f32);
+    try t.expectEqual(@as(i32, 1), fmValue(&p, .carrier));
+}
+
+test "dustedit: ALGO picks through setAlgo, and LINK draws its edges only" {
+    var p = fmPatch();
+    var out = p;
+    p.fm.amt = .{ 9, 9, 9, 9 };
+    var ed = fmEd(0, 1);
+    _ = nudge(&ed, &p, &out, 1, false); // BEND -> FEEDBACK
+    try t.expectEqual(dust.FmAlgo.feedback, out.fm.algo);
+    // a fresh pick brings its OWN amounts and mix
+    try t.expectEqual(fm.ALGOS[4].amt, out.fm.amt);
+    try t.expectEqual(fm.ALGOS[4].out, out.fm.out);
+    // the operators are not the algorithm's: they stay as dialed
+    try t.expectEqual(p.fm.ops, out.fm.ops);
+    // cycling wraps both ways
+    p = out;
+    _ = nudge(&ed, &p, &out, 2, false);
+    try t.expectEqual(dust.FmAlgo.sid_last, out.fm.algo);
+    // a typed digit is the algorithm's number
+    _ = key(&ed, &p, &out, '3');
+    try t.expectEqual(dust.FmAlgo.bend, out.fm.algo);
+    // the LINK row's width is the picked algorithm's non-null edges
+    const want = [_]u8{ 3, 2, 3, 3, 3, 3 };
+    for (want, 0..) |n, a| {
+        var q = p;
+        q.fm.setAlgo(@enumFromInt(a));
+        try t.expectEqual(n, fmEdgeCount(&q));
+        try t.expectEqual(n, fmCols(&q, FM_LINK_ROW));
+        // ... and a LINK names exactly its edge's amount
+        for (0..n) |k| {
+            const e = fmEdgeIndex(&q, @intCast(k)).?;
+            try t.expect(fm.ALGOS[a].edges[e] != null);
+        }
+    }
+    // the cursor on a LINK column the new algorithm lacks is clamped
+    p.fm.setAlgo(.bend);
+    ed = fmEd(FM_LINK_ROW, 2);
+    p.fm.setAlgo(.sid_first); // two edges
+    clamp(&ed, &p);
+    try t.expectEqual(@as(u8, 1), ed.fm_col);
+}
+
+test "dustedit: WAVE cycles the eight, and a foreign duty reads pNN" {
+    var p = fmPatch();
+    var out = p;
+    var buf: [8]u8 = undefined;
+    const ed = fmEd(FM_OP_ROW, @intFromEnum(FmCol.wave));
+    var e2 = ed;
+    const names = [_][]const u8{ "sine", "tri", "saw", "square", "p10", "p25", "p75", "p90", "sine" };
+    for (names) |nm| {
+        try t.expectEqualStrings(nm, fmWaveName(&p.fm.ops[0], &buf));
+        _ = nudge(&e2, &p, &out, 1, false);
+        p = out;
+    }
+    p.fm.ops[0].wave = .pulse;
+    p.fm.ops[0].duty = 40;
+    try t.expectEqualStrings("p40", fmWaveName(&p.fm.ops[0], &buf));
+    try t.expectEqual(@as(i32, 5), fmWaveIndex(&p.fm.ops[0])); // nearest: p25
+    _ = nudge(&e2, &p, &out, 1, false);
+    try t.expectEqual(@as(u8, 75), out.fm.ops[0].duty);
+}
+
+test "dustedit: the sideways scroll is stateless - its first column at 55 and 75" {
+    // 100 columns leave the pane 75: the whole table, whatever the cursor
+    try t.expect(FM_TAB_W <= 75);
+    for (0..FM_OP_COLS) |k| try t.expectEqual(@as(u8, 0), fmFirstCol(@intCast(k), 75));
+    try t.expectEqual(@as(u8, FM_OP_COLS), fmColsShown(0, 75));
+    // 80 columns leave it 55: WAVE..S from the left, and the table moves
+    // only once the cursor's cell would leave the pane
+    const want = [FM_OP_COLS]u8{ 0, 0, 0, 0, 0, 0, 0, 1, 2, 3 };
+    for (want, 0..) |f, k| {
+        try t.expectEqual(f, fmFirstCol(@intCast(k), 55));
+        // the cursor's whole cell is always shown
+        try t.expect(k >= f and k < @as(usize, f) + fmColsShown(f, 55));
+    }
+    try t.expectEqual(@as(u8, 7), fmColsShown(0, 55)); // WAVE..S
+    try t.expectEqual(@as(u8, 7), fmColsShown(3, 55)); // DETUNE..HEARD
+    // no cursor in the table (rows 0..2, the strip): the table's head
+    try t.expectEqual(@as(u8, 0), fmFirstCol(null, 55));
+    // the SID row scrolls to its HEARD
+    var ed = fmEd(FM_SID_ROW, 0);
+    try t.expectEqual(@as(u8, 3), fmFirstCol(fmTableCol(&ed), 55));
+    ed.fm_row = 1;
+    try t.expectEqual(@as(?u8, null), fmTableCol(&ed));
+}
+
+test "dustedit: the FM greys - FM off, an unused operator, FLOOR/LOCK" {
+    var p = fmPatch();
+    // BEND uses op1..op3 (edges) and hears the SID: op4 is unused
+    for (0..3) |i| try t.expect(fmOpUsed(&p, i));
+    try t.expect(!fmOpUsed(&p, 3));
+    // ... until it is heard or feeds itself
+    p.fm.out[3] = 0.5;
+    try t.expect(fmOpUsed(&p, 3));
+    p.fm.out[3] = 0;
+    p.fm.fb[3] = 0.25;
+    try t.expect(fmOpUsed(&p, 3));
+    // FLOOR and LOCK act only on a register something goes INTO
+    try t.expect(!fmIntoSid(&p)); // BEND bends the output
+    p.fm.setAlgo(.sid_last);
+    try t.expect(fmIntoSid(&p));
+    // an amount at 0 is OFF
+    try t.expect(fmCellOff(&p, .{ .link = 0 })); // op3>op2 at 0
+    try t.expect(!fmCellOff(&p, .{ .link = 1 }));
+}
+
+test "dustedit: every FM stop explains itself, and the clears put back defaults" {
+    var buf: [192]u8 = undefined;
+    for ([_]bool{ true, false }) |on| {
+        for (0..fm.ALGOS.len) |a| {
+            var p = fmPatch();
+            p.fm.on = on;
+            p.fm.setAlgo(@enumFromInt(a));
+            for (0..FM_ROWS) |row| {
+                for (0..fmCols(&p, @intCast(row))) |col| {
+                    const ed = fmEd(@intCast(row), @intCast(col));
+                    const d = describe(&p, &ed, &buf);
+                    try t.expect(d.len > 12);
+                    try t.expect(std.mem.indexOf(u8, d, "?") == null);
+                }
+            }
+        }
+    }
+    // BACKSPACE on a link turns it off; on an envelope stage, FmOp{}'s own
+    var p = fmPatch();
+    var out = p;
+    var ed = fmEd(FM_LINK_ROW, 1); // OP1>BEND 3.00
+    try t.expectEqual(Action{ .write = .fm }, command(&ed, &p, &out, .backspace));
+    try t.expectEqual(@as(f32, 0), out.fm.amt[1]);
+    p.fm.ops[2].env[3] = 1234;
+    ed = fmEd(FM_OP_ROW + 2, @intFromEnum(FmCol.r));
+    _ = command(&ed, &p, &out, .delete);
+    try t.expectEqual((dust.FmOp{}).env[3], out.fm.ops[2].env[3]);
+    // ALGO has nothing to clear, and ENTER makes no rows here
+    ed = fmEd(0, 1);
+    try t.expectEqual(Action.pass, command(&ed, &p, &out, .clear));
+    ed = fmEd(FM_OP_ROW, 0);
+    try t.expectEqual(Action.pass, command(&ed, &p, &out, .insert_below));
+    // the FM face is never a text field, never a picker
+    try t.expect(!onTextField(&ed, &p));
+    try t.expectEqual(@as(?Pick, null), pickAt(&ed));
+}
+
+test "dustedit: the SID row reads its wave off the VOICE face, never owns it" {
+    var p = dust.defaultPatch(); // THREE SAWS: $20 on all three
+    var buf: [64]u8 = undefined;
+    try t.expectEqualStrings("saw", sidWaveText(&p, &buf));
+    p.wave_base = .{ 0x10, 0x10, 0x10 };
+    try t.expectEqualStrings("tri", sidWaveText(&p, &buf));
+    // the voices disagree: each one's, in voice order
+    p.wave_base = .{ 0x10, 0x20, 0x41 }; // the gate bit is never the patch's
+    try t.expectEqualStrings("tri / saw / pulse", sidWaveText(&p, &buf));
+    // a combined wave in the VOICE face's letters; ring/sync/test as words
+    p.wave_base = .{ 0x64, 0x64, 0x64 };
+    try t.expectEqualStrings("PS ring", sidWaveText(&p, &buf));
+    p.wave_base = .{ 0x12, 0x18, 0x00 };
+    try t.expectEqualStrings("tri sync / tri test / none", sidWaveText(&p, &buf));
+    // a short buffer cuts, it never traps
+    try t.expectEqualStrings("tri sync", sidWaveText(&p, buf[0..10]));
 }

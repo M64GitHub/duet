@@ -71,6 +71,13 @@ SHOTS = {
     "dust": ("f4 tab right", "tests/corpus/dust/dust-demo.zon"),
     "dust-tables": ("f4 tab right up right right", "tests/corpus/dust/dust-demo.zon"),
     "dust-mod": ("f4 tab right up right right right", "tests/corpus/dust/dust-demo.zon"),
+    # XXX.2b THE FM FACE (s174): the cursor at the table's head, on R
+    # (the first column the 80-column scroll moves for) and on HEARD
+    "dust-fm": ("f4 tab right up right right right right down down down down", "tests/corpus/dust/dust-fm.zon"),
+    "dust-fm-r": ("f4 tab right up right right right right down down down down"
+                  " right right right right right right right", "tests/corpus/dust/dust-fm.zon"),
+    "dust-fm-heard": ("f4 tab right up right right right right down down down down"
+                      " right right right right right right right right right", "tests/corpus/dust/dust-fm.zon"),
     "dusk": ("f4 tab right", "tests/corpus/dusk/acid-demo.zon"),
     "dusk-mod": ("f4 tab right up right right right", "tests/corpus/dusk/acid-demo.zon"),
     "viz": ("cdown cdown", DEMO),
