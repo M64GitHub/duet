@@ -1458,6 +1458,33 @@ def dust_fm_macro(path):
     print(f"wrote {path} ({n} bytes)")
 
 
+def dust_fm_sidin(path):
+    """XXX Phase 3 THE SID IN ROW: FM onto the chip's own registers, one
+    target a column, one after the other so each is heard alone.
+
+    SYN1 (rows 0-15)  D01 PW FM    pulse voices, OP1 at the note swinging
+                                   the pulse width every sample
+    SYN2 (rows 16-31) D02 CUT FM   a resonant low-pass on a saw, OP1 at the
+                                   note swinging the cutoff
+    SYN3 (rows 32-47) D03 SYNC     a saw at carrier 2.50, hard-synced to OP1
+                                   at the note (the pitch is the master's)
+
+    The A/B is the same file with the three targets unset.
+
+    Play with:  duet tests/corpus/dust/dust-fm-sidin.zon
+    """
+    s = Song("xxx.3 fm onto the sid", speed=6, tempo=125)
+    p = s.pattern(rows=48)
+    line = ["C-3", "C-3", "G-2", "A#2"]
+    for col, start in ((48, 0), (49, 16), (50, 32)):
+        for i, n in enumerate(line):
+            p.set(start + i * 4, col, note=n, ins=col - 47)
+        p.set(start + 15, col, note="===")
+    s.orders = [0]
+    n = s.write(path)
+    print(f"wrote {path} ({n} bytes)")
+
+
 def dust_ampenv(path):
     """XIII.e++ THE AMP ENVELOPE: the three things `SRC env` can say that
     nothing before it could, one armed slot each.
@@ -3115,6 +3142,9 @@ def main():
         return
     if len(sys.argv) == 3 and sys.argv[1] == "dust-dialect":
         dust_dialect(sys.argv[2])
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "dust-fm-sidin":
+        dust_fm_sidin(sys.argv[2])
         return
     if len(sys.argv) == 3 and sys.argv[1] == "dust-fm-macro":
         dust_fm_macro(sys.argv[2])

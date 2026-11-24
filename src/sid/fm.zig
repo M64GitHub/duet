@@ -538,6 +538,25 @@ pub const Graph = struct {
     out: [MAX_OPS + 1]f64 = .{ 0, 0, 0, 0, 1 },
     floor: Floor = .clamp,
     lock: bool = true,
+    /// XXX Phase 3 — THE SID'S OWN TARGETS (m64, s174: one SID row, one
+    /// source each). An audio-rate offset on the voice's PULSE WIDTH
+    /// register (12-bit units) and on the chip's filter CUTOFF (11-bit
+    /// units), each from ONE source — an operator, or the SID's own sound
+    /// one sample late; and a HARD SYNC from one operator's cycle (its
+    /// phase wrapping restarts the SID voice). Null is none.
+    pw_src: ?Node = null,
+    pw_amt: f64 = 0,
+    cut_src: ?Node = null,
+    cut_amt: f64 = 0,
+    sync_src: ?usize = null,
+
+    /// Does the pulse width / the cutoff take an offset at all?
+    pub fn pwOn(self: *const Graph) bool {
+        return self.pw_src != null and self.pw_amt != 0;
+    }
+    pub fn cutOn(self: *const Graph) bool {
+        return self.cut_src != null and self.cut_amt != 0;
+    }
 
     pub fn connect(self: *Graph, from: Node, to: Node, amount: f64) error{ TooMany, NotASource }!void {
         if (from == .bend) return error.NotASource;
@@ -553,9 +572,13 @@ pub const Graph = struct {
         return g;
     }
 
-    /// an operator that is heard or takes part in a connection
+    /// an operator that is heard, takes part in a connection, or feeds one
+    /// of the SID's own targets
     pub fn opUsed(self: *const Graph, i: usize) bool {
         if (self.out[i] != 0) return true;
+        if (self.pwOn() and self.pw_src.? == @as(Node, @enumFromInt(i))) return true;
+        if (self.cutOn() and self.cut_src.? == @as(Node, @enumFromInt(i))) return true;
+        if (self.sync_src) |k| if (k == i) return true;
         for (self.conns[0..self.n]) |c| {
             if (@intFromEnum(c.from) == i or @intFromEnum(c.to) == i) return true;
         }
@@ -729,6 +752,8 @@ pub const GraphVoice = struct {
     bending: bool = false,
     tau0: f64 = 0,
     w: usize = 0,
+    /// Phase 3: the sync source's cycle wrapped this sample
+    sync_now: bool = false,
 
     pub fn init(g: Graph, rate: f64, bufs: Bufs) GraphVoice {
         var v: GraphVoice = .{ .g = g, .rate = rate, .ring = bufs.bend, .lbuf = bufs.lock };
@@ -755,6 +780,7 @@ pub const GraphVoice = struct {
             self.y2[i] = 0;
             self.env[i].gateOn();
         }
+        self.sync_now = false;
         self.sid1 = 0;
         self.lock_ex = 0;
         self.lock_len = @min(lockLen(&self.g, self.rate, note_hz, carrier), @max(self.lbuf.len, 1));
@@ -831,8 +857,34 @@ pub const GraphVoice = struct {
             const o = self.g.ops[k];
             const m = modValue(o.wave, self.phase[k] +% turnsToPhase(off / (2.0 * std.math.pi)), o.duty);
             self.y[k] = lvl * (@as(f64, @floatFromInt(m)) / 32768.0);
+            const before = self.phase[k];
             self.phase[k] +%= self.inc[k];
+            // Phase 3: THE SYNC is the operator's own cycle, unmodulated —
+            // its accumulator wrapping is a new period of the master
+            if (self.g.sync_src) |si| {
+                if (si == k and self.phase[k] < before) self.sync_now = true;
+            }
         }
+    }
+
+    /// Phase 3 — the offset on the pulse width register this sample, in its
+    /// 12-bit units (0 when nothing feeds it). Call after `ops()`.
+    pub fn pwOff(self: *const GraphVoice) f64 {
+        if (!self.g.pwOn()) return 0;
+        return self.g.pw_amt * self.src(self.g.pw_src.?, null, self.sid1);
+    }
+
+    /// ... and on the filter cutoff, in its 11-bit units.
+    pub fn cutOff(self: *const GraphVoice) f64 {
+        if (!self.g.cutOn()) return 0;
+        return self.g.cut_amt * self.src(self.g.cut_src.?, null, self.sid1);
+    }
+
+    /// Did the sync source start a new cycle this sample? Asking clears it.
+    pub fn takeSync(self: *GraphVoice) bool {
+        const s = self.sync_now;
+        self.sync_now = false;
+        return s;
     }
 
     /// The frequency register for this sample: the carrier, plus every
@@ -1285,4 +1337,43 @@ test "fm graph: retune keeps a sounding voice's phase, setPitch moves the ratios
     v.setPitch(110, 1);
     try t.expectEqual(phaseInc(220, 48000), v.inc[0]);
     try t.expectEqual(ph, v.phase[0]);
+}
+
+test "fm graph: Phase 3 — the SID IN targets, and a sync on the operator's own cycle" {
+    var lk: [4800]f64 = undefined;
+    var ring: [64]f64 = undefined;
+    // nothing set: no offset, no sync, and no operator woken for them
+    var g: Graph = .{};
+    g.out = .{ 0, 0, 0, 0, 1 };
+    try std.testing.expect(!g.pwOn() and !g.cutOn());
+    try std.testing.expect(!g.opUsed(1));
+    // PW from op2, CUT from op2 too, SYNC from op3: both are in use now
+    g.pw_src = .op2;
+    g.pw_amt = 1000;
+    g.cut_src = .op2;
+    g.cut_amt = -400;
+    g.sync_src = 2;
+    try std.testing.expect(g.opUsed(1) and g.opUsed(2));
+    g.ops[2].ratio = 1; // the master at the note: 375 Hz = 128 samples a cycle
+    var v = GraphVoice.init(g, 48000, .{ .bend = &ring, .lock = &lk });
+    v.noteOn(375.0, 2.5);
+    var syncs: usize = 0;
+    var pw_peak: f64 = 0;
+    for (0..4800) |_| {
+        v.ops();
+        // the offsets are the source this sample times the amount
+        try std.testing.expectApproxEqAbs(1000 * v.y[1], v.pwOff(), 1e-9);
+        try std.testing.expectApproxEqAbs(-400 * v.y[1], v.cutOff(), 1e-9);
+        pw_peak = @max(pw_peak, @abs(v.pwOff()));
+        if (v.takeSync()) syncs += 1;
+        try std.testing.expect(!v.takeSync()); // asking clears it
+        _ = v.sidReg();
+        _ = v.mix(0);
+    }
+    // 4800 samples of a 128-sample cycle: 37 wraps (the 38th is at 4864)
+    try std.testing.expectEqual(@as(usize, 37), syncs);
+    try std.testing.expect(pw_peak > 900); // a sine at full level swings the whole amount
+    // an amount of 0 is no target, whatever the source
+    g.pw_amt = 0;
+    try std.testing.expect(!g.pwOn());
 }

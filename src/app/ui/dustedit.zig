@@ -774,10 +774,13 @@ pub fn macroStore(p: *Patch, row: u8, col: u8, raw: i32) void {
 
 const fm = duet.sid.fm;
 
-pub const FM_ROWS: u8 = 8;
+pub const FM_ROWS: u8 = 9;
 pub const FM_LINK_ROW: u8 = 2;
-pub const FM_OP_ROW: u8 = 3; // OP1; OP2..OP4 follow
-pub const FM_SID_ROW: u8 = 7;
+/// Phase 3 (m64, s174: one SID row, one source each) — PW, CUT, SYNC
+pub const FM_SIDIN_ROW: u8 = 3;
+pub const FM_SIDIN_COLS: u8 = 5;
+pub const FM_OP_ROW: u8 = 4; // OP1; OP2..OP4 follow
+pub const FM_SID_ROW: u8 = 8;
 pub const FM_OP_COLS: u8 = 10;
 pub const FmCol = enum(u8) { wave, ratio, fixed, detune, a, d, s, r, fdbk, heard };
 
@@ -829,6 +832,12 @@ pub const FmCell = union(enum) {
     floor,
     lock,
     link: u8,
+    // Phase 3 — the SID IN row
+    pw_src,
+    pw_amt,
+    cut_src,
+    cut_amt,
+    sync_src,
     op: struct { i: u8, col: FmCol },
     sid_heard,
 };
@@ -872,11 +881,15 @@ pub fn fmIntoSid(p: *const Patch) bool {
 }
 
 /// THE GREY RULE for an operator row: the algorithm draws no edge from or
-/// to it, it does not feed itself, and it is not heard — so nothing it is
-/// set to can reach the sound.
+/// to it, it does not feed itself, it is not heard and feeds none of the
+/// SID IN targets — so nothing it is set to can reach the sound.
 pub fn fmOpUsed(p: *const Patch, i: usize) bool {
     if (i >= fm.MAX_OPS) return false;
     if (p.fm.fb[i] != 0 or p.fm.out[i] != 0) return true;
+    const me: dust.FmSrc = @enumFromInt(i + 1);
+    if (p.fm.pw_src == me and p.fm.pw_amt != 0) return true;
+    if (p.fm.cut_src == me and p.fm.cut_amt != 0) return true;
+    if (p.fm.sync_src == me) return true;
     for (fmAlgo(p).edges) |e| {
         if (e) |ed| if (@intFromEnum(ed.from) == i or @intFromEnum(ed.to) == i) return true;
     }
@@ -888,6 +901,7 @@ pub fn fmCols(p: *const Patch, row: u8) u8 {
         0 => 2,
         1 => 3,
         FM_LINK_ROW => @max(fmEdgeCount(p), 1),
+        FM_SIDIN_ROW => FM_SIDIN_COLS,
         FM_SID_ROW => 1,
         else => FM_OP_COLS,
     };
@@ -905,6 +919,13 @@ pub fn fmAt(p: *const Patch, row: u8, col: u8) FmCell {
             else => .lock,
         },
         FM_LINK_ROW => .{ .link = @min(col, fmCols(p, FM_LINK_ROW) - 1) },
+        FM_SIDIN_ROW => switch (col) {
+            0 => .pw_src,
+            1 => .pw_amt,
+            2 => .cut_src,
+            3 => .cut_amt,
+            else => .sync_src,
+        },
         FM_SID_ROW => .sid_heard,
         else => .{ .op = .{
             .i = @min(row, FM_SID_ROW - 1) - FM_OP_ROW,
@@ -973,6 +994,13 @@ pub fn fmSpec(p: *const Patch, c: FmCell) Slot {
         else
             .{ .f = d, .row = 0, .col = 0, .kind = .sdec, .min = -6400, .max = 6400, .coarse = 100 },
         .sid_heard => .{ .f = d, .row = 0, .col = 0, .kind = .sdec, .min = -1600, .max = 1600, .coarse = 10 },
+        // the sources cycle --, OP1..OP4, SID; a SYNC takes an operator's
+        // cycle, so it stops at OP4. The amounts are the registers' own
+        // units, the VOICE face's PW and filter coarse steps
+        .pw_src, .cut_src => .{ .f = d, .row = 0, .col = 0, .kind = .cycle, .max = 5, .coarse = 1 },
+        .sync_src => .{ .f = d, .row = 0, .col = 0, .kind = .cycle, .max = 4, .coarse = 1 },
+        .pw_amt => .{ .f = d, .row = 0, .col = 0, .kind = .sdec, .min = -dust.FM_PW_MAX, .max = dust.FM_PW_MAX, .coarse = 256 },
+        .cut_amt => .{ .f = d, .row = 0, .col = 0, .kind = .sdec, .min = -dust.FM_CUT_MAX, .max = dust.FM_CUT_MAX, .coarse = 128 },
         .op => |o| switch (o.col) {
             .wave => .{ .f = d, .row = 0, .col = 0, .kind = .cycle, .max = FM_WAVES - 1, .coarse = 1 },
             .ratio => .{ .f = d, .row = 0, .col = 0, .kind = .dec, .min = 1, .max = 64000, .coarse = 1000 },
@@ -1010,6 +1038,11 @@ pub fn fmValue(p: *const Patch, c: FmCell) i32 {
         .carrier => fixOf(f.carrier, 100, s),
         .link => |k| if (fmEdgeIndex(p, k)) |e| fixOf(f.amt[e], linkScale(p, k), s) else 0,
         .sid_heard => fixOf(f.out[fm.MAX_OPS], 100, s),
+        .pw_src => @intFromEnum(f.pw_src),
+        .cut_src => @intFromEnum(f.cut_src),
+        .sync_src => @min(@intFromEnum(f.sync_src), 4),
+        .pw_amt => std.math.clamp(f.pw_amt, s.min, s.max),
+        .cut_amt => std.math.clamp(f.cut_amt, s.min, s.max),
         .op => |o| blk: {
             const op = &f.ops[@min(o.i, fm.MAX_OPS - 1)];
             const i = @min(o.i, fm.MAX_OPS - 1);
@@ -1050,6 +1083,11 @@ pub fn fmStore(p: *Patch, c: FmCell, raw: i32) void {
             f.amt[e] = @floatCast(@as(f64, vf) / linkScale(p, k));
         },
         .sid_heard => f.out[fm.MAX_OPS] = vf / 100,
+        .pw_src => f.pw_src = @enumFromInt(@as(u8, @intCast(v))),
+        .cut_src => f.cut_src = @enumFromInt(@as(u8, @intCast(v))),
+        .sync_src => f.sync_src = @enumFromInt(@as(u8, @intCast(v))),
+        .pw_amt => f.pw_amt = @intCast(v),
+        .cut_amt => f.cut_amt = @intCast(v),
         .op => |o| {
             const i = @min(o.i, fm.MAX_OPS - 1);
             const op = &f.ops[i];
@@ -1081,6 +1119,7 @@ fn fmClearValue(c: FmCell) ?i32 {
         .floor => 0,
         .carrier => 100,
         .link, .sid_heard => 0,
+        .pw_src, .pw_amt, .cut_src, .cut_amt, .sync_src => 0,
         .op => |o| switch (o.col) {
             .wave => 0,
             .ratio => 1000,
@@ -1098,6 +1137,10 @@ fn fmClearValue(c: FmCell) ?i32 {
 pub fn fmCellOff(p: *const Patch, c: FmCell) bool {
     return switch (c) {
         .link, .sid_heard => fmValue(p, c) == 0,
+        // a target with no source, or a source with no amount, is off
+        .pw_src, .pw_amt => p.fm.pw_src == .none or p.fm.pw_amt == 0,
+        .cut_src, .cut_amt => p.fm.cut_src == .none or p.fm.cut_amt == 0,
+        .sync_src => p.fm.sync_src == .none,
         .op => |o| switch (o.col) {
             .fixed, .fdbk, .heard => fmValue(p, c) == 0,
             // a fixed frequency overrides the ratio
@@ -1150,6 +1193,10 @@ pub fn fmText(p: *const Patch, c: FmCell, buf: []u8) []const u8 {
         else
             fixText(buf, v, 2),
         .sid_heard => fixText(buf, v, 2),
+        .pw_src => fmSrcName(p.fm.pw_src),
+        .cut_src => fmSrcName(p.fm.cut_src),
+        .sync_src => fmSrcName(p.fm.sync_src),
+        .pw_amt, .cut_amt => std.fmt.bufPrint(buf, "{s}{d}", .{ @as([]const u8, if (v > 0) "+" else ""), v }) catch "?",
         .op => |o| switch (o.col) {
             .wave => fmWaveName(&p.fm.ops[@min(o.i, fm.MAX_OPS - 1)], buf),
             .ratio => fixText(buf, v, 3),
@@ -1214,6 +1261,18 @@ fn sidWaveName(b: u8, buf: []u8) ![]const u8 {
     if (b & 0x02 != 0) n += (try std.fmt.bufPrint(buf[n..], " sync", .{})).len;
     if (b & 0x08 != 0) n += (try std.fmt.bufPrint(buf[n..], " test", .{})).len;
     return buf[0..n];
+}
+
+/// A SID IN source as the face spells it.
+pub fn fmSrcName(s: dust.FmSrc) []const u8 {
+    return switch (s) {
+        .none => "--",
+        .op1 => "OP1",
+        .op2 => "OP2",
+        .op3 => "OP3",
+        .op4 => "OP4",
+        .sid => "SID",
+    };
 }
 
 /// `OP2>OP1`, the k-th edge's name.
@@ -1315,6 +1374,22 @@ fn describeFm(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
             } catch "a link";
         },
         .sid_heard => "the SID's level in the mix: 1.00 full, 0 not heard - its wave is set on VOICE",
+        .pw_src => "PW: what swings each voice's pulse width every sample - an operator, or the SID's own sound",
+        .pw_amt => if (p.fm.pw_src == .none)
+            "dim: PW has no source - pick one to its left"
+        else
+            "how far, in pulse-width steps over VOICE's PW - on a pulse voice; a source AT the note barely moves the edge",
+        .cut_src => "CUT: what swings the filter cutoff every sample - voice 1's operators (the chip has one filter)",
+        .cut_amt => if (p.fm.cut_src == .none)
+            "dim: CUT has no source - pick one to its left"
+        else
+            "how far, in cutoff units (0-2047) over the filter's own - heard through a voice the filter routes",
+        .sync_src => if (p.fm.sync_src == .none)
+            "SYNC: pick an operator - each of its cycles restarts the SID voice (hard sync)"
+        else
+            std.fmt.bufPrint(buf, "SYNC: {s}'s cycle restarts the SID - the pitch is {s}'s, CARRIER the timbre", .{
+                fmSrcName(p.fm.sync_src), fmSrcName(p.fm.sync_src),
+            }) catch "SYNC: hard sync",
         .op => |o| blk: {
             const n = @as(usize, o.i) + 1;
             if (!fmOpUsed(p, o.i) and o.col != .fdbk and o.col != .heard)
@@ -3891,7 +3966,7 @@ fn fmEd(row: u8, col: u8) Editor {
     return .{ .face = .fm, .zone = .steps, .fm_row = row, .fm_col = col };
 }
 
-test "dustedit: the FM face walks eight rows, the SID row keeps the column" {
+test "dustedit: the FM face walks nine rows, the SID row keeps the column" {
     var p = fmPatch();
     var ed = Editor{ .face = .fm, .zone = .strip };
     // DOWN off the strip lands on row 0, UP from row 0 goes back to it
@@ -3910,6 +3985,12 @@ test "dustedit: the FM face walks eight rows, the SID row keeps the column" {
     // op1>bend, op3>bend), so column 2 survives the step down
     _ = moveVert(&ed, &p, 1);
     try t.expectEqual(FmCell{ .link = 2 }, fmAt(&p, ed.fm_row, ed.fm_col));
+    // Phase 3's SID IN row: five cells, PW / CUT / SYNC, column 2 is CUT's source
+    _ = moveVert(&ed, &p, 1);
+    try t.expectEqual(FmCell.cut_src, fmAt(&p, ed.fm_row, ed.fm_col));
+    for (0..9) |_| _ = moveHoriz(&ed, &p, 1);
+    try t.expectEqual(FmCell.sync_src, fmAt(&p, ed.fm_row, ed.fm_col));
+    for (0..2) |_| _ = moveHoriz(&ed, &p, -1);
     // ... into the table, across it to HEARD
     _ = moveVert(&ed, &p, 1);
     try t.expectEqual(FM_OP_ROW, ed.fm_row);
@@ -4180,4 +4261,49 @@ test "dustedit: the SID row reads its wave off the VOICE face, never owns it" {
     try t.expectEqualStrings("tri sync / tri test / none", sidWaveText(&p, &buf));
     // a short buffer cuts, it never traps
     try t.expectEqualStrings("tri sync", sidWaveText(&p, buf[0..10]));
+}
+
+test "dustedit: Phase 3's SID IN row - sources cycle, amounts rail, the greys follow" {
+    var p = fmPatch();
+    var out = p;
+    var buf: [16]u8 = undefined;
+    // PW's source cycles --, OP1..OP4, SID and wraps; SYNC stops at OP4
+    var ed = fmEd(FM_SIDIN_ROW, 0);
+    const names = [_][]const u8{ "--", "OP1", "OP2", "OP3", "OP4", "SID", "--" };
+    for (names) |nm| {
+        try t.expectEqualStrings(nm, fmText(&p, .pw_src, &buf));
+        _ = nudge(&ed, &p, &out, 1, false);
+        p = out;
+    }
+    ed = fmEd(FM_SIDIN_ROW, 4);
+    for (0..5) |_| {
+        _ = nudge(&ed, &p, &out, 1, false);
+        p = out;
+    }
+    try t.expectEqual(dust.FmSrc.none, p.fm.sync_src); // --, OP1..OP4, -- : no SID
+    // the amounts are the registers' own units: PW +-4095 (coarse 256), CUT +-2047 (128)
+    try t.expectEqual(@as(i32, 256), fmSpec(&p, .pw_amt).coarse);
+    try t.expectEqual(@as(i32, 2047), fmSpec(&p, .cut_amt).max);
+    ed = fmEd(FM_SIDIN_ROW, 1);
+    for ("1500") |ch| {
+        _ = key(&ed, &p, &out, ch);
+        p = out;
+    }
+    try t.expectEqual(@as(i16, 1500), p.fm.pw_amt);
+    try t.expectEqualStrings("+1500", fmText(&p, .pw_amt, &buf));
+    // an amount with no source is OFF, and so is a source with no amount
+    p.fm.pw_src = .none; // (the cycle above ended one past `--`, on OP1)
+    try t.expect(fmCellOff(&p, .pw_amt));
+    p.fm.pw_src = .op4;
+    try t.expect(!fmCellOff(&p, .pw_amt));
+    // ... and the operator it names is in use now, wherever the algorithm put it
+    try t.expect(fmOpUsed(&p, 3));
+    p.fm.pw_src = .none;
+    try t.expect(!fmOpUsed(&p, 3)); // BEND has no edge to op4
+    p.fm.sync_src = .op4;
+    try t.expect(fmOpUsed(&p, 3));
+    // the clears put a target back to off
+    ed = fmEd(FM_SIDIN_ROW, 4);
+    _ = command(&ed, &p, &out, .backspace);
+    try t.expectEqual(dust.FmSrc.none, out.fm.sync_src);
 }

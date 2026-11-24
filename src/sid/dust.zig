@@ -930,6 +930,32 @@ pub const ModRoute = struct {
 
 pub const FmAlgo = enum(u8) { sid_last, sid_first, sid_middle, bend, feedback, digital };
 
+/// XXX Phase 3 — what feeds one of the SID's own targets: an operator, or
+/// the SID's own sound (pulse width and cutoff only; a sync needs a cycle).
+pub const FmSrc = enum(u8) {
+    none,
+    op1,
+    op2,
+    op3,
+    op4,
+    sid,
+
+    pub fn node(self: FmSrc) ?fm.Node {
+        return switch (self) {
+            .none => null,
+            .op1 => .op1,
+            .op2 => .op2,
+            .op3 => .op3,
+            .op4 => .op4,
+            .sid => .sid,
+        };
+    }
+};
+
+/// the rails of the SID IN amounts, in the registers' own units
+pub const FM_PW_MAX: i16 = 4095;
+pub const FM_CUT_MAX: i16 = 2047;
+
 pub const FmOp = struct {
     wave: fm.ModWave = .sine,
     /// pulse only, % high (1..99)
@@ -959,6 +985,18 @@ pub const FmPatch = struct {
     floor: fm.Floor = .clamp,
     lock: bool = true,
     ops: [fm.MAX_OPS]FmOp = @splat(.{}),
+    // XXX Phase 3 — THE SID IN ROW (m64, s174): one source each, written
+    // every sample over what the funnel holds. Born none: a v14 section
+    // reads exactly as it did.
+    /// the voice's pulse width register + amount x source (12-bit units)
+    pw_src: FmSrc = .none,
+    pw_amt: i16 = 0,
+    /// the chip's filter cutoff + amount x source (11-bit units) — one
+    /// filter, so voice 1's operators drive it
+    cut_src: FmSrc = .none,
+    cut_amt: i16 = 0,
+    /// HARD SYNC: each cycle of this operator restarts the SID voice
+    sync_src: FmSrc = .none,
 
     /// Pick an algorithm the way the face does: its own amounts and mix.
     pub fn setAlgo(self: *FmPatch, a: FmAlgo) void {
@@ -996,7 +1034,18 @@ pub const FmPatch = struct {
         for (&fb) |*x| x.* = if (std.math.isFinite(x.*)) std.math.clamp(x.*, -64, 64) else 0;
         var out = self.out;
         for (&out) |*x| x.* = if (std.math.isFinite(x.*)) std.math.clamp(x.*, -16, 16) else 0;
-        return fm.graphFrom(@intFromEnum(self.algo), ops, amt, fb, out, self.floor, self.lock);
+        var g = fm.graphFrom(@intFromEnum(self.algo), ops, amt, fb, out, self.floor, self.lock);
+        // Phase 3 — the SID IN row, load-clamped; a sync from the SID
+        // itself (it has no cycle of its own to give) is none
+        g.pw_src = self.pw_src.node();
+        g.pw_amt = @floatFromInt(std.math.clamp(self.pw_amt, -FM_PW_MAX, FM_PW_MAX));
+        g.cut_src = self.cut_src.node();
+        g.cut_amt = @floatFromInt(std.math.clamp(self.cut_amt, -FM_CUT_MAX, FM_CUT_MAX));
+        g.sync_src = switch (self.sync_src) {
+            .op1, .op2, .op3, .op4 => @intFromEnum(self.sync_src) - 1,
+            else => null,
+        };
+        return g;
     }
 
     /// XXX.2c — the section the rack PLAYS: this one plus what the routes

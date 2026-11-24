@@ -4960,9 +4960,26 @@ fn drawDustFm(c: *TextCanvas, st: *const hud.State, p: *const dustm.Patch, w: us
         dfmCell(c, st, p, cell, sx + FM_LINK_AMT_DX, ly, @min(6, w -| (sx + FM_LINK_AMT_DX)), &buf, !on or off);
     }
 
+    // ---- Phase 3: THE SID IN ROW (m64, s174) — the chip's own targets,
+    // one source each: PW and CUT with an amount, SYNC with a source alone
+    const iy = ly + 1;
+    c.putStr(x, iy, "SID IN", lab(on), theme.bg);
+    const ins = [_]struct { name: []const u8, nx: usize, cells: []const dustedit.FmCell, xs: []const usize, ws: []const usize }{
+        .{ .name = "PW", .nx = 8, .cells = &.{ .pw_src, .pw_amt }, .xs = &.{ 12, 16 }, .ws = &.{ 3, 5 } },
+        .{ .name = "CUT", .nx = 24, .cells = &.{ .cut_src, .cut_amt }, .xs = &.{ 28, 32 }, .ws = &.{ 3, 5 } },
+        .{ .name = "SYNC", .nx = 40, .cells = &.{.sync_src}, .xs = &.{45}, .ws = &.{3} },
+    };
+    for (ins) |t| {
+        if (x + t.xs[t.xs.len - 1] + t.ws[t.ws.len - 1] > w) break;
+        const live = on and !dustedit.fmCellOff(p, t.cells[0]);
+        c.putStr(x + t.nx, iy, t.name, if (live) theme.text else theme.text_dim, theme.bg);
+        for (t.cells, t.xs, t.ws) |cell, cx, cw|
+            dfmCell(c, st, p, cell, x + cx, iy, cw, &buf, !on or dustedit.fmCellOff(p, cell));
+    }
+
     // ---- THE OPERATOR TABLE: OP pinned, the rest from the first column
     // the cursor needs (all ten from 100 columns up)
-    const ty = ly + 2;
+    const ty = iy + 2;
     const first = dustedit.fmFirstCol(dustedit.fmTableCol(&st.dust_ed), pane);
     const shown = dustedit.fmColsShown(first, pane);
     const colX = struct {

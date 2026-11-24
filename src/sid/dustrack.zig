@@ -92,6 +92,11 @@ pub const FmSlot = struct {
     started: [3]bool = @splat(false),
     gate: [3]bool = @splat(false),
     base: [3]u16 = @splat(0),
+    /// Phase 3: the pulse width (per voice) / the cutoff (voice 1's) was
+    /// written by FM last span — so switching the target off gives the
+    /// funnel's value back once
+    pw_live: [3]bool = @splat(false),
+    cut_live: bool = false,
 
     fn create(a: std.mem.Allocator, rate: u32) !*FmSlot {
         const rf: f64 = @floatFromInt(@max(rate, 1));
@@ -393,8 +398,29 @@ pub const DustRack = struct {
             const r0 = v * 7;
             if (slot.shadow_set[r0]) sid.write(@intCast(r0), slot.shadow[r0]);
             if (slot.shadow_set[r0 + 1]) sid.write(@intCast(r0 + 1), slot.shadow[r0 + 1]);
+            if (st.pw_live[v]) restorePw(slot, sid, v);
         }
+        if (st.cut_live) restoreCut(slot, sid);
+        st.pw_live = @splat(false);
+        st.cut_live = false;
         st.live = false;
+    }
+
+    /// Phase 3 — the funnel's own pulse width / cutoff back on the chip.
+    fn restorePw(slot: *const dust.Slot, sid: *engine.Sid, v: usize) void {
+        const r0 = v * 7;
+        sid.write(@intCast(r0 + 2), slot.shadow[r0 + 2]);
+        sid.write(@intCast(r0 + 3), slot.shadow[r0 + 3]);
+    }
+    fn restoreCut(slot: *const dust.Slot, sid: *engine.Sid) void {
+        sid.write(0x15, slot.shadow[0x15]);
+        sid.write(0x16, slot.shadow[0x16]);
+    }
+
+    /// An audio-rate offset as a register step: rounded, NaN-safe.
+    fn fmStep(x: f64) i32 {
+        if (!std.math.isFinite(x)) return 0;
+        return @intFromFloat(std.math.clamp(@round(x), -1.0e6, 1.0e6));
     }
 
     /// The FM span: per sample, per voice, the gate and the pitch out of
@@ -407,6 +433,18 @@ pub const DustRack = struct {
         const carrier = p.fm.carrierRatio();
         const scale: f64 = @as(f64, gl) * 32768.0;
         const sid_gain: f64 = st.voices[0].g.out[fm.MAX_OPS];
+        // Phase 3: a target switched off since the last span hands the
+        // register back to the funnel, once
+        for (0..3) |v| {
+            const on = st.voices[v].g.pwOn();
+            if (st.pw_live[v] and !on) restorePw(slot, sid, v);
+            st.pw_live[v] = on and p.voice_enable[v];
+        }
+        {
+            const on = st.voices[0].g.cutOn();
+            if (st.cut_live and !on) restoreCut(slot, sid);
+            st.cut_live = on and p.voice_enable[0];
+        }
         for (0..f.len) |k| {
             for (0..3) |v| {
                 if (!p.voice_enable[v]) continue;
@@ -430,6 +468,30 @@ pub const DustRack = struct {
                 const reg = vc.sidReg();
                 sid.write(@intCast(r0), @truncate(reg));
                 sid.write(@intCast(r0 + 1), @truncate(reg >> 8));
+                // Phase 3 — THE SID'S OWN TARGETS, over the funnel's values
+                // (its shadow: the patch, the pulse and filter tables, the
+                // routes), every sample
+                if (vc.g.pwOn()) {
+                    const pw0: i32 = @as(i32, slot.shadow[r0 + 2]) | (@as(i32, slot.shadow[r0 + 3] & 0x0F) << 8);
+                    const pw: u16 = @intCast(std.math.clamp(pw0 + fmStep(vc.pwOff()), 0, 4095));
+                    sid.write(@intCast(r0 + 2), @truncate(pw));
+                    sid.write(@intCast(r0 + 3), @truncate(pw >> 8));
+                }
+                if (v == 0 and vc.g.cutOn()) {
+                    // ONE filter on the chip: voice 1's operators drive it
+                    const c0: i32 = (@as(i32, slot.shadow[0x16]) << 3) | (slot.shadow[0x15] & 7);
+                    const cut: u16 = @intCast(std.math.clamp(c0 + fmStep(vc.cutOff()), 0, 2047));
+                    sid.write(0x15, @truncate(cut & 7));
+                    sid.write(0x16, @truncate(cut >> 3));
+                }
+                if (vc.takeSync()) {
+                    // HARD SYNC: the test bit zeroes the oscillator ON THE
+                    // WRITE (reSID wave.cc), so set-then-clear before this
+                    // sample's clock restarts the voice at phase 0
+                    const ctl = slot.shadow[r0 + 4];
+                    sid.write(@intCast(r0 + 4), ctl | 0x08);
+                    sid.write(@intCast(r0 + 4), ctl);
+                }
             }
             sid.render(self.tmp[k .. k + 1]);
             f[k] = @as(f32, @floatFromInt(self.tmp[k])) * gl;

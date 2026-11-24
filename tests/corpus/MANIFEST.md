@@ -580,6 +580,18 @@ exactly. The first cut aimed DEPTH at OP3>SID and measured 0.4–2.5 dB:
 OP1's saw at index 7.5 masks it, so the demo moved to the link that
 shapes this bass. NOT pinned (FM is still moving).
 
+`dust-fm-sidin.it` + `dust-fm-sidin.zon` (XXX Phase 3, session 174) are
+**FM onto the chip's own registers** — the FM face's SID IN row, one
+target per SYN column, one after the other (`python3 tools/mkit.py
+dust-fm-sidin`): D01 PW FM (pulse voices, OP1 at ratio 0.500 swinging the
+width by 1500), D02 CUT FM (a resonant low-pass on saws, OP1 at the note
+swinging the cutoff by 500), D03 SYNC (saws at CARRIER 2.50 hard-synced to
+OP1 at the note). `.version = 15`. **Measured** against the same patches
+with the targets unset: PW 7.7–9.4 dB, CUT 3.4–12.0 dB, SYNC 7.5–8.3 dB a
+note. PW's first cut had OP1 AT the note and measured 0.1–0.9 dB: a sine
+at the pulse's own rate, starting with it, crosses zero where the pulse
+already switches, so every cycle stays a square. NOT pinned.
+
 ### The golden pins (XIII.f, session 90) — these nine files are FROZEN
 
 Every `.zon` above is a **pinned artifact** now, not just a demo:

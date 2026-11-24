@@ -502,6 +502,65 @@ test "XXX.2c: a route into an FM link or ratio plays exactly what dialing it doe
     try std.testing.expect(diff > 1.0);
 }
 
+test "XXX Phase 3: the SID IN targets move the sound through a real reSID, and stay finite" {
+    // each target alone against the same FM patch with it unset (FM on,
+    // nothing connected IS the plain patch — pinned above), on the voice
+    // shape that can hear it: PW on a pulse, CUT through the filter, SYNC
+    // on a saw whose carrier is not the master's ratio
+    const std = @import("std");
+    const dustm = @import("sid/dust.zig");
+    const gpa = std.testing.allocator;
+    const Case = enum { pw, cut, sync };
+    for ([_]Case{ .pw, .cut, .sync }) |case| {
+        var plain: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
+        plain[0].fm.on = true;
+        plain[0].fm.amt = @splat(0);
+        switch (case) {
+            .pw => plain[0].wave_base = @splat(0x40),
+            .cut => {
+                plain[0].filter_base.route = 7;
+                plain[0].filter_base.lp = true;
+                plain[0].filter_base.cutoff = 600;
+            },
+            .sync => plain[0].fm.carrier = 2.37,
+        }
+        var moved = plain;
+        moved[0].fm.ops[1].ratio = 0.5;
+        switch (case) {
+            .pw => {
+                moved[0].fm.pw_src = .op2;
+                moved[0].fm.pw_amt = 1500;
+            },
+            .cut => {
+                moved[0].fm.cut_src = .op2;
+                moved[0].fm.cut_amt = 500;
+            },
+            .sync => moved[0].fm.sync_src = .op2,
+        }
+        const a = try gpa.alloc(f32, 960 * 40);
+        defer gpa.free(a);
+        const b = try gpa.alloc(f32, 960 * 40);
+        defer gpa.free(b);
+        try dustFmRender(gpa, &plain, true, a);
+        try dustFmRender(gpa, &moved, true, b);
+        var diff: f64 = 0;
+        for (a, b) |x, y| {
+            try std.testing.expect(std.math.isFinite(y));
+            diff += @abs(@as(f64, x) - y);
+        }
+        try std.testing.expect(diff > 1.0);
+        // ... and an op that only the target names is the one thing that
+        // changed: the same patch with the target's AMOUNT at 0 (or no
+        // sync) renders the plain bytes
+        var off = moved;
+        off[0].fm.pw_amt = 0;
+        off[0].fm.cut_amt = 0;
+        off[0].fm.sync_src = .none;
+        try dustFmRender(gpa, &off, true, b);
+        for (a, b) |x, y| try std.testing.expectEqual(x, y);
+    }
+}
+
 // XV THE LIVE KNOBS — the three things a knob has to prove, through a
 // REAL reSID: that it reaches the chip at all, that it reaches it while
 // a note is sounding, and that what comes out is actually different.

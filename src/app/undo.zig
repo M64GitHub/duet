@@ -1150,6 +1150,12 @@ fn describeFm(scope: ?Scope, where: []const u8, before: []const u8, after: []con
     }
     const s = fmc.MAX_OPS;
     if (a.out[s] != b.out[s]) return std.fmt.bufPrint(buf, "{s}  SID HEARD {d:.2} > {d:.2}", .{ where, a.out[s], b.out[s] }) catch fallback;
+    // Phase 3 — the SID IN row
+    if (a.pw_src != b.pw_src) return std.fmt.bufPrint(buf, "{s}  PW FROM {s} > {s}", .{ where, @tagName(a.pw_src), @tagName(b.pw_src) }) catch fallback;
+    if (a.pw_amt != b.pw_amt) return std.fmt.bufPrint(buf, "{s}  PW {d} > {d}", .{ where, a.pw_amt, b.pw_amt }) catch fallback;
+    if (a.cut_src != b.cut_src) return std.fmt.bufPrint(buf, "{s}  CUT FROM {s} > {s}", .{ where, @tagName(a.cut_src), @tagName(b.cut_src) }) catch fallback;
+    if (a.cut_amt != b.cut_amt) return std.fmt.bufPrint(buf, "{s}  CUT {d} > {d}", .{ where, a.cut_amt, b.cut_amt }) catch fallback;
+    if (a.sync_src != b.sync_src) return std.fmt.bufPrint(buf, "{s}  SYNC {s} > {s}", .{ where, @tagName(a.sync_src), @tagName(b.sync_src) }) catch fallback;
     return fallback;
 }
 
@@ -2572,6 +2578,16 @@ test "XXX.2b: an FM record reads back as the one thing that changed" {
     b = a;
     b.out[4] = 0.5;
     try t.expectEqualStrings("FM  SID HEARD 1.00 > 0.50", describeFm(sc, "FM", std.mem.asBytes(&a), std.mem.asBytes(&b), &buf));
+    // Phase 3's row reads back in its own words
+    b = a;
+    b.pw_src = .op2;
+    try t.expectEqualStrings("FM  PW FROM none > op2", describeFm(sc, "FM", std.mem.asBytes(&a), std.mem.asBytes(&b), &buf));
+    b = a;
+    b.cut_amt = -400;
+    try t.expectEqualStrings("FM  CUT 0 > -400", describeFm(sc, "FM", std.mem.asBytes(&a), std.mem.asBytes(&b), &buf));
+    b = a;
+    b.sync_src = .op4;
+    try t.expectEqualStrings("FM  SYNC none > op4", describeFm(sc, "FM", std.mem.asBytes(&a), std.mem.asBytes(&b), &buf));
     // a blob of another size is not decoded: the line is the address
     try t.expectEqualStrings("FM", describeFm(sc, "FM", "xx", "yy", &buf));
     // ... and the class names itself
