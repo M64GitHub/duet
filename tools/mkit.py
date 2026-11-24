@@ -1485,6 +1485,38 @@ def dust_fm_sidin(path):
     print(f"wrote {path} ({n} bytes)")
 
 
+def dust_fm_sweep(path):
+    """XXX Phase 3+ THE SWEEPS: the CARRIER and a SID IN depth turned by
+    the pattern.
+
+    SYN1 (rows 0-31)  D01 SYNC SWEEP  one held C-2, hard-synced to OP1 at
+                      the note; M01 (fm_carrier, 0..+600 hundredths) climbs
+                      Z00..Z7F two rows a step — CARRIER 1.00 -> 7.00, the
+                      classic sync sweep — and comes back down on G-1
+    SYN2 (rows 32-63) D02 PW DEPTH    one held C-3 on pulse voices, OP1 at
+                      half the note into the width; M01 (fm_pw_amt,
+                      0..+3000) opens the depth 0 -> 3000 and closes it
+
+    The A/B is the same file with the bindings unbound.
+
+    Play with:  duet tests/corpus/dust/dust-fm-sweep.zon
+    """
+    s = Song("xxx.3 fm sweeps", speed=6, tempo=125)
+    p = s.pattern(rows=64)
+    up = [round(i * 127 / 15) for i in range(16)]
+    for col, start, notes in ((48, 0, ("C-2", "G-1")), (49, 32, ("C-3", "G-2"))):
+        p.set(start, col, note=notes[0], ins=col - 47, fx="Z00")
+        for i, z in enumerate(up[1:8] + [127]):
+            p.set(start + 2 + i * 2, col, fx="Z%02X" % z)
+        p.set(start + 16, col, note=notes[1], ins=col - 47, fx="Z7F")
+        for i, z in enumerate(list(reversed(up))[1:8]):
+            p.set(start + 18 + i * 2, col, fx="Z%02X" % z)
+        p.set(start + 31, col, note="===")
+    s.orders = [0]
+    n = s.write(path)
+    print(f"wrote {path} ({n} bytes)")
+
+
 def dust_ampenv(path):
     """XIII.e++ THE AMP ENVELOPE: the three things `SRC env` can say that
     nothing before it could, one armed slot each.
@@ -3142,6 +3174,9 @@ def main():
         return
     if len(sys.argv) == 3 and sys.argv[1] == "dust-dialect":
         dust_dialect(sys.argv[2])
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "dust-fm-sweep":
+        dust_fm_sweep(sys.argv[2])
         return
     if len(sys.argv) == 3 and sys.argv[1] == "dust-fm-sidin":
         dust_fm_sidin(sys.argv[2])

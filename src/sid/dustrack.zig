@@ -97,6 +97,9 @@ pub const FmSlot = struct {
     /// funnel's value back once
     pw_live: [3]bool = @splat(false),
     cut_live: bool = false,
+    /// the CARRIER the sounding voices were pitched at — a route moving it
+    /// (Phase 3+, `fm_carrier`) re-pitches them at the next span head
+    carrier: f64 = 1,
 
     fn create(a: std.mem.Allocator, rate: u32) !*FmSlot {
         const rf: f64 = @floatFromInt(@max(rate, 1));
@@ -378,7 +381,7 @@ pub const DustRack = struct {
         // edit does (phases, envelopes and history kept). With nothing
         // routed it is the dialed section, bit for bit.
         const m = &self.slots[s].mods;
-        const eff = p.fm.withMods(m.fm_link, m.fm_ratio);
+        const eff = p.fm.withAll(m);
         if (!st.live or !std.meta.eql(st.cached, eff)) {
             st.cached = eff;
             const g = eff.graph();
@@ -430,7 +433,15 @@ pub const DustRack = struct {
     fn renderFm(self: *DustRack, s: usize, sid: *engine.Sid, st: *FmSlot, f: []f32, gl: f32) void {
         const slot = &self.slots[s];
         const p = slot.patch().?;
-        const carrier = p.fm.carrierRatio();
+        // the EFFECTIVE section's carrier (a route may move it): a sounding
+        // voice follows it without a restart, the way a glide moves it
+        const carrier = st.cached.carrierRatio();
+        if (carrier != st.carrier) {
+            for (0..3) |v| {
+                if (st.started[v]) st.voices[v].setPitch(st.voices[v].note_hz, carrier);
+            }
+            st.carrier = carrier;
+        }
         const scale: f64 = @as(f64, gl) * 32768.0;
         const sid_gain: f64 = st.voices[0].g.out[fm.MAX_OPS];
         // Phase 3: a target switched off since the last span hands the

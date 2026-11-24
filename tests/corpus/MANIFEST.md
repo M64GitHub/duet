@@ -592,6 +592,17 @@ note. PW's first cut had OP1 AT the note and measured 0.1–0.9 dB: a sine
 at the pulse's own rate, starting with it, crosses zero where the pulse
 already switches, so every cycle stays a square. NOT pinned.
 
+`dust-fm-sweep.it` + `dust-fm-sweep.zon` (XXX Phase 3+, session 174) are
+**the CARRIER and a SID IN depth turned by the pattern** (`python3
+tools/mkit.py dust-fm-sweep`): D01 SYNC SWEEP — saws hard-synced to OP1 at
+the note, M01 bound to `fm_carrier` 0..+600, `Z00..Z7F` two rows a step
+walking CARRIER 1.00 -> 7.00 under a held C-2 and back under G-1, the
+classic sync sweep; D02 PW DEPTH — pulse voices, OP1 at half the note into
+the width, M01 bound to `fm_pw_amt` 0..+3000. `.version = 16`.
+**Measured** against the same file with both bindings unbound, per 4-row
+window: SYNC 4.0–10.8 dB (the first window, mostly the dialed 1.00, 2.5),
+PW depth 5.8–9.8 dB. NOT pinned.
+
 ### The golden pins (XIII.f, session 90) — these nine files are FROZEN
 
 Every `.zon` above is a **pinned artifact** now, not just a demo:

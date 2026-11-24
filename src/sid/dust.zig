@@ -696,6 +696,12 @@ pub const ModDest = enum(u6) {
     fm_ratio_2,
     fm_ratio_3,
     fm_ratio_4,
+    // XXX Phase 3+ (m64, s174: "add CARRIER and the SID IN amounts") — the
+    // SID's own ratio (the sync sweep's knob) and the SID IN row's two
+    // amounts. Appended: `.zon` v16.
+    fm_carrier,
+    fm_pw_amt,
+    fm_cut_amt,
 
     /// The FM link a destination moves (0..3), or null.
     pub fn fmLink(self: ModDest) ?usize {
@@ -756,6 +762,9 @@ pub const ModDest = enum(u6) {
             .fm_ratio_2 => "fm_ratio_2",
             .fm_ratio_3 => "fm_ratio_3",
             .fm_ratio_4 => "fm_ratio_4",
+            .fm_carrier => "fm_carrier",
+            .fm_pw_amt => "fm_pw_amt",
+            .fm_cut_amt => "fm_cut_amt",
         };
     }
 
@@ -787,6 +796,9 @@ pub const ModDest = enum(u6) {
             .fm_ratio_2 => "FM op2",
             .fm_ratio_3 => "FM op3",
             .fm_ratio_4 => "FM op4",
+            .fm_carrier => "the SID's ratio",
+            .fm_pw_amt => "FM's PW depth",
+            .fm_cut_amt => "FM's cutoff depth",
         };
     }
 
@@ -807,6 +819,9 @@ pub const ModDest = enum(u6) {
             .amp => "level steps (0-64), 64 being the patch at full",
             .fm_link_1, .fm_link_2, .fm_link_3, .fm_link_4 => "the LINK's own steps: 0.01 of an FM index, or 1 % of the note into the SID",
             .fm_ratio_1, .fm_ratio_2, .fm_ratio_3, .fm_ratio_4 => "thousandths of the ratio (1000 = +1.000)",
+            .fm_carrier => "hundredths of the CARRIER (100 = +1.00)",
+            .fm_pw_amt => "pulse-width steps on the SID IN row's PW amount",
+            .fm_cut_amt => "cutoff steps on the SID IN row's CUT amount",
         };
     }
 
@@ -829,6 +844,9 @@ pub const ModDest = enum(u6) {
             .amp => 16,
             .fm_link_1, .fm_link_2, .fm_link_3, .fm_link_4 => 100,
             .fm_ratio_1, .fm_ratio_2, .fm_ratio_3, .fm_ratio_4 => 10,
+            .fm_carrier => 100,
+            .fm_pw_amt => 800,
+            .fm_cut_amt => 400,
         };
     }
 
@@ -848,6 +866,9 @@ pub const ModDest = enum(u6) {
             .amp => AMP_MAX,
             .fm_link_1, .fm_link_2, .fm_link_3, .fm_link_4 => 10000,
             .fm_ratio_1, .fm_ratio_2, .fm_ratio_3, .fm_ratio_4 => 32000,
+            .fm_carrier => 6400,
+            .fm_pw_amt => 8190,
+            .fm_cut_amt => 4094,
         };
     }
 
@@ -867,6 +888,9 @@ pub const ModDest = enum(u6) {
             .amp => 8,
             .fm_link_1, .fm_link_2, .fm_link_3, .fm_link_4 => 10,
             .fm_ratio_1, .fm_ratio_2, .fm_ratio_3, .fm_ratio_4 => 100,
+            .fm_carrier => 10,
+            .fm_pw_amt => 256,
+            .fm_cut_amt => 128,
         };
     }
 
@@ -893,6 +917,9 @@ pub const ModDest = enum(u6) {
             .amp => "the patch's own level before the mixer - smooth, no clicks",
             .fm_link_1, .fm_link_2, .fm_link_3, .fm_link_4 => "an FM LINK's amount, in the order the FM face draws them - over the dialed one",
             .fm_ratio_1, .fm_ratio_2, .fm_ratio_3, .fm_ratio_4 => "this FM operator's RATIO, over the dialed one - a hair off the integer rolls",
+            .fm_carrier => "the SID's own ratio under FM - under SYNC it is the timbre: the sync sweep",
+            .fm_pw_amt => "how deep the SID IN row's PW swings, over the dialed amount",
+            .fm_cut_amt => "how deep the SID IN row's CUT swings, over the dialed amount",
         };
     }
 };
@@ -1068,6 +1095,23 @@ pub const FmPatch = struct {
             if (r != 0 and std.math.isFinite(r)) o.ratio += r / 1000;
         }
         return e;
+    }
+
+    /// ... and with everything the mod layer can add to the section: the
+    /// links and ratios (`withMods`), the CARRIER in hundredths and the SID
+    /// IN amounts in their steps (Phase 3+). Nothing added IS the dialed
+    /// section, bit for bit.
+    pub fn withAll(self: *const FmPatch, m: *const Mods) FmPatch {
+        var e = self.withMods(m.fm_link, m.fm_ratio);
+        if (m.fm_carrier != 0 and std.math.isFinite(m.fm_carrier)) e.carrier += m.fm_carrier / 100;
+        if (m.fm_pw != 0 and std.math.isFinite(m.fm_pw)) e.pw_amt = stepOn(e.pw_amt, m.fm_pw, FM_PW_MAX);
+        if (m.fm_cut != 0 and std.math.isFinite(m.fm_cut)) e.cut_amt = stepOn(e.cut_amt, m.fm_cut, FM_CUT_MAX);
+        return e;
+    }
+
+    fn stepOn(base: i16, add: f32, rail: i16) i16 {
+        const v = @round(@as(f32, @floatFromInt(base)) + std.math.clamp(add, -1.0e5, 1.0e5));
+        return @intFromFloat(std.math.clamp(v, @as(f32, @floatFromInt(-rail)), @as(f32, @floatFromInt(rail))));
     }
 
     pub fn carrierRatio(self: *const FmPatch) f64 {
@@ -1603,6 +1647,10 @@ pub const Mods = struct {
     /// the funnel: FM's frequency writes are the rack's own.
     fm_link: [fm.MAX_OPS]f32 = @splat(0),
     fm_ratio: [fm.MAX_OPS]f32 = @splat(0),
+    /// Phase 3+ — the CARRIER in hundredths, the SID IN amounts in steps
+    fm_carrier: f32 = 0,
+    fm_pw: f32 = 0,
+    fm_cut: f32 = 0,
 
     /// Is anything at all moving? (`emit`'s attribution and the panel's
     /// "live" tell both hang off this.)
@@ -3047,6 +3095,9 @@ pub const Slot = struct {
             .amp => m.amp += v,
             .fm_link_1, .fm_link_2, .fm_link_3, .fm_link_4 => m.fm_link[d.fmLink().?] += v,
             .fm_ratio_1, .fm_ratio_2, .fm_ratio_3, .fm_ratio_4 => m.fm_ratio[d.fmRatio().?] += v,
+            .fm_carrier => m.fm_carrier += v,
+            .fm_pw_amt => m.fm_pw += v,
+            .fm_cut_amt => m.fm_cut += v,
         }
     }
 
@@ -6063,4 +6114,36 @@ test "XXX.2c: FM as destinations - the face's own units, and a Zxx moves a link"
     s.row(.{ .fx = FX_Z, .param = 0 });
     try t.expectEqual(@as(f32, 0), s.mods.fm_ratio[1]);
     try t.expectEqual(@as(f32, 100), s.mods.fm_link[2]); // the other slot holds
+}
+
+test "XXX Phase 3+: the CARRIER and the SID IN amounts as destinations" {
+    var f = FmPatch{ .on = true, .pw_src = .op1, .pw_amt = 1000, .cut_src = .op2, .cut_amt = -200 };
+    // nothing added IS the dialed section, bit for bit
+    try t.expect(std.meta.eql(f, f.withAll(&Mods{})));
+    var m = Mods{};
+    m.fm_carrier = 150; // hundredths
+    m.fm_pw = 500.4; // steps, rounded
+    m.fm_cut = -9999; // past the rail
+    const e = f.withAll(&m);
+    try t.expectEqual(@as(f32, 2.5), e.carrier);
+    try t.expectEqual(@as(i16, 1500), e.pw_amt);
+    try t.expectEqual(-FM_CUT_MAX, e.cut_amt);
+    // a NaN moves nothing
+    m = .{};
+    m.fm_carrier = std.math.nan(f32);
+    try t.expect(std.meta.eql(f, f.withAll(&m)));
+    // ... and the routes reach them by name, into `Mods`
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].fm = f;
+    bank[0].macros[0] = .{ .dest = .fm_carrier, .min = 0, .max = 300 };
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+    s.row(.{ .note = 61, .ins = 1 });
+    s.row(.{ .fx = FX_Z, .param = 127 });
+    try t.expectEqual(@as(f32, 300), s.mods.fm_carrier);
+    try t.expectEqual(@as(f32, 4.0), bank[0].fm.withAll(&s.mods).carrier);
+    for ([_]ModDest{ .fm_carrier, .fm_pw_amt, .fm_cut_amt }) |d| {
+        try t.expect(d.label().len <= 12 and d.unit().len > 0 and d.desc().len > 0);
+        try t.expect(d.defaultAmount() <= d.amountMax() and d.amountMax() <= std.math.maxInt(i16));
+    }
 }

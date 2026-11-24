@@ -561,6 +561,39 @@ test "XXX Phase 3: the SID IN targets move the sound through a real reSID, and s
     }
 }
 
+test "XXX Phase 3+: a route into the CARRIER or the SID IN depth plays exactly what dialing it does" {
+    // velocity is exactly 1.0 on a pushed note: +150 hundredths on a
+    // CARRIER of 1.00 IS 2.50, +1500 steps on a PW depth of 0 IS 1500 —
+    // the very samples, so the carrier reaches the voice at the note's start
+    const std = @import("std");
+    const dustm = @import("sid/dust.zig");
+    const gpa = std.testing.allocator;
+    var plain: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
+    plain[0].wave_base = @splat(0x40);
+    plain[0].fm.on = true;
+    plain[0].fm.amt = @splat(0);
+    plain[0].fm.ops[0].ratio = 0.5;
+    plain[0].fm.pw_src = .op1;
+    plain[0].fm.sync_src = .op1;
+    var dialed = plain;
+    dialed[0].fm.carrier = 2.5;
+    dialed[0].fm.pw_amt = 1500;
+    var routed = plain;
+    routed[0].routes[0] = .{ .src = .velocity, .dst = .fm_carrier, .amount = 150 };
+    routed[0].routes[1] = .{ .src = .velocity, .dst = .fm_pw_amt, .amount = 1500 };
+    const a = try gpa.alloc(f32, 960 * 40);
+    defer gpa.free(a);
+    const b = try gpa.alloc(f32, 960 * 40);
+    defer gpa.free(b);
+    try dustFmRender(gpa, &dialed, true, a);
+    try dustFmRender(gpa, &routed, true, b);
+    for (a, b) |x, y| try std.testing.expectEqual(x, y);
+    try dustFmRender(gpa, &plain, true, b);
+    var diff: f64 = 0;
+    for (a, b) |x, y| diff += @abs(@as(f64, x) - y);
+    try std.testing.expect(diff > 1.0);
+}
+
 // XV THE LIVE KNOBS — the three things a knob has to prove, through a
 // REAL reSID: that it reaches the chip at all, that it reaches it while
 // a note is sounding, and that what comes out is actually different.
