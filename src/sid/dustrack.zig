@@ -40,6 +40,7 @@ const sidrig = @import("rig.zig");
 const dsp = @import("../audio/dsp.zig");
 const tapm = @import("../audio/tap.zig"); // XVIII THE SCOPE: the probe
 const inplace = @import("../inplace.zig"); // XXIX.B2: the rack is built through a pointer
+const fm = @import("fm.zig"); // XXX DUST FM: the operator graph
 
 pub const MAX = sidrig.MAX_DUST;
 
@@ -58,6 +59,79 @@ const GAIN: f32 = 0.275;
 /// enough to move samples across a PCM16 rounding boundary and break the
 /// byte-identical A/B against the pre-strip renderer.
 const SQRT2: f32 = std.math.sqrt2;
+
+// ------------------------------------------------------------- XXX: THE FM
+//
+// DUST's FM extension at the chip (dust.FmPatch, fm.GraphVoice). The note
+// engine in dust.zig is untouched: the rack READS each voice's gate and
+// pitch out of the slot's own register shadow (what the funnel last
+// wrote), and while a patch's FM is on it renders that slot ONE SAMPLE AT
+// A TIME — per voice the operators and the frequency register, then a
+// sample of reSID, then the bend and the mix — before the patch level,
+// the strip, the meters and the sends, which do not change. Three voices,
+// three operator sets (each follows its own voice's pitch); the SID has
+// one output, so voice 1's operators alone bend it. FM's per-sample
+// writes go straight to the chip: the trace (XIII.f) keeps the funnel's.
+
+/// the lock's window cap: modulators down to 8 Hz into the SID average
+/// over their whole period (C-0 at ratio 0.5)
+const FM_LOCK_S: f64 = 0.125;
+/// the bend's ring at 48 kHz (scaled with the rate): index 8 fits at C-1
+const FM_BEND_48K: usize = 16384;
+
+pub const FmSlot = struct {
+    voices: [3]fm.GraphVoice,
+    lock: [3][]f64,
+    bend: []f64,
+    /// the section the voices were tuned from; an edit re-tunes them
+    cached: dust.FmPatch = .{},
+    /// the last span ran FM (so a switch-off can hand the chip back)
+    live: bool = false,
+    /// per voice: a note has started since FM went on; its gate and
+    /// register as the funnel last left them
+    started: [3]bool = @splat(false),
+    gate: [3]bool = @splat(false),
+    base: [3]u16 = @splat(0),
+
+    fn create(a: std.mem.Allocator, rate: u32) !*FmSlot {
+        const rf: f64 = @floatFromInt(@max(rate, 1));
+        const lock_len: usize = @intFromFloat(@ceil(FM_LOCK_S * rf));
+        const bend_len: usize = FM_BEND_48K * @max(@as(usize, (rate + 47_999) / 48_000), 1);
+        const st = try a.create(FmSlot);
+        errdefer a.destroy(st);
+        const bend = try a.alloc(f64, bend_len);
+        errdefer a.free(bend);
+        var lock: [3][]f64 = undefined;
+        var made: usize = 0;
+        errdefer for (lock[0..made]) |l| a.free(l);
+        for (&lock) |*l| {
+            l.* = try a.alloc(f64, lock_len);
+            made += 1;
+        }
+        st.* = .{
+            .voices = undefined,
+            .lock = lock,
+            .bend = bend,
+        };
+        for (0..3) |v| st.voices[v] = fm.GraphVoice.init(.{}, rf, .{
+            .bend = if (v == 0) bend else &.{},
+            .lock = lock[v],
+        });
+        return st;
+    }
+
+    fn destroy(self: *FmSlot, a: std.mem.Allocator) void {
+        for (self.lock) |l| a.free(l);
+        a.free(self.bend);
+        a.destroy(self);
+    }
+};
+
+comptime {
+    // the in-place rule (XXIX.B2) begins at 4 KB; FmSlot is built by a
+    // plain create + assignment, so it must stay under it
+    std.debug.assert(@sizeOf(FmSlot) < 4096);
+}
 
 /// One slot's register sink: the rack plus WHICH instance.
 const Wire = struct {
@@ -211,6 +285,13 @@ pub const DustRack = struct {
     acc_steps: [MAX]u32 = @splat(0),
     acc_peak: [MAX]u32 = @splat(0),
 
+    /// XXX — the allocator a slot's FM state comes from (the Engine's).
+    /// Null: no FM at all (a bare rack, a self-test); the patch plays as
+    /// plain DUST.
+    gpa: ?std.mem.Allocator = null,
+    /// XXX — per slot, made at `arm` (device stopped), freed at `park`
+    fm_state: [MAX]?*FmSlot = @splat(null),
+
     /// one slot's span at a time (THE SPAN, `dsp.SPAN_FRAMES`, XXIX.B5)
     tmp: [dsp.SPAN_FRAMES]i16 = undefined,
     ftmp: [dsp.SPAN_FRAMES]f32 = undefined,
@@ -222,6 +303,12 @@ pub const DustRack = struct {
     pub fn init(self: *DustRack, sample_rate: u32) void {
         inplace.init(self, .{ .sample_rate = sample_rate });
         for (&self.dc) |*d| d.config(sample_rate);
+    }
+
+    /// XXX — the allocator FM's per-slot state comes from; set before
+    /// `arm` (the Engine does, in its device-stopped cycle).
+    pub fn useAllocator(self: *DustRack, a: std.mem.Allocator) void {
+        self.gpa = a;
     }
 
     /// UI thread, BEFORE the device runs: hand the rack the console.
@@ -265,6 +352,92 @@ pub const DustRack = struct {
                 &r.fx,
             );
             self.sending[s] = dsp.fx.anyGain(self.send_g[s]);
+        }
+    }
+
+    /// XXX — this slot's FM state when its patch has FM on (re-tuned when
+    /// the section was edited); null otherwise, and a slot that just
+    /// switched FM OFF gets its funnel's frequencies back on the chip.
+    fn fmCheck(self: *DustRack, s: usize, sid: *engine.Sid) ?*FmSlot {
+        const st = self.fm_state[s] orelse return null;
+        const p = self.slots[s].patch() orelse {
+            if (st.live) fmStop(&self.slots[s], sid, st);
+            return null;
+        };
+        if (!p.fm.on) {
+            if (st.live) fmStop(&self.slots[s], sid, st);
+            return null;
+        }
+        if (!st.live or !std.meta.eql(st.cached, p.fm)) {
+            st.cached = p.fm;
+            const g = p.fm.graph();
+            const gb = fm.withoutBend(g);
+            for (0..3) |v| st.voices[v].retune(if (v == 0) g else gb);
+            if (!st.live) {
+                st.started = @splat(false);
+                st.gate = @splat(false);
+            }
+            st.live = true;
+        }
+        return st;
+    }
+
+    fn fmStop(slot: *const dust.Slot, sid: *engine.Sid, st: *FmSlot) void {
+        for (0..3) |v| {
+            const r0 = v * 7;
+            if (slot.shadow_set[r0]) sid.write(@intCast(r0), slot.shadow[r0]);
+            if (slot.shadow_set[r0 + 1]) sid.write(@intCast(r0 + 1), slot.shadow[r0 + 1]);
+        }
+        st.live = false;
+    }
+
+    /// The FM span: per sample, per voice, the gate and the pitch out of
+    /// the funnel's shadow, the operators and the frequency register; one
+    /// sample of reSID; then the bend and the mix, in the rack's own scale
+    /// (`gl` per chip LSB — the plain road's conversion).
+    fn renderFm(self: *DustRack, s: usize, sid: *engine.Sid, st: *FmSlot, f: []f32, gl: f32) void {
+        const slot = &self.slots[s];
+        const p = slot.patch().?;
+        const carrier = p.fm.carrierRatio();
+        const scale: f64 = @as(f64, gl) * 32768.0;
+        const sid_gain: f64 = st.voices[0].g.out[fm.MAX_OPS];
+        for (0..f.len) |k| {
+            for (0..3) |v| {
+                if (!p.voice_enable[v]) continue;
+                const r0 = v * 7;
+                const gate = (slot.shadow[r0 + 4] & 1) == 1;
+                const base: u16 = @as(u16, slot.shadow[r0]) | (@as(u16, slot.shadow[r0 + 1]) << 8);
+                const vc = &st.voices[v];
+                const hz = @as(f64, @floatFromInt(base)) / fm.REG_PER_HZ;
+                if (gate and !st.gate[v]) {
+                    vc.noteOn(hz, carrier);
+                    st.started[v] = true;
+                    st.base[v] = base;
+                } else if (st.started[v] and base != st.base[v]) {
+                    vc.setPitch(hz, carrier);
+                    st.base[v] = base;
+                }
+                if (!gate and st.gate[v]) vc.noteOff();
+                st.gate[v] = gate;
+                if (!st.started[v]) continue;
+                vc.ops();
+                const reg = vc.sidReg();
+                sid.write(@intCast(r0), @truncate(reg));
+                sid.write(@intCast(r0 + 1), @truncate(reg >> 8));
+            }
+            sid.render(self.tmp[k .. k + 1]);
+            f[k] = @as(f32, @floatFromInt(self.tmp[k])) * gl;
+            self.dc[s].process(f[k .. k + 1]);
+            const dry: f64 = f[k];
+            const bends = p.voice_enable[0] and st.started[0];
+            const heard = if (bends) st.voices[0].bendSid(dry, scale) else dry;
+            var o: f64 = if (sid_gain != 0) sid_gain * heard else 0;
+            for (0..3) |v| {
+                if (!p.voice_enable[v] or !st.started[v]) continue;
+                o = st.voices[v].addOps(o, scale);
+                st.voices[v].endSample(dry, scale);
+            }
+            f[k] = @floatCast(o);
         }
     }
 
@@ -318,6 +491,15 @@ pub const DustRack = struct {
         // says, not at the one the last patch in this slot left behind:
         // an arm is not a fade-in.
         self.amp_ramp[slot].snap(self.slots[slot].ampGain());
+        // XXX — FM's state, made here where allocating is allowed; a fresh
+        // instance starts with no note known
+        if (self.gpa) |a| {
+            if (self.fm_state[slot] == null) self.fm_state[slot] = try FmSlot.create(a, self.sample_rate);
+            const st = self.fm_state[slot].?;
+            st.live = false;
+            st.started = @splat(false);
+            st.gate = @splat(false);
+        }
         self.on[slot] = true;
     }
 
@@ -330,6 +512,10 @@ pub const DustRack = struct {
         self.model_have[slot] = null; // the next arm re-lands its want
         self.slots[slot] = .{};
         self.amp_ramp[slot].snap(1.0);
+        if (self.fm_state[slot]) |st| {
+            if (self.gpa) |a| st.destroy(a);
+            self.fm_state[slot] = null;
+        }
         self.peak_pub[slot].store(0, .monotonic);
         self.env_pub[slot].store(0, .monotonic);
         self.mod_pub[slot].store(0, .monotonic);
@@ -517,11 +703,16 @@ pub const DustRack = struct {
                 // and the span arithmetic below would wrap (GOTCHAS)
                 const avail: usize = @min(total - done, @as(usize, self.tmp.len));
                 const n: usize = self.slots[s].nextEvent(avail);
-                sid.render(self.tmp[0..n]);
                 const f = self.ftmp[0..n];
-                for (self.tmp[0..n], 0..) |smp, i|
-                    f[i] = @as(f32, @floatFromInt(smp)) * ((GAIN * level) / 32768.0);
-                self.dc[s].process(f);
+                if (self.fmCheck(s, sid)) |st| {
+                    // XXX — the FM span, a sample at a time
+                    self.renderFm(s, sid, st, f, (GAIN * level) / 32768.0);
+                } else {
+                    sid.render(self.tmp[0..n]);
+                    for (self.tmp[0..n], 0..) |smp, i|
+                        f[i] = @as(f32, @floatFromInt(smp)) * ((GAIN * level) / 32768.0);
+                    self.dc[s].process(f);
+                }
                 // XIII.e+ — THE PATCH'S OWN LEVEL, and the whole reason
                 // it exists: velocity used to drive $D418's four-bit
                 // nibble, which is sixteen hard DAC steps and every one

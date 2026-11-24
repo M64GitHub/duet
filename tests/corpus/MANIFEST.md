@@ -554,6 +554,16 @@ silence; and the 40 ms after each lead retrigger reads **3148 (keep) vs
 718 (zero)** on this build where the old one renders both lines at
 **exactly 3463** — the checkbox is invisible to it, which is the pin.
 
+`dust-fm.zon` (XXX, session 173) is **DUST's FM, one patch per
+algorithm** on `dust-topos.it`: D01 BEND METAL, D02 SID LAST and D03
+DIGITAL play in the song's three SYN columns; D04 SID FIRST, D05 SID
+MIDDLE and D06 FEEDBACK are there to jam on. Every patch is `.engine =
+2` with an `.fm` block (`.version = 13`). **The file is the A/B,
+measured**: the same project with every `.fm.on` false renders 4.9 dB
+apart (mean |dB| over third-octave bands, 7 s, 1 s windows). NOT pinned
+in `tools/dust-ab.sh` yet — DUST's FM is still moving (the editor's FM
+face is next); it joins the pins when FM freezes, the way the nine did.
+
 ### The golden pins (XIII.f, session 90) — these nine files are FROZEN
 
 Every `.zon` above is a **pinned artifact** now, not just a demo:

@@ -962,6 +962,7 @@ pub const Engine = struct {
         if (want and self.dust == null) {
             const r = self.gpa.create(dustrack.DustRack) catch return;
             r.init(self.opts.sample_rate);
+            r.useAllocator(self.gpa); // XXX — DUST's FM state comes from here
             self.dust = r;
         }
         const rack = self.dust orelse return;

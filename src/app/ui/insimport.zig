@@ -432,7 +432,7 @@ pub fn patchRows(
 ) usize {
     var n: usize = 0;
     if (arms.dust) for (dust, 0..) |*p, i| {
-        if (p.isBlank() or p.engine != dustm.ENGINE_DUST_V1) continue;
+        if (p.isBlank() or !dustm.enginePlays(p.engine)) continue;
         if (n >= out.len) break;
         out[n] = .{ .fam = .dust, .idx = @intCast(i) };
         n += 1;

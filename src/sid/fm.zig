@@ -488,7 +488,10 @@ pub const WaveSeq = struct {
 // reaches a lower one in the same sample, anything else one sample late.
 
 pub const MAX_OPS = 4;
-pub const MAX_CONNS = 24;
+/// 16: enough for every connection four operators and the chip can
+/// usefully make, and small enough that DUST's three voices of state stay
+/// under the in-place rule's 4 KB (dustrack.FmSlot asserts it)
+pub const MAX_CONNS = 16;
 /// the smallest bend ring (`bendLen` sizes the real one from the lowest note)
 pub const BEND_LEN = 8192;
 /// a full-level SID voice after the DC blocker peaks near this (one
@@ -559,6 +562,85 @@ pub const Graph = struct {
         return false;
     }
 };
+
+// ------------------------------------------------------- THE SIX ALGORITHMS
+//
+// m64 kept all six positions (s173, "keep all 6"): they are DUST's named
+// algorithms. Each is a fixed topology of up to four connections whose
+// AMOUNTS the patch dials; every operator also has its own feedback and
+// every source its own level in the mix, in all six.
+
+pub const Edge = struct { from: Node, to: Node };
+
+pub const Algo = struct {
+    name: []const u8,
+    /// what it is, in one line (the face's hint)
+    hint: []const u8,
+    edges: [4]?Edge,
+    /// the amounts a fresh pick starts from, per edge
+    amt: [4]f32,
+    /// the mix a fresh pick starts from: op1..op4, then the SID
+    out: [MAX_OPS + 1]f32,
+};
+
+fn link(from: Node, to: Node) ?Edge {
+    return .{ .from = from, .to = to };
+}
+
+pub const ALGOS = [6]Algo{
+    .{ .name = "SID LAST", .hint = "operators stacked into the SID's register; the SID is heard",
+       .edges = .{ link(.op3, .op2), link(.op2, .op1), link(.op1, .sid), null }, .amt = .{ 0, 1.5, 100, 0 },
+       .out = .{ 0, 0, 0, 0, 1 } },
+    .{ .name = "SID FIRST", .hint = "the SID's sound modulates a digital carrier, op1, which is heard",
+       .edges = .{ link(.sid, .op1), link(.op2, .op1), null, null }, .amt = .{ 2.5, 0, 0, 0 },
+       .out = .{ 1, 0, 0, 0, 0 } },
+    .{ .name = "SID MIDDLE", .hint = "op2 into the SID's register, the SID's sound into op1",
+       .edges = .{ link(.op2, .sid), link(.sid, .op1), link(.op3, .op2), null }, .amt = .{ 80, 2.5, 0, 0 },
+       .out = .{ 1, 0, 0, 0, 0.4 } },
+    .{ .name = "BEND", .hint = "the SID's own sound bent after the chip, by op1 (and op3)",
+       .edges = .{ link(.op2, .op1), link(.op1, .bend), link(.op3, .bend), null }, .amt = .{ 0, 3, 0, 0 },
+       .out = .{ 0, 0, 0, 0, 1 } },
+    .{ .name = "FEEDBACK", .hint = "the SID's sound fed back into its own register, and through op1",
+       .edges = .{ link(.sid, .sid), link(.sid, .op1), link(.op1, .sid), null }, .amt = .{ 60, 0, 0, 0 },
+       .out = .{ 0, 0, 0, 0, 1 } },
+    .{ .name = "DIGITAL", .hint = "two carriers heard: op1 (struck by op2) and the SID (by op3)",
+       .edges = .{ link(.op2, .op1), link(.op3, .sid), link(.op4, .op3), null }, .amt = .{ 2.5, 80, 0, 0 },
+       .out = .{ 0.7, 0, 0, 0, 0.7 } },
+};
+
+/// One algorithm with its amounts, feedback and mix as a Graph. An edge at
+/// 0 and a feedback at 0 make no connection at all.
+pub fn graphFrom(
+    algo: usize,
+    ops: [MAX_OPS]OpSpec,
+    amt: [4]f32,
+    fb: [MAX_OPS]f32,
+    out: [MAX_OPS + 1]f32,
+    floor: Floor,
+    lock: bool,
+) Graph {
+    var g: Graph = .{ .ops = ops, .floor = floor, .lock = lock };
+    for (0..MAX_OPS + 1) |i| g.out[i] = out[i];
+    const a = ALGOS[@min(algo, ALGOS.len - 1)];
+    for (a.edges, 0..) |edge, k| {
+        if (edge) |ed| if (amt[k] != 0) g.connect(ed.from, ed.to, amt[k]) catch {};
+    }
+    for (0..MAX_OPS) |i| {
+        if (fb[i] != 0) g.connect(@enumFromInt(i), @enumFromInt(i), fb[i]) catch {};
+    }
+    return g;
+}
+
+/// The same graph without its bend: a SID has one output, so in a chord
+/// only one voice's operators bend it.
+pub fn withoutBend(g: Graph) Graph {
+    var o = g;
+    o.n = 0;
+    for (g.conns[0..g.n]) |c| {
+        if (c.to != .bend) o.connect(c.from, c.to, c.amount) catch {};
+    }
+    return o;
+}
 
 /// The lowest frequency any source into the SID's register runs at, for a
 /// note of `note_hz` (an operator's own; the SID's own when it feeds itself).
@@ -651,12 +733,12 @@ pub const GraphVoice = struct {
     pub fn init(g: Graph, rate: f64, bufs: Bufs) GraphVoice {
         var v: GraphVoice = .{ .g = g, .rate = rate, .ring = bufs.bend, .lbuf = bufs.lock };
         for (0..MAX_OPS) |i| {
-            const e = g.ops[i].env;
-            v.env[i].set(e[0], e[1], e[2], e[3], rate);
+            const en = g.ops[i].env;
+            v.env[i].set(en[0], en[1], en[2], en[3], rate);
             v.used[i] = g.opUsed(i);
         }
         for (g.conns[0..g.n]) |c| {
-            if (c.to == .bend and c.amount != 0) v.bending = true;
+            if (c.to == .bend and c.amount != 0) v.bending = v.ring.len > 0;
         }
         @memset(v.ring, 0);
         return v;
@@ -666,9 +748,7 @@ pub const GraphVoice = struct {
         self.note_hz = @max(note_hz, 1e-3);
         self.base = hzToReg(note_hz * carrier);
         for (0..MAX_OPS) |i| {
-            const o = self.g.ops[i];
-            const hz = if (o.hz > 0) o.hz else note_hz * o.ratio * @exp2(o.detune_cents / 1200.0);
-            self.inc[i] = phaseInc(hz, self.rate);
+            self.inc[i] = phaseInc(opHz(self.g.ops[i], note_hz), self.rate);
             self.phase[i] = 0;
             self.y[i] = 0;
             self.y1[i] = 0;
@@ -696,7 +776,35 @@ pub const GraphVoice = struct {
     }
 
     pub fn noteOff(self: *GraphVoice) void {
-        for (&self.env) |*e| e.gateOff();
+        for (&self.env) |*en| en.gateOff();
+    }
+
+    fn incsFor(self: *GraphVoice, note_hz: f64) void {
+        for (0..MAX_OPS) |i| self.inc[i] = phaseInc(opHz(self.g.ops[i], note_hz), self.rate);
+    }
+
+    /// The note moved under a sounding voice (a glide, a pitch table, a
+    /// vibrato): the carrier and every ratio follow, no phase restarts.
+    pub fn setPitch(self: *GraphVoice, note_hz: f64, carrier: f64) void {
+        self.note_hz = @max(note_hz, 1e-3);
+        self.base = hzToReg(note_hz * carrier);
+        self.incsFor(self.note_hz);
+    }
+
+    /// A new graph under a sounding voice (an edit while it plays): the
+    /// numbers change, the phases, envelopes and history do not.
+    pub fn retune(self: *GraphVoice, g: Graph) void {
+        self.g = g;
+        self.bending = false;
+        for (g.conns[0..g.n]) |c| {
+            if (c.to == .bend and c.amount != 0) self.bending = self.ring.len > 0;
+        }
+        for (0..MAX_OPS) |i| {
+            const en = g.ops[i].env;
+            self.env[i].set(en[0], en[1], en[2], en[3], self.rate);
+            self.used[i] = g.opUsed(i);
+        }
+        self.incsFor(self.note_hz);
     }
 
     fn src(self: *const GraphVoice, n: Node, for_op: ?usize, sid_now: f64) f64 {
@@ -762,7 +870,41 @@ pub const GraphVoice = struct {
     /// The chip rendered `dry` (DC-blocked, its own scale): bend it, mix,
     /// and remember it as a source for the next sample.
     pub fn mix(self: *GraphVoice, dry: f64) f64 {
-        const sid_now = dry / SID_FULL;
+        return self.mixScaled(dry, 1.0);
+    }
+
+    /// `mix` in the caller's scale: `scale` is what a full-scale chip
+    /// sample (1.0 = 32768) is in `dry`'s units (DUST's rack works after
+    /// its own gain), so the SID's audio is still ±1 at a full voice and a
+    /// heard operator is still as loud as one.
+    pub fn mixScaled(self: *GraphVoice, dry: f64, scale: f64) f64 {
+        const heard_sid = self.bendSid(dry, scale);
+        const o: f64 = if (self.g.out[MAX_OPS] != 0) self.g.out[MAX_OPS] * heard_sid else 0;
+        const all = self.addOps(o, scale);
+        self.endSample(dry, scale);
+        return all;
+    }
+
+    /// `acc` plus the heard operators, in the caller's scale (added one
+    /// by one onto `acc`, the order the lab's pins were taken in).
+    pub fn addOps(self: *const GraphVoice, acc: f64, scale: f64) f64 {
+        var o = acc;
+        for (0..MAX_OPS) |i| {
+            if (self.g.out[i] != 0) o += self.g.out[i] * self.y[i] * SID_FULL * scale;
+        }
+        return o;
+    }
+
+    /// The sample is over: the SID's audio becomes next sample's source.
+    pub fn endSample(self: *GraphVoice, dry: f64, scale: f64) void {
+        self.sid1 = if (scale != 0) dry / (SID_FULL * scale) else 0;
+        self.y2 = self.y1;
+        self.y1 = self.y;
+    }
+
+    /// The SID's output through the bend (as it is when nothing bends).
+    pub fn bendSid(self: *GraphVoice, dry: f64, scale: f64) f64 {
+        const sid_now = if (scale != 0) dry / (SID_FULL * scale) else 0;
         var heard_sid = dry;
         if (self.bending) {
             const L = self.ring.len;
@@ -786,14 +928,7 @@ pub const GraphVoice = struct {
             );
             self.w = (self.w + 1) % L;
         }
-        var o: f64 = if (self.g.out[MAX_OPS] != 0) self.g.out[MAX_OPS] * heard_sid else 0;
-        for (0..MAX_OPS) |i| {
-            if (self.g.out[i] != 0) o += self.g.out[i] * self.y[i] * SID_FULL;
-        }
-        self.sid1 = sid_now;
-        self.y2 = self.y1;
-        self.y1 = self.y;
-        return o;
+        return heard_sid;
     }
 };
 
@@ -1110,4 +1245,44 @@ test "fm graph: the bend's ring fits a deep bend on the lowest note" {
     try t.expect(@as(f64, @floatFromInt(len)) / 2.0 > t0);
     try t.expectEqual(@as(usize, BEND_LEN), bendLen(&Graph{}, 48000, 16.35));
     try t.expectEqual(@as(usize, 1), lockLen(&Graph{}, 48000, 16.35, 1));
+}
+
+test "fm graph: the six algorithms build their own edges, a 0 amount connects nothing" {
+    var ops: [MAX_OPS]OpSpec = @splat(.{});
+    ops[1].ratio = 2;
+    for (ALGOS, 0..) |a, i| {
+        const g = graphFrom(i, ops, a.amt, @splat(0), a.out, .clamp, true);
+        var want: usize = 0;
+        for (a.edges, 0..) |ed, k| {
+            if (ed != null and a.amt[k] != 0) want += 1;
+        }
+        try t.expectEqual(want, g.n);
+        try t.expectEqual(a.out[MAX_OPS], g.out[MAX_OPS]);
+    }
+    // feedback is a self-connection; the bend leaves with withoutBend
+    const g = graphFrom(3, ops, .{ 1, 3, 2, 0 }, .{ 0.5, 0, 0, 0 }, ALGOS[3].out, .clamp, true);
+    try t.expectEqual(@as(usize, 4), g.n);
+    try t.expectEqual(@as(usize, 2), withoutBend(g).n);
+}
+
+test "fm graph: retune keeps a sounding voice's phase, setPitch moves the ratios" {
+    var ring: [64]f64 = undefined;
+    var lk: [4800]f64 = undefined;
+    var g: Graph = .{};
+    g.out = .{ 1, 0, 0, 0, 0 };
+    var v = GraphVoice.init(g, 48000, .{ .bend = &ring, .lock = &lk });
+    v.noteOn(220, 1);
+    for (0..100) |_| {
+        v.ops();
+        _ = v.mix(0);
+    }
+    const ph = v.phase[0];
+    var g2 = g;
+    g2.ops[0].ratio = 2;
+    v.retune(g2);
+    try t.expectEqual(ph, v.phase[0]);
+    try t.expectEqual(phaseInc(440, 48000), v.inc[0]);
+    v.setPitch(110, 1);
+    try t.expectEqual(phaseInc(220, 48000), v.inc[0]);
+    try t.expectEqual(ph, v.phase[0]);
 }

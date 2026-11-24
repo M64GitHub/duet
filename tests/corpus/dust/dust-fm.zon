@@ -1,0 +1,134 @@
+// XXX DUST FM (s173): the six algorithms, one patch each, on the
+// topologies song. D01-D03 play in the song (its three SYN columns);
+// D04-D06 are there to jam on (ALT+J, then pick the D## and play).
+//
+//   duet tests/corpus/dust/dust-fm.zon
+//
+// D01 BEND METAL  the three saws' own output bent after the chip by a
+//                 2.76 operator, a 1.5 s strike settling at 35 %: metal
+// D02 SID LAST    triangles; op2 (x3) into op1 (x1) into the register
+// D03 DIGITAL     two carriers: a sine struck by op2, and the SID by op3
+// D04 SID FIRST   the SID's saw modulates a sine carrier (the SID unheard)
+// D05 SID MIDDLE  op2 into the register, the SID's sound into op1
+// D06 FEEDBACK    the SID's sound into its own register, a resonant LP
+//
+// Every patch with `.fm` on is written `.engine = 2`; an older DUET
+// leaves them silent rather than playing them without their FM.
+.{
+    .version = 13,
+    .name = "dust-fm",
+    .it = "dust-topos.it",
+    .it_channels = 8,
+    .mixer = .{
+        .syn = .{
+            .{ .slot = 1, .fader = .{ .on = true, .db = -2 }, .pan = -35 },
+            .{ .slot = 2, .fader = .{ .on = true, .db = -4 }, .pan = 40 },
+            .{ .slot = 3, .fader = .{ .on = true, .db = 0 }, .pan = 0 },
+        },
+    },
+    .dust = .{
+        .slots = .{
+            .{ .slot = 1, .patch = 1 },
+            .{ .slot = 2, .patch = 2 },
+            .{ .slot = 3, .patch = 3 },
+        },
+        .patches = .{
+            .{
+                .idx = 1,
+                .engine = 2,
+                .name = "BEND METAL",
+                .adsr = .{ 0x09A9, 0x09A9, 0x09A9 },
+                .fm = .{
+                    .on = true,
+                    .algo = .bend,
+                    .amt = .{ 0, 4, 0, 0 },
+                    .out = .{ 0, 0, 0, 0, 1 },
+                    .ops = .{
+                        .{ .ratio = 2.76, .env = .{ 0, 1500, 35, 300 } },
+                        .{},
+                        .{},
+                        .{},
+                    },
+                },
+            },
+            .{
+                .idx = 2,
+                .engine = 2,
+                .name = "SID LAST",
+                .wave_base = .{ 0x10, 0x10, 0x10 },
+                .adsr = .{ 0x08C8, 0x08C8, 0x08C8 },
+                .fm = .{
+                    .on = true,
+                    .algo = .sid_last,
+                    .amt = .{ 0, 2.5, 150, 0 },
+                    .out = .{ 0, 0, 0, 0, 1 },
+                    .ops = .{
+                        .{ .ratio = 1 },
+                        .{ .ratio = 3, .env = .{ 0, 1200, 40, 300 } },
+                        .{},
+                        .{},
+                    },
+                },
+            },
+            .{
+                .idx = 3,
+                .engine = 2,
+                .name = "DIGITAL",
+                .wave_base = .{ 0x10, 0x10, 0x10 },
+                .fm = .{
+                    .on = true,
+                    .algo = .digital,
+                    .amt = .{ 4, 120, 0, 0 },
+                    .fb = .{ 0, 0.8, 0, 0 },
+                    .out = .{ 0.7, 0, 0, 0, 0.6 },
+                    .ops = .{
+                        .{ .ratio = 1 },
+                        .{ .ratio = 3.5, .env = .{ 0, 900, 0, 300 } },
+                        .{ .ratio = 1.41 },
+                        .{},
+                    },
+                },
+            },
+            .{
+                .idx = 4,
+                .engine = 2,
+                .name = "SID FIRST",
+                .adsr = .{ 0x0A6A, 0x0A6A, 0x0A6A },
+                .fm = .{
+                    .on = true,
+                    .algo = .sid_first,
+                    .amt = .{ 2.5, 0, 0, 0 },
+                    .out = .{ 1, 0, 0, 0, 0 },
+                    .ops = .{ .{}, .{}, .{}, .{} },
+                },
+            },
+            .{
+                .idx = 5,
+                .engine = 2,
+                .name = "SID MIDDLE",
+                .wave_base = .{ 0x10, 0x10, 0x10 },
+                .fm = .{
+                    .on = true,
+                    .algo = .sid_middle,
+                    .amt = .{ 80, 2.5, 0, 0 },
+                    .out = .{ 1, 0, 0, 0, 0.4 },
+                    .ops = .{ .{}, .{ .ratio = 2 }, .{}, .{} },
+                },
+            },
+            .{
+                .idx = 6,
+                .engine = 2,
+                .name = "FEEDBACK",
+                .wave_base = .{ 0x40, 0x40, 0x40 },
+                .filter = .{ .cutoff = 300, .res = 12, .route = 7, .lp = true },
+                .fm = .{
+                    .on = true,
+                    .algo = .feedback,
+                    .amt = .{ 80, 0, 0, 0 },
+                    .out = .{ 0, 0, 0, 0, 1 },
+                    .ops = .{ .{}, .{}, .{}, .{} },
+                },
+            },
+        },
+    },
+}

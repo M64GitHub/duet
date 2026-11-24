@@ -387,6 +387,90 @@ test "DUST: an armed slot renders, an unarmed rack writes nothing at all" {
     try std.testing.expect(last < peak / 4);
 }
 
+// ---- XXX — DUST's FM, through the real thing ------------------------
+
+fn dustFmRender(gpa: @import("std").mem.Allocator, bank: anytype, with_alloc: bool, out: []f32) !void {
+    const std = @import("std");
+    const dustrack = @import("sid/dustrack.zig");
+    const rack = try gpa.create(dustrack.DustRack);
+    defer gpa.destroy(rack);
+    rack.init(48000);
+    defer rack.deinit();
+    if (with_alloc) rack.useAllocator(gpa);
+    rack.enabled.store(true, .release);
+    try rack.arm(0, bank, 0, .mos6581, .interpolate);
+    rack.slots[0].pushNoteOn(49, 1); // C-4 through D01
+    var k: usize = 0;
+    while (k < out.len) : (k += 960) {
+        const n = @min(@as(usize, 960), out.len - k);
+        @memset(out[k .. k + n], 0);
+        rack.render(out[k .. k + n], .{});
+        if (k == 960 * 30) rack.slots[0].pushNoteOff(49);
+    }
+    _ = std;
+}
+
+test "XXX: a DUST patch with FM on and nothing connected sounds as the plain patch" {
+    const std = @import("std");
+    const dustm = @import("sid/dust.zig");
+    const gpa = std.testing.allocator;
+    var plain: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
+    var fmb = plain;
+    fmb[0].fm.on = true;
+    fmb[0].fm.amt = @splat(0); // SID LAST, every connection at 0: the SID alone
+    try std.testing.expectEqual(dustm.ENGINE_DUST_V1, fmb[0].engine);
+    const a = try gpa.alloc(f32, 960 * 80);
+    defer gpa.free(a);
+    const b = try gpa.alloc(f32, 960 * 80);
+    defer gpa.free(b);
+    try dustFmRender(gpa, &plain, true, a);
+    try dustFmRender(gpa, &fmb, true, b);
+    // the per-sample road and the block road differ only by the DC
+    // blocker's denormal guard (once a call vs once a sample)
+    var worst: f32 = 0;
+    var peak: f32 = 0;
+    for (a, b) |x, y| {
+        worst = @max(worst, @abs(x - y));
+        peak = @max(peak, @abs(x));
+    }
+    try std.testing.expect(peak > 0.05);
+    try std.testing.expect(worst < 1e-6);
+    // a patch at engine 2 plays too (v1 AND v2 in this build)
+    fmb[0].engine = dustm.ENGINE_DUST_V2;
+    try dustFmRender(gpa, &fmb, true, b);
+    for (a, b) |x, y| try std.testing.expect(@abs(x - y) < 1e-6);
+}
+
+test "XXX: DUST FM moves the sound on all three voices, stays finite, and needs the Engine's allocator" {
+    const std = @import("std");
+    const dustm = @import("sid/dust.zig");
+    const gpa = std.testing.allocator;
+    var plain: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
+    plain[0].wave_base = @splat(0x10); // triangles: FM shows on them
+    for (0..6) |algo| {
+        var fmb = plain;
+        fmb[0].fm.on = true;
+        fmb[0].fm.setAlgo(@enumFromInt(algo));
+        if (algo == 0) fmb[0].fm.amt[2] = 250; // past the floor: the lock in a chord
+        fmb[0].fm.fb[0] = 0.5;
+        const a = try gpa.alloc(f32, 960 * 50);
+        defer gpa.free(a);
+        const b = try gpa.alloc(f32, 960 * 50);
+        defer gpa.free(b);
+        try dustFmRender(gpa, &plain, true, a);
+        try dustFmRender(gpa, &fmb, true, b);
+        var diff: f64 = 0;
+        for (a, b) |x, y| {
+            try std.testing.expect(std.math.isFinite(y));
+            diff += @abs(@as(f64, x) - y);
+        }
+        try std.testing.expect(diff > 1.0);
+        // a rack with no allocator has no FM: the patch plays as plain DUST
+        try dustFmRender(gpa, &fmb, false, b);
+        for (a, b) |x, y| try std.testing.expectEqual(x, y);
+    }
+}
+
 // XV THE LIVE KNOBS — the three things a knob has to prove, through a
 // REAL reSID: that it reaches the chip at all, that it reaches it while
 // a note is sounding, and that what comes out is actually different.

@@ -32,6 +32,7 @@
 const std = @import("std");
 const atomic64 = @import("../atomic.zig"); // THE 64-BIT ATOMIC (XXII.a): a u64 the render thread shares is never std.atomic.Value on wasm32
 const rig = @import("rig.zig"); // Model + MAX_DUST/DUST_BASE (pure too)
+const fm = @import("fm.zig"); // XXX DUST FM: the operator graph (pure too)
 
 /// Slots, patches, and how long a table is once XIII.b gives it one.
 pub const MAX_SLOTS: usize = rig.MAX_DUST;
@@ -44,6 +45,16 @@ pub const NAME_LEN: usize = 24;
 /// played, which is how a future engine travels through an old build
 /// without being silently misread.
 pub const ENGINE_DUST_V1: u8 = 1;
+/// XXX (s173) — DUST WITH FM: a patch whose `fm.on` is set. The writer
+/// stamps it (`engineFor`), so an older DUET leaves an FM patch SILENT
+/// instead of playing it without its FM — "never the wrong one". A v1
+/// patch is untouched by this build in every byte.
+pub const ENGINE_DUST_V2: u8 = 2;
+
+/// Does this build play a patch with this engine byte?
+pub fn enginePlays(engine: u8) bool {
+    return engine == ENGINE_DUST_V1 or engine == ENGINE_DUST_V2;
+}
 
 /// PAL, the clock every DUET SID runs at (engine.PAL_CLOCK, restated so
 /// this module stays dependency-free — `dust_clock_matches_engine` in
@@ -845,6 +856,92 @@ pub const ModRoute = struct {
     }
 };
 
+// ------------------------------------------------------------- XXX: THE FM
+//
+// DUST's FM extension (m64, s173: "DUST stays DUST"; the lab and its
+// physics are plans/XXX.md and src/sid/fm.zig). One of six ALGORITHMS —
+// the six places the SID can sit in an operator graph, m64's "keep all
+// 6" — over four software operators. A connection INTO the SID rewrites
+// its frequency register every sample (% of the carrier, bounded by 0 Hz);
+// every other connection is phase modulation in software (an FM index).
+// BORN OFF: a patch nobody has switched FM on for is v1, byte for byte.
+
+pub const FmAlgo = enum(u8) { sid_last, sid_first, sid_middle, bend, feedback, digital };
+
+pub const FmOp = struct {
+    wave: fm.ModWave = .sine,
+    /// pulse only, % high (1..99)
+    duty: u8 = 50,
+    /// frequency = the voice's note x ratio ...
+    ratio: f32 = 1,
+    /// ... unless a fixed Hz is set (0 = follow the note)
+    hz: f32 = 0,
+    /// cents
+    detune: i16 = 0,
+    /// attack ms, decay ms, sustain %, release ms
+    env: [4]u16 = .{ 0, 0, 100, 300 },
+};
+
+pub const FmPatch = struct {
+    on: bool = false,
+    algo: FmAlgo = .sid_last,
+    /// the algorithm's connections, in its own order (fm.ALGOS[algo]):
+    /// into `sid` it is % of the carrier, otherwise an FM index
+    amt: [4]f32 = fm.ALGOS[0].amt,
+    /// per operator, its own feedback (an FM index)
+    fb: [fm.MAX_OPS]f32 = @splat(0),
+    /// what is heard: op1..op4, then the SID (after any bend)
+    out: [fm.MAX_OPS + 1]f32 = fm.ALGOS[0].out,
+    /// the SID runs at the voice's note x this (the operators keep the note)
+    carrier: f32 = 1,
+    floor: fm.Floor = .clamp,
+    lock: bool = true,
+    ops: [fm.MAX_OPS]FmOp = @splat(.{}),
+
+    /// Pick an algorithm the way the face does: its own amounts and mix.
+    pub fn setAlgo(self: *FmPatch, a: FmAlgo) void {
+        self.algo = a;
+        const d = fm.ALGOS[@intFromEnum(a)];
+        self.amt = d.amt;
+        self.out = d.out;
+    }
+
+    /// The operator graph this section plays, load-clamped.
+    pub fn graph(self: *const FmPatch) fm.Graph {
+        var ops: [fm.MAX_OPS]fm.OpSpec = undefined;
+        for (self.ops, 0..) |o, i| {
+            ops[i] = .{
+                .wave = o.wave,
+                .duty = @intFromFloat(@round(@as(f64, @floatFromInt(std.math.clamp(o.duty, 1, 99)))
+                    / 100.0 * 65536.0)),
+                .ratio = std.math.clamp(o.ratio, 0.001, 64),
+                .hz = std.math.clamp(o.hz, 0, 100_000),
+                .detune_cents = @floatFromInt(std.math.clamp(o.detune, -2400, 2400)),
+                .env = .{
+                    @floatFromInt(o.env[0]),
+                    @floatFromInt(o.env[1]),
+                    @as(f64, @floatFromInt(@min(o.env[2], 100))) / 100.0,
+                    @floatFromInt(o.env[3]),
+                },
+            };
+        }
+        var amt: [4]f32 = self.amt;
+        for (&amt, fm.ALGOS[@intFromEnum(self.algo)].edges) |*x, ed| {
+            const lim: f32 = if (ed != null and ed.?.to == .sid) 10000 else 64;
+            x.* = if (std.math.isFinite(x.*)) std.math.clamp(x.*, -lim, lim) else 0;
+        }
+        var fb = self.fb;
+        for (&fb) |*x| x.* = if (std.math.isFinite(x.*)) std.math.clamp(x.*, -64, 64) else 0;
+        var out = self.out;
+        for (&out) |*x| x.* = if (std.math.isFinite(x.*)) std.math.clamp(x.*, -16, 16) else 0;
+        return fm.graphFrom(@intFromEnum(self.algo), ops, amt, fb, out, self.floor, self.lock);
+    }
+
+    pub fn carrierRatio(self: *const FmPatch) f64 {
+        return if (std.math.isFinite(self.carrier)) std.math.clamp(self.carrier, 0.001, 64) else 1;
+    }
+};
+
 /// One patch. XIII.a's fields plus XIII.b's four tables — every later
 /// letter appends, and the `.zon` block reads absent fields as the
 /// default, so a patch written by any build opens in any other.
@@ -989,6 +1086,17 @@ pub const Patch = struct {
     /// macro is what you bind, and an unbound one is not a knob that
     /// lies (A14's argument, §5.4's ranges).
     macros: [MACROS]Bind = @splat(.{}),
+
+    // ---- XXX: THE FM ------------------------------------------------
+    /// DUST's FM extension; born off, and then it changes no byte.
+    fm: FmPatch = .{},
+
+    /// The engine byte this patch is WRITTEN with: v2 when its FM is on,
+    /// v1 when not, and a byte this build does not know kept verbatim.
+    pub fn engineFor(self: *const Patch) u8 {
+        if (!enginePlays(self.engine)) return self.engine;
+        return if (self.fm.on) ENGINE_DUST_V2 else ENGINE_DUST_V1;
+    }
 
     /// The clock of one table, by index — the four faces, the scan
     /// engine and the `.zon` all walk them in the same order.
@@ -1856,7 +1964,7 @@ pub const Slot = struct {
     pub fn patch(self: *const Slot) ?*const Patch {
         const bank = self.bank orelse return null;
         const p = &bank[@min(self.patch_idx, PATCHES - 1)];
-        if (p.engine != ENGINE_DUST_V1) return null;
+        if (!enginePlays(p.engine)) return null;
         return p;
     }
 
@@ -5742,4 +5850,24 @@ test "XVIII the mod strip: a packed word round-trips both scales" {
     // out of range is clamped, not wrapped (a route can overshoot)
     lfo[0].out = 4.0;
     try std.testing.expectApproxEqAbs(@as(f32, 1.0), stripLfo(packModStrip(&lfo, &env), 0), 0.01);
+}
+
+test "dust fm: born off is v1; on is written v2; an unknown engine is kept and silent" {
+    var p = defaultPatch();
+    try t.expect(!p.fm.on);
+    try t.expectEqual(ENGINE_DUST_V1, p.engineFor());
+    try t.expect(p.isBlank());
+    p.fm.on = true;
+    try t.expectEqual(ENGINE_DUST_V2, p.engineFor());
+    try t.expect(enginePlays(ENGINE_DUST_V2));
+    p.engine = 7;
+    try t.expectEqual(@as(u8, 7), p.engineFor());
+    try t.expect(!enginePlays(7));
+    // the section's graph is its algorithm's: SID LAST, op2>op1 and op1>sid
+    var q: FmPatch = .{ .on = true };
+    q.setAlgo(.sid_last);
+    try t.expectEqual(@as(usize, 2), q.graph().n);
+    q.setAlgo(.digital);
+    try t.expectEqual(@as(usize, 2), q.graph().n);
+    try t.expectEqual(@as(f32, 0.7), q.out[0]);
 }

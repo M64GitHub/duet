@@ -11469,11 +11469,11 @@ fn dustApply(sess: *Session, st: *hud.State, out: *const dustm.Patch, what: dust
     // either — a v1 store into it would mangle fields a newer DUST
     // means differently, then save the mangling. One gate on the one
     // apply road covers every face; the refusal says why.
-    if (live.engine != dustm.ENGINE_DUST_V1) {
+    if (!dustm.enginePlays(live.engine)) {
         var ebuf: [96]u8 = undefined;
         st.setStatus(std.fmt.bufPrint(
             &ebuf,
-            "D{X:0>2} IS ENGINE v{d} - THIS DUET PLAYS v1: PATCH KEPT AS-IS, NOT EDITED",
+            "D{X:0>2} IS ENGINE v{d} - THIS DUET PLAYS v1 AND v2: PATCH KEPT AS-IS, NOT EDITED",
             .{ di + 1, live.engine },
         ) catch "UNKNOWN ENGINE - PATCH KEPT AS-IS, NOT EDITED");
         return;

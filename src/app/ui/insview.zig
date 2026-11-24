@@ -721,7 +721,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             // row (right edge, over the name's tail if it must); the
             // detail pane's banner explains it in words
             if (patch) |pp| {
-                if (pp.engine != dustm.ENGINE_DUST_V1) {
+                if (!dustm.enginePlays(pp.engine)) {
                     const vt = std.fmt.bufPrint(&buf, "v{d}", .{pp.engine}) catch "v?";
                     c.putStr(LIST_W - 1 - vt.len, y, vt, theme.accent_pink, bg);
                 }
@@ -2633,9 +2633,9 @@ fn drawDustDetail(c: *TextCanvas, st: *const hud.State, di: usize, w: usize) voi
     // the truth instead — on every face, since none of them can render
     // it. Playing already refuses (Slot.patch() is null) and editing
     // refuses with the same words (dustApply's gate).
-    if (p.engine != dustm.ENGINE_DUST_V1) {
+    if (!dustm.enginePlays(p.engine)) {
         const y = DUST_STRIP_Y + 2;
-        const m1 = std.fmt.bufPrint(&buf, "ENGINE v{d} - THIS DUET PLAYS v1", .{p.engine}) catch "";
+        const m1 = std.fmt.bufPrint(&buf, "ENGINE v{d} - THIS DUET PLAYS v1 AND v2", .{p.engine}) catch "";
         c.putStr(x, y, m1[0..@min(m1.len, w -| x)], theme.accent_pink, theme.bg);
         const m2 = "the patch is KEPT AS-IS: not played, not edited, saved byte-verbatim";
         c.putStr(x, y + 2, m2[0..@min(m2.len, w -| x)], theme.text, theme.bg);
