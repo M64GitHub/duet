@@ -17004,6 +17004,14 @@ fn syncStateContent(st: *hud.State, sess: *Session) void {
     st.project = if (sess.song.zon) sess.song.name else null;
     st.sid_pool = sess.song.swi_pool.insts;
     st.sid_files = sess.song.swi_pool.names;
+    // THE PATCH BANKS live INSIDE the Song, and a content swap has just
+    // freed the old one: `noteInsSelection` below walks the selected
+    // section's slots, so on a D##/K## page it read the freed bank and
+    // segfaulted (m64's trace, s175: a .zon opened with ^O while the
+    // rack stood on the D## list). syncDustToState/syncDuskToState
+    // re-point them once a frame — one frame too late for this road.
+    st.dust_bank = &sess.song.dust_bank;
+    st.dusk_bank = &sess.song.dusk_bank;
     // THE MIXER's mirrors (M17) — the meters ride the frame loop
     mixMirror(st, sess);
     syncGlanceMirrors(sess, st);
