@@ -437,7 +437,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     // XXX — DUST FM's sound lab speaks its own grammar (every value a
     // flag), so it takes the whole line when it comes first
     if (args.len >= 2 and std.mem.eql(u8, args[1], "--fm-render"))
-        return fmrender.main(allocator, args[2..]);
+        return fmrender.main(allocator, args[0], args[2..]);
 
     var mode: Mode = .run;
     var subtune: u8 = 0; // --subtune N (SWM playback, 0-based)

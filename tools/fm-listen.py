@@ -336,6 +336,78 @@ g(O, "harsh-1x", "A deliberately harsh software stack (op2 x3.5 into op1 at inde
 g(O, "harsh-2x", "The same at --oversample 2: computed at 96 kHz and filtered down. Compare with harsh-1x: what "
   "disappears is the aliasing.", HARSH + ["--oversample", "2"], vs="harsh-1x")
 V3 = SETS
+SETS = []
+
+# ============================================================= v4: THE BASS
+# s173, m64: "it is often a VERY specific value that shapes a sound" and "I
+# like to create bass sounds, notes below C-4". The six graph positions on
+# C-2/C-3, each as an A/B and as a SWEEP of the value that matters most for
+# it (a -steps.txt beside each sweep holds every step's own command). A
+# sweep is measured first step against last.
+BP = ["--notes", "C-2,C-3", "--gate", "0.5", "--tail", "0.7", "--adsr", "0A6A"]
+BH = ["--notes", "C-2,C-3", "--gate", "1.0", "--tail", "0.3", "--adsr", "00F6"]
+SWP = ["--notes", "C-3", "--gate", "0.6", "--tail", "0.3", "--adsr", "0A6A"]
+SWH = ["--notes", "C-3", "--gate", "1.2", "--tail", "0.2", "--adsr", "00F6"]
+B_AB = "C-2 then C-3, each twice: first with every connection off, then as set."
+
+
+def sweep_entry(folder, name, about, args):
+    SETS.append((folder, name, about, args, "sweep"))
+
+
+PA = ["--wave", "tri", "--op1", "sine ratio=1", "--op2", "sine ratio=2 env=0,400,0,100",
+      "--mod", "op2>op1:1.5, op1>sid:100"]
+g("bass/a-sid-last", "pluck", f"{B_AB} The SID triangle heard; op2 (x2, a 0.4 s strike) into op1 (x1) into the "
+  "SID's register at 100 %. (A narrow pulse here measured about 3 dB: a bright carrier hides FM into the "
+  "register, as the saw does.)", PA + BP)
+sweep_entry("bass/a-sid-last", "sweep-depth", "The same patch on C-3, op1>sid swept 0 -> 200 % in 9 steps: the depth "
+            "into the chip, from the plain triangle past the floor (the pitch lock holds the note).",
+            PA + SWP + ["--sweep", "op1>sid=0..200:9"])
+sweep_entry("bass/a-sid-last", "sweep-ratio-fine", "The same patch held on C-3, op1's ratio swept 0.97 -> 1.03 in 7 "
+            "steps: a hair off 1:1 the carrier and modulator drift against each other, and the timbre moves; "
+            "listen for which step you like.", PA + SWH + ["--sweep", "op1.ratio=0.97..1.03:7"])
+
+PB = ["--wave", "saw", "--op1", "sine", "--mod", "sid>op1:3", "--out", "op1:1"]
+g("bass/b-sid-first", "pluck", f"{B_AB} The SID saw (not heard) phase-modulates a sine at index 3: the SID's "
+  "envelope is the FM envelope - a growl that decays into a sine sub.", PB + BP)
+sweep_entry("bass/b-sid-first", "sweep-index", "The same on C-3, sid>op1 swept 0.5 -> 6 in 12 steps: from a sine sub "
+            "with a hint of edge to full grind.", PB + SWP + ["--sweep", "sid>op1=0.5..6:12"])
+
+PC = ["--wave", "tri", "--op2", "sine ratio=2", "--op1", "sine", "--mod", "op2>sid:80, sid>op1:2.5",
+      "--out", "op1:1, sid:0.4"]
+g("bass/c-sid-middle", "held", f"{B_AB} op2 (x2) into the SID triangle at 80 %, the SID into a sine at index 2.5; "
+  "the sine heard, the SID quieter.", PC + BH)
+sweep_entry("bass/c-sid-middle", "sweep-ratio", "The same on C-3, op2's ratio swept 0.5 -> 4 in 8 steps (0.5 steps: "
+            "whole and half ratios).", PC + SWH + ["--sweep", "op2.ratio=0.5..4:8"])
+
+PD = ["--wave", "saw", "--op1", "sine ratio=1", "--mod", "op1>bend:3"]
+g("bass/d-bend", "held", f"{B_AB} The SID saw's own output bent by op1 (x1) at index 3, after the chip.", PD + BH)
+sweep_entry("bass/d-bend", "sweep-index", "The same on C-3, op1>bend swept 0 -> 10 in 11 steps: from the plain saw "
+            "through to a read head that runs backwards (index above 1 at ratio 1 already passes through zero).",
+            PD + SWH + ["--sweep", "op1>bend=0..10:11"])
+sweep_entry("bass/d-bend", "sweep-ratio-fine", "The bend around ratio 0.5 (a sub-octave growl) on C-3, the ratio "
+            "swept 0.45 -> 0.55 in 11 steps: exactly 0.5 (step 6) is steady; a hair off it starts to roll, further "
+            "off it turns inharmonic. (0.48 -> 0.52 measured under 1 dB end to end: the roll is motion over "
+            "time, which a band average cannot see - listen for it.)",
+            ["--wave", "saw", "--op1", "sine ratio=0.5", "--mod", "op1>bend:3"] + SWH
+            + ["--sweep", "op1.ratio=0.45..0.55:11"])
+
+PE = ["--wave", "pulse", "--pw", "800", "--filter", "lp:200:C", "--mod", "sid>sid:80", "--gain", "4"]
+g("bass/e-feedback", "held", f"{B_AB} A SID square through its resonant low-pass (cutoff 200, res C), its audio "
+  "fed back into its own register at 80 %.", PE + BH)
+sweep_entry("bass/e-feedback", "sweep-amount", "The same on C-3, sid>sid swept 0 -> 200 % in 9 steps.",
+            PE + SWH + ["--sweep", "sid>sid=0..200:9"])
+sweep_entry("bass/e-feedback", "sweep-cutoff", "The loop at 80 % on C-3, the filter's cutoff swept 064 -> 2BC (hex; "
+            "100 -> 700) in 7 steps: the filter sits INSIDE the feedback, so its cutoff reshapes the FM itself.",
+            PE + SWH + ["--sweep", "cutoff=100..700:7"])
+
+PF = ["--wave", "tri", "--op1", "sine", "--op2", "sine ratio=1 env=0,900,10,200", "--op3", "sine ratio=0.5",
+      "--mod", "op2>op1:4, op3>sid:60", "--out", "op1:1, sid:0.5"]
+g("bass/f-digital", "pluck", f"{B_AB} Two carriers: a sine (op1) struck by op2 at index 4 (a 0.9 s strike), and "
+  "the SID triangle modulated by a sub-octave op3 at 60 %.", PF + BP)
+sweep_entry("bass/f-digital", "sweep-strike", "The same on C-3, the strike op2>op1 swept 0 -> 8 in 9 steps.",
+            PF + SWP + ["--sweep", "op2>op1=0..8:9"])
+V4 = SETS
 
 
 # ------------------------------------------------------------- the measure
@@ -376,7 +448,7 @@ def _bands(x, rate):
     sp = _fft(seg)
     pw = [abs(c) ** 2 for c in sp[: n // 2]]
     out = []
-    f = 63.0
+    f = 25.0
     while f < 16000:
         lo, hi = f / 2 ** (1 / 6), f * 2 ** (1 / 6)
         a, b = int(lo * n / rate), max(int(hi * n / rate), int(lo * n / rate) + 1)
@@ -397,6 +469,59 @@ def _read(path):
 
 def _arg(args, flag, default):
     return float(args[args.index(flag) + 1]) if flag in args else default
+
+
+def measure_sweep(path, args):
+    """A sweep: its first step against its last, the same way (the step
+    times come from the -steps.txt the command wrote)."""
+    import math
+    import re
+    x, rate = _read(path)
+    stem = path[:-4] if path.endswith(".wav") else path
+    times = [float(m) for m in re.findall(r"^step\s+\d+\s+at\s+([0-9.]+) s", open(stem + "-steps.txt").read(), re.M)]
+    gate = _arg(args, "--gate", 1.0)
+    span = int(min(gate, 1.0) * rate)
+    a0, b0 = int(times[0] * rate), int(times[-1] * rate)
+    ba, bb = _bands(x[a0:a0 + span], rate), _bands(x[b0:b0 + span], rate)
+    top = max(max(ba), max(bb))
+    diffs = [min(30.0, abs(10 * math.log10(q / p))) for p, q in zip(ba, bb) if max(p, q) > top * 1e-5]
+    return sum(diffs) / max(len(diffs), 1)
+
+
+def _motion(x, rate):
+    """How much the sound MOVES: the mean, over bands within 50 dB of the
+    loudest, of each band's level swing over time (std of dB in 43 ms
+    windows). A steady tone is near 0; a rolling, beating one is not."""
+    import math
+    win, hop = 2048, 1024
+    frames = []
+    for st in range(0, len(x) - win, hop):
+        frames.append(_bands(x[st:st + win], rate))
+    if len(frames) < 3:
+        return 0.0
+    nb = len(frames[0])
+    top = max(max(f) for f in frames)
+    out = []
+    for b in range(nb):
+        vals = [10 * math.log10(f[b]) for f in frames]
+        if max(f[b] for f in frames) < top * 1e-5:
+            continue
+        m = sum(vals) / len(vals)
+        out.append(math.sqrt(sum((v - m) ** 2 for v in vals) / len(vals)))
+    return sum(out) / max(len(out), 1)
+
+
+def measure_motion(path, args):
+    """A fine sweep: how much each step moves (the held part of each). It is
+    audible when the steadiest step moves at most 2/3 as much as the most
+    restless (returned as that ratio, max/min)."""
+    import re
+    x, rate = _read(path)
+    stem = path[:-4] if path.endswith(".wav") else path
+    times = [float(m) for m in re.findall(r"^step\s+\d+\s+at\s+([0-9.]+) s", open(stem + "-steps.txt").read(), re.M)]
+    span = int(min(_arg(args, "--gate", 1.0), 1.2) * rate)
+    ms = [_motion(x[int(t * rate) + span // 6:int(t * rate) + span], rate) for t in times]
+    return max(ms) / max(min(ms), 1e-3), ms
 
 
 def measure(path, args, vs_path=None):
@@ -423,7 +548,7 @@ def measure(path, args, vs_path=None):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--set", default="v3", choices=["v2", "v3"])
+    ap.add_argument("--set", default="v4", choices=["v2", "v3", "v4"])
     ap.add_argument("--out", default=None)
     ap.add_argument("--bin", default="zig-out/bin/duet")
     ap.add_argument("--jobs", type=int, default=4)
@@ -431,7 +556,7 @@ def main():
     a = ap.parse_args()
     if a.out is None:
         a.out = "wav-renders/" + a.set
-    sets = [(f, n, ab, ar, None) for f, n, ab, ar in V2] if a.set == "v2" else V3
+    sets = [(f, n, ab, ar, None) for f, n, ab, ar in V2] if a.set == "v2" else (V3 if a.set == "v3" else V4)
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     os.chdir(root)
     if not os.path.exists(a.bin):
@@ -465,19 +590,31 @@ def main():
 
     # THE MEASURE (s173): an effect nobody can hear is not shipped as one
     measured = {}
+    motion = {}
     for item in todo:
         folder, name, _, args, vs = item
         if results.get((folder, name), (1, ""))[0] != 0:
             continue
-        if "--compare" not in args and vs in (None, "self"):
-            continue
-        vs_path = None if vs in (None, "self") else os.path.join(a.out, folder, vs + ".wav")
-        if vs_path and not os.path.exists(vs_path):
-            continue
-        d = measure(os.path.join(a.out, folder, name + ".wav"), args, vs_path)
+        if vs == "sweep" and "fine" in name:
+            d, ms = measure_motion(os.path.join(a.out, folder, name + ".wav"), args)
+            motion[(folder, name)] = ms
+        elif vs == "sweep":
+            d = measure_sweep(os.path.join(a.out, folder, name + ".wav"), args)
+        else:
+            if "--compare" not in args and vs in (None, "self"):
+                continue
+            vs_path = None if vs in (None, "self") else os.path.join(a.out, folder, vs + ".wav")
+            if vs_path and not os.path.exists(vs_path):
+                continue
+            d = measure(os.path.join(a.out, folder, name + ".wav"), args, vs_path)
         measured[(folder, name)] = d
-        flag = "  SUBTLE" if d < 3.0 else ""
-        print(f"     {d:5.1f} dB  {folder}/{name}.wav{flag}")
+        if (folder, name) in motion:
+            ms = motion[(folder, name)]
+            flag = "  SUBTLE" if d < 1.5 else ""
+            print(f"     motion x{d:.1f}  {folder}/{name}.wav  steadiest: step {ms.index(min(ms)) + 1}{flag}")
+        else:
+            flag = "  SUBTLE" if d < 3.0 else ""
+            print(f"     {d:5.1f} dB  {folder}/{name}.wav{flag}")
 
     for f in folders:
         lines = [f"DUST FM - {f}", "",
@@ -489,8 +626,16 @@ def main():
                 continue
             lines.append(f"{name}.wav")
             lines.append("  " + about)
-            if (folder, name) in measured:
-                what = "its A" if vs in (None, "self") else vs + ".wav"
+            if vs == "sweep":
+                lines.append(f"  every step's value and its own command: {name}-steps.txt")
+            if (folder, name) in motion:
+                ms = motion[(folder, name)]
+                lines.append("  measured MOTION per step (dB of level swing over time, 0 = steady): "
+                             + " ".join(f"{m:.1f}" for m in ms)
+                             + f" - the steadiest is step {ms.index(min(ms)) + 1}")
+            elif (folder, name) in measured:
+                what = ("its first step (last step against first)" if vs == "sweep"
+                        else "its A" if vs in (None, "self") else vs + ".wav")
                 lines.append(f"  measured: B differs from {what} by {measured[(folder, name)]:.1f} dB "
                              "(mean over third-octave bands, first note)")
             lines.append("  " + " ".join(shlex.quote(x) for x in cmd_of(folder, name, args)))
@@ -500,7 +645,7 @@ def main():
 
     bad = [k for k, (rc, _) in results.items() if rc != 0]
     clipped = [k for k, (_, err) in results.items() if "CLIPPED" in err]
-    subtle = [k for k, d in measured.items() if d < 3.0]
+    subtle = [k for k, d in measured.items() if d < (1.5 if k in motion else 3.0)]
     if subtle:
         print("fm-listen: SUBTLE (under 3 dB): " + ", ".join(f"{f}/{n}" for f, n in subtle))
     print(f"\nfm-listen: {len(results) - len(bad)}/{len(results)} rendered into {a.out}/"

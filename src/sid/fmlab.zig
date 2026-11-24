@@ -273,10 +273,16 @@ pub fn renderGraph(gpa: std.mem.Allocator, spec: Spec, g: fm.Graph) !Result {
 
     const inner = try gpa.alloc(f32, segs * note_n);
     defer gpa.free(inner);
-    const ring_a = try gpa.alloc(f64, fm.BEND_LEN * os);
+    // the buffers fit the lowest note (s173's bass fixes)
+    var low: f64 = std.math.inf(f64);
+    for (spec.notes) |nt| low = @min(low, fm.noteHz(nt));
+    const carrier = if (spec.op.carrier > 0) spec.op.carrier else 1;
+    const ring_a = try gpa.alloc(f64, fm.bendLen(&g, rate, low));
     defer gpa.free(ring_a);
-    const ring_b = try gpa.alloc(f64, fm.BEND_LEN * os);
+    const ring_b = try gpa.alloc(f64, fm.BEND_LEN);
     defer gpa.free(ring_b);
+    const lock_a = try gpa.alloc(f64, fm.lockLen(&g, rate, low, carrier));
+    defer gpa.free(lock_a);
 
     var dc: dust.DcBlock = .{};
     dc.config(rate_in);
@@ -305,9 +311,8 @@ pub fn renderGraph(gpa: std.mem.Allocator, spec: Spec, g: fm.Graph) !Result {
         }
     }
 
-    var vm = fm.GraphVoice.init(g, rate, ring_a);
-    var va = fm.GraphVoice.init(g.unmodulated(), rate, ring_b);
-    const carrier = if (spec.op.carrier > 0) spec.op.carrier else 1;
+    var vm = fm.GraphVoice.init(g, rate, .{ .bend = ring_a, .lock = lock_a });
+    var va = fm.GraphVoice.init(g.unmodulated(), rate, .{ .bend = ring_b, .lock = &.{} });
     var seq: ?fm.WaveSeq = if (spec.seq) |c| blk: {
         var sq: fm.WaveSeq = .{ .steps = c.steps, .len = c.len, .hz = c.hz };
         sq.per_cycle = c.ratio / carrier;

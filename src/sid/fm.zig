@@ -489,15 +489,15 @@ pub const WaveSeq = struct {
 
 pub const MAX_OPS = 4;
 pub const MAX_CONNS = 24;
-/// the bend's ring, in samples (170 ms at 48 kHz)
+/// the smallest bend ring (`bendLen` sizes the real one from the lowest note)
 pub const BEND_LEN = 8192;
 /// a full-level SID voice after the DC blocker peaks near this (one
 /// voice, volume 15): the SID's audio is divided by it to be a ±1 source,
 /// and a software operator heard at gain 1 is this loud
 pub const SID_FULL: f64 = 0.25;
-/// the graph's pitch lock follows the floor's average over ~20 ms (a
-/// matrix's sum has no table to average over, unlike `floorMean`)
-pub const LOCK_TAU_S: f64 = 0.02;
+/// the longest pitch-lock window, in seconds (a modulator slower than
+/// 1 Hz into the SID is averaged over 1 s, not its period)
+pub const LOCK_MAX_S: f64 = 1.0;
 
 pub const Node = enum(u3) {
     op1,
@@ -560,6 +560,46 @@ pub const Graph = struct {
     }
 };
 
+/// The lowest frequency any source into the SID's register runs at, for a
+/// note of `note_hz` (an operator's own; the SID's own when it feeds itself).
+fn slowestIntoSid(g: *const Graph, note_hz: f64, carrier: f64) f64 {
+    var f: f64 = std.math.inf(f64);
+    for (g.conns[0..g.n]) |c| {
+        if (c.to != .sid) continue;
+        const hz = if (c.from == .sid) note_hz * carrier else opHz(g.ops[@intFromEnum(c.from)], note_hz);
+        if (hz > 0) f = @min(f, hz);
+    }
+    return f;
+}
+
+fn opHz(o: OpSpec, note_hz: f64) f64 {
+    return if (o.hz > 0) o.hz else note_hz * o.ratio * @exp2(o.detune_cents / 1200.0);
+}
+
+/// THE PITCH LOCK's window for the graph (s173, the bass fix): one period
+/// of the slowest source into the SID — a boxcar that long averages that
+/// source (and every harmonic of it) EXACTLY, where a 20 ms smoother rippled
+/// at bass rates and the ripple itself was heard as extra FM. Samples.
+pub fn lockLen(g: *const Graph, rate: f64, note_hz: f64, carrier: f64) usize {
+    const f = slowestIntoSid(g, note_hz, carrier);
+    if (!std.math.isFinite(f)) return 1;
+    const n = @min(@round(rate / f), LOCK_MAX_S * rate);
+    return @max(@as(usize, @intFromFloat(n)), 1);
+}
+
+/// The bend's ring for notes down to `low_hz`: twice the deepest swing the
+/// bend's sources can ask for at that note, plus room for the Hermite read
+/// (s173, the bass fix: a fixed 8192 clamped deep bends below ~C-2).
+pub fn bendLen(g: *const Graph, rate: f64, low_hz: f64) usize {
+    var sum: f64 = 0;
+    for (g.conns[0..g.n]) |c| {
+        if (c.to == .bend) sum += @abs(c.amount);
+    }
+    const t0 = sum * 2.0 / (2.0 * std.math.pi * @max(low_hz, 1.0)) * rate + 8.0;
+    const need: usize = @intFromFloat(@ceil(2.0 * t0 + 8.0));
+    return @max(need, BEND_LEN);
+}
+
 /// A phase offset in turns as a u32 phase step (negative and large wrap).
 pub fn turnsToPhase(turns: f64) u32 {
     if (!std.math.isFinite(turns)) return 0;
@@ -578,12 +618,16 @@ fn hermite(y0: f64, y1: f64, y2: f64, y3: f64, x: f64) f64 {
 /// One voice of the graph. Per output sample: `ops()`, then `sidReg()` for
 /// the register the chip runs this sample at, then the chip renders, then
 /// `mix(dry)` with that sample (DC-blocked, the chip's own scale) returns
-/// what is heard. The bend's ring is the caller's (BEND_LEN samples), so
+/// what is heard. Its two buffers are the caller's — the bend's ring
+/// (`bendLen`) and the lock's window (`lockLen`, the longest note's) — so
 /// this struct stays small.
+pub const Bufs = struct { bend: []f64, lock: []f64 };
+
 pub const GraphVoice = struct {
     g: Graph,
     rate: f64,
     ring: []f64,
+    lbuf: []f64,
     env: [MAX_OPS]DepthEnv = @splat(.{}),
     used: [MAX_OPS]bool = @splat(false),
     phase: [MAX_OPS]u32 = @splat(0),
@@ -596,23 +640,25 @@ pub const GraphVoice = struct {
     base: f64 = 0,
     note_hz: f64 = 1,
     lock_ex: f64 = 0,
-    lock_k: f64 = 1,
+    lock_len: usize = 1,
+    lock_i: usize = 0,
+    lock_sum: f64 = 0,
+    lock_nz: usize = 0,
     bending: bool = false,
     tau0: f64 = 0,
     w: usize = 0,
 
-    pub fn init(g: Graph, rate: f64, ring: []f64) GraphVoice {
-        var v: GraphVoice = .{ .g = g, .rate = rate, .ring = ring };
+    pub fn init(g: Graph, rate: f64, bufs: Bufs) GraphVoice {
+        var v: GraphVoice = .{ .g = g, .rate = rate, .ring = bufs.bend, .lbuf = bufs.lock };
         for (0..MAX_OPS) |i| {
             const e = g.ops[i].env;
             v.env[i].set(e[0], e[1], e[2], e[3], rate);
             v.used[i] = g.opUsed(i);
         }
-        v.lock_k = @min(1.0, 1.0 / (LOCK_TAU_S * rate));
         for (g.conns[0..g.n]) |c| {
             if (c.to == .bend and c.amount != 0) v.bending = true;
         }
-        @memset(ring, 0);
+        @memset(v.ring, 0);
         return v;
     }
 
@@ -631,6 +677,11 @@ pub const GraphVoice = struct {
         }
         self.sid1 = 0;
         self.lock_ex = 0;
+        self.lock_len = @min(lockLen(&self.g, self.rate, note_hz, carrier), @max(self.lbuf.len, 1));
+        self.lock_i = 0;
+        self.lock_sum = 0;
+        self.lock_nz = 0;
+        if (self.lbuf.len > 0) @memset(self.lbuf[0..self.lock_len], 0);
         if (self.bending) {
             // the read head's centre: far enough back that the deepest
             // swing (sources bounded by ~2: a lopsided pulse, a resonant
@@ -687,12 +738,22 @@ pub const GraphVoice = struct {
             any = true;
         }
         if (!any) return applyFloor(self.base, .clamp);
-        if (self.g.lock and self.g.floor != .wrap) {
+        if (self.g.lock and self.g.floor != .wrap and self.lbuf.len > 0) {
+            // the floor's excess over the unclipped signal, averaged over
+            // one period of the slowest source: exactly 0 while nothing
+            // clips (the count of non-zero entries says so, not the sum)
             const v = 1.0 + x;
             const k: f64 = if (self.g.floor == .reflect) 2.0 else 1.0;
             const ex = if (v < 0) -v * k else 0;
-            self.lock_ex += (ex - self.lock_ex) * self.lock_k;
-            if (self.lock_ex < 1e-12) self.lock_ex = 0;
+            const old = self.lbuf[self.lock_i];
+            self.lbuf[self.lock_i] = ex;
+            if (old != 0) self.lock_nz -= 1;
+            if (ex != 0) self.lock_nz += 1;
+            self.lock_sum += ex - old;
+            if (self.lock_nz == 0) self.lock_sum = 0;
+            self.lock_i += 1;
+            if (self.lock_i >= self.lock_len) self.lock_i = 0;
+            self.lock_ex = @max(self.lock_sum, 0) / @as(f64, @floatFromInt(self.lock_len));
         }
         const b = if (self.lock_ex == 0) self.base else self.base / (1.0 + self.lock_ex);
         return applyFloor(b * (1.0 + x), self.g.floor);
@@ -894,8 +955,9 @@ test "fm: the wave sequence follows the carrier's mirrored phase" {
 }
 
 test "fm graph: nothing connected, the SID alone, is the plain register and the dry chip" {
+    var lk: [48000]f64 = undefined;
     var ring: [64]f64 = undefined;
-    var v = GraphVoice.init(.{}, 48000, &ring);
+    var v = GraphVoice.init(.{}, 48000, .{ .bend = &ring, .lock = &lk });
     v.noteOn(440.0, 1);
     for (0..100) |k| {
         v.ops();
@@ -907,10 +969,11 @@ test "fm graph: nothing connected, the SID alone, is the plain register and the 
 }
 
 test "fm graph: a heard operator alone is its waveform at the note, as loud as a full SID voice" {
+    var lk: [48000]f64 = undefined;
     var ring: [64]f64 = undefined;
     var g: Graph = .{};
     g.out = .{ 1, 0, 0, 0, 0 };
-    var v = GraphVoice.init(g, 48000, &ring);
+    var v = GraphVoice.init(g, 48000, .{ .bend = &ring, .lock = &lk });
     v.noteOn(375.0, 1); // 128 samples a cycle
     var peak: f64 = 0;
     var crossings: usize = 0;
@@ -928,6 +991,7 @@ test "fm graph: a heard operator alone is its waveform at the note, as loud as a
 }
 
 test "fm graph: feedback 0 is no feedback, and feedback bends the sine" {
+    var lk: [48000]f64 = undefined;
     var ring: [64]f64 = undefined;
     var a: Graph = .{};
     a.out = .{ 1, 0, 0, 0, 0 };
@@ -935,11 +999,11 @@ test "fm graph: feedback 0 is no feedback, and feedback bends the sine" {
     try b.connect(.op1, .op1, 0);
     var c = a;
     try c.connect(.op1, .op1, 1.5);
-    var va = GraphVoice.init(a, 48000, &ring);
+    var va = GraphVoice.init(a, 48000, .{ .bend = &ring, .lock = &lk });
     var ring_b: [64]f64 = undefined;
-    var vb = GraphVoice.init(b, 48000, &ring_b);
+    var vb = GraphVoice.init(b, 48000, .{ .bend = &ring_b, .lock = &lk });
     var ring_c: [64]f64 = undefined;
-    var vc = GraphVoice.init(c, 48000, &ring_c);
+    var vc = GraphVoice.init(c, 48000, .{ .bend = &ring_c, .lock = &lk });
     va.noteOn(220, 1);
     vb.noteOn(220, 1);
     vc.noteOn(220, 1);
@@ -958,11 +1022,12 @@ test "fm graph: feedback 0 is no feedback, and feedback bends the sine" {
 }
 
 test "fm graph: into the SID is % of the carrier, and the lock keeps the average on the note" {
+    var lk: [48000]f64 = undefined;
     var ring: [64]f64 = undefined;
     var g: Graph = .{};
     try g.connect(.op1, .sid, 250);
     g.ops[0].ratio = 1;
-    var v = GraphVoice.init(g, 48000, &ring);
+    var v = GraphVoice.init(g, 48000, .{ .bend = &ring, .lock = &lk });
     v.noteOn(440.0, 1);
     var sum: f64 = 0;
     var lo: u16 = 65535;
@@ -979,15 +1044,16 @@ test "fm graph: into the SID is % of the carrier, and the lock keeps the average
 }
 
 test "fm graph: a bend of 0 is no bend; a bend moves the SID's own sound" {
+    var lk: [48000]f64 = undefined;
     var ring: [BEND_LEN]f64 = undefined;
     var g: Graph = .{};
     try g.connect(.op1, .bend, 0);
-    var v = GraphVoice.init(g, 48000, &ring);
+    var v = GraphVoice.init(g, 48000, .{ .bend = &ring, .lock = &lk });
     try t.expect(!v.bending);
     var g2: Graph = .{};
     try g2.connect(.op1, .bend, 3);
     var ring2: [BEND_LEN]f64 = undefined;
-    var w = GraphVoice.init(g2, 48000, &ring2);
+    var w = GraphVoice.init(g2, 48000, .{ .bend = &ring2, .lock = &lk });
     try t.expect(w.bending);
     v.noteOn(220, 1);
     w.noteOn(220, 1);
@@ -1005,3 +1071,43 @@ test "fm graph: a bend of 0 is no bend; a bend moves the SID's own sound" {
     try t.expect(diff > 100);
 }
 
+test "fm graph: the bass lock — one period of a 32.7 Hz modulator, no ripple, the average on the note" {
+    var ring: [64]f64 = undefined;
+    var lk: [48000]f64 = undefined;
+    var g: Graph = .{};
+    try g.connect(.op1, .sid, 250);
+    var v = GraphVoice.init(g, 48000, .{ .bend = &ring, .lock = &lk });
+    const hz: f64 = 32.703; // C-2
+    v.noteOn(hz, 1);
+    try t.expectEqual(lockLen(&g, 48000, hz, 1), v.lock_len);
+    try t.expectEqual(@as(usize, 1468), v.lock_len);
+    // past the first window the divisor holds still within a period
+    var lo: f64 = 1e9;
+    var hi: f64 = 0;
+    var sum: f64 = 0;
+    const n: usize = 1468 * 40;
+    for (0..n) |k| {
+        v.ops();
+        const r = v.sidReg();
+        _ = v.mix(0);
+        if (k >= 1468 * 4) {
+            lo = @min(lo, v.lock_ex);
+            hi = @max(hi, v.lock_ex);
+            sum += @floatFromInt(r);
+        }
+    }
+    try t.expect(hi - lo < 0.003 * (1.0 + hi)); // the old 20 ms smoother: ~25 %
+    const avg = sum / @as(f64, @floatFromInt(n - 1468 * 4));
+    try t.expect(@abs(avg / hzToReg(hz) - 1.0) < 0.01);
+}
+
+test "fm graph: the bend's ring fits a deep bend on the lowest note" {
+    var g: Graph = .{};
+    try g.connect(.op1, .bend, 8);
+    const len = bendLen(&g, 48000, 16.35); // C-1
+    // the read head's centre (noteOn's tau0) sits inside half the ring
+    const t0 = 8.0 * 2.0 / (2.0 * std.math.pi * 16.35) * 48000.0 + 2.0;
+    try t.expect(@as(f64, @floatFromInt(len)) / 2.0 > t0);
+    try t.expectEqual(@as(usize, BEND_LEN), bendLen(&Graph{}, 48000, 16.35));
+    try t.expectEqual(@as(usize, 1), lockLen(&Graph{}, 48000, 16.35, 1));
+}
