@@ -7,6 +7,7 @@ const std = @import("std");
 const duet = @import("duet"); // THE LIBRARY (XXI.c) — every engine name comes through the module
 const exportedit = @import("exportedit.zig");
 const bounceedit = @import("bounceedit.zig");
+const sheetedit = @import("sheetedit.zig");
 const pcmedit = @import("pcmedit.zig");
 const movy = @import("movy");
 const theme = @import("theme.zig");
@@ -543,6 +544,9 @@ pub const State = struct {
     /// M39 THE BLOCK BOUNCE: ^B's popup on the pattern page
     bounce_popup: bool = false,
     bnc: bounceedit.State = .{},
+    /// XXXI THE WAV SHEET: [SHEET]'s popup on the instruments page
+    sheet_popup: bool = false,
+    sht: sheetedit.State = .{},
     // ---- XVIII THE SCOPE -------------------------------------------
     //
     // ALT+O SHOWS IT AND HIDES IT — one key, one fact, no waiting. It
@@ -5394,7 +5398,8 @@ test "s141: THE LARGE BAND takes the rows the face does not use, half the screen
     try t.expectEqual(OSC_BAND_SHORT, st.oscBandRows(80, 22));
     // the instruments page over an S##: SW's default instrument has
     // ONE WF row, six more make seven, drawn as eight with the append
-    // slot — the face needs 10 + 8 + 3 = 21 rows, the band takes 32
+    // slot — the face needs 10 + 8 + 5 = 23 rows (XXXI: the bottom row
+    // and its blank line are two of them), the band takes 30
     var inst = swinst.blankInstrument();
     for (0..6) |r| inst = try swiedit.insertRow(&inst, .wf, r);
     try t.expectEqual(@as(usize, 7), swiedit.rowCount(&inst, .wf));
@@ -5403,13 +5408,13 @@ test "s141: THE LARGE BAND takes the rows the face does not use, half the screen
     st.setPage(.instruments);
     st.ins_sel = st.sidBase();
     try t.expect(st.swiSel() != null);
-    try t.expectEqual(@as(usize, 32), st.oscBandRows(186, 53));
-    try t.expectEqual(@as(usize, 21), st.oscPaneH(186, 53));
+    try t.expectEqual(@as(usize, 30), st.oscBandRows(186, 53));
+    try t.expectEqual(@as(usize, 23), st.oscPaneH(186, 53));
     // one more row in the table: the face grows, the band yields it
     inst = try swiedit.insertRow(&inst, .wf, 7);
     const pool2 = [_]swinst.SwInstrument{inst};
     st.sid_pool = &pool2;
-    try t.expectEqual(@as(usize, 31), st.oscBandRows(186, 53));
+    try t.expectEqual(@as(usize, 29), st.oscBandRows(186, 53));
     // ... and never under the pane's floor: a 31-row table leaves the
     // normal band, not a sliver (the face scrolls, as it always did)
     var long = inst;

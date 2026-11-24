@@ -39,7 +39,7 @@ pub fn homeDir(buf: []u8) ?[]const u8 {
 /// four module extensions as `.swm` but means the opposite thing —
 /// that file is READ FOR PARTS, it does not become the session — and
 /// the pick handler dispatches on exactly this.
-pub const Context = enum { any, project, module, swm, swi, import };
+pub const Context = enum { any, project, module, swm, swi, import, wav };
 
 /// The on-disk shape: flat scalar fields, "" = unset — hand-editable,
 /// and flat because std.zon's comptime parser chokes on array fields
@@ -59,6 +59,8 @@ const Disk = struct {
     last_swm: []const u8 = "",
     last_swi: []const u8 = "",
     last_import: []const u8 = "",
+    /// XXXI: where a wav sheet was last written
+    last_wav: []const u8 = "",
     /// the scheme's name as `theme.SCHEMES` spells it; "" = DUET
     scheme: []const u8 = "",
     /// XXVIII B1: the pattern page's order rail folded away (ALT+R)
@@ -157,6 +159,7 @@ pub const Config = struct {
         disk.last_swm = self.last.get(.swm) orelse "";
         disk.last_swi = self.last.get(.swi) orelse "";
         disk.last_import = self.last.get(.import) orelse "";
+        disk.last_wav = self.last.get(.wav) orelse "";
         disk.scheme = self.scheme orelse "";
         disk.rail_folded = self.rail_folded;
 
@@ -215,6 +218,7 @@ pub fn load(gpa: std.mem.Allocator) Config {
     setIf(&cfg, .swm, raw.last_swm);
     setIf(&cfg, .swi, raw.last_swi);
     setIf(&cfg, .import, raw.last_import);
+    setIf(&cfg, .wav, raw.last_wav);
     if (raw.scheme.len > 0) cfg.scheme = gpa.dupe(u8, raw.scheme) catch null;
     cfg.rail_folded = raw.rail_folded;
     return cfg;

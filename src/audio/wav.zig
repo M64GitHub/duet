@@ -166,7 +166,98 @@ pub fn header(rate: u32, format: Format, channels: u8, data_bytes: u32) [44]u8 {
     return h;
 }
 
+// ------------------------------------------------- XXXI THE CUE POINTS
+//
+// A sampler's SLICE MARKERS (the Dirtywave M8: "markers that are stored
+// within the wav file", up to 128 — plans/XXXI.md § THE M8'S SLICE
+// MARKERS quotes the sources): a RIFF `cue ` chunk after `data`, one
+// 24-byte point per slice start. The shape is DigiChain's, the tool the
+// M8 is reported to read — `dwName` the index from 0, `dwPosition` 0,
+// `fccChunk` "data", `dwChunkStart` 0, `dwBlockStart` 0, `dwSampleOffset`
+// the slice's first FRAME — and no `LIST`/`adtl` labels, no `smpl` loop.
+// Bytes only: the app appends them (`wavfile.StreamWriter.finishTail`).
+
+/// The bytes a `cue ` chunk of `n` points takes, header included.
+pub fn cueChunkLen(n: usize) usize {
+    return 12 + 24 * n;
+}
+
+/// Write the chunk for `frames` (each a point's first frame) into `out`
+/// (`cueChunkLen(frames.len)` long); returns the written slice.
+pub fn cueChunk(out: []u8, frames: []const u32) []u8 {
+    const len = cueChunkLen(frames.len);
+    std.debug.assert(out.len >= len);
+    @memcpy(out[0..4], "cue ");
+    std.mem.writeInt(u32, out[4..8], @intCast(len - 8), .little);
+    std.mem.writeInt(u32, out[8..12], @intCast(frames.len), .little);
+    for (frames, 0..) |f, i| {
+        const pt = out[12 + 24 * i ..][0..24];
+        std.mem.writeInt(u32, pt[0..4], @intCast(i), .little); // dwName
+        std.mem.writeInt(u32, pt[4..8], 0, .little); // dwPosition
+        @memcpy(pt[8..12], "data"); // fccChunk
+        std.mem.writeInt(u32, pt[12..16], 0, .little); // dwChunkStart
+        std.mem.writeInt(u32, pt[16..20], 0, .little); // dwBlockStart
+        std.mem.writeInt(u32, pt[20..24], f, .little); // dwSampleOffset
+    }
+    return out[0..len];
+}
+
+/// The cue points' frames in a whole wav file (`dwSampleOffset`, in the
+/// file's order), up to `out.len`; returns how many there are (0 = no
+/// `cue ` chunk). The reader's own chunk walk, one chunk over.
+pub fn cuePoints(bytes: []const u8, out: []u32) usize {
+    if (bytes.len < 12 or !std.mem.eql(u8, bytes[0..4], "RIFF")) return 0;
+    var off: usize = 12;
+    while (off + 8 <= bytes.len) {
+        const size: usize = std.mem.readInt(u32, bytes[off + 4 ..][0..4], .little);
+        const body = bytes[off + 8 .. @min(off + 8 + size, bytes.len)];
+        if (std.mem.eql(u8, bytes[off .. off + 4], "cue ") and body.len >= 4) {
+            const n = std.mem.readInt(u32, body[0..4], .little);
+            var got: usize = 0;
+            while (got < n and 4 + 24 * (got + 1) <= body.len) : (got += 1) {
+                if (got < out.len)
+                    out[got] = std.mem.readInt(u32, body[4 + 24 * got + 20 ..][0..4], .little);
+            }
+            return got;
+        }
+        off += 8 + size + (size & 1);
+    }
+    return 0;
+}
+
 // ------------------------------------------------------------- tests
+
+test "wav: the cue chunk - DigiChain's shape, and the reader finds it past data" {
+    const gpa = std.testing.allocator;
+    var cb: [12 + 24 * 3]u8 = undefined;
+    const cue = cueChunk(&cb, &.{ 0, 100, 200 });
+    try std.testing.expectEqual(cueChunkLen(3), cue.len);
+    try std.testing.expectEqualStrings("cue ", cue[0..4]);
+    try std.testing.expectEqual(@as(u32, 4 + 72), std.mem.readInt(u32, cue[4..8], .little));
+    try std.testing.expectEqual(@as(u32, 3), std.mem.readInt(u32, cue[8..12], .little));
+    // the second point: name 1, position 0, "data", 0, 0, offset 100
+    const p1 = cue[12 + 24 ..][0..24];
+    try std.testing.expectEqual(@as(u32, 1), std.mem.readInt(u32, p1[0..4], .little));
+    try std.testing.expectEqual(@as(u32, 0), std.mem.readInt(u32, p1[4..8], .little));
+    try std.testing.expectEqualStrings("data", p1[8..12]);
+    try std.testing.expectEqual(@as(u32, 100), std.mem.readInt(u32, p1[20..24], .little));
+    // a wav with the chunk AFTER data: the audio still reads, and so do the points
+    var payload: [8]u8 = undefined;
+    for (0..4) |i| std.mem.writeInt(i16, payload[i * 2 ..][0..2], @intCast(i * 1000), .little);
+    const blob = try testBlob(gpa, FMT_PCM, 1, 44100, 16, &payload);
+    defer gpa.free(blob);
+    const whole = try std.mem.concat(gpa, u8, &.{ blob, cue });
+    defer gpa.free(whole);
+    std.mem.writeInt(u32, whole[4..8], @intCast(whole.len - 8), .little);
+    var w = try read(gpa, whole);
+    defer w.deinit(gpa);
+    try std.testing.expectEqual(@as(usize, 4), w.frames.len);
+    try std.testing.expectEqual(@as(i16, 3000), w.frames[3]);
+    var pts: [8]u32 = undefined;
+    try std.testing.expectEqual(@as(usize, 3), cuePoints(whole, &pts));
+    try std.testing.expectEqualSlices(u32, &.{ 0, 100, 200 }, pts[0..3]);
+    try std.testing.expectEqual(@as(usize, 0), cuePoints(blob, &pts)); // none = none
+}
 
 fn testBlob(
     gpa: std.mem.Allocator,

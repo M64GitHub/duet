@@ -280,6 +280,13 @@ pub const Editor = struct {
     /// re-derived from the name, because a trailing space is a real
     /// character while you type ("ZAP 5") and padding once you leave.
     name_len: u8 = 0,
+    /// XXXI THE BOTTOM ROW: the cursor stands on the rarer verbs under
+    /// the tables ([SHEET] first, `screens.RARE_BTNS`). DOWN off a
+    /// table's append row lands here, UP goes back to where it left —
+    /// `cur` is untouched while it stands here, so that is free. A flag
+    /// and not a `Pane`: every pane switch in this file is a TABLE's
+    /// geometry, and a row of buttons has none.
+    on_rare: bool = false,
 };
 
 /// Re-derive the state that hangs off WHERE the cursor is. Call after
@@ -397,6 +404,11 @@ pub fn moveVert(ed: *Editor, inst: *const Ins, dy: i8) void {
         refocus(ed, inst);
         return;
     }
+    if (ed.on_rare) {
+        // UP walks back onto the table row DOWN left; the floor holds
+        if (dy < 0) ed.on_rare = false;
+        return;
+    }
     // inside a table
     const n = rowCount(inst, c.pane); // n = the virtual append slot
     if (dy < 0) {
@@ -409,6 +421,8 @@ pub fn moveVert(ed: *Editor, inst: *const Ins, dy: i8) void {
         c.idx -= 1;
     } else if (c.idx < n) {
         c.idx += 1;
+    } else {
+        ed.on_rare = true; // past the append row: THE BOTTOM ROW
     }
 }
 
@@ -431,6 +445,7 @@ fn nearestInRow(row: u8, col: u8) usize {
 /// table at the edges — patedit's stepField rule, so the arrows alone
 /// reach every field in the instrument.
 pub fn moveHoriz(ed: *Editor, inst: *const Ins, dx: i8) void {
+    if (ed.on_rare) return; // one button on the row: nowhere to walk
     const c = &ed.cur;
     if (c.pane == .header) {
         const s = slotOf(c.idx);
@@ -488,6 +503,7 @@ fn nextTable(p: Pane, dir: i8) ?Pane {
 /// True when LEFT would leave the editor entirely (the caller hands
 /// focus back to the rack — m64's ratified way out, alongside ESC).
 pub fn atLeftEdge(ed: *const Editor) bool {
+    if (ed.on_rare) return true; // the row's first button is its left edge
     return switch (ed.cur.pane) {
         .header => slotOf(ed.cur.idx).col == 0,
         .wf => ed.cur.col == 0,
@@ -554,6 +570,7 @@ fn hexNibble(ch: u8) ?u8 {
 
 /// One printable key on the field under the cursor.
 pub fn key(ed: *Editor, inst: *const Ins, ch: u8) Action {
+    if (ed.on_rare) return .pass; // a button takes no digits
     var out = inst.*;
     const c = ed.cur;
     if (c.pane == .header) {
@@ -674,6 +691,9 @@ pub const Cmd = enum {
 };
 
 pub fn command(ed: *Editor, inst: *const Ins, cmd: Cmd) Action {
+    // THE BOTTOM ROW: ENTER is its verb, and nothing else here touches
+    // the table the cursor came from (INS/BKSP would edit a row unseen)
+    if (ed.on_rare) return if (cmd == .activate) .{ .slot = screens.RARE_BTNS[0] } else .pass;
     var out = inst.*;
     const c = ed.cur;
     switch (cmd) {
@@ -779,6 +799,7 @@ fn insertAt(inst: *const Ins, p: Pane, row: usize) Action {
 /// Shift+arrow nudge: ±1 / ±16 on bytes, ±1 / ±12 on the octave shift
 /// (SID-Wizard's own editor steps that field by twelves).
 pub fn nudge(ed: *Editor, inst: *const Ins, delta: i16) Action {
+    if (ed.on_rare) return .pass;
     var out = inst.*;
     const c = ed.cur;
     if (c.pane == .header) {
@@ -1210,6 +1231,31 @@ test "THE SLOT'S BUTTONS: the header's four plus [OSC], in the pane's own order"
     // the NAME beside them still takes text, not a verb
     ed.cur.idx = indexOf(.name);
     try t.expect(command(&ed, &inst, .activate) != .slot);
+}
+
+test "THE BOTTOM ROW: DOWN past a table's append row lands on [SHEET]" {
+    const inst = swinst.defaultInstrument();
+    var ed = Editor{};
+    ed.cur = .{ .pane = .pw, .idx = rowCount(&inst, .pw), .col = 1 };
+    moveVert(&ed, &inst, 1);
+    try t.expect(ed.on_rare);
+    try t.expectEqual(Pane.pw, ed.cur.pane); // the table cell is kept
+    moveVert(&ed, &inst, 1); // the floor holds
+    try t.expect(ed.on_rare);
+    moveHoriz(&ed, &inst, 1); // one button: RIGHT holds
+    try t.expect(ed.on_rare);
+    try t.expect(atLeftEdge(&ed)); // ... and LEFT is the way out
+    try t.expectEqual(screens.SlotBtn.sheet, command(&ed, &inst, .activate).slot);
+    // nothing else on the row reaches the table under it
+    try t.expectEqual(Action.pass, command(&ed, &inst, .delete_row));
+    try t.expectEqual(Action.pass, command(&ed, &inst, .insert_row));
+    try t.expectEqual(Action.pass, key(&ed, &inst, '7'));
+    try t.expectEqual(Action.pass, nudge(&ed, &inst, 1));
+    moveVert(&ed, &inst, -1);
+    try t.expect(!ed.on_rare);
+    try t.expectEqual(Pane.pw, ed.cur.pane);
+    try t.expectEqual(rowCount(&inst, .pw), ed.cur.idx);
+    try t.expectEqual(@as(usize, 1), ed.cur.col);
 }
 
 const t = std.testing;

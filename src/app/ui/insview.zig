@@ -1276,6 +1276,28 @@ fn drawSlotBtn(c: *TextCanvas, r: BtnRect, b: screens.SlotBtn, active: bool, lit
     widgets.chip(c, x, r.y, text[0..@min(text.len, r.w)], fg, bg);
 }
 
+// ------------------------------------------------ XXXI THE BOTTOM ROW
+//
+// m64's ruling 7: every instrument type's FIRST SCREEN gets a button
+// row BELOW ITS CONTENTS for the rarer verbs — [SHEET] first, the rest
+// join it as they come (`screens.RARE_BTNS`). It is CONTENT, drawn
+// before `c.endContent()`, so the pane scroll reaches it on a short
+// window like any other row (GOTCHAS: the furniture order); one blank
+// line stands between it and the face above. Where the face fills the
+// pane to its foot (the P## card, the S## tables) that is the pane's
+// last content row; where it ends early (I## GENERAL, D## and K##
+// VOICE) the row follows the face down.
+
+/// The row at `y`, at the pane's left margin, in the title row's chip
+/// look; `at` = the button the cursor stands on (null = none).
+fn drawRareRow(c: *TextCanvas, y: usize, at: ?usize) void {
+    var dx: usize = 0;
+    for (screens.RARE_BTNS, 0..) |b, i| {
+        drawSlotBtn(c, .{ .dx = dx, .y = y, .w = b.label().len + 2 }, b, at == i, false);
+        dx += b.width();
+    }
+}
+
 // ---- GENERAL: the parameter grid -----------------------------------
 
 /// Where a GENERAL field draws (insedit rows 1..5 land at ITI_TOP..).
@@ -1294,6 +1316,7 @@ fn itiRectOf(f: insedit.Field) Rect {
     return switch (f) {
         .name => .{ .dx = LABEL_DX, .row = 0, .w = 25 },
         .b_clear, .b_clear_notes, .b_osc => .{ .dx = 0, .row = 0, .w = 0 }, // drawn by drawSlotBtn
+        .b_sheet => .{ .dx = 0, .row = 0, .w = 0 }, // drawn by drawRareRow
 
         .nna => .{ .dx = 11, .row = 1, .w = 8 },
         .dct => .{ .dx = 34, .row = 1, .w = 5 },
@@ -1339,7 +1362,7 @@ fn drawItGeneral(c: *TextCanvas, st: *const hud.State, inst: *const itf.Instrume
     c.putStr(x, itiRowY(5), "CUTOFF", theme.chan_hdr, theme.bg);
     c.putStr(x + 22, itiRowY(5), "RESONANCE", theme.chan_hdr, theme.bg);
     inline for (comptime std.enums.values(insedit.Field)) |f| {
-        if (f != .name) ifield(c, st, f, inst, buf);
+        if (f != .name and btnIdx(insedit.RARE_BTN_FIELDS[0..], f) == null) ifield(c, st, f, inst, buf);
     }
 
     // the divider the sample pane wears: the fields above, the
@@ -1351,8 +1374,13 @@ fn drawItGeneral(c: *TextCanvas, st: *const hud.State, inst: *const itf.Instrume
     drawEnvLine(c, x, ITI_TOP + 6, &b2, "VOL-ENV", &inst.vol_env, false);
     drawEnvLine(c, x, ITI_TOP + 7, &b2, "PAN-ENV", &inst.pan_env, true);
     drawEnvLine(c, x, ITI_TOP + 8, &b2, "PITCH-ENV", &inst.pitch_env, true);
+    // XXXI THE BOTTOM ROW, one blank line under the envelope glance
+    drawRareRow(c, ITI_TOP + 10, if (st.ins_focus == .editor and !st.iti_ed.on_strip)
+        btnIdx(insedit.RARE_BTN_FIELDS[0..], insedit.slotOf(st.iti_ed.cur.idx).f)
+    else
+        null);
     if (st.ins_focus != .editor)
-        c.putStr(x, ITI_TOP + 10, "(piano rows jam this instrument on background voices)", theme.text_dim, theme.bg);
+        c.putStr(x, ITI_TOP + 12, "(piano rows jam this instrument on background voices)", theme.text_dim, theme.bg);
 }
 
 /// One GENERAL field: value in its rect, pink block when focused (the
@@ -1789,13 +1817,19 @@ pub const SPLICE_FRAMES: i64 = 64;
 pub const Box = struct { x: usize, y: usize, w: usize, h: usize };
 
 fn rulerY(h: usize) usize {
-    return h -| 10;
+    return h -| 11;
 }
 
 /// Screen row of a parameter-grid row: the NAME shares the title row,
-/// the rest hang off the bottom above the hint line.
+/// the rest hang off the bottom above THE BOTTOM ROW (XXXI), which
+/// takes the pane's last content row with a blank line over it.
 fn smpRowY(h: usize, row: usize) usize {
-    return if (row == 0) DETAIL_TOP else (h -| 8) + row;
+    return if (row == 0) DETAIL_TOP else (h -| 9) + row;
+}
+
+/// ... and THE BOTTOM ROW's own: the last row content may use.
+fn smpRareY(h: usize) usize {
+    return h -| 3;
 }
 
 /// What the waveform pane shows right now: the overview always, plus the
@@ -1904,8 +1938,12 @@ fn drawSmpDetail(c: *TextCanvas, st: *const hud.State, idx: usize) void {
     c.putStr(x + 26, smpRowY(h, 4), "speed", theme.text_dim, theme.bg);
     c.putStr(x + 36, smpRowY(h, 4), "sweep", theme.text_dim, theme.bg);
     inline for (comptime std.enums.values(smpedit.Field)) |f| {
-        if (f != .name) sfield(c, st, f, smp, &buf);
+        if (f != .name and btnIdx(smpedit.RARE_BTN_FIELDS[0..], f) == null) sfield(c, st, f, smp, &buf);
     }
+    drawRareRow(c, smpRareY(h), if (focused)
+        btnIdx(smpedit.RARE_BTN_FIELDS[0..], smpedit.slotOf(st.smp_ed.cur.idx).f)
+    else
+        null);
 
     // ---- what the value under the cursor DOES ------------------------
     c.endContent(); // XVIII.h: the hint is furniture, not the pane's floor
@@ -2000,6 +2038,7 @@ fn smpRectOf(f: smpedit.Field) Rect {
     return switch (f) {
         .name => .{ .dx = LABEL_DX, .row = 0, .w = 25 },
         .b_clear, .b_clear_notes, .b_load, .b_save, .b_edit, .b_osc => .{ .dx = 0, .row = 0, .w = 0 },
+        .b_sheet => .{ .dx = 0, .row = 0, .w = 0 }, // drawn by drawRareRow
 
         .c5speed => .{ .dx = 3, .row = 1, .w = 6 },
         .vol => .{ .dx = 18, .row = 1, .w = 2 },
@@ -3035,6 +3074,8 @@ fn drawDuskVoice(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w:
         st.dusk_live, st.dusk_voices, duskm.POOL,
     }) catch "";
     widgets.putJoined(c, x, y3, s[0..@min(s.len, w -| x)], theme.text_dim);
+    // XXXI THE BOTTOM ROW, one blank line under the pool readout
+    drawRareRow(c, y3 + 2, if (st.ins_focus == .editor and ed.zone == .rare) 0 else null);
 }
 
 // ---------------------------------------------------- the DUSK TABLES face
@@ -3902,8 +3943,11 @@ fn dfield(
             @as([]const u8, if (v > 0) "+" else ""), v,
         }) catch "?",
     };
-    const active = st.ins_focus == .editor and st.dust_ed.zone != .strip and
-        st.dust_ed.zone != .syn and
+    // XXXI: `offGrid` — the strip's three stops AND the bottom row hold
+    // no field. (The old test named `.strip` and `.syn` only; [OSC] is
+    // reached with the FM face showing, never VOICE, so that was safe —
+    // the bottom row IS on VOICE, so the one guard names all four.)
+    const active = st.ins_focus == .editor and !dustedit.offGrid(st.dust_ed.zone) and
         st.dust_ed.face == .voice and dustedit.slotOf(st.dust_ed.cur).f == f;
     // A DIMMED OR UNTOUCHED VALUE MUST NOT WEAR THE LABEL'S COLOUR
     // (s92, the mixer's s67 rule): a value still at the patch default
@@ -4123,8 +4167,11 @@ fn drawDustVoice(c: *TextCanvas, st: *const hud.State, p: *const dustm.Patch, w:
     dfield(c, st, p, .bp, x + 42, fy, 2, &buf, mode_written);
     c.putStr(x + 45, fy, "HP", theme.text_dim, theme.bg);
     dfield(c, st, p, .hp, x + 48, fy, 2, &buf, mode_written);
-    if (p.filter_clock.on())
+    const note = p.filter_clock.on();
+    if (note)
         c.putStr(x, fy + 1, "(a dim base is one the FILTER table writes over)", theme.text_dim, theme.bg);
+    // XXXI THE BOTTOM ROW, one blank line under the face's last line
+    drawRareRow(c, fy + 2 + @intFromBool(note), if (st.ins_focus == .editor and st.dust_ed.zone == .rare) 0 else null);
 }
 
 /// How many step rows the tables can show at this height.
@@ -5408,8 +5455,13 @@ const CHORD_COL_MIN_W: usize = 100; // below this the zone flips
 
 /// Table rows that fit: down to the hint line above the separator.
 pub fn tableRowsVisible(h: usize) usize {
-    return if (h > TABLE_Y + 3) h - TABLE_Y - 3 else 1;
+    // the hint, the footer, and (XXXI) THE BOTTOM ROW with its blank line
+    return if (h > TABLE_Y + SWI_FOOT) h - TABLE_Y - SWI_FOOT else 1;
 }
+
+/// The rows under the S## tables: the blank line and THE BOTTOM ROW
+/// (XXXI), then the hint line and the footer.
+const SWI_FOOT: usize = 5;
 
 /// XVIII.i THE LARGE BAND (s141): the pane rows this page's face USES,
 /// or null when it fills whatever it is given. Only the S## face
@@ -5435,7 +5487,7 @@ pub fn paneRowsUsed(st: *const hud.State, cw: usize) ?usize {
         const gauge: usize = if (st.ins_focus == .chords) 4 else 0;
         rows = @max(rows, v.entries.len + 2 + gauge);
     }
-    return TABLE_Y + rows + 3; // the hint, the footer and one row of air
+    return TABLE_Y + rows + SWI_FOOT; // the bottom row, its air, the hint and the footer
 }
 
 /// Keep the cursor's table row on screen (the caller owns the scroll —
@@ -5458,7 +5510,8 @@ fn drawSwiDetail(
     const x = DETAIL_X;
     const ed = &st.swi_ed;
     const focused = st.ins_focus == .editor;
-    const cur: ?swiedit.Cursor = if (focused) ed.cur else null;
+    // XXXI: on THE BOTTOM ROW no table cell is the cursor
+    const cur: ?swiedit.Cursor = if (focused and !ed.on_rare) ed.cur else null;
 
     // ---- title row: the name IS a field, plus the size gauge --------
     c.putStr(x, 2, "NAME", theme.text_dim, theme.bg); // s108: it says so now
@@ -5517,6 +5570,8 @@ fn drawSwiDetail(
     for (swiedit.TABLES, 0..) |p, i|
         drawTable(c, tx[i], inst, p, ed.scroll, vis, cur, &buf);
     if (wide) drawChordColumn(c, st);
+    // XXXI THE BOTTOM ROW, one blank line under the table viewport
+    drawRareRow(c, c.h -| 3, if (focused and ed.on_rare) 0 else null);
 
     // ---- what the byte under the cursor DOES ------------------------
     c.endContent(); // XVIII.h: the hint is furniture, not the pane's floor
@@ -5532,7 +5587,7 @@ fn drawSwiDetail(
         c.putStr(x + 2, c.h - 2, text[0..@min(text.len, w -| (x + 2))], theme.text, theme.bg);
     } else if (focused) {
         var hint: [160]u8 = undefined;
-        const text = swiedit.describe(inst, ed.cur, &hint);
+        const text = if (ed.on_rare) screens.SHEET_HINT else swiedit.describe(inst, ed.cur, &hint);
         c.put(x, c.h - 2, 0x25B8, theme.accent_pink, theme.bg); // ▸
         const room = w -| (x + 2);
         c.putStr(x + 2, c.h - 2, text[0..@min(text.len, room)], theme.text, theme.bg);

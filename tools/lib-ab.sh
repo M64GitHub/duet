@@ -289,7 +289,7 @@ for p in proj pattern ins swi mixer; do
 done
 
 # ---- 4. the text layer ----
-PAGES="pattern ins swi smp chords seed proj song swmsong mixer mixfx mixfx2 viz help open ptnlen undo fxreport osc pcm bounce tempo newsw export savereport fx"
+PAGES="pattern ins swi smp chords seed proj song swmsong mixer mixfx mixfx2 viz help open ptnlen undo fxreport osc pcm bounce sheet tempo newsw export savereport fx"
 HZ=$(find tests/corpus -name 'hybrid-demo.zon' | head -1)
 for f in "$DK" "$HZ" "$SWM"; do
     [ -n "$f" ] || continue

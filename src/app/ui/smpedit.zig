@@ -88,6 +88,10 @@ pub const Field = enum {
     vib_depth,
     vib_speed,
     vib_sweep,
+
+    /// XXXI THE BOTTOM ROW: the rarer verbs under the grid (m64's
+    /// ruling 7) — [SHEET] first. Order matches `screens.RARE_BTNS`.
+    b_sheet,
 };
 
 /// How a field takes input.
@@ -141,9 +145,11 @@ pub const FIELDS = [_]Slot{
     .{ .f = .vib_depth, .row = 4, .col = 1, .kind = .num, .max = 64 },
     .{ .f = .vib_speed, .row = 4, .col = 2, .kind = .num, .max = 64 },
     .{ .f = .vib_sweep, .row = 4, .col = 3, .kind = .num, .max = 255 },
+
+    .{ .f = .b_sheet, .row = 5, .col = 0, .kind = .button },
 };
 
-pub const ROWS: u8 = 5;
+pub const ROWS: u8 = 6;
 
 pub fn slotOf(idx: usize) Slot {
     return FIELDS[@min(idx, FIELDS.len - 1)];
@@ -213,7 +219,7 @@ pub fn refocus(ed: *Editor, smp: *const Smp) void {
 
 pub fn value(smp: *const Smp, f: Field) u32 {
     return switch (f) {
-        .name, .b_clear, .b_clear_notes, .b_load, .b_save, .b_edit, .b_osc => 0,
+        .name, .b_clear, .b_clear_notes, .b_load, .b_save, .b_edit, .b_osc, .b_sheet => 0,
         .c5speed => smp.c5speed,
         .vol => smp.vol,
         .global_vol => smp.global_vol,
@@ -246,7 +252,7 @@ pub fn cursorValue(smp: *const Smp, ed: *const Editor) u32 {
 pub fn store(smp: *Smp, f: Field, v: u32) void {
     const len = smp.length;
     switch (f) {
-        .name, .b_clear, .b_clear_notes, .b_load, .b_save, .b_edit, .b_osc => {},
+        .name, .b_clear, .b_clear_notes, .b_load, .b_save, .b_edit, .b_osc, .b_sheet => {},
         .c5speed => smp.c5speed = std.math.clamp(v, 1, MAX_C5),
         .vol => smp.vol = @intCast(@min(v, 64)),
         .global_vol => smp.global_vol = @intCast(@min(v, 64)),
@@ -364,12 +370,15 @@ pub fn slotVerbOf(f: Field) screens.SlotBtn {
         .b_save => .save,
         .b_edit => .edit,
         .b_osc => .osc,
+        .b_sheet => .sheet,
         else => .save,
     };
 }
 
 /// The title row's buttons, in the order the arrows walk them.
 pub const SLOT_BTN_FIELDS = [_]Field{ .b_clear, .b_clear_notes, .b_load, .b_save, .b_edit, .b_osc };
+/// ... and THE BOTTOM ROW's (XXXI), paired with `screens.RARE_BTNS`.
+pub const RARE_BTN_FIELDS = [_]Field{.b_sheet};
 
 fn one(f: Field, v: u32) Action {
     return .{ .write = .{ .set = .{ .items = .{
@@ -652,6 +661,7 @@ pub fn describe(smp: *const Smp, ed: *const Editor, buf: []u8) []const u8 {
         .b_save => "SAVE: write THIS sample out as a .wav beside the song, at its own C5 rate",
         .b_edit => "EDIT: crop/reverse/normalize/fade the PCM on a copy - 'a' opens it too, ESC leaves the slot untouched",
         .b_osc => "OSC: the scope band - normal, large, held scale, off - it draws what the keyboard plays (ALT+O does the same)",
+        .b_sheet => screens.SHEET_HINT,
         .c5speed => describeC5(smp, buf),
         .vol => fmt(buf, "DEFAULT VOLUME {d}/64 - what a cell with no volume column plays", .{v}),
         .global_vol => fmt(buf, "SAMPLE VOLUME {d}/64 - scales every note of this sample, on top of the cell", .{v}),
@@ -697,6 +707,7 @@ pub fn fieldLabel(f: Field) []const u8 {
         .b_save => "SAVE",
         .b_edit => "EDIT",
         .b_osc => "OSC",
+        .b_sheet => "SHEET",
         .c5speed => "C5 SPEED",
         .vol => "DEFAULT VOLUME",
         .global_vol => "SAMPLE VOLUME",
@@ -809,6 +820,9 @@ test "THE SLOT'S BUTTONS: the sample pane's five, plus the page's [OSC]" {
     try t.expectEqual(SLOT_BTN_FIELDS.len, screens.SLOT_BTNS_SMP.len);
     for (SLOT_BTN_FIELDS, screens.SLOT_BTNS_SMP) |f, want|
         try t.expectEqual(want, slotVerbOf(f));
+    try t.expectEqual(RARE_BTN_FIELDS.len, screens.RARE_BTNS.len);
+    for (RARE_BTN_FIELDS, screens.RARE_BTNS) |f, want|
+        try t.expectEqual(want, slotVerbOf(f));
     var ed = Editor{};
     const smp = Smp{};
     ed.cur.idx = indexOf(.b_load);
@@ -819,6 +833,25 @@ test "THE SLOT'S BUTTONS: the sample pane's five, plus the page's [OSC]" {
     try t.expectEqual(@as(u32, 0), maxOf(&smp, slotOf(indexOf(.b_save))));
     try t.expectEqual(Action.pass, key(&ed, &smp, '5'));
     try t.expectEqual(Action.pass, nudge(&ed, &smp, 1));
+}
+
+test "THE BOTTOM ROW: DOWN off the last row lands on [SHEET], UP walks back" {
+    var data = [_]i16{0} ** 16;
+    const smp = testSample(&data);
+    var ed = Editor{};
+    ed.cur.idx = indexOf(.vib_type);
+    moveVert(&ed, &smp, 1);
+    try t.expectEqual(Field.b_sheet, slotOf(ed.cur.idx).f);
+    moveVert(&ed, &smp, 1); // the floor holds
+    try t.expectEqual(Field.b_sheet, slotOf(ed.cur.idx).f);
+    try t.expectEqual(screens.SlotBtn.sheet, command(&ed, &smp, .activate).slot);
+    try t.expectEqual(Action.pass, key(&ed, &smp, '7'));
+    moveVert(&ed, &smp, -1);
+    try t.expectEqual(Field.vib_type, slotOf(ed.cur.idx).f);
+    // from VIB's far column the walk still lands on the row's one stop
+    ed.cur.idx = indexOf(.vib_sweep);
+    moveVert(&ed, &smp, 1);
+    try t.expectEqual(Field.b_sheet, slotOf(ed.cur.idx).f);
 }
 
 /// A little sample to edit: one cycle of a square-ish wave so zero

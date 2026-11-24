@@ -90,6 +90,8 @@ const exportedit = @import("ui/exportedit.zig");
 const exportview = @import("ui/exportview.zig");
 const bounceedit = @import("ui/bounceedit.zig");
 const bounceview = @import("ui/bounceview.zig");
+const sheetview = @import("ui/sheetview.zig"); // XXXI THE WAV SHEET
+const sheetedit = @import("ui/sheetedit.zig");
 const pcmedit = @import("ui/pcmedit.zig");
 const pcmview = @import("ui/pcmview.zig");
 
@@ -504,6 +506,9 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     var export_state: exportedit.Phase = .setup; // --export-state twin
     var start_bounce = false; // --page bounce: M39's popup twin
     var bounce_state: bounceedit.Phase = .preview; // --bounce-state
+    var start_sheet = false; // --page sheet: XXXI's popup twin
+    var sheet_state: sheetedit.Phase = .preview; // --sheet-state
+    var sheet_stale = false; // --sheet-state stale: a knob moved since the render
     // --page fx / --fx-list: THE FX PICKER up over the grid. A popup a
     // key can reach needs a headless twin or it cannot be verified at
     // all (the --chan-view rule) — and s37's picker never had one.
@@ -611,7 +616,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             // XXXI THE WAV SHEET (m64, s174): the instrument as a
             // multisample — the flags below shape it (plans/XXXI.md)
             if (i + 1 >= args.len or !std.ascii.endsWithIgnoreCase(args[i + 1], ".wav"))
-                return usageError("--wav-sheet <out.wav> --ins P01|I01|S01|D01|K01 [--notes 16|32] [--len 1/8] [--tail 1/8] [--oct 3] [--mixer on|off] [--rate 44100|48000] [--mono] [--normalize]");
+                return usageError("--wav-sheet <out.wav> --ins P01|I01|S01|D01|K01 [--notes 16|32] [--len 1/8] [--tail 1/8] [--oct 3] [--mixer on|off] [--rate 44100|48000] [--mono] [--normalize] [--markers]");
             mode = .{ .wav_sheet = args[i + 1] };
             i += 1;
         } else if (std.mem.eql(u8, a, "--ins") or std.mem.eql(u8, a, "--notes") or
@@ -644,6 +649,8 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             sheet_opts.mono = true;
         } else if (std.mem.eql(u8, a, "--normalize")) {
             sheet_opts.normalize = true;
+        } else if (std.mem.eql(u8, a, "--markers")) {
+            sheet_opts.markers = true; // XXXI ruling 10: the M8's slice cue points
         } else if (std.mem.eql(u8, a, "--subtune")) {
             if (i + 1 >= args.len) return usageError("--subtune <n> (0-based)");
             subtune = try std.fmt.parseInt(u8, args[i + 1], 10);
@@ -766,6 +773,20 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 .failed
             else
                 return usageError("--bounce-state <running|preview|failed>");
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--sheet-state")) {
+            // XXXI's popup twin phase, for --page sheet dumps
+            if (i + 1 >= args.len) return usageError("--sheet-state <running|preview|stale|failed>");
+            const ssn = args[i + 1];
+            sheet_stale = std.mem.eql(u8, ssn, "stale");
+            sheet_state = if (std.mem.eql(u8, ssn, "running"))
+                .running
+            else if (std.mem.eql(u8, ssn, "preview") or sheet_stale)
+                .preview
+            else if (std.mem.eql(u8, ssn, "failed"))
+                .failed
+            else
+                return usageError("--sheet-state <running|preview|stale|failed>");
             i += 1;
         } else if (std.mem.eql(u8, a, "--osc-state")) {
             if (i + 1 >= args.len) return usageError("--osc-state <keys|chan|sid|dust|dusk>");
@@ -1125,6 +1146,9 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             } else if (std.mem.eql(u8, pg, "bounce")) blk: {
                 start_bounce = true; // M39's popup over the pattern grid
                 break :blk .pattern;
+            } else if (std.mem.eql(u8, pg, "sheet")) blk: {
+                start_sheet = true; // XXXI's popup over the instruments page
+                break :blk .instruments;
             } else if (std.mem.eql(u8, pg, "savereport")) blk: {
                 // VIII.5's boot twin, and it needs NO synthesis: the
                 // report is a function of the loaded file, so this is
@@ -1553,7 +1577,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             var nb: [3]u8 = undefined;
             var nb2: [3]u8 = undefined;
             const first = wavsheet.firstSw(sheet_opts.oct);
-            std.debug.print("wav sheet {c}{X:0>2}: {d} slices x {d} frames ({s}{s}{s}) {s}..{s}, {d} Hz {s}{s}{s}, peak {d:.3}  -> {s}\n", .{
+            std.debug.print("wav sheet {c}{X:0>2}: {d} slices x {d} frames ({s}{s}{s}) {s}..{s}, {d} Hz {s}{s}{s}{s}, peak {d:.3}  -> {s}\n", .{
                 sheet_opts.ins.letter(),                 sheet_opts.ins.num,
                 r.stats.slices,                          r.stats.slice_frames,
                 sheet_opts.len.label(),
@@ -1563,6 +1587,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 sheet_opts.rate,                         @as([]const u8, if (sheet_opts.mono) "mono" else "stereo"),
                 @as([]const u8, if (sheet_opts.mixer) "" else ", no mixer"),
                 @as([]const u8, if (sheet_opts.normalize) ", normalized" else ""),
+                @as([]const u8, if (sheet_opts.markers) ", cue markers" else ""),
                 r.stats.peak * r.gain,                   path,
             });
             if (r.stats.capped > 0)
@@ -1795,7 +1820,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, song, module_path, swm_path, start_page, start_viz, start_bars, grid, start_help, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, start_fxreport, start_clip, export_state, start_bounce, bounce_state, start_fx, start_swi, start_smp, start_pcm, pcm_edited, oscTwinArg(start_osc, start_osc_large, start_osc_hold), start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face, &km),
+        .dump_screen => try runDumpScreen(allocator, song, module_path, swm_path, start_page, start_viz, start_bars, grid, start_help, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, start_fxreport, start_clip, export_state, start_bounce, bounce_state, start_sheet, sheet_state, sheet_stale, start_fx, start_swi, start_smp, start_pcm, pcm_edited, oscTwinArg(start_osc, start_osc_large, start_osc_hold), start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face, &km),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581, sid_quality orelse .interpolate),
         .dust_test => |maybe_wav| try runDustTest(allocator, maybe_wav, sid_quality orelse .interpolate),
         .dusk_test => |maybe_wav| try runDuskTest(allocator, maybe_wav),
@@ -3822,6 +3847,397 @@ fn bounceTwinOpen(st: *hud.State, m: ?*const itf.Module) void {
     st.bounce_popup = true;
 }
 
+// ---------------------------------------------- XXXI THE WAV SHEET
+// [SHEET] on an instrument's bottom row (m64's rulings 6-10, the spec
+// in plans/XXXI.md): the instrument rendered as a multisample — the
+// library's `sheet.Job`, one fresh Engine per key, stepped in the frame
+// loop's engine room like the block bounce — SPACE plays it through
+// the bounce's own audition road, [WRITE WAV...] opens the file dialog
+// in save mode and `wavsheet.writeData` lands the file. The popup
+// AUTO-RENDERS (open and every render knob), the bounce's mold.
+
+const SheetRun = struct {
+    job: *duet.sheet.Job,
+    /// the slices (heap-stable: the job's spec points here)
+    mem: wavfile.MemSink,
+};
+
+/// What the piano plays for the rack's selection — `resolveJamTarget`'s
+/// RACK half (the grid's column override has no business here: [SHEET]
+/// is pressed on the instruments page), refused in words.
+fn sheetTarget(sess: *Session, st: *hud.State) ?graph.Jam {
+    if (st.dustSelIdx()) |di| {
+        const slot = st.dust_slot;
+        if (sess.eng.dust == null or slot >= sidrig.MAX_DUST or !st.rig.dustOn(slot)) {
+            st.setStatus("SHEET: no DUST slot armed - the PROJECT page's SETUP table arms one");
+            return null;
+        }
+        return .{ .dust = .{ .slot = @intCast(slot), .note = 0, .patch = @intCast(di + 1) } };
+    }
+    if (st.duskSelIdx()) |ki| {
+        const slot = st.dusk_slot;
+        if (sess.eng.dusk == null or slot >= sidrig.MAX_DUSK or !st.rig.duskOn(slot)) {
+            st.setStatus("SHEET: no DUSK slot armed - the PROJECT page's SETUP table arms one");
+            return null;
+        }
+        return .{ .dusk = .{ .slot = @intCast(slot), .note = 0, .patch = @intCast(ki + 1) } };
+    }
+    if (itJamIns(st)) |code| return .{ .pcm = .{ .note = 0, .ins = code } };
+    if (st.ins_sel >= st.sidBase() and st.ins_sel < st.insCount())
+        return .{ .sw = .{ .note = 0, .ins = st.ins_sel - st.sidBase() } };
+    st.setStatus("SHEET: stand on an instrument first");
+    return null;
+}
+
+/// The rack's own spelling of the selection: `D03` and its name.
+fn sheetCtxName(st: *const hud.State, ctx: *sheetedit.OpenCtx) void {
+    var lb: [24]u8 = undefined;
+    var ab: [8]u8 = undefined;
+    var addr: []const u8 = "";
+    var nm: []const u8 = "";
+    if (st.dustSelIdx()) |di| {
+        addr = std.fmt.bufPrint(&ab, "D{X:0>2}", .{di + 1}) catch "";
+        nm = st.dust_bank[di].nameTrim();
+    } else if (st.duskSelIdx()) |ki| {
+        addr = std.fmt.bufPrint(&ab, "K{X:0>2}", .{ki + 1}) catch "";
+        nm = st.dusk_bank[ki].nameTrim();
+    } else {
+        addr = insSlotLabel(st, st.ins_sel, &lb);
+        nm = insSlotName(st, st.ins_sel);
+    }
+    if (addr.len >= 3) @memcpy(ctx.addr[0..], addr[0..3]);
+    ctx.setName(nm);
+}
+
+/// [SHEET]: the target, the song's tempo, the remembered knobs — and the
+/// first render at once. The band stops at the door (a listening room).
+fn sheetOpen(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) void {
+    const target = sheetTarget(sess, st) orelse return;
+    var ctx = sheetedit.OpenCtx{
+        .row_44k = wavsheet.rowFrames(sess.song, 44100),
+        .row_48k = wavsheet.rowFrames(sess.song, 48000),
+    };
+    if (sess.song.module) |m| {
+        ctx.speed = m.speed;
+        ctx.tempo = m.tempo;
+    } else ctx.swm = sess.song.sw_module != null;
+    sheetCtxName(st, &ctx);
+    ctx.can_play = sess.eng.player != null;
+    sess.sheet_target = target;
+    st.sht.open(ctx, sess.sheet_cfg, st.jam_octave);
+    st.sheet_popup = true;
+    sess.eng.stop();
+    startSheetJob(allocator, sess, st);
+}
+
+/// Build and launch the job — at open, and at [ RENDER ] (s175: a knob
+/// alone renders nothing, m64's ruling — a sheet takes seconds).
+fn startSheetJob(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) void {
+    const ss = &st.sht;
+    sheetFreeRun(allocator, sess);
+    sheetFreeBufs(allocator, sess);
+    ss.msg_len = 0;
+    const target = sess.sheet_target orelse return;
+    const sr = allocator.create(SheetRun) catch {
+        ss.phase = .failed;
+        ss.setMessage("out of memory");
+        return;
+    };
+    sr.* = .{ .job = undefined, .mem = .{ .gpa = allocator } };
+    const row = ss.rowFrames();
+    sr.job = duet.sheet.Job.create(allocator, .{
+        .song = sess.song,
+        .target = target,
+        .first_sw = ss.firstSw(),
+        .notes = ss.k.notes,
+        .note_frames = row * ss.k.len.rows(),
+        .tail_frames = row * ss.k.tail.rows(),
+        .sample_rate = ss.k.rate,
+        .mixer = ss.k.mixer,
+        .sink = sr.mem.sink(),
+    }) catch |e| {
+        sr.mem.deinit();
+        allocator.destroy(sr);
+        ss.phase = .failed;
+        var ebuf: [48]u8 = undefined;
+        ss.setMessage(std.fmt.bufPrint(&ebuf, "{}", .{e}) catch "render failed");
+        return;
+    };
+    sess.sheet_run = sr;
+    ss.phase = .running;
+    ss.run = .{};
+    ss.rendered = ss.k; // what the preview will describe (`stale` compares)
+}
+
+fn sheetFreeRun(allocator: std.mem.Allocator, sess: *Session) void {
+    if (sess.sheet_run) |sr| {
+        sr.job.destroy();
+        sr.mem.deinit(); // after the job that fed it
+        allocator.destroy(sr);
+        sess.sheet_run = null;
+    }
+}
+
+fn sheetFreeBufs(allocator: std.mem.Allocator, sess: *Session) void {
+    if (sess.sheet_f32.len > 0) allocator.free(sess.sheet_f32);
+    sess.sheet_f32 = &.{};
+}
+
+/// One frame of the render: as many keys as fit the bounce's 8 ms
+/// budget (at least one), the bar's columns lit by each key's peak.
+fn sheetStep(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) void {
+    const sr = sess.sheet_run orelse return;
+    const ss = &st.sht;
+    var timer: ?std.time.Timer = std.time.Timer.start() catch null;
+    var finished: ?duet.sheet.Stats = null;
+    var failed: ?anyerror = null;
+    while (true) {
+        const r = sr.job.step() catch |e| {
+            failed = e;
+            break;
+        };
+        // the key just rendered: its peak over its share of the bar
+        const k = sr.job.k;
+        const n: usize = @max(ss.k.notes, 1);
+        const sl: usize = @intCast(sr.job.stats.slice_frames * 2);
+        const all = sr.mem.items();
+        if (k > 0 and all.len >= k * sl) {
+            var pk: f32 = 0;
+            for (all[(k - 1) * sl .. k * sl]) |x| pk = @max(pk, @abs(x));
+            const v: u8 = @intFromFloat(std.math.clamp(pk, 0.0, 1.0) * 255.0);
+            var col = (k - 1) * sheetedit.ENV_W / n;
+            while (col < k * sheetedit.ENV_W / n) : (col += 1) ss.run.env[col] = v;
+        }
+        ss.run.done = k;
+        switch (r) {
+            .running => {},
+            .done => |s| {
+                finished = s;
+                break;
+            },
+        }
+        if (timer) |*tm| {
+            if (tm.read() > 8_000_000) break;
+        } else break;
+    }
+    if (failed) |e| {
+        sheetFreeRun(allocator, sess);
+        ss.phase = .failed;
+        var ebuf: [48]u8 = undefined;
+        ss.setMessage(std.fmt.bufPrint(&ebuf, "{}", .{e}) catch "render failed");
+    } else if (finished) |s| sheetFinish(allocator, sess, st, s);
+}
+
+/// The render landed: keep the sheet (f32, as rendered — normalize and
+/// the fold happen at play and at write), draw its wave, PREVIEW.
+fn sheetFinish(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, stats: duet.sheet.Stats) void {
+    const ss = &st.sht;
+    const sr = sess.sheet_run orelse return;
+    sheetFreeBufs(allocator, sess);
+    sess.sheet_f32 = sr.mem.data.toOwnedSlice(allocator) catch {
+        sheetFreeRun(allocator, sess);
+        ss.phase = .failed;
+        ss.setMessage("out of memory");
+        return;
+    };
+    sheetFreeRun(allocator, sess);
+    ss.slices = stats.slices;
+    ss.slice_frames = stats.slice_frames;
+    ss.peak = stats.peak;
+    ss.capped = stats.capped;
+    sheetWave(ss, sess.sheet_f32);
+    ss.phase = .preview;
+    if (stats.capped > 0) {
+        var mb: [96]u8 = undefined;
+        ss.setMessage(std.fmt.bufPrint(&mb, "{d} key(s) past the piano's top play its top note", .{stats.capped}) catch "");
+    }
+}
+
+/// The popup's wave: min/max of the mono fold per column, drawn to the
+/// sheet's own peak (a quiet sheet still has a shape; PEAK says the
+/// truth) — the bounce's display rule.
+fn sheetWave(ss: *sheetedit.State, data: []const f32) void {
+    ss.wave_lo = @splat(0);
+    ss.wave_hi = @splat(0);
+    const frames = data.len / 2;
+    if (frames == 0) return;
+    var lo: [sheetedit.ENV_W]f32 = @splat(0);
+    var hi: [sheetedit.ENV_W]f32 = @splat(0);
+    var mx: f32 = 0;
+    for (0..sheetedit.ENV_W) |i| {
+        const a = i * frames / sheetedit.ENV_W;
+        const b = @max((i + 1) * frames / sheetedit.ENV_W, a + 1);
+        var f = a;
+        while (f < @min(b, frames)) : (f += 1) {
+            const m = 0.5 * (data[f * 2] + data[f * 2 + 1]);
+            lo[i] = @min(lo[i], m);
+            hi[i] = @max(hi[i], m);
+        }
+        mx = @max(mx, @max(hi[i], -lo[i]));
+    }
+    if (mx <= 0) return;
+    for (0..sheetedit.ENV_W) |i| {
+        ss.wave_lo[i] = @intFromFloat(std.math.clamp(lo[i] / mx * 127.0, -127.0, 127.0));
+        ss.wave_hi[i] = @intFromFloat(std.math.clamp(hi[i] / mx * 127.0, -127.0, 127.0));
+    }
+}
+
+/// ESC / CLOSE: the buffers die, the knobs are remembered.
+fn sheetClose(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) void {
+    sheetFreeRun(allocator, sess);
+    sheetFreeBufs(allocator, sess);
+    sess.sheet_cfg = st.sht.k;
+    sess.sheet_target = null;
+    st.sheet_popup = false;
+}
+
+/// SPACE: the sheet as the FILE will be — normalized, folded — through
+/// the block bounce's audition road, at C-5 so it plays at its own rate.
+fn sheetAudition(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    aud: *Audition,
+    jam_hold: *[96]u64,
+) void {
+    const ss = &st.sht;
+    if (sess.sheet_f32.len == 0) return;
+    const p = sess.eng.player orelse {
+        st.setStatus("SHEET: no IT player here to play the preview - the written wav plays anywhere");
+        return;
+    };
+    const slot = auditionPcmSlot(p, aud) orelse {
+        st.setStatus("AUDITION: preview voices busy - try again");
+        return;
+    };
+    const rate = ss.k.rate;
+    const nch: usize = if (ss.k.mono) 1 else 2;
+    const frames = @min(sess.sheet_f32.len / 2, @as(usize, rate) * AUDITION_MAX_SECS);
+    const data = allocator.alloc(i16, frames * nch) catch {
+        st.setStatus("AUDITION: out of memory");
+        return;
+    };
+    const gain: f32 = if (ss.k.normalize) duet.sheet.normalizeGain(sess.sheet_f32, wavsheet.NORM_TARGET) else 1;
+    for (0..frames) |f| {
+        const l = sess.sheet_f32[f * 2] * gain;
+        const r = sess.sheet_f32[f * 2 + 1] * gain;
+        if (nch == 1) {
+            data[f] = wav.pcm16(0.5 * (l + r));
+        } else {
+            data[f * 2] = wav.pcm16(l);
+            data[f * 2 + 1] = wav.pcm16(r);
+        }
+    }
+    const c5: u8 = 61; // C-5 BY VALUE: the c5speed identity (the bounce's s104 note)
+    auditionPcmPlay(allocator, st, aud, jam_hold, p, slot, data, rate, @intCast(nch), "the sheet", c5, true, null);
+}
+
+/// [WRITE WAV...]: THE FILE DIALOG in save mode, the name typed for
+/// you — `<name> <first> <N>x<len>[+<tail>]` — in the folder a sheet
+/// was last written to, else the project's.
+fn sheetWriteDialog(sess: *Session, st: *hud.State, dlg: *filedialog.FileDialog, cfg: *configm.Config) void {
+    const ss = &st.sht;
+    if (sess.sheet_f32.len == 0) return;
+    var nb: [96]u8 = undefined;
+    const name = wavsheet.defaultName(&nb, ss.ctx.nameSlice(), .{
+        .ins = .{ .kind = .p, .num = 1 },
+        .notes = ss.k.notes,
+        .len = ss.k.len,
+        .tail = ss.k.tail,
+        .oct = ss.k.oct,
+    });
+    const stem = if (std.ascii.endsWithIgnoreCase(name, ".wav")) name[0 .. name.len - 4] else name;
+    const anchor: ?[]const u8 = sess.proj_path orelse sess.module_path orelse sess.swm_path;
+    const rel: []const u8 = if (anchor) |a| (std.fs.path.dirname(a) orelse ".") else ".";
+    // the DIR row names a real folder, not a relative "."
+    var hb: [std.fs.max_path_bytes]u8 = undefined;
+    const home = std.fs.cwd().realpath(rel, &hb) catch rel;
+    dlg.openForSaveIn(.wav, sessFileMode(sess), stem, cfg.lastDir(.wav) orelse home);
+}
+
+/// The dialog picked a path: write it (`writeData`, the CLI's own),
+/// the popup stays up with the receipt.
+fn applySheetWrite(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, path: []const u8) void {
+    const ss = &st.sht;
+    if (sess.sheet_f32.len == 0) return;
+    _ = wavsheet.writeData(allocator, sess.sheet_f32, ss.k.rate, .{
+        .normalize = ss.k.normalize,
+        .mono = ss.k.mono,
+        .markers = ss.k.markers,
+        .slices = ss.slices,
+        .slice_frames = ss.slice_frames,
+    }, path) catch |e| {
+        std.fs.cwd().deleteFile(path) catch {};
+        var eb: [96]u8 = undefined;
+        const line = std.fmt.bufPrint(&eb, "SHEET: the write failed ({s}) - nothing was written", .{@errorName(e)}) catch "SHEET: the write failed";
+        ss.setMessage(line);
+        st.setStatus(line);
+        return;
+    };
+    var n0: [3]u8 = undefined;
+    var n1: [3]u8 = undefined;
+    var buf: [192]u8 = undefined;
+    const line = std.fmt.bufPrint(&buf, "WROTE {s}  {d} keys {s}..{s} x {d} ms{s}{s}", .{
+        std.fs.path.basename(path),
+        ss.slices,
+        ss.keyName(0, &n0),
+        ss.keyName(ss.slices -| 1, &n1),
+        ss.slice_frames * 1000 / @max(ss.k.rate, 1),
+        @as([]const u8, if (ss.k.mono) ", mono" else ""),
+        @as([]const u8, if (ss.k.markers) ", M8 markers" else ""),
+    }) catch "WROTE the sheet";
+    st.setStatus(line);
+    // the popup's own line is its width: the file, the rest is the bar's
+    var pb: [96]u8 = undefined;
+    ss.setMessage(std.fmt.bufPrint(&pb, "WROTE {s}", .{std.fs.path.basename(path)}) catch "WROTE the sheet");
+}
+
+/// The dump twins' OPEN (`--page sheet`): the rack's selection, no job —
+/// a synthesized sheet of 16 keys whose levels fall a little per key.
+fn sheetTwinOpen(song: *const song_mod.Song, st: *hud.State, phase: sheetedit.Phase, stale: bool) void {
+    var ctx = sheetedit.OpenCtx{
+        .row_44k = wavsheet.rowFrames(song, 44100),
+        .row_48k = wavsheet.rowFrames(song, 48000),
+    };
+    if (song.module) |m| {
+        ctx.speed = m.speed;
+        ctx.tempo = m.tempo;
+    } else ctx.swm = song.sw_module != null;
+    if (st.ins_sel < st.insCount() or st.dustSelIdx() != null or st.duskSelIdx() != null)
+        sheetCtxName(st, &ctx);
+    ctx.can_play = song.module != null; // the live road's IT player, by its cause
+    st.sht.open(ctx, .{}, st.jam_octave);
+    st.sheet_popup = true;
+    const ss = &st.sht;
+    ss.rendered = ss.k;
+    switch (phase) {
+        .running => {
+            ss.phase = .running;
+            ss.run.done = 6;
+            for (0..6 * sheetedit.ENV_W / 16) |i| ss.run.env[i] = @intCast(200 - i * 3);
+        },
+        .preview => {
+            ss.phase = .preview;
+            ss.slices = ss.k.notes;
+            ss.slice_frames = ss.sliceFrames();
+            ss.peak = 0.42;
+            for (0..sheetedit.ENV_W) |i| {
+                const key = i * ss.slices / sheetedit.ENV_W;
+                const in_key = @as(f32, @floatFromInt(i * ss.slices % sheetedit.ENV_W)) / sheetedit.ENV_W;
+                const a = (1.0 - 0.03 * @as(f32, @floatFromInt(key))) * @max(0.05, 1.0 - in_key * 1.4);
+                ss.wave_hi[i] = @intFromFloat(a * 120.0);
+                ss.wave_lo[i] = @intFromFloat(-a * 120.0);
+            }
+        },
+        .failed => {
+            ss.phase = .failed;
+            ss.setMessage("OutOfMemory");
+        },
+    }
+    // the hand walked NOTE to 1/1 after the render: the preview is stale
+    if (stale) ss.k.len = .whole;
+}
+
 // ------------------------------------------- M40 THE SAMPLE SURGERY
 // [EDIT] (or 'a') on a P##: the popup edits a COPY of the slot's PCM
 // through pcmedit's op engine — crop to loop, reverse, normalize, the
@@ -4344,9 +4760,10 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\                       with the TEMPO pane focused; mixfx = the SENDS page,
         \\                       mixfx2 = the FX units and their return strips).
         \\                       Popups over a page, mostly for --dump-screen:
-        \\                       open|ptnlen|undo|export|bounce|pcm|newsw|savereport|
-        \\                       fxreport|clip|fx (fx = THE FX PICKER; --fx-list picks
-        \\                       which; clip = the SYSTEM CLIPBOARD list)
+        \\                       open|ptnlen|undo|export|bounce|sheet|pcm|newsw|
+        \\                       savereport|fxreport|clip|fx (fx = THE FX PICKER;
+        \\                       --fx-list picks which; clip = the SYSTEM CLIPBOARD
+        \\                       list; sheet = THE WAV SHEET over the rack's pick)
         \\  --view <g>           co-play pattern grid: it|unity|poly|swm (^V cycles;
         \\                       --swm-view = --view swm)
         \\  --chan-view <c>      channel width: full|ins|note (^W cycles) — the narrow
@@ -4421,6 +4838,8 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\    --mixer <on|off>   off = the raw instrument, no strip, sends or master
         \\    --rate <hz>        44100 (default, the M8's) or 48000
         \\    --mono, --normalize  L+R to one channel; one gain to -1 dBFS peak
+        \\    --markers          a cue point at every slice start (the M8's SLICE
+        \\                       FILE mode and its SLI command read them)
         \\  --it-trace <out>     the IT player's decision stream: rows, cells, notes,
         \\                       NNA moves, duplicate checks, key-offs, ends (XXVII)
         \\  --it-trace-chan <l>  ... plus a per-tick state line (freq, vol, fade,
@@ -4448,6 +4867,7 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --dump-help          print every page of the in-app key help as text
         \\                       (the built-in layout, or the --keys file)
         \\  --bounce-state <s>   with --page bounce: running|preview|failed
+        \\  --sheet-state <s>    with --page sheet: running|preview|stale|failed
         \\  --export-state <s>   with --page export: setup|running|done
         \\  --pcm-state <s>      with --page pcm: fresh|edited
         \\  --clipboard-file <f> the system clipboard as a file: ALT+V's COPY writes
@@ -4971,6 +5391,11 @@ fn runDumpScreen(
     export_phase: exportedit.Phase,
     bounce_popup: bool,
     bounce_phase: bounceedit.Phase,
+    /// --page sheet: XXXI's popup over the rack's selection
+    sheet_popup: bool,
+    sheet_phase: sheetedit.Phase,
+    /// ... with a knob moved since that render (`--sheet-state stale`)
+    sheet_stale: bool,
     fx_list: ?fxpick.Kind,
     swi_edit: bool,
     smp_edit: bool,
@@ -5244,6 +5669,8 @@ fn runDumpScreen(
     // session reaches on its next frame.
     insview.followDetailScroll(&st, canvas.w, dump_pane_h);
     insview.followDetailScroll(&st, canvas.w, dump_pane_h);
+    // XXXI's twin: the popup over the rack's selection, no job runs
+    if (sheet_popup) sheetTwinOpen(song, &st, sheet_phase, sheet_stale);
     drawPage(&canvas, &st, km);
     if (open_dlg) {
         // --page open: the file dialog over the pattern chrome, pinned
@@ -5301,6 +5728,7 @@ fn drawPage(canvas: *canvas_mod.TextCanvas, st: *hud.State, km: *const keymap.Ke
     if (st.help_open) helpview.draw(canvas, st, km);
     if (st.export_popup) exportview.draw(canvas, st);
     if (st.bounce_popup) bounceview.draw(canvas, st);
+    if (st.sheet_popup) sheetview.draw(canvas, st);
     if (st.pcm_popup) pcmview.draw(canvas, st);
     // VIII.5: last, because it arrives AFTER a save — whatever was on
     // screen when ^S landed is what it should sit on top of
@@ -10813,7 +11241,7 @@ fn swiEditNav(
             // walking RIGHT off the FILTER table's last column reaches
             // the chord zone (IV.4) — the fifth stop of the walk; the
             // table is the module's, or the session's own (s37)
-            if (st.swi_ed.cur.pane == .flt and st.swi_ed.cur.col == 2 and
+            if (!st.swi_ed.on_rare and st.swi_ed.cur.pane == .flt and st.swi_ed.cur.col == 2 and
                 chordFaceAvail(sess, st))
             {
                 enterChordZone(sess, st, 0); // keep the pick: a walk, not a jump
@@ -10882,7 +11310,10 @@ fn swiEditNav(
                 if (st.swi_ed.cur.pane == .header) .backspace else .delete_row,
             ));
         },
-        .Home => st.swi_ed.cur = .{},
+        .Home => {
+            st.swi_ed.cur = .{};
+            st.swi_ed.on_rare = false;
+        },
         else => return false,
     }
     return true;
@@ -11783,6 +12214,21 @@ fn dustEditChar(sess: *Session, st: *hud.State, ch: u8, shift: bool) bool {
         return true;
     }
     return false;
+}
+
+/// XXXI — ENTER on THE BOTTOM ROW of a D## or K## VOICE face: the row's
+/// verb (the synth editors' nav roads carry no allocator, and the verb
+/// needs one, so it is answered here, ahead of them).
+fn synthRareEnter(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, k: anytype) bool {
+    if (k.type != .Enter) return false;
+    const on = (dustTarget(sess, st) != null and st.dust_ed.zone == .rare) or
+        (duskTarget(sess, st) != null and st.dusk_ed.zone == .rare);
+    if (!on) return false;
+    switch (screens.RARE_BTNS[0]) {
+        .sheet => sheetOpen(allocator, sess, st),
+        else => {},
+    }
+    return true;
 }
 
 /// The D## editor's non-printable keys — the house list, with the
@@ -13158,6 +13604,8 @@ fn slotVerb(
             pcmOpen(allocator, sess, st),
         // XVIII.h: the one chip on this row that is not about the slot
         .osc => oscToggle(st),
+        // XXXI: THE BOTTOM ROW's first verb — the instrument as a sheet
+        .sheet => sheetOpen(allocator, sess, st),
     }
 }
 
@@ -16247,6 +16695,14 @@ const Session = struct {
     /// The block bounce's resting knobs — session-remembered (RAM
     /// only; a .zon block is a rider).
     bounce_cfg: BounceCfg = .{},
+    /// XXXI THE WAV SHEET in flight, its rendered sheet (interleaved
+    /// stereo f32 at the popup's RATE, as rendered — normalize and the
+    /// fold happen at play and at write), the target the piano plays,
+    /// and the resting knobs (the bounce_cfg class).
+    sheet_run: ?*SheetRun = null,
+    sheet_f32: []f32 = &.{},
+    sheet_target: ?graph.Jam = null,
+    sheet_cfg: sheetedit.Knobs = .{},
     /// M40 THE SAMPLE SURGERY's working memory: the pristine + work
     /// copies the popup edits. Mortal (session allocator); freed by
     /// pcmClose and the session-end defer.
@@ -21107,6 +21563,8 @@ fn runSession(
     // session (the run first — its job owns the bigger graph)
     defer bounceFreeBufs(allocator, sess);
     defer bounceFreeRun(allocator, sess);
+    defer sheetFreeBufs(allocator, sess);
+    defer sheetFreeRun(allocator, sess);
     // M40: the surgery's copies die with the session too — .quit and
     // Ctrl+C end the loop without any close handler running
     defer pcmFreeBufs(allocator, sess);
@@ -21257,6 +21715,9 @@ fn runSession(
                                     // [IT] SAVE AS (s42): the bare .it,
                                     // adopted as the session's file
                                     applyItSaveAs(allocator, sess, &st, dlg.pickedPath());
+                                } else if (dlg.ctx == .wav) {
+                                    // XXXI: the wav sheet's [WRITE WAV...]
+                                    applySheetWrite(allocator, sess, &st, dlg.pickedPath());
                                 } else {
                                     // SAVE picked a target — no graph rebuild
                                     applySave(allocator, sess, &st, dlg.pickedPath());
@@ -21453,6 +21914,21 @@ fn runSession(
                                 },
                             };
                             bounceSyncSlotName(sess, &st);
+                        }
+                        continue;
+                    }
+                    // XXXI THE WAV SHEET's popup: the block bounce's modal
+                    // law. Every knob is a small ring, so a held key is
+                    // one decision, not a sweep: presses only.
+                    if (st.sheet_popup) {
+                        if (k.event != .Press) continue;
+                        if (movyToFormKey(k)) |fk| {
+                            if (st.sht.key(fk)) |eff| switch (eff) {
+                                .close => sheetClose(allocator, sess, &st),
+                                .rerender => startSheetJob(allocator, sess, &st),
+                                .audition => sheetAudition(allocator, sess, &st, &aud, &jam_hold),
+                                .write => sheetWriteDialog(sess, &st, &dlg, &cfg),
+                            };
                         }
                         continue;
                     }
@@ -22281,7 +22757,8 @@ fn runSession(
                         .song => songNav(sess, &st, player_inst, sw_player, k, cols),
                         .song_swm => swmSongNav(sess, &st, k),
                         .instruments => (st.ins_focus == .editor and
-                            (swiEditNav(allocator, sess, &st, &audio_ok, &dlg, &cfg, k) or
+                            (synthRareEnter(allocator, sess, &st, k) or
+                                swiEditNav(allocator, sess, &st, &audio_ok, &dlg, &cfg, k) or
                                 smpEditNav(allocator, sess, &st, &audio_ok, &dlg, &cfg, k) or
                                 itiEditNav(allocator, sess, &st, &audio_ok, &dlg, &cfg, k) or
                                 dustEditNav(sess, &st, k) or
@@ -23198,6 +23675,10 @@ fn runSession(
             }
         }
 
+        // XXXI THE WAV SHEET in flight: the same engine room, the same
+        // 8 ms budget — a key a step, most sheets land in a few frames
+        if (sess.sheet_run != null) sheetStep(allocator, sess, &st);
+
         // mirror the players' positions for the playhead display; in
         // co-playback, whichever grid is on screen drives the playhead
         const swm_on_screen = st.swmView() != null;
@@ -23887,6 +24368,7 @@ fn runSession(
             fxview.drawPixels(frame, &st);
             exportview.drawPixels(frame, &st);
             bounceview.drawPixels(frame, &st);
+            sheetview.drawPixels(frame, &st);
             pcmview.drawPixels(frame, &st);
             // ... and the cockpit's WORDMARK in whatever room its
             // chapters left over (s60 — the first screen signs itself)

@@ -60,6 +60,9 @@ pub const Opts = struct {
     rate: u32 = 44100,
     mono: bool = false,
     normalize: bool = false,
+    /// the M8's SLICE MARKERS (ruling 10): a `cue ` point at each slice
+    /// start (plans/XXXI.md § THE M8'S SLICE MARKERS)
+    markers: bool = false,
     /// the DUST/DUSK slot the patch plays on; null = the first armed one
     slot: ?u8 = null,
 };
@@ -140,9 +143,52 @@ pub const Result = struct {
     gain: f32,
 };
 
+/// NORMALIZE's target: −1 dBFS, linear.
+pub const NORM_TARGET: f32 = 0.891;
+
+/// What the file gets on top of the rendered slices (the dialog's
+/// write-time knobs; a change to one of these never re-renders).
+pub const Finish = struct {
+    normalize: bool = false,
+    mono: bool = false,
+    markers: bool = false,
+    /// the slices' shape, for the markers
+    slices: u32 = 0,
+    slice_frames: u64 = 0,
+};
+
+/// THE ONE WRITE (the CLI's and the dialog's): `data` is the sheet as
+/// rendered — interleaved stereo f32, `slices` x `slice_frames` — and it
+/// is NOT changed: normalized (one gain, −1 dBFS), folded to mono, and
+/// written 16-bit PCM through a copy, with the M8's `cue ` points after
+/// `data` when asked. Returns the gain it used.
+pub fn writeData(gpa: std.mem.Allocator, data: []const f32, rate: u32, fin: Finish, path: []const u8) !f32 {
+    const work = try gpa.dupe(f32, data);
+    defer gpa.free(work);
+    var gain: f32 = 1;
+    if (fin.normalize) {
+        gain = sheet.normalizeGain(work, NORM_TARGET);
+        for (work) |*x| x.* *= gain;
+    }
+    const out: []f32 = if (fin.mono) sheet.toMono(work) else work;
+    var tail: []u8 = &.{};
+    defer if (tail.len > 0) gpa.free(tail);
+    if (fin.markers and fin.slices > 0) {
+        const pts = try gpa.alloc(u32, fin.slices);
+        defer gpa.free(pts);
+        for (pts, 0..) |*f, k| f.* = @intCast(@as(u64, k) * fin.slice_frames);
+        tail = try gpa.alloc(u8, duet.audio.wav.cueChunkLen(pts.len));
+        _ = duet.audio.wav.cueChunk(tail, pts);
+    }
+    var w = try wavfile.streamBegin(path, rate, .pcm16, if (fin.mono) 1 else 2);
+    errdefer w.discard();
+    try w.append(out);
+    try w.finishTail(tail);
+    return gain;
+}
+
 /// Render the sheet and write it. The slices are collected (normalize
-/// needs the whole), then normalized (one gain, −1 dBFS), folded to mono
-/// if asked, and written 16-bit PCM.
+/// needs the whole), then `writeData` makes the file.
 pub fn write(gpa: std.mem.Allocator, song: *const Song, opts: Opts, path: []const u8) !Result {
     const target = try targetFor(song, opts.ins, opts.slot);
     const row = rowFrames(song, opts.rate);
@@ -161,17 +207,13 @@ pub fn write(gpa: std.mem.Allocator, song: *const Song, opts: Opts, path: []cons
     });
     defer job.destroy();
     const st = try job.runToEnd();
-    const data = mem.data.items;
-    var gain: f32 = 1;
-    if (opts.normalize) {
-        gain = sheet.normalizeGain(data, 0.891); // −1 dBFS
-        for (data) |*x| x.* *= gain;
-    }
-    const out: []f32 = if (opts.mono) sheet.toMono(data) else data;
-    var w = try wavfile.streamBegin(path, opts.rate, .pcm16, if (opts.mono) 1 else 2);
-    errdefer w.discard();
-    try w.append(out);
-    try w.finish();
+    const gain = try writeData(gpa, mem.items(), opts.rate, .{
+        .normalize = opts.normalize,
+        .mono = opts.mono,
+        .markers = opts.markers,
+        .slices = st.slices,
+        .slice_frames = st.slice_frames,
+    }, path);
     return .{ .stats = st, .frames = st.slice_frames * st.slices, .gain = gain };
 }
 
@@ -212,4 +254,50 @@ test "wavsheet: the addresses read hex, the first key is the octave's C" {
     try t.expectEqualStrings("BASS C-4 32x1-8+1-4.wav", defaultName(&buf, "BASS ", .{
         .ins = .{ .kind = .d, .num = 1 }, .notes = 32, .len = .eighth, .tail = .quarter,
     }));
+}
+
+test "wavsheet: the one write - normalize, mono, and the M8's cue at every slice start" {
+    const gpa = t.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realpathAlloc(gpa, ".");
+    defer gpa.free(root);
+    const pa = try std.fs.path.join(gpa, &.{ root, "plain.wav" });
+    defer gpa.free(pa);
+    const pm = try std.fs.path.join(gpa, &.{ root, "m8.wav" });
+    defer gpa.free(pm);
+    // three slices of four frames, stereo: L = 0.25 everywhere, R = -0.5
+    var data: [3 * 4 * 2]f32 = undefined;
+    for (0..12) |f| {
+        data[f * 2] = 0.25;
+        data[f * 2 + 1] = -0.5;
+    }
+    const keep = data;
+    // no markers: the plain file, the reader's own frames
+    const g0 = try writeData(gpa, &data, 44100, .{ .slices = 3, .slice_frames = 4 }, pa);
+    try t.expectEqual(@as(f32, 1), g0);
+    try t.expectEqualSlices(f32, &keep, &data); // the rendered sheet is not touched
+    const plain = try std.fs.cwd().readFileAlloc(gpa, pa, 1 << 20);
+    defer gpa.free(plain);
+    try t.expectEqual(@as(usize, 44 + 12 * 2 * 2), plain.len);
+    var pts: [8]u32 = undefined;
+    try t.expectEqual(@as(usize, 0), duet.audio.wav.cuePoints(plain, &pts));
+    // normalize + mono + markers: one gain to −1 dBFS on the peak, the
+    // fold, and a `cue ` point at 0, 4, 8 past the data
+    const g1 = try writeData(gpa, &data, 44100, .{
+        .normalize = true, .mono = true, .markers = true, .slices = 3, .slice_frames = 4,
+    }, pm);
+    try t.expectApproxEqAbs(NORM_TARGET / 0.5, g1, 1e-6);
+    const m8 = try std.fs.cwd().readFileAlloc(gpa, pm, 1 << 20);
+    defer gpa.free(m8);
+    try t.expectEqual(@as(usize, 44 + 12 * 2 + duet.audio.wav.cueChunkLen(3)), m8.len);
+    try t.expectEqual(@as(u32, @intCast(m8.len - 8)), std.mem.readInt(u32, m8[4..8], .little));
+    try t.expectEqual(@as(usize, 3), duet.audio.wav.cuePoints(m8, &pts));
+    try t.expectEqualSlices(u32, &.{ 0, 4, 8 }, pts[0..3]);
+    var w = try duet.audio.wav.read(gpa, m8);
+    defer w.deinit(gpa);
+    try t.expectEqual(@as(u8, 1), w.channels);
+    try t.expectEqual(@as(usize, 12), w.frames.len);
+    // (0.25 - 0.5) / 2 * 1.782 = -0.2228 of full scale
+    try t.expectEqual(duet.audio.wav.pcm16(-0.125 * g1), w.frames[5]);
 }

@@ -524,6 +524,10 @@ pub const SlotBtn = enum {
     /// off the rack's button row for exactly the reason LOAD and SAVE
     /// left it in VIII.3b: down there you are standing on no slot.
     osc,
+    /// XXXI THE WAV SHEET: this instrument rendered as a multisample
+    /// wav (16/32 keys in equal slices, for the M8 or a DAW). The first
+    /// verb of THE BOTTOM ROW (`RARE_BTNS`), never of the title row.
+    sheet,
 
     pub fn label(self: SlotBtn) []const u8 {
         return switch (self) {
@@ -533,6 +537,7 @@ pub const SlotBtn = enum {
             .save => "SAVE",
             .edit => "EDIT",
             .osc => "OSC",
+            .sheet => "SHEET",
         };
     }
 
@@ -553,6 +558,21 @@ pub const SlotBtn = enum {
 pub const SLOT_BTNS_FILE = [_]SlotBtn{ .clear, .clear_notes, .load, .save, .osc };
 pub const SLOT_BTNS_SMP = [_]SlotBtn{ .clear, .clear_notes, .load, .save, .edit, .osc };
 pub const SLOT_BTNS_PLAIN = [_]SlotBtn{ .clear, .clear_notes, .osc };
+
+/// THE BOTTOM ROW (XXXI, m64's ruling 7): the rarer verbs, one button
+/// row BELOW the first screen's contents on every instrument type —
+/// P##'s sample page, I##'s GENERAL, the S## pane, D##'s and K##'s
+/// VOICE. The title row keeps the slot verbs you reach for every day;
+/// this one is where an "exotic" verb lands, so a new one is a line
+/// here and its arm in `slotVerb`, and the five editors' cursor stops
+/// walk whatever this array holds. Its own array, never one of the
+/// `SLOT_BTNS_*` above (M40's shared-array trap).
+pub const RARE_BTNS = [_]SlotBtn{.sheet};
+
+/// [SHEET]'s hint line, ONE sentence for all five editors (the button
+/// is the same verb wherever it stands). It fits the ▸ line at the
+/// 80-column floor, 53 columns (GOTCHAS: the hint line's budget).
+pub const SHEET_HINT = "SHEET: one wav of 16/32 notes, for a sampler or DAW";
 
 /// Total width of a button block, for the "does it fit beside the
 /// title text" question the detail panes ask.
@@ -677,6 +697,14 @@ test "THE SLOT'S VERBS: the two sets, and what they cost in columns" {
     try t.expect(35 + slotBtnWidth(&SLOT_BTNS_FILE) <= 95);
     // every label fits its own `[..]` with room to spare in the pane
     for (SLOT_BTNS_FILE) |b| try t.expectEqual(b.label().len + 3, b.width());
+    // THE BOTTOM ROW is its own array: no title-row set carries its verbs
+    for (RARE_BTNS) |r| {
+        for (SLOT_BTNS_SMP) |b| try t.expect(b != r);
+        for (SLOT_BTNS_FILE) |b| try t.expect(b != r);
+        for (SLOT_BTNS_PLAIN) |b| try t.expect(b != r);
+    }
+    try t.expectEqual(SlotBtn.sheet, RARE_BTNS[0]);
+    try t.expect(SHEET_HINT.len <= 53);
 }
 
 test "wrapChips: the rack's own button row" {

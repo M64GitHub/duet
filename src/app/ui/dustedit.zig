@@ -36,6 +36,7 @@
 
 const std = @import("std");
 const duet = @import("duet"); // THE LIBRARY (XXI.c) — every engine name comes through the module
+const screens = @import("screens.zig"); // XXXI: THE BOTTOM ROW's verbs and hint
 const dust = duet.sid.dust;
 
 pub const Patch = dust.Patch;
@@ -937,7 +938,7 @@ pub fn fmAt(p: *const Patch, row: u8, col: u8) FmCell {
 /// The cursor's table column, or null when it is not in the table (the
 /// scroll's input). The SID row reads its HEARD.
 pub fn fmTableCol(ed: *const Editor) ?u8 {
-    if (onStrip(ed.zone) or ed.face != .fm) return null;
+    if (offGrid(ed.zone) or ed.face != .fm) return null;
     if (ed.fm_row == FM_SID_ROW) return @intFromEnum(FmCol.heard);
     if (ed.fm_row < FM_OP_ROW) return null;
     return @min(ed.fm_col, FM_OP_COLS - 1);
@@ -1429,7 +1430,7 @@ pub fn clampLfoRate(v: f32, mode: dust.RateMode) f32 {
 /// subtune picker's idiom. The slot it picks is VIEW state
 /// (`hud.State.dust_slot`), so the reducer only owns the cursor; the
 /// caller owns the switch.
-pub const Zone = enum { strip, syn, osc, head, steps };
+pub const Zone = enum { strip, syn, osc, head, steps, rare };
 
 /// THE STRIP ROW's three stops: the face selector, the slot chip and
 /// XVIII.h's [OSC] button. None of them takes a digit, a nudge or a
@@ -1439,6 +1440,23 @@ pub const Zone = enum { strip, syn, osc, head, steps };
 pub fn onStrip(z: Zone) bool {
     return z == .strip or z == .syn or z == .osc;
 }
+
+/// XXXI THE BOTTOM ROW — `.rare`, the button row under the VOICE face
+/// ([SHEET] first, `screens.RARE_BTNS`): DOWN off the face's last row
+/// lands on it, UP goes back to the field it left (`cur` is kept).
+/// Like the strip's three it holds no value, so every road that asks
+/// "is the cursor on a cell" asks THIS — and the VOICE face's field
+/// highlight with it (the bottom row sits ON the VOICE face).
+pub fn offGrid(z: Zone) bool {
+    return onStrip(z) or z == .rare;
+}
+
+/// The VOICE grid's last row — where DOWN steps onto THE BOTTOM ROW.
+pub const VOICE_LAST_ROW: u8 = blk: {
+    var m: u8 = 0;
+    for (FIELDS) |f| m = @max(m, f.row);
+    break :blk m;
+};
 
 pub const Editor = struct {
     face: Face = .voice,
@@ -1513,6 +1531,7 @@ pub fn clamp(ed: *Editor, p: *const Patch) void {
     ed.fm_row = @min(ed.fm_row, FM_ROWS - 1);
     if (ed.fm_row != FM_SID_ROW) ed.fm_col = @min(ed.fm_col, fmCols(p, ed.fm_row) - 1);
     if (ed.face != .tables and ed.zone == .head) ed.zone = .steps;
+    if (ed.face != .voice and ed.zone == .rare) ed.zone = .steps; // the row is VOICE's
 }
 
 /// The APPEND ROW — one past the last step, where typing GROWS the
@@ -1530,6 +1549,11 @@ pub fn appendRow(p: *const Patch, tb: Table) u8 {
 pub fn moveVert(ed: *Editor, p: *const Patch, dy: i8) bool {
     ed.typing = false;
     ed.digits = 0;
+    if (ed.zone == .rare) {
+        // UP walks back onto the field DOWN left; the floor holds
+        if (dy < 0) ed.zone = .steps;
+        return true;
+    }
     if (onStrip(ed.zone)) {
         if (dy < 0) return false; // UP off the strip row: back to the rack
         ed.zone = if (ed.face == .tables) .head else .steps;
@@ -1589,6 +1613,10 @@ pub fn moveVert(ed: *Editor, p: *const Patch, dy: i8) bool {
             ed.zone = .strip;
             return true;
         }
+        if (dy > 0 and cur.row >= VOICE_LAST_ROW) {
+            ed.zone = .rare; // past the last row: THE BOTTOM ROW
+            return true;
+        }
         const want: i32 = @as(i32, cur.row) + dy;
         if (want < 0) return true;
         var best: ?usize = null;
@@ -1634,6 +1662,11 @@ pub fn moveVert(ed: *Editor, p: *const Patch, dy: i8) bool {
 pub fn moveHoriz(ed: *Editor, p: *const Patch, dx: i8) bool {
     ed.typing = false;
     ed.digits = 0;
+    if (ed.zone == .rare) {
+        // one button on the row: LEFT is its left edge (the rack's road
+        // back, as from the face's first column), RIGHT holds
+        return dx > 0;
+    }
     if (ed.zone == .syn) {
         // the chip: the row's right edge, so only LEFT moves — back
         // onto [OSC], which sits between it and the faces
@@ -1781,7 +1814,7 @@ fn clampTo(v: i32, s: Slot) i32 {
 /// alphabet in both modes, SPACE included. Mirrors key()'s routing —
 /// a cell answers true here exactly when key() would type into text.
 pub fn onTextField(ed: *const Editor, p: *const Patch) bool {
-    if (onStrip(ed.zone)) return false;
+    if (offGrid(ed.zone)) return false;
     if (ed.face == .macro)
         return macroSpec(p, @min(ed.mac_row, MACRO_ROWS - 1), @min(ed.mac_col, MACRO_COLS - 1)).kind == .text;
     if (ed.face == .voice) return slotOf(ed.cur).kind == .text;
@@ -1790,7 +1823,7 @@ pub fn onTextField(ed: *const Editor, p: *const Patch) bool {
 
 pub fn key(ed: *Editor, p: *const Patch, out: *Patch, ch: u8) Action {
     out.* = p.*;
-    if (onStrip(ed.zone)) return .pass;
+    if (offGrid(ed.zone)) return .pass;
     if (ed.face == .macro) return macroKey(ed, p, out, ch);
     if (ed.face == .mod) return modKey(ed, p, out, ch);
     if (ed.face == .fm) return fmKey(ed, p, out, ch);
@@ -2342,7 +2375,7 @@ fn filterKey(ed: *Editor, p: *const Patch, out: *Patch, ch: u8, grew: bool) bool
 /// step first — s80's rule).
 pub fn nudge(ed: *Editor, p: *const Patch, out: *Patch, delta: i32, coarse: bool) Action {
     out.* = p.*;
-    if (onStrip(ed.zone)) return .pass;
+    if (offGrid(ed.zone)) return .pass;
     ed.typing = false;
     ed.digits = 0;
     if (ed.face == .macro) return macroNudge(ed, p, out, delta, coarse);
@@ -2501,7 +2534,7 @@ pub const Cmd = enum { insert_below, insert_above, delete, backspace, clear, tog
 
 pub fn command(ed: *Editor, p: *const Patch, out: *Patch, cmd: Cmd) Action {
     out.* = p.*;
-    if (onStrip(ed.zone)) return .pass;
+    if (offGrid(ed.zone)) return .pass;
     if (ed.face == .macro) {
         const row = @min(ed.mac_row, MACRO_ROWS - 1);
         const col = @min(ed.mac_col, MACRO_COLS - 1);
@@ -2669,6 +2702,7 @@ pub fn describe(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
         }) catch "the tab strip";
     if (ed.zone == .syn)
         return "the DUST slot - SHIFT+LEFT/RIGHT picks the armed one";
+    if (ed.zone == .rare) return screens.SHEET_HINT;
     if (ed.zone == .osc)
         return "OSC: the scope band - normal, large, held scale, off - it draws what the keyboard plays (ALT+O does the same)";
     if (ed.face == .mod) return describeMod(p, ed, buf);
@@ -2915,7 +2949,7 @@ pub fn lfoRateText(l: *const dust.Lfo, buf: []u8) []const u8 {
 pub const Pick = enum { src, dst };
 
 pub fn pickAt(ed: *const Editor) ?Pick {
-    if (onStrip(ed.zone)) return null;
+    if (offGrid(ed.zone)) return null;
     // XIII.e — the MACRO face addresses the SAME vocabulary, so it
     // opens the same list: a binding is a route the pattern turns.
     if (ed.face == .macro) {
@@ -3121,6 +3155,42 @@ test "dustedit: the faces, and the strip is a cursor stop" {
     // nothing on this strip is a card that names a letter any more
     for (std.enums.values(Face)) |f|
         try t.expectEqual(@as(?[]const u8, null), f.pending());
+}
+
+test "dustedit: THE BOTTOM ROW - DOWN off VOICE's last row, UP back, LEFT out" {
+    var p = dust.defaultPatch();
+    var out = p;
+    var ed = Editor{};
+    // the last row's first field
+    for (FIELDS, 0..) |f, i| {
+        if (f.row == VOICE_LAST_ROW) {
+            ed.cur = i;
+            break;
+        }
+    }
+    const left = ed.cur;
+    try t.expect(moveVert(&ed, &p, 1));
+    try t.expectEqual(Zone.rare, ed.zone);
+    try t.expect(offGrid(ed.zone) and !onStrip(ed.zone));
+    try t.expect(moveVert(&ed, &p, 1)); // the floor holds
+    try t.expectEqual(Zone.rare, ed.zone);
+    // a button: no digit, no nudge, no picker, no row verb
+    try t.expectEqual(Action.pass, key(&ed, &p, &out, '5'));
+    try t.expectEqual(Action.pass, nudge(&ed, &p, &out, 1, false));
+    try t.expectEqual(@as(?Pick, null), pickAt(&ed));
+    var hb: [8]u8 = undefined;
+    try t.expectEqualStrings(screens.SHEET_HINT, describe(&p, &ed, &hb));
+    try t.expect(moveHoriz(&ed, &p, 1)); // RIGHT holds on the one button
+    try t.expectEqual(Zone.rare, ed.zone);
+    try t.expect(!moveHoriz(&ed, &p, -1)); // LEFT is the way out
+    try t.expect(moveVert(&ed, &p, -1)); // UP lands where DOWN left
+    try t.expectEqual(Zone.steps, ed.zone);
+    try t.expectEqual(left, ed.cur);
+    // the row is VOICE's: another face clamps it away
+    ed.zone = .rare;
+    ed.face = .mod;
+    clamp(&ed, &p);
+    try t.expectEqual(Zone.steps, ed.zone);
 }
 
 test "dustedit: the VOICE grid types hex, nudges LSDJ, and clamps" {

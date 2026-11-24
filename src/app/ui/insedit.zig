@@ -116,6 +116,10 @@ pub const Field = enum {
     ifc,
     ifr_on,
     ifr,
+
+    /// XXXI THE BOTTOM ROW: the rarer verbs under GENERAL's grid (m64's
+    /// ruling 7) — [SHEET] first. Order matches `screens.RARE_BTNS`.
+    b_sheet,
 };
 
 /// How a field takes input. `.note` displays as a note name and nudges
@@ -159,9 +163,11 @@ pub const FIELDS = [_]Slot{
     .{ .f = .ifc, .row = 5, .col = 1, .kind = .num, .max = 127 },
     .{ .f = .ifr_on, .row = 5, .col = 2, .kind = .flag },
     .{ .f = .ifr, .row = 5, .col = 3, .kind = .num, .max = 127 },
+
+    .{ .f = .b_sheet, .row = 6, .col = 0, .kind = .button },
 };
 
-pub const ROWS: u8 = 6;
+pub const ROWS: u8 = 7;
 
 pub fn slotOf(idx: usize) Slot {
     return FIELDS[@min(idx, FIELDS.len - 1)];
@@ -252,7 +258,7 @@ pub fn refocus(ed: *Editor, ins: *const Ins) void {
 
 pub fn value(ins: *const Ins, f: Field) i32 {
     return switch (f) {
-        .name, .b_clear, .b_clear_notes, .b_osc => 0,
+        .name, .b_clear, .b_clear_notes, .b_osc, .b_sheet => 0,
         .nna => ins.nna,
         .dct => ins.dct,
         .dca => ins.dca,
@@ -280,7 +286,7 @@ pub fn value(ins: *const Ins, f: Field) i32 {
 pub fn store(ins: *Ins, f: Field, v: i32) void {
     const u: u32 = @intCast(@max(v, 0));
     switch (f) {
-        .name, .b_clear, .b_clear_notes, .b_osc => {},
+        .name, .b_clear, .b_clear_notes, .b_osc, .b_sheet => {},
         .nna => ins.nna = @intCast(@min(u, 3)),
         .dct => ins.dct = @intCast(@min(u, 3)),
         .dca => ins.dca = @intCast(@min(u, 2)),
@@ -456,12 +462,15 @@ pub fn slotVerbOf(f: Field) screens.SlotBtn {
     return switch (f) {
         .b_clear => .clear,
         .b_osc => .osc,
+        .b_sheet => .sheet,
         else => .clear_notes,
     };
 }
 
 /// The title row's buttons, in the order the arrows walk them.
 pub const SLOT_BTN_FIELDS = [_]Field{ .b_clear, .b_clear_notes, .b_osc };
+/// ... and THE BOTTOM ROW's (XXXI), paired with `screens.RARE_BTNS`.
+pub const RARE_BTN_FIELDS = [_]Field{.b_sheet};
 
 fn one(f: Field, v: i32) Action {
     return .{ .write = .{ .set = .{ .f = f, .v = v } } };
@@ -734,6 +743,7 @@ pub fn describe(ins: *const Ins, ed: *const Editor, buf: []u8) []const u8 {
         .b_clear => "CLEAR: blank THIS slot and touch nothing else - every cell keeps the number it types",
         .b_clear_notes => "CLEAR+NOTES: blank the slot AND wipe every cell that used it - note, volume and effect",
         .b_osc => "OSC: the scope band - normal, large, held scale, off - it draws what the keyboard plays (ALT+O does the same)",
+        .b_sheet => screens.SHEET_HINT,
         .nna => switch (v) {
             0 => "NNA CUT: a new note on the channel stops this one dead",
             1 => "NNA CONTINUE: a new note moves this one to a background voice, still ringing",
@@ -884,6 +894,7 @@ pub fn fieldLabel(f: Field) []const u8 {
         .b_clear => "CLEAR",
         .b_clear_notes => "CLEAR+NOTES",
         .b_osc => "OSC",
+        .b_sheet => "SHEET",
         .nna => "NEW NOTE ACTION",
         .dct => "DUPLICATE CHECK",
         .dca => "DUPLICATE ACTION",
@@ -916,6 +927,9 @@ test "THE SLOT'S BUTTONS: an I## gets the two that need no file" {
     // Three, since XVIII.h: the two verbs plus the page's own [OSC].
     try t.expectEqual(@as(usize, 3), SLOT_BTN_FIELDS.len);
     try t.expectEqual(screens.SlotBtn.osc, slotVerbOf(.b_osc));
+    try t.expectEqual(RARE_BTN_FIELDS.len, screens.RARE_BTNS.len);
+    for (RARE_BTN_FIELDS, screens.RARE_BTNS) |f, want|
+        try t.expectEqual(want, slotVerbOf(f));
     var ed = Editor{};
     const ins = itf.blankInstrument();
     ed.cur.idx = indexOf(.b_clear);
@@ -942,6 +956,21 @@ fn applyPatch(ins: *Ins, p: Patch) void {
         // the envelope rides the one live store path (main does too)
         .env => |e| envedit.storeSafe(&ins.vol_env, e),
     }
+}
+
+test "THE BOTTOM ROW: DOWN off CUTOFF lands on [SHEET], UP walks back" {
+    const ins = testIns();
+    var ed = Editor{};
+    ed.cur.idx = indexOf(.ifr);
+    moveVert(&ed, &ins, 1);
+    try t.expectEqual(Field.b_sheet, slotOf(ed.cur.idx).f);
+    moveVert(&ed, &ins, 1); // the floor holds
+    try t.expectEqual(Field.b_sheet, slotOf(ed.cur.idx).f);
+    try t.expectEqual(screens.SlotBtn.sheet, command(&ed, &ins, .activate).slot);
+    try t.expectEqual(Action.pass, key(&ed, &ins, .{}, '5'));
+    try t.expectEqual(Action.pass, nudge(&ed, &ins, .{}, 1));
+    moveVert(&ed, &ins, -1);
+    try t.expectEqual(Field.ifc_on, slotOf(ed.cur.idx).f);
 }
 
 fn expectWrite(ins: *Ins, a: Action) !void {

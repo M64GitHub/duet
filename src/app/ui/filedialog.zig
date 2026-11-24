@@ -182,6 +182,26 @@ pub const FileDialog = struct {
         self.refilter();
     }
 
+    /// XXXI THE WAV SHEET's write: SAVE mode pinned to a folder (the one
+    /// a sheet was last written to, else the project's — the caller
+    /// picks), the name typed in. A `.wav` save lists `.wav`s only.
+    pub fn openForSaveIn(
+        self: *FileDialog,
+        ctx: Context,
+        mode: hud.FileMode,
+        default_name: []const u8,
+        dir_path: []const u8,
+    ) void {
+        self.openAt(ctx, mode, .{}, dir_path);
+        self.swm_ext = ".swm";
+        self.save_mode = true;
+        self.rescan(null); // openAt listed as a LOAD (see openForSave)
+        const n = @min(default_name.len, QUERY_MAX);
+        @memcpy(self.query_buf[0..n], default_name[0..n]);
+        self.query_len = n;
+        self.refilter();
+    }
+
     /// The suffix a save in this context appends. Pure, so the rule can
     /// be asked without a filesystem — and ONE place spells it, which is
     /// what keeps the SW family's four names (X.7) from being decided
@@ -191,6 +211,7 @@ pub const FileDialog = struct {
             .swm => self.swm_ext, // .swm/.sws/.swt/.swq — the file's own
             .swi => ".swi", // the SWI editor's save (session 15)
             .module => ".it", // [IT] mode's bare save (s42)
+            .wav => ".wav", // XXXI THE WAV SHEET
             else => ".zon",
         };
     }
@@ -233,6 +254,7 @@ pub const FileDialog = struct {
             },
             .project => &.{".zon"},
             .module => &.{".it"},
+            .wav => &.{".wav"}, // XXXI: a sheet lands beside other wavs
             .swm => &.{ ".swm", ".sws", ".swt", ".swq" },
             .swi => switch (m) { // the instrument-picker context
                 .it => &.{".wav"}, // no SID instrument can land here
@@ -700,6 +722,7 @@ pub const FileDialog = struct {
                 }) catch " SAVE SW MODULE ",
                 .swi => " SAVE INSTRUMENT: name.swi ",
                 .module => " SAVE IT: name.it ", // [IT] mode's bare save (s42)
+                .wav => " WRITE THE WAV SHEET: name.wav ", // XXXI
                 else => " SAVE PROJECT: name.zon + name.it ",
             })
         else blk: {
@@ -718,6 +741,7 @@ pub const FileDialog = struct {
                     // V.3: an .it is here to be read for SAMPLES, which
                     // is why the title says FROM and not the usual noun
                     .import => "IMPORT FROM",
+                    .wav => "WAV",
                 }),
                 self.extList(&ebuf),
             }) catch " OPEN ";

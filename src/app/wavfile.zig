@@ -68,10 +68,21 @@ pub const StreamWriter = struct {
 
     /// Patch the RIFF/data sizes and close — only now a valid WAV.
     pub fn finish(self: *StreamWriter) !void {
+        return self.finishTail(&.{});
+    }
+
+    /// `finish` with whole chunks after `data` (XXXI: the sheet's `cue `
+    /// points, `wav.cueChunk`) — the data chunk padded to a word first,
+    /// the RIFF size counting them. An empty tail IS `finish`, byte for
+    /// byte.
+    pub fn finishTail(self: *StreamWriter, tail: []const u8) !void {
         const data_bytes: u32 = @intCast(self.samples * self.format.bytesPerSample());
+        const pad: u32 = if (tail.len > 0) data_bytes & 1 else 0;
+        if (pad != 0) try self.file.writeAll(&.{0});
+        if (tail.len > 0) try self.file.writeAll(tail);
         var b4: [4]u8 = undefined;
         try self.file.seekTo(4);
-        std.mem.writeInt(u32, &b4, 36 + data_bytes, .little);
+        std.mem.writeInt(u32, &b4, 36 + data_bytes + pad + @as(u32, @intCast(tail.len)), .little);
         try self.file.writeAll(&b4);
         try self.file.seekTo(40);
         std.mem.writeInt(u32, &b4, data_bytes, .little);
