@@ -37,11 +37,20 @@ test {
     _ = @import("sid/dust.zig"); // DUST (XIII) — the synth's pure core
     _ = @import("sid/dusk.zig"); // DUSK (XIV) — the wavetable synth's pure core
     _ = @import("sid/duskrack.zig"); // ... and its frame-memory side (pure too)
+    _ = @import("sid/fm.zig"); // DUST FM (XXX) — the audio-rate layer's pure core
+    _ = @import("sid/fmlab.zig"); // ... and THE LAB through a real reSID: depth 0 IS the plain voice
 }
 
 // dust.zig restates the PAL clock rather than importing engine.zig (it
 // stays cImport-free so `zig build test` never links reSID). If the two
 // ever drift, every DUST note is in the wrong key.
+// fm.zig restates it too, for the same reason.
+test "DUST FM's clock is the engine's clock" {
+    const fm = @import("sid/fm.zig");
+    const eng = @import("sid/engine.zig");
+    try @import("std").testing.expectEqual(eng.PAL_CLOCK, fm.PAL_CLOCK);
+}
+
 test "DUST's clock is the engine's clock" {
     const dust = @import("sid/dust.zig");
     const eng = @import("sid/engine.zig");

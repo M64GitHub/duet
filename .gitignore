@@ -23,3 +23,6 @@ __pycache__/
 # and in `zig build wasm-local`, and never ship. Only its README is tracked.
 local/*
 !local/README.md
+
+# XXX — DUST FM listening sets (tools/fm-listen.py), renders not sources
+wav-renders/

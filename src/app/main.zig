@@ -23,6 +23,7 @@ const duet = @import("duet"); // THE LIBRARY (XXI.c) — every engine name comes
 const movy = @import("movy");
 const audio = @import("device.zig");
 const wavfile = @import("wavfile.zig"); // XXI.e THE I/O PURGE — the wav writer, uniquePath, the bounce sinks, the file writers
+const fmrender = @import("fmrender.zig"); // XXX — DUST FM's sound lab, `--fm-render`
 const hud = @import("ui/hud.zig");
 const theme = @import("ui/theme.zig");
 /// The scheme names as the CLI spells them (s166): `duet|sidwizard|...`.
@@ -432,6 +433,11 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
 
     const args = try std.process.argsAlloc(allocator);
     defer std.process.argsFree(allocator, args);
+
+    // XXX — DUST FM's sound lab speaks its own grammar (every value a
+    // flag), so it takes the whole line when it comes first
+    if (args.len >= 2 and std.mem.eql(u8, args[1], "--fm-render"))
+        return fmrender.main(allocator, args[2..]);
 
     var mode: Mode = .run;
     var subtune: u8 = 0; // --subtune N (SWM playback, 0-based)
@@ -4363,6 +4369,8 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --sid-test [o.wav]   SID engine check (1x/2x/4x clock lanes)
         \\  --dust-test [o.wav]  DUST: the default patch through a real slot
         \\  --dusk-test [o.wav]  DUSK: the built-in patch through the built-in table
+        \\  --fm-render o.wav ...  DUST FM's sound lab: one SID voice, audio-rate FM
+        \\                       (first on the line; --fm-render --help lists its options)
         \\  --swi-test [o.wav]   SID-Wizard instruments through the player
         \\  --audio-test         audio device + callback stats
         \\  --bench              times each mix stage offline, in multiples of
