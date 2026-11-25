@@ -83,8 +83,10 @@ fn drawRunning(c: *canvas_mod.TextCanvas, st: *const hud.State, o: Origin) void 
     punchZone(c, o);
     var nb: [3]u8 = undefined;
     const at: u32 = @min(ss.run.done, ss.k.notes -| 1);
-    const line = std.fmt.bufPrint(&buf, "{d}/{d} keys   now {s}", .{
-        ss.run.done, ss.k.notes, ss.keyName(at, &nb),
+    const n: f32 = @floatFromInt(@max(ss.k.notes, 1));
+    const pct: u32 = @intFromFloat(@min(99.0, (@as(f32, @floatFromInt(ss.run.done)) + ss.run.frac) * 100.0 / n));
+    const line = std.fmt.bufPrint(&buf, "{d}/{d} keys   now {s}   {d}%", .{
+        ss.run.done, ss.k.notes, ss.keyName(at, &nb), pct,
     }) catch "";
     c.putStr(o.x + PAD, o.y + BAR_ROW + BAR_ROWS + 1, line, theme.text, theme.bg);
     c.putStr(o.x + PAD, o.y + H - 3, "rendering every key alone - ESC leaves", theme.text_dim, theme.bg);
@@ -123,24 +125,34 @@ fn drawPreview(c: *canvas_mod.TextCanvas, st: *const hud.State, o: Origin) void 
     // knobs no longer describe it, that they do not
     const stale = ss.stale();
     const ms = ss.slice_frames * 1000 / @max(ss.rendered.rate, 1);
-    const total_ms = ms * ss.slices;
     const pk_db: f32 = if (ss.k.normalize and ss.peak > 0)
         -1.0
     else if (ss.peak > 0) 20.0 * std.math.log10(ss.peak) else -120.0;
-    const nline = std.fmt.bufPrint(&buf, "{d} x {d} ms = {d}.{d:0>2} s   {s}   PEAK {d:.1} dB", .{
-        ss.slices,       ms,
-        total_ms / 1000, (total_ms % 1000) / 10,
-        rateText(ss.rendered.rate), pk_db,
+    var d0: [16]u8 = undefined;
+    var d1: [16]u8 = undefined;
+    const nline = std.fmt.bufPrint(&buf, "{d} x {s} = {s}   {s}   PEAK {d:.1} dB", .{
+        ss.slices,                          sheetedit.durText(&d0, ms),
+        sheetedit.durText(&d1, ms * ss.slices), rateText(ss.rendered.rate),
+        pk_db,
     }) catch "";
-    if (stale)
-        c.putStr(o.x + PAD, o.y + BAR_ROW + BAR_ROWS + 1, "the settings changed - RENDER makes the new sheet", theme.accent_hot, theme.bg)
-    else
-        c.putStr(o.x + PAD, o.y + BAR_ROW + BAR_ROWS + 1, nline, theme.text, theme.bg);
+    const ny = o.y + BAR_ROW + BAR_ROWS + 1;
+    if (stale and ss.tooLong()) {
+        // past the hour: the length the knobs ask for, and the rail
+        const tl = std.fmt.bufPrint(&buf, "{s} in all - too long, a sheet holds 1:00:00", .{
+            sheetedit.durText(&d0, ss.totalMs()),
+        }) catch "too long - a sheet holds an hour";
+        c.putStr(o.x + PAD, ny, tl, theme.mute_red, theme.bg);
+    } else if (stale) {
+        c.putStr(o.x + PAD, ny, "the settings changed - RENDER makes the new sheet", theme.accent_hot, theme.bg);
+    } else {
+        c.putStr(o.x + PAD, ny, nline, theme.text, theme.bg);
+    }
 
     // NOTES / FROM / NOTE / TAIL — what the sheet IS
     const y0 = o.y + ROW_KEYS;
     label(c, o.x + PAD, y0, "NOTES");
-    widgets.button(c, o.x + 8, y0, if (ss.k.notes == 32) "32" else "16", focus == .notes);
+    var kb: [4]u8 = undefined;
+    widgets.button(c, o.x + 8, y0, std.fmt.bufPrint(&kb, "{d}", .{ss.k.notes}) catch "?", focus == .notes);
     var fb: [3]u8 = undefined;
     label(c, o.x + 16, y0, "FROM");
     widgets.button(c, o.x + 21, y0, ss.keyName(0, &fb), focus == .from);
@@ -153,8 +165,9 @@ fn drawPreview(c: *canvas_mod.TextCanvas, st: *const hud.State, o: Origin) void 
         std.fmt.bufPrint(buf[48..], "at the SWM tempo", .{}) catch ""
     else
         std.fmt.bufPrint(buf[48..], "speed {d} tempo {d}", .{ ss.ctx.speed, ss.ctx.tempo }) catch "";
-    const sline = std.fmt.bufPrint(buf[0..48], "{s} + {s} = {d} ms a key, ", .{
-        ss.k.len.label(), ss.k.tail.label(), ss.sliceMs(),
+    var sd: [16]u8 = undefined;
+    const sline = std.fmt.bufPrint(buf[0..48], "{s} + {s} = {s} a key, ", .{
+        ss.k.len.label(), ss.k.tail.label(), sheetedit.durText(&sd, ss.sliceMs()),
     }) catch "";
     label(c, o.x + 8, o.y + ROW_SLICE, sline);
     label(c, o.x + 8 + sline.len, o.y + ROW_SLICE, tempo);
@@ -220,10 +233,10 @@ pub fn rateText(rate: u32) []const u8 {
 /// One line per field, inside the popup's 56 columns.
 fn fieldHint(ss: *const sheetedit.State, focus: sheetedit.Wid, buf: []u8) []const u8 {
     return switch (focus) {
-        .notes => "SH+arrows: 16 or 32 keys, a semitone apart",
+        .notes => "SH+arrows: 12 24 36 48 60 keys, a semitone apart",
         .from => std.fmt.bufPrint(buf, "SH+arrows: the first key, a C - opened at jam oct {d}", .{ss.k.oct}) catch "the first key",
-        .note => "how long each key is held, at the song's tempo",
-        .tail => "after the key is let go: the release rings this long",
+        .note => "held: 1/16 .. 1/1 .. 64/1 - SH+UP/DOWN doubles/halves",
+        .tail => "the release after it: -- .. 64/1, SH+UP/DOWN x2 or /2",
         .mixer => if (ss.k.mixer)
             "the strip, its sends and the master, as you hear it"
         else
@@ -243,7 +256,9 @@ fn fieldHint(ss: *const sheetedit.State, focus: sheetedit.Wid, buf: []u8) []cons
         else
             "ENTER picks the folder and the name, then writes",
         .close => "ESC closes too - nothing is written",
-        .render => if (ss.stale())
+        .render => if (ss.tooLong())
+            "too long to render - fewer keys, or a shorter NOTE/TAIL"
+        else if (ss.stale())
             "ENTER renders the sheet with these settings"
         else
             "ENTER renders it again - the settings are the sheet's",
@@ -270,7 +285,9 @@ pub fn drawPixels(f: *movy.Frame, st: *const hud.State) void {
 
     if (ss.phase == .running) {
         const n: usize = @max(ss.k.notes, 1);
-        const played: usize = @min(ENV_W, ss.run.done * ENV_W / n);
+        // the keys done AND the way into the next (a long key moves the head)
+        const into: usize = @intFromFloat(@as(f32, @floatFromInt(ENV_W)) * ss.run.frac / @as(f32, @floatFromInt(n)));
+        const played: usize = @min(ENV_W, ss.run.done * ENV_W / n + into);
         for (0..ENV_W) |i| {
             const xx: i32 = x0 + @as(i32, @intCast(i));
             if (i < played) {

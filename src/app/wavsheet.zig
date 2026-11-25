@@ -51,7 +51,8 @@ pub fn parseIns(s: []const u8) ?Ins {
 
 pub const Opts = struct {
     ins: Ins,
-    notes: u8 = 16,
+    /// how many keys: the dialog offers 12 24 36 48 60 (s175), the CLI any 1-60
+    notes: u8 = 24,
     len: sheet.Value = .eighth,
     tail: sheet.Value = .none,
     /// the jam octave: the first key is its C
@@ -160,17 +161,14 @@ pub const Finish = struct {
 /// THE ONE WRITE (the CLI's and the dialog's): `data` is the sheet as
 /// rendered — interleaved stereo f32, `slices` x `slice_frames` — and it
 /// is NOT changed: normalized (one gain, −1 dBFS), folded to mono, and
-/// written 16-bit PCM through a copy, with the M8's `cue ` points after
-/// `data` when asked. Returns the gain it used.
+/// written 16-bit PCM a piece at a time (an hour of sheet is 1.4 GB of
+/// f32; a whole second copy of it was the old road), with the M8's `cue `
+/// points after `data` when asked. The arithmetic is the whole-buffer
+/// road's, sample for sample: each sample times the gain, then L+R / 2.
+/// Returns the gain it used.
 pub fn writeData(gpa: std.mem.Allocator, data: []const f32, rate: u32, fin: Finish, path: []const u8) !f32 {
-    const work = try gpa.dupe(f32, data);
-    defer gpa.free(work);
     var gain: f32 = 1;
-    if (fin.normalize) {
-        gain = sheet.normalizeGain(work, NORM_TARGET);
-        for (work) |*x| x.* *= gain;
-    }
-    const out: []f32 = if (fin.mono) sheet.toMono(work) else work;
+    if (fin.normalize) gain = sheet.normalizeGain(data, NORM_TARGET);
     var tail: []u8 = &.{};
     defer if (tail.len > 0) gpa.free(tail);
     if (fin.markers and fin.slices > 0) {
@@ -182,7 +180,26 @@ pub fn writeData(gpa: std.mem.Allocator, data: []const f32, rate: u32, fin: Fini
     }
     var w = try wavfile.streamBegin(path, rate, .pcm16, if (fin.mono) 1 else 2);
     errdefer w.discard();
-    try w.append(out);
+    var piece: [4096]f32 = undefined;
+    const frames = data.len / 2;
+    var f: usize = 0;
+    while (f < frames) {
+        // usize, explicitly: @min against the comptime 2048 narrows to a
+        // u12, and `n * 2` wraps at a full piece (GOTCHAS § Zig 0.15)
+        const n: usize = @min(frames - f, piece.len / 2);
+        if (fin.mono) {
+            for (0..n) |i| {
+                const l = if (fin.normalize) data[(f + i) * 2] * gain else data[(f + i) * 2];
+                const r = if (fin.normalize) data[(f + i) * 2 + 1] * gain else data[(f + i) * 2 + 1];
+                piece[i] = 0.5 * (l + r);
+            }
+            try w.append(piece[0..n]);
+        } else {
+            for (0..n * 2) |i| piece[i] = if (fin.normalize) data[f * 2 + i] * gain else data[f * 2 + i];
+            try w.append(piece[0 .. n * 2]);
+        }
+        f += n;
+    }
     try w.finishTail(tail);
     return gain;
 }
@@ -194,6 +211,10 @@ pub fn write(gpa: std.mem.Allocator, song: *const Song, opts: Opts, path: []cons
     const row = rowFrames(song, opts.rate);
     var mem = wavfile.MemSink{ .gpa = gpa };
     defer mem.deinit();
+    const slice = row * (opts.len.rows() + opts.tail.rows());
+    if (sheet.tooLong(opts.notes, slice, opts.rate)) return error.SheetTooLong;
+    // the whole sheet, reserved once (a growing list would double it)
+    try mem.data.ensureTotalCapacityPrecise(gpa, @intCast(@as(u64, opts.notes) * slice * 2));
     const job = try sheet.Job.create(gpa, .{
         .song = song,
         .target = target,

@@ -616,7 +616,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             // XXXI THE WAV SHEET (m64, s174): the instrument as a
             // multisample — the flags below shape it (plans/XXXI.md)
             if (i + 1 >= args.len or !std.ascii.endsWithIgnoreCase(args[i + 1], ".wav"))
-                return usageError("--wav-sheet <out.wav> --ins P01|I01|S01|D01|K01 [--notes 16|32] [--len 1/8] [--tail 1/8] [--oct 3] [--mixer on|off] [--rate 44100|48000] [--mono] [--normalize] [--markers]");
+                return usageError("--wav-sheet <out.wav> --ins P01|I01|S01|D01|K01 [--notes 1-60] [--len 1/8] [--tail 1/8] [--oct 3] [--mixer on|off] [--rate 44100|48000] [--mono] [--normalize] [--markers]");
             mode = .{ .wav_sheet = args[i + 1] };
             i += 1;
         } else if (std.mem.eql(u8, a, "--ins") or std.mem.eql(u8, a, "--notes") or
@@ -630,10 +630,10 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 sheet_ins = wavsheet.parseIns(v) orelse return usageError("--ins P01|I01|S01|D01|K01 (the slot in hex)");
             } else if (std.mem.eql(u8, a, "--notes")) {
                 sheet_opts.notes = std.fmt.parseInt(u8, v, 10) catch 0;
-                if (sheet_opts.notes != 16 and sheet_opts.notes != 32) return usageError("--notes 16|32");
+                if (sheet_opts.notes < 1 or sheet_opts.notes > 60) return usageError("--notes 1-60 (how many keys; the dialog offers 12 24 36 48 60)");
             } else if (std.mem.eql(u8, a, "--len")) {
-                const lv = duet.sheet.Value.parse(v) orelse return usageError("--len 1/16|1/8|1/4|1/2|1/1");
-                if (lv == .none) return usageError("--len 1/16|1/8|1/4|1/2|1/1");
+                const lv = duet.sheet.Value.parse(v) orelse return usageError("--len 1/16|1/8|1/4|1/2|1/1|2/1 .. 64/1");
+                if (lv == .none) return usageError("--len 1/16|1/8|1/4|1/2|1/1|2/1 .. 64/1");
                 sheet_opts.len = lv;
             } else if (std.mem.eql(u8, a, "--oct")) {
                 sheet_opts.oct = std.fmt.parseInt(u8, v, 10) catch 99;
@@ -706,14 +706,14 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             // ONE WORD, TWO FEATURES, read by the value's shape: a note
             // value (`1/8`, `none`) is the wav sheet's tail (XXXI), a
             // number the block bounce's seconds (M39)
-            if (i + 1 >= args.len) return usageError("--tail <seconds> (a block bounce) or <1/16..1/1|none> (a wav sheet)");
+            if (i + 1 >= args.len) return usageError("--tail <seconds> (a block bounce) or <1/16..64/1|none> (a wav sheet)");
             const v = args[i + 1];
             if (std.mem.indexOfScalar(u8, v, '/') != null or std.mem.eql(u8, v, "none") or std.mem.eql(u8, v, "--")) {
                 sheet_opts.tail = duet.sheet.Value.parse(v) orelse
-                    return usageError("--tail none|1/16|1/8|1/4|1/2|1/1 (a wav sheet)");
+                    return usageError("--tail none|1/16|1/8|1/4|1/2|1/1|2/1 .. 64/1 (a wav sheet)");
             } else {
                 bounce_tail_secs = std.fmt.parseFloat(f32, v) catch
-                    return usageError("--tail <seconds> (a block bounce) or <1/16..1/1|none> (a wav sheet)");
+                    return usageError("--tail <seconds> (a block bounce) or <1/16..64/1|none> (a wav sheet)");
                 bounce_tail_set = true;
             }
             i += 1;
@@ -1570,6 +1570,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 std.debug.print("wav-sheet: {s}\n", .{switch (e) {
                     error.NoSuchInstrument => "no such instrument in this song",
                     error.NoArmedSlot => "no armed slot for that patch - arm one on the PROJECT page (or pass a .zon that arms it)",
+                    error.SheetTooLong => "the sheet would hold more than an hour of audio - fewer --notes, or a shorter --len/--tail",
                     else => @errorName(e),
                 }});
                 std.process.exit(1);
@@ -3934,6 +3935,20 @@ fn sheetOpen(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) void 
 /// alone renders nothing, m64's ruling — a sheet takes seconds).
 fn startSheetJob(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) void {
     const ss = &st.sht;
+    // past the hour (s175's long values) nothing renders: the knobs the
+    // dialog OPENED with can be that (RENDER itself refuses in the
+    // reducer) — the popup stands empty and stale, the rail said
+    if (ss.tooLong()) {
+        ss.phase = .preview;
+        ss.rendered.notes = 0; // nothing rendered: stale until RENDER
+        var b0: [16]u8 = undefined;
+        var mb: [96]u8 = undefined;
+        ss.setMessage(std.fmt.bufPrint(&mb, "{s} is too long - a sheet holds 1:00:00", .{
+            sheetedit.durText(&b0, ss.totalMs()),
+        }) catch "too long - a sheet holds an hour");
+        ss.msg_warn = true;
+        return;
+    }
     sheetFreeRun(allocator, sess);
     sheetFreeBufs(allocator, sess);
     ss.msg_len = 0;
@@ -3944,6 +3959,14 @@ fn startSheetJob(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) v
         return;
     };
     sr.* = .{ .job = undefined, .mem = .{ .gpa = allocator } };
+    // the whole sheet reserved once: a list that doubles as it grows would
+    // ask for twice an hour's worth on the way there
+    sr.mem.data.ensureTotalCapacityPrecise(allocator, @intCast(@as(u64, ss.k.notes) * ss.sliceFrames() * 2)) catch {
+        allocator.destroy(sr);
+        ss.phase = .failed;
+        ss.setMessage("out of memory - fewer keys, or a shorter NOTE/TAIL");
+        return;
+    };
     const row = ss.rowFrames();
     sr.job = duet.sheet.Job.create(allocator, .{
         .song = sess.song,
@@ -3992,23 +4015,26 @@ fn sheetStep(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) void 
     var finished: ?duet.sheet.Stats = null;
     var failed: ?anyerror = null;
     while (true) {
+        const k_before = sr.job.k;
         const r = sr.job.step() catch |e| {
             failed = e;
             break;
         };
-        // the key just rendered: its peak over its share of the bar
+        // a key just finished: its peak (the Job's own) over its share of
+        // the bar. A step is one engine call now (s175: a key streams),
+        // so the bar learns of a key once, not by rescanning it per call
         const k = sr.job.k;
         const n: usize = @max(ss.k.notes, 1);
-        const sl: usize = @intCast(sr.job.stats.slice_frames * 2);
-        const all = sr.mem.items();
-        if (k > 0 and all.len >= k * sl) {
-            var pk: f32 = 0;
-            for (all[(k - 1) * sl .. k * sl]) |x| pk = @max(pk, @abs(x));
-            const v: u8 = @intFromFloat(std.math.clamp(pk, 0.0, 1.0) * 255.0);
+        if (k > k_before) {
+            const v: u8 = @intFromFloat(std.math.clamp(sr.job.last_key_peak, 0.0, 1.0) * 255.0);
             var col = (k - 1) * sheetedit.ENV_W / n;
             while (col < k * sheetedit.ENV_W / n) : (col += 1) ss.run.env[col] = v;
         }
         ss.run.done = k;
+        ss.run.frac = if (sr.job.stats.slice_frames > 0)
+            @as(f32, @floatFromInt(sr.job.pos)) / @as(f32, @floatFromInt(sr.job.stats.slice_frames))
+        else
+            0;
         switch (r) {
             .running => {},
             .done => |s| {
@@ -4214,7 +4240,8 @@ fn sheetTwinOpen(song: *const song_mod.Song, st: *hud.State, phase: sheetedit.Ph
         .running => {
             ss.phase = .running;
             ss.run.done = 6;
-            for (0..6 * sheetedit.ENV_W / 16) |i| ss.run.env[i] = @intCast(200 - i * 3);
+            ss.run.frac = 0.5;
+            for (0..6 * sheetedit.ENV_W / ss.k.notes) |i| ss.run.env[i] = @intCast(200 - i * 3);
         },
         .preview => {
             ss.phase = .preview;
@@ -4830,10 +4857,11 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\                       --oct octave's C, each alone in an equal slice of
         \\                       --len + --tail, a 5 ms fade at each slice's end
         \\    --ins <X##>        the instrument: P01 I01 S01 D01 K01 (hex)
-        \\    --notes <16|32>    how many keys (default 16)
-        \\    --len <v>          held for 1/16 1/8 1/4 1/2 1/1 at the song's tempo
-        \\                       (4 rows a beat; default 1/8)
-        \\    --tail <v>         then this much release: none (default) .. 1/1
+        \\    --notes <n>        how many keys, 1-60 (default 24)
+        \\    --len <v>          held for 1/16 1/8 1/4 1/2 1/1, then whole notes
+        \\                       2/1 .. 64/1, at the song's tempo (4 rows a beat;
+        \\                       default 1/8); a sheet holds an hour at most
+        \\    --tail <v>         then this much release: none (default) .. 64/1
         \\    --oct <0-7>        the jam octave (default 3)
         \\    --mixer <on|off>   off = the raw instrument, no strip, sends or master
         \\    --rate <hz>        44100 (default, the M8's) or 48000

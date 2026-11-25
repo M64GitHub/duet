@@ -58,7 +58,8 @@ pub const Effect = enum { rerender, audition, write, close };
 /// The knobs, session-remembered between opens (FROM excepted: it
 /// opens at the jam octave, ruling 2). NORMALIZE starts ON (ruling 8).
 pub const Knobs = struct {
-    notes: u8 = 16,
+    /// how many keys: 12 24 36 48 60 (m64, s175 — whole octaves)
+    notes: u8 = 24,
     /// FROM: the jam octave whose C is the first key (0..7)
     oct: u8 = 3,
     len: Value = .eighth,
@@ -102,11 +103,16 @@ pub const OpenCtx = struct {
     }
 };
 
-/// Progress mirror, filled by main between slices (same thread).
+/// Progress mirror, filled by main between steps (same thread): the keys
+/// finished, and how far into the next one (a 64/1 key takes a while).
 pub const Run = struct {
     done: u32 = 0,
+    frac: f32 = 0,
     env: [ENV_W]u8 = @splat(0),
 };
+
+/// NOTES' ring: whole octaves (s175, m64: *"selectable 12, 24, 36, 48, 60"*).
+pub const NOTE_COUNTS = [_]u8{ 12, 24, 36, 48, 60 };
 
 pub const State = struct {
     phase: Phase = .running,
@@ -193,6 +199,28 @@ pub const State = struct {
         return st.sliceFrames() * 1000 / @max(st.k.rate, 1);
     }
 
+    /// The whole sheet the knobs describe, in ms.
+    pub fn totalMs(st: *const State) u64 {
+        return @as(u64, st.k.notes) * st.sliceFrames() * 1000 / @max(st.k.rate, 1);
+    }
+
+    /// More than a sheet may hold (`sheet.MAX_SECONDS`, an hour).
+    pub fn tooLong(st: *const State) bool {
+        return sheet.tooLong(st.k.notes, st.sliceFrames(), st.k.rate);
+    }
+
+    /// RENDER refused past the hour — the length and the rail, said.
+    fn refuseTooLong(st: *State) bool {
+        if (!st.tooLong()) return false;
+        var b0: [16]u8 = undefined;
+        var buf: [96]u8 = undefined;
+        st.setMessage(std.fmt.bufPrint(&buf, "{s} is too long - a sheet holds 1:00:00", .{
+            durText(&b0, st.totalMs()),
+        }) catch "too long - a sheet holds an hour");
+        st.msg_warn = true;
+        return true;
+    }
+
     pub fn key(st: *State, k: widgets.FormKey) ?Effect {
         switch (st.phase) {
             // the render is the popup's own doing: ESC just leaves (the
@@ -216,10 +244,14 @@ pub const State = struct {
             .activated => |id| switch (@as(Wid, @enumFromInt(id))) {
                 .wav => return if (st.refuseStale()) null else .write,
                 .close => return .close,
-                .render => return .rerender,
-                else => |w| st.stepKnob(w, 1),
+                .render => return if (st.refuseTooLong()) null else .rerender,
+                else => |w| st.stepKnob(w, 1, false),
             },
-            .cycled => |cy| st.stepKnob(@enumFromInt(cy.id), if (cy.delta >= 0) 1 else -1),
+            .cycled => |cy| st.stepKnob(
+                @enumFromInt(cy.id),
+                if (cy.delta >= 0) 1 else -1,
+                cy.delta >= 10 or cy.delta <= -10, // SHIFT+UP/DOWN: the coarse hand
+            ),
             else => {},
         }
         return null;
@@ -228,16 +260,18 @@ pub const State = struct {
     /// One knob, one step — and nothing else: a RENDER knob makes the
     /// preview stale until `[ RENDER ]`, the file's knobs (NORMALIZE,
     /// CHANS, MARKERS) apply at the next SPACE or write.
-    fn stepKnob(st: *State, id: Wid, dir: i8) void {
+    fn stepKnob(st: *State, id: Wid, dir: i8, coarse: bool) void {
         st.msg_len = 0; // a receipt or a refusal is about the knobs before
         switch (id) {
-            .notes => st.k.notes = if (st.k.notes == 16) 32 else 16,
+            .notes => st.k.notes = stepCount(st.k.notes, dir),
             .from => st.k.oct = if (dir > 0)
                 (if (st.k.oct >= OCT_MAX) 0 else st.k.oct + 1)
             else
                 (if (st.k.oct == 0) OCT_MAX else st.k.oct - 1),
-            .note => st.k.len = stepValue(st.k.len, dir, false),
-            .tail => st.k.tail = stepValue(st.k.tail, dir, true),
+            // NOTE and TAIL walk 1/16 .. 1/1 .. 64/1 a value a step, and
+            // the coarse hand doubles or halves; both railed (s175)
+            .note => st.k.len = if (coarse) st.k.len.stepCoarse(dir, false) else st.k.len.step(dir, false),
+            .tail => st.k.tail = if (coarse) st.k.tail.stepCoarse(dir, true) else st.k.tail.step(dir, true),
             .mixer => st.k.mixer = !st.k.mixer,
             .rate => st.k.rate = if (st.k.rate == 44100) 48000 else 44100,
             .normalize => st.k.normalize = !st.k.normalize,
@@ -248,16 +282,24 @@ pub const State = struct {
     }
 };
 
-/// NOTE walks 1/16..1/1, TAIL --,1/16..1/1; both wrap.
-pub fn stepValue(v: Value, dir: i8, with_none: bool) Value {
-    const lo: u8 = if (with_none) @intFromEnum(Value.none) else @intFromEnum(Value.sixteenth);
-    const hi: u8 = @intFromEnum(Value.whole);
-    const n: u8 = @intFromEnum(v);
-    const next: u8 = if (dir >= 0)
-        (if (n >= hi) lo else n + 1)
-    else
-        (if (n <= lo) hi else n - 1);
-    return @enumFromInt(next);
+/// NOTES walks its five and wraps (a ring a hand cycles); a count the
+/// ring does not hold (a remembered 16) lands on the nearest step.
+pub fn stepCount(n: u8, dir: i8) u8 {
+    var i: usize = 0;
+    while (i + 1 < NOTE_COUNTS.len and NOTE_COUNTS[i] < n) i += 1;
+    const at_step = NOTE_COUNTS[i] == n;
+    if (dir > 0) return if (!at_step) NOTE_COUNTS[i] else NOTE_COUNTS[(i + 1) % NOTE_COUNTS.len];
+    return if (i == 0) NOTE_COUNTS[NOTE_COUNTS.len - 1] else NOTE_COUNTS[i - 1];
+}
+
+/// A length the way the popup says it: `480 ms`, `34.56 s`, `4:05`,
+/// `1:00:00`.
+pub fn durText(buf: []u8, ms: u64) []const u8 {
+    if (ms < 1000) return std.fmt.bufPrint(buf, "{d} ms", .{ms}) catch "?";
+    if (ms < 60_000) return std.fmt.bufPrint(buf, "{d}.{d:0>2} s", .{ ms / 1000, (ms % 1000) / 10 }) catch "?";
+    const s = ms / 1000;
+    if (s < 3600) return std.fmt.bufPrint(buf, "{d}:{d:0>2}", .{ s / 60, s % 60 }) catch "?";
+    return std.fmt.bufPrint(buf, "{d}:{d:0>2}:{d:0>2}", .{ s / 3600, (s / 60) % 60, s % 60 }) catch "?";
 }
 
 // ------------------------------------------------------------- tests
@@ -280,8 +322,8 @@ test "sheet dialog: opens rendering at the jam octave, NORMALIZE on, knobs kept"
     try t.expectEqualStrings("C-4", st.keyName(0, &nb)); // the piano's C at octave 3
     try t.expectEqualStrings("D#5", st.keyName(15, &nb));
     // the remembered knobs come back; FROM follows the jam octave, not them
-    st.open(st.ctx, .{ .notes = 32, .oct = 6, .normalize = false, .markers = true }, 1);
-    try t.expectEqual(@as(u8, 32), st.k.notes);
+    st.open(st.ctx, .{ .notes = 48, .oct = 6, .normalize = false, .markers = true }, 1);
+    try t.expectEqual(@as(u8, 48), st.k.notes);
     try t.expectEqual(@as(u8, 1), st.k.oct);
     try t.expect(!st.k.normalize and st.k.markers);
 }
@@ -293,9 +335,9 @@ test "sheet dialog: a knob only moves the knob - [ RENDER ] renders, STALE refus
     st.phase = .preview;
     st.rendered = st.k; // the apply site's stamp at render start
     try t.expect(!st.stale());
-    // NOTES toggles 16 <-> 32 - and renders NOTHING (m64, s175)
+    // NOTES steps 24 -> 36 - and renders NOTHING (m64, s175)
     try t.expectEqual(@as(?Effect, null), st.key(.enter));
-    try t.expectEqual(@as(u8, 32), st.k.notes);
+    try t.expectEqual(@as(u8, 36), st.k.notes);
     try t.expect(st.stale());
     // stale: SPACE and the write refuse, saying the way out
     try t.expectEqual(@as(?Effect, null), st.key(.{ .char = ' ' }));
@@ -318,11 +360,17 @@ test "sheet dialog: a knob only moves the knob - [ RENDER ] renders, STALE refus
     st.k.oct = 0;
     _ = st.key(.{ .adjust = -10 });
     try t.expectEqual(OCT_MAX, st.k.oct);
-    // NOTE never offers "--"; TAIL does
+    // NOTE never offers "--" and rails at 1/16; past 1/1 a whole note a
+    // step, the coarse hand doubles (s175); TAIL offers "--"
     _ = st.key(.right);
     st.k.len = .sixteenth;
     _ = st.key(.{ .adjust = -1 });
-    try t.expectEqual(Value.whole, st.k.len);
+    try t.expectEqual(Value.sixteenth, st.k.len);
+    st.k.len = .whole;
+    _ = st.key(.{ .adjust = 1 });
+    try t.expectEqualStrings("2/1", st.k.len.label());
+    _ = st.key(.{ .adjust = 10 });
+    try t.expectEqualStrings("4/1", st.k.len.label());
     _ = st.key(.right);
     st.k.tail = .sixteenth;
     try t.expectEqual(@as(?Effect, null), st.key(.{ .adjust = -1 }));
@@ -368,6 +416,39 @@ test "sheet dialog: SPACE plays, ESC closes, a failure closes on ENTER" {
     try t.expectEqual(@as(?Effect, .close), st.key(.enter));
 }
 
+test "sheet dialog: NOTES walks the octaves' five; a sheet past the hour refuses RENDER" {
+    try t.expectEqual(@as(u8, 36), stepCount(24, 1));
+    try t.expectEqual(@as(u8, 12), stepCount(60, 1)); // a ring
+    try t.expectEqual(@as(u8, 60), stepCount(12, -1));
+    try t.expectEqual(@as(u8, 24), stepCount(16, 1)); // an old 16 lands on a step
+    try t.expectEqual(@as(u8, 12), stepCount(16, -1));
+    var st = State{};
+    openTest(&st);
+    st.phase = .preview;
+    st.rendered = st.k;
+    // 60 keys of 64/1 + 64/1 at 6/125: days, not an hour
+    st.k.notes = 60;
+    st.k.len = Value.wholes(64);
+    st.k.tail = Value.wholes(64);
+    try t.expect(st.tooLong());
+    st.form.focus = 11; // [ RENDER ]
+    try t.expectEqual(Wid.render, @as(Wid, @enumFromInt(st.form.focused().id)));
+    try t.expectEqual(@as(?Effect, null), st.key(.enter));
+    try t.expect(st.msg_warn);
+    try t.expectEqualStrings("4:05:45 is too long - a sheet holds 1:00:00", st.message());
+    // 12 keys of 8/1 + 4/1: twelve times 23.04 s fits
+    st.k.notes = 12;
+    st.k.len = Value.wholes(8);
+    st.k.tail = Value.wholes(4);
+    try t.expect(!st.tooLong());
+    try t.expectEqual(@as(?Effect, .rerender), st.key(.enter));
+    var b: [16]u8 = undefined;
+    try t.expectEqualStrings("480 ms", durText(&b, 480));
+    try t.expectEqualStrings("34.56 s", durText(&b, 34_560));
+    try t.expectEqualStrings("4:05", durText(&b, 245_760));
+    try t.expectEqualStrings("1:00:00", durText(&b, 3_600_000));
+}
+
 test "sheet dialog: the slice is NOTE + TAIL rows at the chosen rate" {
     var st = State{};
     openTest(&st);
@@ -378,6 +459,5 @@ test "sheet dialog: the slice is NOTE + TAIL rows at the chosen rate" {
     try t.expectEqual(@as(u64, 4 * 5760), st.sliceFrames());
     st.k.tail = .none;
     try t.expectEqual(@as(u64, 240), st.sliceMs());
-    try t.expectEqual(Value.sixteenth, stepValue(.none, 1, true));
-    try t.expectEqual(Value.sixteenth, stepValue(.whole, 1, false));
+    try t.expectEqual(Value.sixteenth, Value.none.step(1, true));
 }
