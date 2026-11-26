@@ -222,6 +222,12 @@ pub const Addr = union(enum) {
     /// somewhere to go forwards to.) STRUCTURAL, for `rack_del`'s
     /// reason: the apply writes bytes the audio thread reads.
     rack_set,
+    /// XXXII THE INSTRUMENT CLIPBOARD — an ALT+P: `rack_set`'s package
+    /// and apply exactly, its own tag only so the history says PASTE and
+    /// not LOAD. An I## or K## paste that brings its samples is ONE GROUP
+    /// of these: the target slot first, then every P## it filled — so
+    /// `^Z`, which walks a group in reverse, ends on the target.
+    rack_paste,
     /// THE SAMPLE SURGERY's save (M40, `.sample` scope): the whole
     /// `itf.Sample` struct verbatim as a blob BOTH ways — the arena
     /// never frees, so the old PCM pointer inside stays valid and a
@@ -1285,6 +1291,7 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
         .pat_len, .swm_pat_len => "LENGTH",
         .rack_del => "DELETE",
         .rack_set => "LOAD",
+        .rack_paste => "PASTE",
         .chords_all => "CHORDS",
         .tempo_all => "PROGRAMS",
         .tempo_pair => |s| std.fmt.bufPrint(buf, "SUBT {d}", .{s + 1}) catch "SUBTUNE",
@@ -1601,7 +1608,7 @@ pub fn describeIn(scope: ?Scope, rec: Record, buf: []u8) []const u8 {
         },
         // ... and an overwrite's names BOTH sounds, because what makes
         // it worth a record is the one that was standing there
-        .rack_set => blk: {
+        .rack_set, .rack_paste => blk: {
             const to = RackDel.unpack(valText(rec.after)) orelse
                 break :blk std.fmt.bufPrint(buf, "{s}", .{where}) catch where;
             var sb: [4]u8 = undefined;

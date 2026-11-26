@@ -733,12 +733,28 @@ pub const Module = struct {
     pub fn duplicateInstrument(self: *Module, idx: usize) !u8 {
         if (idx >= self.instruments.len) return error.BadInstrument;
         const dst = self.firstBlankInstrument() orelse return error.TooManyInstruments;
-        const a = self.arena.allocator();
-        var copy = self.instruments[idx];
-        copy.name = try a.dupe(u8, self.instruments[idx].name);
-        copy.filename = try a.dupe(u8, self.instruments[idx].filename);
-        self.instruments[dst] = copy;
+        try self.importInstrumentAt(dst, &self.instruments[idx]);
         return @intCast(dst + 1);
+    }
+
+    /// An instrument copied INTO slot `idx`, whatever it held — every
+    /// field by value, name and filename re-duped into THIS arena (the
+    /// source may be another module, or a clipboard that frees its copy
+    /// on the next ALT+C). `duplicateInstrument` delegates here, so the
+    /// two roads cannot drift (s46's rule for samples, one list over).
+    ///
+    /// The NOTE MAP lands as given: what its sample numbers name in this
+    /// module is the caller's business — XXXII's paste rewrites them to
+    /// where the samples it brought landed, before it calls this. `src`
+    /// may point into `self.instruments`; it is read out before the
+    /// write. Graph torn down (instrumentFor reads the slice).
+    pub fn importInstrumentAt(self: *Module, idx: usize, src: *const Instrument) !void {
+        if (idx >= self.instruments.len) return error.BadInstrument;
+        const a = self.arena.allocator();
+        var copy = src.*;
+        copy.name = try a.dupe(u8, src.name);
+        copy.filename = try a.dupe(u8, src.filename);
+        self.instruments[idx] = copy;
     }
 
     /// Another slot carrying the same PCM and the same settings (module
@@ -763,7 +779,18 @@ pub const Module = struct {
     /// Returns the new 1-based number. V.4's note map will call this
     /// once per sample an instrument names.
     pub fn importSample(self: *Module, src: *const Sample) !u8 {
-        const dst = self.firstBlankSample() orelse return error.TooManySamples;
+        return self.importSampleAt(null, src);
+    }
+
+    /// ... and the same with a NAMED destination (XXXII THE INSTRUMENT
+    /// CLIPBOARD): ALT+P puts a sample in the slot the cursor stands on,
+    /// blank or not. `null` keeps the first-blank rule — the
+    /// `appendSample`/`appendSampleAt` pair, one road over.
+    pub fn importSampleAt(self: *Module, at: ?usize, src: *const Sample) !u8 {
+        const dst = if (at) |a2|
+            (if (a2 < self.samples.len) a2 else return error.BadSample)
+        else
+            self.firstBlankSample() orelse return error.TooManySamples;
         const a = self.arena.allocator();
         var copy = src.*;
         copy.name = try a.dupe(u8, src.name);
@@ -1411,4 +1438,57 @@ test "slot law: an add fills the first blank, and a NAMED slot overrides it" {
         m.appendSampleAt(SAMPLES_MAX, "x", "x.wav", 8000, 1, &pcm),
     );
     try std.testing.expectEqual(@as(usize, 2), m.sampleCount());
+}
+
+test "XXXII: a copy lands IN a named slot, whole, and owns its bytes" {
+    const gpa = std.testing.allocator;
+    const m = try Module.createEmpty(gpa, "dst");
+    defer m.deinit();
+    const pcm = [_]i16{ 0, 100, -100, 0 };
+    _ = try m.appendSample("old", "old.wav", 8000, 1, &pcm);
+
+    // a source that dies before the copy is used (the clipboard's case)
+    var pcm_src = [_]i16{ 7, 8, 9, 10, 11, 12 };
+    var name_src = "fresh".*;
+    var src = Sample{
+        .name = &name_src,
+        .filename = "fresh.wav",
+        .length = 6,
+        .c5speed = 22050,
+        .vol = 40,
+        .loop_begin = 2,
+        .loop_end = 6,
+        .flags = .{ .has_data = true, .bits16 = true, .loop = true },
+        .data = &pcm_src,
+    };
+    // the NAMED slot is overwritten, occupied or not; the null road
+    // still takes the first blank
+    try std.testing.expectEqual(@as(u8, 1), try m.importSampleAt(0, &src));
+    try std.testing.expectEqual(@as(u8, 2), try m.importSampleAt(null, &src));
+    try std.testing.expectError(error.BadSample, m.importSampleAt(SAMPLES_MAX, &src));
+    @memset(&pcm_src, 0);
+    name_src[0] = 'X';
+    const got = &m.samples[0];
+    try std.testing.expectEqualStrings("fresh", got.name);
+    try std.testing.expectEqualSlices(i16, &.{ 7, 8, 9, 10, 11, 12 }, got.data);
+    try std.testing.expectEqual(@as(u32, 22050), got.c5speed);
+    try std.testing.expect(got.flags.loop and got.loop_end == 6 and got.vol == 40);
+
+    // the instrument twin: every field, the map AS GIVEN, the name owned
+    var ins = blankInstrument();
+    var iname = "lead".*;
+    ins.name = &iname;
+    ins.nna = 3;
+    ins.fadeout = 512;
+    ins.note_map[60] = .{ .note = 60, .sample = 2 };
+    try m.importInstrumentAt(4, &ins);
+    iname[0] = 'X';
+    try std.testing.expectEqualStrings("lead", m.instruments[4].name);
+    try std.testing.expect(m.instruments[4].nna == 3 and m.instruments[4].fadeout == 512);
+    try std.testing.expectEqual(@as(u8, 2), m.instruments[4].note_map[60].sample);
+    try std.testing.expectError(error.BadInstrument, m.importInstrumentAt(INSTRUMENTS_MAX, &ins));
+    // duplicateInstrument rides the same road into the first blank
+    try std.testing.expectEqual(@as(u8, 1), try m.duplicateInstrument(4));
+    try std.testing.expectEqualStrings("lead", m.instruments[0].name);
+    try std.testing.expect(m.instruments[0].name.ptr != m.instruments[4].name.ptr);
 }

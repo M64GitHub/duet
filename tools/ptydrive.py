@@ -47,7 +47,10 @@ import codecs
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BIN = os.path.join(ROOT, "zig-out", "bin", "duet")
+# DUET_BIN drives another build (s176): a check's build goes to a
+# --prefix while m64 runs or serves zig-out/ (memory: never swap the
+# served artifact), and tools/ins-matrix.py reads this same name
+BIN = os.environ.get("DUET_BIN") or os.path.join(ROOT, "zig-out", "bin", "duet")
 # a real kitty-class window by default; PTY_ROWS/PTY_COLS narrow it so
 # layout that only happens when space runs out can be verified too
 ROWS = int(os.environ.get("PTY_ROWS", 40))
@@ -295,20 +298,34 @@ def main(argv):
     rows = grep = cwd = home = None
     kitty = False
     out = []
-    while args and args[0] in ("--rows", "--grep", "--cwd", "--home", "--kitty"):
-        if args[0] == "--kitty":  # a flag, not a pair
+    # OUR flags are taken from ANYWHERE before `--` (s176): the old loop
+    # stopped at the first foreign one, so `--page ins --cwd X` handed
+    # `--cwd X` to DUET, which printed its usage and exited — and the
+    # first key died on a closed pty as a bare `OSError: [Errno 5]`.
+    # DUET has no flag of these five names.
+    rest = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--kitty":  # a flag, not a pair
             kitty = True
-            args = args[1:]
+            i += 1
             continue
-        if args[0] == "--rows":
-            rows = [int(x) for x in args[1].split(",")]
-        elif args[0] == "--grep":
-            grep = args[1]
-        elif args[0] == "--cwd":
-            cwd = args[1]
-        else:
-            home = args[1]
-        args = args[2:]
+        if a in ("--rows", "--grep", "--cwd", "--home") and i + 1 < len(args):
+            v = args[i + 1]
+            if a == "--rows":
+                rows = [int(x) for x in v.split(",")]
+            elif a == "--grep":
+                grep = v
+            elif a == "--cwd":
+                cwd = v
+            else:
+                home = v
+            i += 2
+            continue
+        rest.append(a)
+        i += 1
+    args = rest
     lines = screen(run(args, keys, cwd=cwd,
                        env={"HOME": home} if home else None, kitty=kitty))
     for i, line in enumerate(lines):

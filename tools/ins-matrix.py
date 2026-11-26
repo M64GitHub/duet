@@ -311,15 +311,15 @@ def main(argv):
         i += 1
 
     if not os.path.exists(ptydrive.BIN):
-        sys.exit("ins-matrix: no zig-out/bin/duet — run `zig build` first")
+        sys.exit(f"ins-matrix: no {ptydrive.BIN} — run `zig build` first")
     # a battery that drives a STALE binary proves nothing about the tree
     # you are standing in (GOTCHAS: the s38 chord-save mystery)
     newest = max((os.path.getmtime(os.path.join(r, f))
                   for r, _, fs in os.walk(os.path.join(ROOT, "src"))
                   for f in fs if f.endswith(".zig")), default=0)
     if newest > os.path.getmtime(ptydrive.BIN):
-        print("ins-matrix: WARNING — zig-out/bin/duet is older than src/*.zig; "
-              "run `zig build`", file=sys.stderr)
+        print(f"ins-matrix: WARNING — {ptydrive.BIN} is older than src/*.zig; "
+              "run `zig build` (or point DUET_BIN at a fresh --prefix build)", file=sys.stderr)
 
     # A SESSION FILE THAT IS NOT THERE reads as a crash, not a typo: the
     # tracker exits at boot and ptydrive's first key hits a dead pty with

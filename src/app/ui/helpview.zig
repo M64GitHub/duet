@@ -838,7 +838,18 @@ fn drawInstruments(
     }
     fixed(p, lx, y, "SH+SPACE", "all notes off");
     y += 1;
-    fixed(p, lx, y, "^D", "COPY the highlighted");
+    // XXXII THE INSTRUMENT CLIPBOARD: the block keys again — the page
+    // picks the clipboard — and ^D is DUPLICATE beside them, so the two
+    // never read as one verb. The labels come off the LIVE keymap.
+    if (km.label(.block_copy).len > 0) {
+        fixed(p, lx, y, km.label(.block_copy), "COPY it (to any song)");
+        y += 1;
+    }
+    if (km.label(.block_paste).len > 0) {
+        fixed(p, lx, y, km.label(.block_paste), "PASTE over it, ^Z undoes");
+        y += 1;
+    }
+    fixed(p, lx, y, "^D", "DUPLICATE to a free slot");
     y += 1;
     // M27's two verbs, and VIII.3b's four buttons. CLEAR never
     // renumbers — that is the whole block — so the help says so where

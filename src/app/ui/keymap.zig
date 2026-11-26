@@ -883,7 +883,8 @@ pub fn describe(a: Action) []const u8 {
         .mark_ladder => "beat>bar>rest>ch>side",
         .mark_column => "the whole channel",
         .mark_clear => "unmark (ESC too)",
-        .block_copy => "copy the block",
+        // XXXII: the same key copies the SLOT on the instruments page
+        .block_copy => "copy block/instrument",
         .block_cut => "cut the block",
         .block_paste => "paste at the cursor",
         .block_mix => "paste into gaps only",

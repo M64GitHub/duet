@@ -62,11 +62,14 @@ if [ ! -f "$STAMP" ]; then
     (cd "$TREE" && zig build $TAG_OPT) || { echo "lib-ab: tag build FAILED"; exit 2; }
     touch "$STAMP"
 fi
-echo "lib-ab: building HEAD ${OPT:-in the default mode} ..."
-zig build $OPT || { echo "lib-ab: HEAD build FAILED"; exit 2; }
+# LIB_AB_PREFIX builds HEAD somewhere else (s176): zig-out/ is m64's while
+# he runs or serves it (memory: never swap the served artifact)
+PREFIX=${LIB_AB_PREFIX:-}
+echo "lib-ab: building HEAD ${OPT:-in the default mode}${PREFIX:+ into $PREFIX} ..."
+zig build $OPT ${PREFIX:+--prefix "$PREFIX"} || { echo "lib-ab: HEAD build FAILED"; exit 2; }
 
 TAGBIN="$TREE/zig-out/bin"
-HEADBIN="$ROOT/zig-out/bin"
+HEADBIN="${PREFIX:-$ROOT/zig-out}/bin"
 OUT="$CACHE/out"
 rm -rf "$OUT"
 mkdir -p "$OUT/tag" "$OUT/head"

@@ -984,10 +984,12 @@ fn drawDetail(c: *TextCanvas, st: *const hud.State) void {
             // a patch slot is never EMPTY, so its CLEAR is "back to the
             // default patch" (s123 gave the lists both verbs)
             c.putStr(DETAIL_X, 12, "(a D##/K## is shaped on its faces - walk RIGHT into one;", theme.text_dim, theme.bg);
-            c.putStr(DETAIL_X, 13, " ^D copies it to a free slot, BKSP puts the default patch back)", theme.text_dim, theme.bg);
+            c.putStr(DETAIL_X, 13, " ^D duplicates it to a free slot, BKSP puts the default patch back;", theme.text_dim, theme.bg);
+            c.putStr(DETAIL_X, 14, " ALT+C copies it, ALT+P pastes over it - in this song or another)", theme.text_dim, theme.bg);
         } else {
             c.putStr(DETAIL_X, 12, "(CLEAR, LOAD and SAVE live INSIDE a slot - walk RIGHT into one;", theme.text_dim, theme.bg);
-            c.putStr(DETAIL_X, 13, " ^D copies and BKSP clears the slot the cursor is ON)", theme.text_dim, theme.bg);
+            c.putStr(DETAIL_X, 13, " ^D duplicates and BKSP clears the slot the cursor is ON;", theme.text_dim, theme.bg);
+            c.putStr(DETAIL_X, 14, " ALT+C copies it, ALT+P pastes over it - in this song or another)", theme.text_dim, theme.bg);
         }
         // the ceiling, on the card you are standing on when you add
         // one (HISTORY s20 — it used to bite only at export): the
@@ -1121,11 +1123,34 @@ fn drawItDetail(c: *TextCanvas, st: *const hud.State, idx: usize) void {
         const room = w -| (x + 2);
         c.putStr(x + 2, c.h - 2, text[0..@min(text.len, room)], theme.text, theme.bg);
     } else {
-        c.putStr(x, c.h - 2, "RIGHT edits", theme.text, theme.bg);
-        c.putStr(x + 14, c.h - 2, "^D copies", theme.text, theme.bg);
-        c.putStr(x + 26, c.h - 2, "jam: piano rows", theme.text_dim, theme.bg);
-        c.putStr(x + 43, c.h - 2, "SH+SPACE all off", theme.text_dim, theme.bg);
+        const tx = drawRackVerbs(c, x, c.h - 2, false);
+        c.putStr(tx, c.h - 2, "jam: piano rows", theme.text_dim, theme.bg);
+        c.putStr(tx + 17, c.h - 2, "SH+SPACE all off", theme.text_dim, theme.bg);
     }
+}
+
+/// THE RACK'S VERBS — the footer every detail pane draws while the LIST
+/// holds the cursor: what the keys do to the slot it is on. One helper,
+/// so the five lists cannot drift apart. XXXII put the clipboard's pair
+/// here (m64's spec: the footer names ALT+C / ALT+P) and ^D became
+/// "duplicates" beside it — two keys that both said "copies" would read
+/// as one. Returns the column the pane's own dim tail starts at.
+///
+/// On a row too narrow for all of it (80 columns), "RIGHT edits" goes
+/// first: stepping into the pane you are looking at is the one move the
+/// screen already says, and the four verbs on the SLOT are not.
+fn drawRackVerbs(c: *TextCanvas, x: usize, y: usize, bksp: bool) usize {
+    const all = [_][]const u8{ "RIGHT edits", "ALT+C copy", "ALT+P paste", "^D duplicates", "BKSP clears" };
+    const verbs = if (bksp) all[0..] else all[0..4];
+    var need: usize = 0;
+    for (verbs) |v| need += v.len + 2;
+    const skip: usize = if (x + need - 2 > c.w) 1 else 0;
+    var col = x;
+    for (verbs[skip..]) |v| {
+        c.putStr(col, y, v, theme.text, theme.bg);
+        col += v.len + 2;
+    }
+    return col;
 }
 
 /// The strip: GENERAL · MAP · VOL · PAN · PITCH. The active page reads
@@ -1954,10 +1979,8 @@ fn drawSmpDetail(c: *TextCanvas, st: *const hud.State, idx: usize) void {
         const room = w -| (x + 2);
         c.putStr(x + 2, h - 2, text[0..@min(text.len, room)], theme.text, theme.bg);
     } else {
-        c.putStr(x, h - 2, "RIGHT edits", theme.text, theme.bg);
-        c.putStr(x + 14, h - 2, "^D copies", theme.text, theme.bg);
-        c.putStr(x + 26, h - 2, "BKSP clears", theme.text, theme.bg);
-        c.putStr(x + 41, h - 2, "SH+SPACE all off", theme.text_dim, theme.bg);
+        const tx = drawRackVerbs(c, x, h - 2, true);
+        c.putStr(tx, h - 2, "SH+SPACE all off", theme.text_dim, theme.bg);
     }
 }
 
@@ -2725,10 +2748,8 @@ fn drawDustDetail(c: *TextCanvas, st: *const hud.State, di: usize, w: usize) voi
         c.put(x, c.h - 2, 0x25B8, theme.accent_pink, theme.bg); // ▸
         c.putStr(x + 2, c.h - 2, text[0..@min(text.len, w -| (x + 2))], theme.text, theme.bg);
     } else {
-        c.putStr(x, c.h - 2, "RIGHT edits", theme.text, theme.bg);
-        c.putStr(x + 14, c.h - 2, "^D copies", theme.text, theme.bg);
-        c.putStr(x + 26, c.h - 2, "BKSP clears", theme.text, theme.bg);
-        c.putStr(x + 41, c.h - 2, "SPACE = JAM: the piano plays this patch on the selected slot", theme.text_dim, theme.bg);
+        const tx = drawRackVerbs(c, x, c.h - 2, true);
+        c.putStr(tx, c.h - 2, "SPACE = JAM: the piano plays this patch on the selected slot", theme.text_dim, theme.bg);
     }
 }
 
@@ -2808,10 +2829,8 @@ fn drawDuskDetail(c: *TextCanvas, st: *const hud.State, ki: usize, w: usize) voi
         c.put(x, c.h - 2, 0x25B8, theme.accent_pink, theme.bg); // ▸
         c.putStr(x + 2, c.h - 2, text[0..@min(text.len, w -| (x + 2))], theme.text, theme.bg);
     } else {
-        c.putStr(x, c.h - 2, "RIGHT edits", theme.text, theme.bg);
-        c.putStr(x + 14, c.h - 2, "^D copies", theme.text, theme.bg);
-        c.putStr(x + 26, c.h - 2, "BKSP clears", theme.text, theme.bg);
-        c.putStr(x + 41, c.h - 2, "SPACE = JAM: the piano plays this patch on the selected slot", theme.text_dim, theme.bg);
+        const tx = drawRackVerbs(c, x, c.h - 2, true);
+        c.putStr(tx, c.h - 2, "SPACE = JAM: the piano plays this patch on the selected slot", theme.text_dim, theme.bg);
     }
 }
 
@@ -5600,10 +5619,8 @@ fn drawSwiDetail(
     } else {
         // what the keys reach while the RACK holds the cursor — the
         // per-instrument verbs live here, not on a button row
-        c.putStr(x, c.h - 2, "RIGHT edits", theme.text, theme.bg);
-        c.putStr(x + 14, c.h - 2, "^D copies", theme.text, theme.bg);
-        c.putStr(x + 26, c.h - 2, "BKSP clears", theme.text, theme.bg);
-        c.putStr(x + 41, c.h - 2, "SH+SPACE all off", theme.text_dim, theme.bg);
+        const vx = drawRackVerbs(c, x, c.h - 2, true);
+        c.putStr(vx, c.h - 2, "SH+SPACE all off", theme.text_dim, theme.bg);
     }
 }
 
