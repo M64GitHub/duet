@@ -8293,9 +8293,10 @@ fn patternNav(st: *hud.State, k: anytype) bool {
         .Left => patternStep(st, -1, if (st.edit_mode) null else 1),
         .Right => patternStep(st, 1, if (st.edit_mode) null else 1),
         // Ctrl+Left/Right HOP CHANNELS here — the stride is the
-        // project's CH-HOP (FOUR by default since IX.6: at 1 this was an
-        // exact twin of the bare arrows, which is a key you cannot see
-        // work; 2 or 3 step a duet's pairs or a whole chip at a time).
+        // project's CH-HOP (ONE by default since s177, as before IX.6:
+        // a channel per press, where the bare arrows walk fields — in JAM
+        // mode the two are twins; 2 or 3 step a duet's pairs or a whole
+        // chip at a time).
         // Since session 20 the screen list is
         // strictly vertical, so these two keys are not taken from
         // anything: sideways is what a GRID means, and this is the one

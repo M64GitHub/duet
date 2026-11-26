@@ -191,7 +191,13 @@ pub const DuskSlot = struct {
 /// is a different question from what a tune STARTS as — and it cost a
 /// cursor walk on the grid and a scroll on the console before a single
 /// note was typed.
-pub const DEFAULT_IT_CHANNELS: u8 = 8;
+///
+/// **FOUR** since s177, m64's ruling, the same argument carried one step
+/// further — the IT format's own floor (`itf.MIN_CHANNELS`), so a fresh
+/// song and an empty loaded one now open at the width `usedChannels`
+/// gives an empty song. `project.DEFAULT_CHAN_HOP` went back to 1 with
+/// it: a hop of four would cross this whole grid in one press.
+pub const DEFAULT_IT_CHANNELS: u8 = 4;
 
 /// Chip model. Values match sid/engine.zig's Model (a C-ABI enum this
 /// module deliberately does not import); main.zig converts across with

@@ -1080,8 +1080,10 @@ test "XXIX.B3: openIt is the plain IT session and nothing else — the loader's 
     // Two songs, because the tree has two width laws and they agree on
     // any song with a cell: `usedChannels` (the road's: an empty song is
     // MIN_CHANNELS, 4 wide) and `itColsOf` (an empty song is
-    // DEFAULT_IT_CHANNELS, 8). The empty one tells them apart; the
-    // 10-wide one tells the road from the rig's own default (also 4).
+    // DEFAULT_IT_CHANNELS). Until s177 that default was 8 and the empty
+    // song told the two laws apart; since s177 both say 4, so the empty
+    // case pins only the width itself. The 10-wide one tells the road
+    // from the rig's own default (also 4).
     for ([_]struct { cell_chan: ?usize, width: u8 }{
         .{ .cell_chan = 9, .width = 10 }, // row 0, channel 10
         .{ .cell_chan = null, .width = 4 }, // nothing typed in

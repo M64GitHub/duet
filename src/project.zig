@@ -122,7 +122,14 @@ pub const MAX_HOP: u8 = 16;
 /// the stride now matches P-HOP's four: one press crosses a duet's PCM
 /// side, four cross the whole default grid. A project that never wrote
 /// `.chan_hop` never expressed an opinion, so it takes this.
-pub const DEFAULT_CHAN_HOP: u8 = 4;
+///
+/// **1 again since s177** (m64's ruling): the fresh grid is FOUR columns
+/// again (`sidrig.DEFAULT_IT_CHANNELS`), so IX.6's premise is gone — a
+/// stride of four would cross the whole grid in one press. In EDIT mode
+/// the bare arrows walk FIELDS, so a hop of one is still a key you can
+/// see: one channel per press. A project saved at IX.6's four wrote
+/// nothing and now opens at 1; one saved at any other stride is untouched.
+pub const DEFAULT_CHAN_HOP: u8 = 1;
 
 pub fn clampHop(n: u8) u8 {
     return std.math.clamp(n, 1, MAX_HOP);
@@ -1541,9 +1548,8 @@ pub const SaveSpec = struct {
     /// derived width, a `--resave` declares exactly what the source
     /// file declared.
     declare_it_channels: bool = false,
-    /// The pattern editor's channel hop. The default writes nothing —
-    /// and a deliberate 1 now DOES write, which it could not before the
-    /// default moved off it (IX.6).
+    /// The pattern editor's channel hop. The default writes nothing;
+    /// every other stride does (IX.6, and since s177 that includes 4).
     chan_hop: u8 = DEFAULT_CHAN_HOP,
     pat_hop: u8 = 4,
     /// THE ROOM (M17). Virgin writes nothing; a dialed-but-bypassed
@@ -3607,16 +3613,18 @@ test "project: the channel hop round-trips, clamps, and stays silent at the defa
         defer p.deinit();
         try std.testing.expectEqual(DEFAULT_CHAN_HOP, p.chan_hop);
     }
-    // ... and a DELIBERATE 1 now writes, which it could not while 1 was
-    // the default: the stride a song wants is a decision either way
-    try testSave(gpa, path, .{ .name = "hop", .it = "h.it", .chan_hop = 1 });
+    // ... and a DELIBERATE 4 now writes, which it could not while 4 was
+    // the default (IX.6 to s177): the stride a song wants is a decision
+    // either way
+    try std.testing.expect(DEFAULT_CHAN_HOP != 4);
+    try testSave(gpa, path, .{ .name = "hop", .it = "h.it", .chan_hop = 4 });
     {
-        const w1 = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
-        defer gpa.free(w1);
-        try std.testing.expect(std.mem.indexOf(u8, w1, ".chan_hop = 1") != null);
+        const w4 = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
+        defer gpa.free(w4);
+        try std.testing.expect(std.mem.indexOf(u8, w4, ".chan_hop = 4") != null);
         var p = try testLoad(gpa, path);
         defer p.deinit();
-        try std.testing.expectEqual(@as(u8, 1), p.chan_hop);
+        try std.testing.expectEqual(@as(u8, 4), p.chan_hop);
     }
     // a hand-edited 0 or 200 still opens: a stride is clamped, never a
     // key that does nothing (or that leaves the song in one press)

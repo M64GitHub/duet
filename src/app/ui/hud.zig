@@ -427,12 +427,13 @@ pub const State = struct {
     // and the per-KIND last-selected rack entries (what note entry
     // stamps into the ins column; ;/' and the rack feed them)
     cursor_field: usize = 0,
-    /// THE CH-HOP (m64, session 19; four by default since IX.6): how many
+    /// THE CH-HOP (m64, session 19; four by default from IX.6, ONE again
+    /// since s177 with the fresh grid back at four columns): how many
     /// channels Ctrl+Left/Right jumps on the pattern page. 1 is a channel
-    /// at a time — which is what the bare arrows already do, and why the
-    /// old default made the key invisible; a song whose drums live in
+    /// at a time — in EDIT mode against the bare arrows' field at a time,
+    /// in JAM mode the same as the arrows; a song whose drums live in
     /// pairs wants 2, a duet stepping chip by chip wants 3, and four
-    /// crosses the default sixteen-column grid in four presses.
+    /// crosses a sixteen-column grid in four presses.
     /// It rides in the PROJECT, because the stride that fits a song is a
     /// property of that song's layout, not of the machine.
     chan_hop: u8 = proj_mod.DEFAULT_CHAN_HOP,
