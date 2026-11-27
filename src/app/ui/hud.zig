@@ -967,6 +967,19 @@ pub const State = struct {
     /// (`hiddenMask`) has to resolve the same rung the DRAW path did or
     /// the cursor can stand on a row that was not painted.
     proj_h: usize = 40,
+    /// XXXIII THE PAGE SCROLLS (s177, m64's ruling): how many content
+    /// rows of the PROJECT page are scrolled off the top. The page is
+    /// always laid out whole (the s60 ladder retired) and a window too
+    /// short for it scrolls, the cursor's row kept in view
+    /// (`projview.followScroll`).
+    proj_scroll: usize = 0,
+    /// XXXIII THE RECENT LIST, newest first: absolute paths BORROWED
+    /// from the config (main re-takes the slice after every change).
+    recent: []const []const u8 = &.{},
+    /// ... and which entry IS this session's own file, so the row can
+    /// say "open now". Null when the session has no file, or one the
+    /// list does not hold.
+    recent_cur: ?usize = null,
     // visualizer screen: active mode + bar style + SID voice -> pattern
     // channel map (hybrid; 255 = unbound) for the envelope bars
     viz: Viz = .vu,

@@ -1045,7 +1045,7 @@ fn drawProject(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, top: usize)
     var y = top;
     sec(p, lx, y, "THE PROJECT PAGE");
     y += 1;
-    fixed(p, lx, y, "ARROWS", "move focus");
+    fixed(p, lx, y, "ARROWS", "move focus - a short window scrolls the page along");
     y += 1;
     fixed(p, lx, y, "ENTER", "edit a field, or run a button (ESC reverts text)");
     y += 1;
@@ -1070,6 +1070,11 @@ fn drawProject(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, top: usize)
     fixed(p, lx, y, "NEW SWM..", "a SID tune: pick .swm / .sws / .swt / .swq");
     y += 1;
     fixed(p, lx, y, "+CO-PLAY", "add the other half; once paired it DROPS it again");
+    y += 1;
+    // XXXIII THE RECENT LIST (s177)
+    fixed(p, lx, y, "RECENT", "the songs opened or saved last, listed under FILES");
+    y += 1;
+    p.str(lx + 9, y, "ENTER opens one, DEL (or BKSP) takes it off the list", theme.text_dim, theme.bg);
     y += 1;
     fixed(p, lx, y, "EXPORT", "WAV renders audio (^E) - SID writes the SID columns");
     y += 1;

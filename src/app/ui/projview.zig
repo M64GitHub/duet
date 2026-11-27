@@ -18,8 +18,10 @@ const hud = @import("hud.zig");
 const logoview = @import("logoview.zig");
 const widgets = @import("widgets.zig");
 const swmod = duet.sid.swmod;
+const itf = duet.it.format; // the tests' empty song (XXXIII's scroll walk)
 const sidrig = duet.sid.rig;
 const chordedit = @import("chordedit.zig"); // XVII.A3 — the PROJECT row's chord count
+const configm = @import("../config.zig"); // XXXIII — the RECENT list's length, and `~` for its folders
 const TextCanvas = @import("canvas.zig").TextCanvas;
 
 const X: usize = 3;
@@ -161,7 +163,44 @@ pub const Wid = enum(u8) {
     /// the first row's free right end (beside SOUNDS or SUBTUNES, s170),
     /// both shapes, and its line says so.
     scheme,
+    /// XXXIII THE RECENT LIST (s177, m64's design): `[ RECENT ]` on the
+    /// save row, directly under OPEN, jumps the cursor (and the page's
+    /// scroll) to the first entry of the list under FILES.
+    recent,
+    /// ... and the list's own rows, newest first: ENTER opens the file
+    /// (the NEW buttons' press-twice gate over unsaved changes), DEL
+    /// takes it off the list. A row past the list's length is hidden.
+    rec0,
+    rec1,
+    rec2,
+    rec3,
+    rec4,
+    rec5,
+    rec6,
+    rec7,
+    rec8,
+    rec9,
+    rec10,
+    rec11,
 };
+
+/// THE RECENT LIST's rows — the config's length, one widget each.
+pub const N_RECENT = configm.N_RECENT;
+
+comptime {
+    std.debug.assert(@intFromEnum(Wid.rec11) - @intFromEnum(Wid.rec0) + 1 == N_RECENT);
+}
+
+/// Recent entry `i`'s widget.
+pub fn recWid(i: usize) Wid {
+    return @enumFromInt(@intFromEnum(Wid.rec0) + @as(u8, @intCast(i)));
+}
+/// Which recent entry a widget is, or null.
+pub fn widRec(id: u8) ?usize {
+    const r0 = @intFromEnum(Wid.rec0);
+    if (id >= r0 and id < r0 + N_RECENT) return id - r0;
+    return null;
+}
 
 /// Chip row `i`'s two widget ids.
 pub fn chipWid(i: usize) Wid {
@@ -239,6 +278,11 @@ pub fn hiddenMask(st: *const hud.State) u64 {
         // ladder — not drawn means not focusable.
         if (widDusk(w.id) != null and duskRows(st) == 0)
             m |= @as(u64, 1) << @intCast(i);
+        // XXXIII: one row per entry the list HOLDS — the rest are not
+        // drawn, so the cursor walking DOWN stops on the last file
+        if (widRec(w.id)) |r| if (r >= st.recent.len) {
+            m |= @as(u64, 1) << @intCast(i);
+        };
         const ci = widChip(w.id) orelse continue;
         // X.3: the file's count is the rail — a row past it is not a
         // parked chip you could switch on, it is a chip this tune does
@@ -314,11 +358,17 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.new_it), .kind = .button, .row = 3, .col = 2 },
     .{ .id = @intFromEnum(Wid.new_swm), .kind = .button, .row = 3, .col = 3 },
     .{ .id = @intFromEnum(Wid.coplay), .kind = .button, .row = 3, .col = 4 },
-    .{ .id = @intFromEnum(Wid.save), .kind = .button, .row = 4, .col = 0 },
-    .{ .id = @intFromEnum(Wid.save_as), .kind = .button, .row = 4, .col = 1 },
-    .{ .id = @intFromEnum(Wid.save_swm_as), .kind = .button, .row = 4, .col = 2 },
+    // XXXIII: RECENT opens the save row under OPEN, and the row's other
+    // buttons moved one seat right. The COLS ARE THE DRAWN COLUMNS (not
+    // dense indices): SAVE sits under NEW IT with EXPORT SID under it,
+    // SAVE AS under NEW SWM..., SAVE SWM AS under + CO-PLAY — so UP and
+    // DOWN go where the eye points.
+    .{ .id = @intFromEnum(Wid.recent), .kind = .button, .row = 4, .col = 0 },
+    .{ .id = @intFromEnum(Wid.save), .kind = .button, .row = 4, .col = 2 },
+    .{ .id = @intFromEnum(Wid.save_as), .kind = .button, .row = 4, .col = 3 },
+    .{ .id = @intFromEnum(Wid.save_swm_as), .kind = .button, .row = 4, .col = 4 },
     .{ .id = @intFromEnum(Wid.export_wav), .kind = .button, .row = 5, .col = 0 },
-    .{ .id = @intFromEnum(Wid.export_swm), .kind = .button, .row = 5, .col = 1 },
+    .{ .id = @intFromEnum(Wid.export_swm), .kind = .button, .row = 5, .col = 2 },
     .{ .id = @intFromEnum(Wid.home_rig), .kind = .button, .row = 6, .col = 0 },
     // ... and the SAMPLING switch shares that row: the SIDS header line
     // carries the table's two page-level controls, one at each end
@@ -354,7 +404,21 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.dusk5), .kind = .cycle, .row = 13, .col = 1 },
     .{ .id = @intFromEnum(Wid.dusk6), .kind = .cycle, .row = 13, .col = 2 },
     .{ .id = @intFromEnum(Wid.dusk7), .kind = .cycle, .row = 13, .col = 3 },
-};
+    // XXXIII THE RECENT LIST, under FILES: one row per entry, newest
+    // first (the rows past the list's length are hidden)
+} ++ recentRows(14);
+
+/// The RECENT list's twelve rows from form row `first` down, column 0.
+fn recentRows(comptime first: u8) [N_RECENT]widgets.FormWidget {
+    var r: [N_RECENT]widgets.FormWidget = undefined;
+    for (&r, 0..) |*w, i| w.* = .{
+        .id = @intFromEnum(recWid(i)),
+        .kind = .button,
+        .row = first + @as(u8, @intCast(i)),
+        .col = 0,
+    };
+    return r;
+}
 
 /// SWM-only sessions: no IT fields to edit — the cockpit is the same
 /// three activity rows (same Wid ids, so projNav's handlers serve
@@ -380,8 +444,9 @@ pub const FORM_WIDGETS_SWM = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.new_it), .kind = .button, .row = 3, .col = 2 },
     .{ .id = @intFromEnum(Wid.new_swm), .kind = .button, .row = 3, .col = 3 },
     .{ .id = @intFromEnum(Wid.coplay), .kind = .button, .row = 3, .col = 4 },
-    .{ .id = @intFromEnum(Wid.save), .kind = .button, .row = 4, .col = 0 },
-    .{ .id = @intFromEnum(Wid.save_as), .kind = .button, .row = 4, .col = 1 },
+    .{ .id = @intFromEnum(Wid.recent), .kind = .button, .row = 4, .col = 0 },
+    .{ .id = @intFromEnum(Wid.save), .kind = .button, .row = 4, .col = 2 },
+    .{ .id = @intFromEnum(Wid.save_as), .kind = .button, .row = 4, .col = 3 },
     .{ .id = @intFromEnum(Wid.export_wav), .kind = .button, .row = 5, .col = 0 },
     // the SIDS header row — the module owns the chip COUNT, never how
     // reSID samples them, so the knob is here in this shape too
@@ -396,7 +461,7 @@ pub const FORM_WIDGETS_SWM = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.pan2), .kind = .cycle, .row = 9, .col = 1 },
     .{ .id = @intFromEnum(Wid.chip3), .kind = .cycle, .row = 10, .col = 0 },
     .{ .id = @intFromEnum(Wid.pan3), .kind = .cycle, .row = 10, .col = 1 },
-};
+} ++ recentRows(11);
 
 // --------------------------------------------------- THE VERTICAL RHYTHM
 
@@ -405,21 +470,25 @@ pub const FORM_WIDGETS_SWM = [_]widgets.FormWidget{
 /// rule and nothing else differs, so one layout serves both.
 pub const Shape = enum { duet, swm };
 
-/// WHERE EVERY ROW OF THE COCKPIT LANDS — a function of the terminal's
-/// HEIGHT alone, computed once as data instead of spelled into the draw
-/// code. That is what makes "one blank row under every chapter rule"
-/// (m64, s60) a knob rather than a sweep of hand-counted `+1`s, and it
-/// is what lets a test walk every height and prove nothing ever writes
-/// over the hint line.
+/// WHERE EVERY ROW OF THE COCKPIT LANDS — computed once as data instead
+/// of spelled into the draw code. That is what makes "one blank row
+/// under every chapter rule" (m64, s60) a knob rather than a sweep of
+/// hand-counted `+1`s, and what lets a test walk every shape and prove
+/// every chapter lands in order.
 ///
-/// m64's ruling, s60: **a modern terminal is 30+ rows and the design
-/// targets that** — 80x24 is a floor we survive, not a floor we design
-/// for. So the page is laid out RICH and DEGRADES, dropping in order:
-/// the SONG chapter rule, the blank BELOW each rule, the blank ABOVE
-/// each rule (s40's). At the floor the result is exactly the packed
-/// layout this page had before s60.
+/// **THE PAGE SCROLLS (XXXIII, s177 — m64's s92 rule, SCROLL BEFORE
+/// SACRIFICE, reaching the cockpit at last).** From s60 to s176 this was
+/// a function of the terminal's HEIGHT: the page was laid out rich and
+/// DEGRADED to fit — the SONG rule went first, then the air under each
+/// rule, then the breath above it, and the synth rows had a ladder of
+/// their own that left the 80x24 floor with no DUSK at all. The RECENT
+/// list made the page longer than any window can promise to hold, so
+/// the page is now ALWAYS the rich one, and a window too short for it
+/// scrolls (`followScroll` keeps the cursor's row in view; the header,
+/// the ▸ hint and the footer never move).
 pub const Layout = struct {
-    /// The `── SONG ──` rule, or null when the height cannot afford it.
+    /// The `── SONG ──` rule (always drawn since XXXIII; still optional
+    /// in the type, so the drawing's `if` stays honest).
     song_rule: ?usize = null,
     name: usize = 0,
     author: usize = 0,
@@ -434,23 +503,26 @@ pub const Layout = struct {
     files_rule: usize = 0,
     /// The first inventory row (IT SONG, or the SWM line in `[SWM]`).
     files: usize = 0,
-    /// The last row this page paints — everything below belongs to the
-    /// ▸ hint (`h - 2`) and the footer (XXVIII A5: no page rule).
+    /// XXXIII: the RECENT list's first row (its label rides it), after
+    /// one breath under the inventory.
+    recent: usize = 0,
+    /// The last content row — the list's last entry, or its one
+    /// "nothing yet" line. A window shows it without scrolling when
+    /// `last + BELOW <= h`; below it belong the ▸ hint (`h - 2`) and the
+    /// footer.
     last: usize = 0,
 };
 
-pub fn layout(h: usize, shape: Shape, chip_rows: usize) Layout {
-    return layoutRows(h, shape, chip_rows, 0);
+pub fn layout(shape: Shape, chip_rows: usize) Layout {
+    return layoutRows(shape, chip_rows, 0);
 }
 
-/// ... and with DUST's own rows under the chips (XIII). `syn_rows` is 0
-/// in every shape that cannot arm a slot, which is what keeps the
-/// pre-DUST page exactly where it was on every height.
-pub fn layoutRows(h: usize, shape: Shape, chip_rows: usize, syn_rows: usize) Layout {
-    // the TALLEST inventory each shape has (the duet's is co-play's four
-    // rows), so a caller that does not know the session still gets a
-    // page that fits the room it asks for
-    return layoutInv(h, shape, chip_rows, syn_rows, invRows(shape, true));
+/// ... and with the synth rows under the chips (XIII DUST, XIV DUSK).
+/// `syn_rows` is 0 in every shape that cannot arm a slot.
+pub fn layoutRows(shape: Shape, chip_rows: usize, syn_rows: usize) Layout {
+    // the TALLEST inventory each shape has (the duet's is co-play's
+    // three rows), and the empty list's one line
+    return layoutInv(shape, chip_rows, syn_rows, invRows(shape, true), 0);
 }
 
 /// HOW MANY ROWS THE FILES CHAPTER LISTS (s108, shortened by XVII.A3).
@@ -458,8 +530,7 @@ pub fn layoutRows(h: usize, shape: Shape, chip_rows: usize, syn_rows: usize) Lay
 /// between them ONLY in co-play; the `[SWM]` page lists the module and
 /// the project. Until s108 the duet always paid for four, holding the
 /// module's row blank when there was no module — and a blank row INSIDE
-/// a chapter reads as a hole, not as air. Giving it back is what buys
-/// DUSK its second switch row at the same height.
+/// a chapter reads as a hole, not as air.
 ///
 /// XVII.A3 took one more: the SWI POOL row was a FILES row for
 /// something that has no files any more, so its inventory moved onto
@@ -470,42 +541,25 @@ pub fn invRows(shape: Shape, has_swm: bool) usize {
     return if (has_swm) 3 else 2;
 }
 
-/// ... and with the FILES chapter's true height. The ladder has to walk
-/// the page the drawing will actually paint: a rung that fits only
-/// because it counted a row nobody draws is a rung that overwrites the
-/// hint line.
-/// What a fitting page leaves under its last row: a clear row, the ▸
-/// hint and the footer (XXVIII A5 took the page rule out of it).
+/// What a fitting page leaves under its last row: the ▸ hint and the
+/// footer, with `last + BELOW <= h` the test (XXVIII A5 took the page
+/// rule out of it).
 pub const BELOW: usize = 3;
 
-pub fn layoutInv(h: usize, shape: Shape, chip_rows: usize, syn_rows: usize, inv_rows: usize) Layout {
-    var chapters = true; // the SONG rule
-    var air: usize = 1; // the blank BELOW a rule (m64's s60 ask)
-    var lead: usize = 1; // ... and the one ABOVE it (m64's s40 ask)
-    while (true) {
-        const l = build(shape, chip_rows + syn_rows, chapters, lead, air, inv_rows);
-        if (l.last + BELOW <= h) return l;
-        if (chapters) {
-            chapters = false;
-        } else if (air > 0) {
-            air = 0;
-        } else if (lead > 0) {
-            lead = 0;
-        } else return l; // below the floor: draw it and let it clip
-    }
-}
-
-fn build(shape: Shape, chip_rows: usize, chapters: bool, lead: usize, air: usize, inv_rows: usize) Layout {
+/// The page, whole. `recent_n` is how many entries the RECENT list
+/// holds; an empty list still draws its one line, which says how a song
+/// gets onto it.
+pub fn layoutInv(shape: Shape, chip_rows: usize, syn_rows: usize, inv_rows: usize, recent_n: usize) Layout {
     var l = Layout{};
     var y: usize = hud.BODY_TOP; // under the header band
+    const lead: usize = 1; // the blank ABOVE a rule (m64's s40 ask)
+    const air: usize = 1; // ... and BELOW one (m64's s60 ask)
     // BOTH SHAPES OPEN ON THE SONG BLOCK since s79 — a `.swm` has a
     // name, an author and settings of its own, and the page that used
     // to start at the buttons was the reason you could not type them.
-    if (chapters) {
-        y += lead;
-        l.song_rule = y;
-        y += 1 + air;
-    }
+    y += lead;
+    l.song_rule = y;
+    y += 1 + air;
     l.name = y;
     l.author = y + 1;
     l.nums = y + 2;
@@ -521,98 +575,114 @@ fn build(shape: Shape, chip_rows: usize, chapters: bool, lead: usize, air: usize
     l.setup_rule = y;
     y += 1 + air;
     l.sids = y;
-    y += 1 + chip_rows + 1; // the header, the chips, the describe line
+    y += 1 + chip_rows + syn_rows + 1; // the header, the table, the describe line
     y += lead;
     l.files_rule = y;
     y += 1 + air;
     l.files = y;
-    // ... and the last row is the last row of that inventory — the
-    // PROJECT line, in both shapes
-    l.last = y + inv_rows -| 1;
+    y += inv_rows + lead; // the inventory, then a breath before the list
+    l.recent = y;
+    l.last = y + @max(recent_n, 1) - 1;
     return l;
 }
 
-/// THE LAYOUT THIS SESSION'S COCKPIT IS DRAWN WITH — shape and chip
-/// count read off the state, so the text pass and the pixel pass cannot
-/// disagree about where the page ends.
-pub fn layoutFor(st: *const hud.State, h: usize) Layout {
-    if (st.module == null) return layout(h, .swm, fileOwnedChips(st) orelse 1);
+/// THE LAYOUT THIS SESSION'S COCKPIT IS DRAWN WITH — shape, chip count,
+/// synth rows and the list's length read off the state, so the text
+/// pass, the pixel pass, the scroll and the key path cannot disagree
+/// about where a row is.
+pub fn layoutFor(st: *const hud.State) Layout {
+    if (st.module == null) return layoutInv(.swm, fileOwnedChips(st) orelse 1, 0, invFor(st), st.recent.len);
     return layoutInv(
-        h,
         .duet,
         fileOwnedChips(st) orelse sidrig.MAX_SIDS,
-        synRowsFor(st, h) + duskRowsFor(st, h),
+        synRows(st) + duskRows(st),
         invFor(st),
+        st.recent.len,
     );
 }
 
-/// The FILES height THIS session draws — the one number the layout, the
-/// two synth ladders and the drawing all have to agree on.
+/// The FILES height THIS session draws — the one number the layout and
+/// the drawing both have to agree on.
 fn invFor(st: *const hud.State) usize {
     return invRows(if (st.module == null) .swm else .duet, st.swm != null);
 }
 
-/// HOW MANY SYN ROWS THIS SESSION'S SETUP TABLE WANTS (XIII): one for
+/// HOW MANY SYN ROWS THIS SESSION'S SETUP TABLE DRAWS (XIII): one for
 /// the four switches, and one more for the sentence that only exists
 /// while a slot is armed. NONE outside a duet — DUST is STRICT DUET
 /// (ruling 4), and a row that could only ever refuse is furniture. The
 /// refusal still exists on the door you CAN reach (`cycleDustSlot`),
-/// where it can name the shape that works.
-fn synWant(st: *const hud.State) usize {
+/// where it can name the shape that works. Since XXXIII no height takes
+/// a row away: the page scrolls instead.
+pub fn synRows(st: *const hud.State) usize {
     if (st.module == null or st.swm != null) return 0;
     return if (st.rig.dustCount() > 0) 2 else 1;
 }
 
-/// ... and how many it can AFFORD at this height. THE LADDER, one rung
-/// longer (s60's own philosophy: the page is laid out RICH and
-/// DEGRADES): the sentence goes first, then the switch row. Since s108
-/// the switch row survives even the 80x24 floor — the blank FILES row
-/// an unpaired session used to hold went back to the ladder, and this
-/// is what it bought. `hiddenMask` reads the same number, so a switch
-/// that is not DRAWN can never be FOCUSED either.
-pub fn synRowsFor(st: *const hud.State, h: usize) usize {
-    var want = synWant(st);
-    const chips = fileOwnedChips(st) orelse sidrig.MAX_SIDS;
-    const inv = invFor(st);
-    while (want > 0) : (want -= 1) {
-        if (layoutInv(h, .duet, chips, want, inv).last + BELOW <= h) return want;
-    }
-    return 0;
-}
-
-pub fn synRows(st: *const hud.State) usize {
-    return synRowsFor(st, st.proj_h);
-}
-
-/// XIV — DUSK's own rows: the SYN ladder one block down. The younger
-/// block gives way first (its rows are computed with the SYN rows
-/// already seated), so the 80x24 floor is the one height that still
-/// draws no DUSK at all.
-///
-/// s108 — THREE RUNGS NOW, because the switches take TWO rows of four
-/// (the DUST row's shape) instead of one row of eight: both rows and
-/// the armed sentence, both rows alone, and at the tightest rung a
-/// single line of eight compact cells. That last one is not the pretty
-/// page, but every slot still has a switch you can reach — the
-/// alternative is four slots this height cannot arm at all.
-fn duskWant(st: *const hud.State) usize {
+/// XIV — DUSK's own rows: the switches are TWO rows of four (s108, the
+/// DUST row's shape), plus the sentence while a slot is armed. The
+/// one-line compact rung the 80x24 floor used to fall back to went with
+/// the ladder (XXXIII): every height draws the grid now.
+pub fn duskRows(st: *const hud.State) usize {
     if (st.module == null or st.swm != null) return 0;
     return if (st.rig.duskCount() > 0) 3 else 2;
 }
 
-pub fn duskRowsFor(st: *const hud.State, h: usize) usize {
-    var want = duskWant(st);
-    const chips = fileOwnedChips(st) orelse sidrig.MAX_SIDS;
-    const syn = synRowsFor(st, h);
-    const inv = invFor(st);
-    while (want > 0) : (want -= 1) {
-        if (layoutInv(h, .duet, chips, syn + want, inv).last + BELOW <= h) return want;
-    }
-    return 0;
+// ------------------------------------------------- XXXIII THE SCROLL
+
+/// How many content rows a window `h` tall can scroll by: 0 when the
+/// whole page fits (the pre-XXXIII test, `last + BELOW <= h`, exactly).
+pub fn maxScroll(st: *const hud.State, h: usize) usize {
+    return (layoutFor(st).last + BELOW) -| h;
 }
 
-pub fn duskRows(st: *const hud.State) usize {
-    return duskRowsFor(st, st.proj_h);
+/// The content row a widget is DRAWN on — the drawing's own arithmetic,
+/// read back, so the scroll can bring the cursor's row into view.
+pub fn widY(st: *const hud.State, L: Layout, id: u8) usize {
+    if (widRec(id)) |r| return L.recent + r;
+    if (widChip(id)) |ci| return L.sids + 1 + ci;
+    if (widSyn(id) != null) return L.sids + 1 + sidrig.MAX_SIDS;
+    if (widDusk(id)) |d| return L.sids + 1 + sidrig.MAX_SIDS + synRows(st) + d / SLOTS_PER_ROW;
+    return switch (@as(Wid, @enumFromInt(id))) {
+        .name, .sw_name, .ins_mode, .scheme => L.name,
+        .author, .sw_author, .gv, .mv => L.author,
+        .speed, .tempo, .it_chans, .chan_hop, .pat_hop, .sw_speed, .sw_hilite, .sw_ptnlen => L.nums,
+        .open, .new, .new_it, .new_swm, .coplay => L.verbs,
+        .recent, .save, .save_as, .save_swm_as => L.verbs + 1,
+        .export_wav, .export_swm => L.verbs + 2,
+        .home_rig, .quality => L.sids,
+        else => L.name,
+    };
+}
+
+/// KEEP THE CURSOR'S ROW IN THE WINDOW (and the scroll inside its
+/// range — a window that grew, or a list that shrank, pulls it back).
+/// The page's first form row scrolls all the way home, so its chapter
+/// rule comes with it; any other row keeps one row of context above it.
+pub fn followScroll(st: *hud.State, h: usize) void {
+    const L = layoutFor(st);
+    const max_s = (L.last + BELOW) -| h;
+    var s = @min(st.proj_scroll, max_s);
+    if (st.proj_form.widgets.len > 0 and h > hud.BODY_TOP + BELOW) {
+        const fw = st.proj_form.focused();
+        if (fw.row == 0) {
+            s = 0;
+        } else {
+            const y = widY(st, L, fw.id);
+            const bottom = h - BELOW; // the last content row on screen, unscrolled
+            if (y < hud.BODY_TOP + s + 1) s = (y -| 1) -| hud.BODY_TOP;
+            if (y > bottom + s) s = y - bottom;
+        }
+    }
+    st.proj_scroll = @min(s, max_s);
+}
+
+/// `[ RECENT ]`'s scroll: the list's first row near the top of the
+/// window (one row of the chapter above it for context), or as far as
+/// the page goes.
+pub fn scrollToRecent(st: *hud.State, h: usize) void {
+    const L = layoutFor(st);
+    st.proj_scroll = @min((L.recent -| 1) -| hud.BODY_TOP, (L.last + BELOW) -| h);
 }
 
 /// THE FREE BAND — the text rows the wordmark may stand in: everything
@@ -659,7 +729,9 @@ pub fn drawPixels(f: *movy.Frame, st: *const hud.State) void {
     const rows: usize = @intCast(@divTrunc(f.h, 2));
     const cols: usize = @intCast(f.w);
     if (rows < 8 or cols < 20) return;
-    const l = layoutFor(st, rows);
+    const l = layoutFor(st);
+    // a page that has to SCROLL has no room to spare (XXXIII)
+    if (l.last + BELOW > rows) return;
     // the box's RIGHT edge is where the section rules end, so the mark
     // is aligned to the page rather than to the window; its width is
     // capped so a tall terminal grows a signature, not a poster
@@ -948,25 +1020,12 @@ fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize, syn_n: u
         const y = y0 + 1 + sidrig.MAX_SIDS + syn_n;
         c.putStr(X, y, "DUSK", theme.sid_hdr, theme.bg);
         var dbuf2: [8]u8 = undefined;
-        if (dusk_n_rows >= 2) {
-            for (0..sidrig.MAX_DUSK) |i| {
-                const x = VAL_X + (i % SLOTS_PER_ROW) * SLOT_W;
-                const ry = y + i / SLOTS_PER_ROW;
-                const on = st.rig.dusk[i].on;
-                c.putStr(x, ry, std.fmt.bufPrint(&dbuf2, "DUSK{d}", .{i + 1}) catch "DUSK?", if (on) theme.chan_hdr else theme.text_dim, theme.bg);
-                widgets.button(c, x + 6, ry, if (on) "ON  " else "off ", fw == duskWid(i));
-            }
-        } else {
-            // THE TIGHT RUNG: one line of compact cells (a digit and a
-            // switch each), which is the row DUSK shipped with. The
-            // label at the head of the line carries the name here, and
-            // the digit says which slot.
-            for (0..sidrig.MAX_DUSK) |i| {
-                const x = VAL_X + i * 8;
-                const on = st.rig.dusk[i].on;
-                c.putStr(x, y, std.fmt.bufPrint(&dbuf2, "{d}", .{i + 1}) catch "?", if (on) theme.chan_hdr else theme.text_dim, theme.bg);
-                widgets.button(c, x + 1, y, if (on) "ON " else "off", fw == duskWid(i));
-            }
+        for (0..sidrig.MAX_DUSK) |i| {
+            const x = VAL_X + (i % SLOTS_PER_ROW) * SLOT_W;
+            const ry = y + i / SLOTS_PER_ROW;
+            const on = st.rig.dusk[i].on;
+            c.putStr(x, ry, std.fmt.bufPrint(&dbuf2, "DUSK{d}", .{i + 1}) catch "DUSK?", if (on) theme.chan_hdr else theme.text_dim, theme.bg);
+            widgets.button(c, x + 6, ry, if (on) "ON  " else "off ", fw == duskWid(i));
         }
     }
 
@@ -1064,57 +1123,93 @@ fn parkedCells(st: *const hud.State, chans: [sidrig.VOICES]u8) usize {
 }
 
 pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
-    const h = c.h;
     var buf: [160]u8 = undefined;
 
     hud.drawHeader(c, st);
 
-    const m = st.module orelse {
+    // XXXIII THE PAGE SCROLLS: every chapter is drawn through a window
+    // `proj_scroll` rows down the page. The header above it and the ▸
+    // hint + footer below it are the page's furniture and never move —
+    // the view drops any content row that would land on them.
+    var view = c.viewScroll(st.proj_scroll, hud.BODY_TOP, BELOW - 1);
+    const v = &view;
+    const L = layoutFor(st);
+    // the window's own scrollbar, in the column every chapter rule
+    // stops short of — drawn only when the page does not fit, and drawn
+    // FIRST: at 80 columns `+ CO-PLAY`'s bracket and MOVE SIDS HOME
+    // reach that column, and a fact wins over furniture
+    widgets.scrollbar(
+        c,
+        c.w -| 1,
+        hud.BODY_TOP,
+        c.h -| (BELOW - 1) -| hud.BODY_TOP,
+        L.last + 1 - hud.BODY_TOP,
+        c.h -| (BELOW - 1) -| hud.BODY_TOP,
+        st.proj_scroll,
+    );
+
+    if (st.module) |m| {
+        drawDuetBody(v, st, m, &buf, L);
+    } else {
         // SWM-only session: the module's OWN song block (s79), then the
         // cockpit's three activity rows — NEW SWM starts another tune
         // from scratch (IV.3)
         const fw = focusedWid(st);
-        const L = layoutFor(st, h);
-        drawSwmSong(c, st, &buf, L, fw);
-        widgets.button(c, VAL_X, L.verbs, "OPEN", fw == .open);
-        widgets.button(c, VAL_X + 9, L.verbs, "NEW", fw == .new);
-        widgets.button(c, VAL_X + 18, L.verbs, "NEW IT", fw == .new_it);
-        widgets.button(c, VAL_X + 30, L.verbs, "NEW SWM...", fw == .new_swm);
-        widgets.button(c, VAL_X + 45, L.verbs, coplayLabel(st), fw == .coplay);
-        widgets.button(c, VAL_X, L.verbs + 1, "SAVE", fw == .save);
-        widgets.button(c, VAL_X + 9, L.verbs + 1, "SAVE AS", fw == .save_as);
-        widgets.button(c, VAL_X, L.verbs + 2, "EXPORT WAV", fw == .export_wav);
-        c.putStr(X, L.prose, "SWM session - this module brings its own chips; there is no IT song to edit.", theme.text, theme.bg);
-        putJoined(c, X, L.prose + 1, std.fmt.bufPrint(&buf, "SAVE writes the {s}" ++ DOT ++
+        drawSwmSong(v, st, &buf, L, fw);
+        drawVerbs(v, st, L, fw);
+        v.putStr(X, L.prose, "SWM session - this module brings its own chips; there is no IT song to edit.", theme.text, theme.bg);
+        putJoined(v, X, L.prose + 1, std.fmt.bufPrint(&buf, "SAVE writes the {s}" ++ DOT ++
             "SAVE AS picks a new file" ++ DOT ++ "NEW starts over.", .{sessSwExt(st)}) catch
             "SAVE writes the module" ++ DOT ++ "SAVE AS picks a new file" ++ DOT ++ "NEW starts over.", theme.text_dim);
         // X.3: the SETUP table, in this shape too — the whole-rig MODEL
         // button it replaces could only say ONE thing for every chip,
         // which is the wrong answer the moment a .sws is open (real
         // multi-SID rigs mix a 6581 with an 8580 on purpose)
-        sectionRule(c, L.setup_rule, " SETUP ");
-        drawSids(c, st, &buf, L.sids, synRowsFor(st, h), duskRowsFor(st, h));
-        sectionRule(c, L.files_rule, " FILES ");
-        drawSwmInfo(c, st, &buf, L.files);
+        sectionRule(v, L.setup_rule, " SETUP ");
+        drawSids(v, st, &buf, L.sids, synRows(st), duskRows(st));
+        sectionRule(v, L.files_rule, " FILES ");
+        drawSwmInfo(v, st, &buf, L.files);
         // the PROJECT row sits in FILES here too (s60) — it names the
         // session, which is what that chapter is a list of
-        drawProject(c, st, L.files + 1);
-        drawFieldHint(c, st, &buf);
-        footer(c, st);
-        return;
-    };
+        drawProject(v, st, L.files + 1);
+    }
+    drawRecent(v, st, &buf, L.recent);
+    drawFieldHint(c, st, &buf);
+    footer(c, st);
+}
 
+/// THE THREE ACTIVITY ROWS (m64's session-37 ruling): open+new, save,
+/// export — each conditional button on its activity's line. Both
+/// shapes draw the same cells (the `[SWM]` form simply has no SAVE SWM
+/// AS or EXPORT SID). XXXIII put RECENT under OPEN and moved the save
+/// row's buttons one seat right, onto the grid the rows above and below
+/// already keep: SAVE under NEW IT (and over EXPORT SID), SAVE AS under
+/// NEW SWM..., SAVE SWM AS under + CO-PLAY.
+fn drawVerbs(c: *TextCanvas, st: *const hud.State, L: Layout, fw: ?Wid) void {
+    widgets.button(c, VAL_X, L.verbs, "OPEN", fw == .open);
+    widgets.button(c, VAL_X + 9, L.verbs, "NEW", fw == .new);
+    widgets.button(c, VAL_X + 18, L.verbs, "NEW IT", fw == .new_it);
+    widgets.button(c, VAL_X + 30, L.verbs, "NEW SWM...", fw == .new_swm);
+    widgets.button(c, VAL_X + 45, L.verbs, coplayLabel(st), fw == .coplay);
+    widgets.button(c, VAL_X, L.verbs + 1, "RECENT", fw == .recent);
+    widgets.button(c, VAL_X + 18, L.verbs + 1, "SAVE", fw == .save);
+    widgets.button(c, VAL_X + 30, L.verbs + 1, "SAVE AS", fw == .save_as);
+    if (st.module != null and st.swm != null)
+        widgets.button(c, VAL_X + 45, L.verbs + 1, "SAVE SWM AS", fw == .save_swm_as);
+    widgets.button(c, VAL_X, L.verbs + 2, "EXPORT WAV", fw == .export_wav);
+    if (st.module != null and st.sidChanCount() > 0) {
+        // says what it DOES: the SD columns become a real module, and
+        // the label names the file the RIG will produce
+        var swmb: [32]u8 = undefined;
+        widgets.button(c, VAL_X + 18, L.verbs + 2, swmButtonLabel(st, &swmb), fw == .export_swm);
+    }
+}
+
+/// The duet (and co-play) cockpit's body: the IT song's fields, the
+/// verbs, SETUP, and FILES down to the PROJECT row.
+fn drawDuetBody(c: *TextCanvas, st: *const hud.State, m: anytype, buf: *[160]u8, L: Layout) void {
     const fw = focusedWid(st);
     const editing = st.proj_form.editing;
-
-    // ONE BREATH BETWEEN CHAPTERS (m64, s40) — and since s60 one under
-    // the rule as well, plus the SONG rule that makes the top block a
-    // chapter like the other two. Which of those the page can afford is
-    // the layout's business, not the drawing's.
-    // ... and the SIDS table is as tall as the rows it will DRAW: a duet
-    // shows all four (the cap is the point), a co-play only the chips
-    // its module owns, and FILES follows either without a hole under it
-    const L = layoutFor(st, h);
     const fy = L.files; // first FILES row
 
     // ---- the song's own fields ----------------------------------------
@@ -1136,7 +1231,6 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     // SOUNDS column — the song's two level knobs, every family's now.
     // MIX VOL's chip sits over P-HOP's (s170: the two labels end on
     // one column), so it stays put when the SOUNDS column moves
-
     c.putStr(VAL_X + 28, L.author, "GLOBAL VOL", theme.chan_hdr, theme.bg);
     numChip(c, VAL_X + 39, L.author, st, .gv, m.global_vol);
     c.putStr(VAL_X + 47, L.author, "MIX VOL", theme.chan_hdr, theme.bg);
@@ -1161,40 +1255,23 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     c.putStr(VAL_X + 49, L.nums, "P-HOP", theme.chan_hdr, theme.bg);
     numChip(c, VAL_X + 55, L.nums, st, .pat_hop, st.pat_hop);
 
-    // THE THREE ACTIVITY ROWS (m64's session-37 ruling): open+new,
-    // save, export — each conditional button on its activity's line
-    widgets.button(c, VAL_X, L.verbs, "OPEN", fw == .open);
-    widgets.button(c, VAL_X + 9, L.verbs, "NEW", fw == .new);
-    widgets.button(c, VAL_X + 18, L.verbs, "NEW IT", fw == .new_it);
-    widgets.button(c, VAL_X + 30, L.verbs, "NEW SWM...", fw == .new_swm);
-    widgets.button(c, VAL_X + 45, L.verbs, coplayLabel(st), fw == .coplay);
-    widgets.button(c, VAL_X, L.verbs + 1, "SAVE", fw == .save);
-    widgets.button(c, VAL_X + 9, L.verbs + 1, "SAVE AS", fw == .save_as);
-    if (st.swm != null)
-        widgets.button(c, VAL_X + 30, L.verbs + 1, "SAVE SWM AS", fw == .save_swm_as);
-    widgets.button(c, VAL_X, L.verbs + 2, "EXPORT WAV", fw == .export_wav);
-    if (st.sidChanCount() > 0) {
-        // says what it DOES: the SD columns become a real module, and
-        // the label names the file the RIG will produce
-        var swmb: [32]u8 = undefined;
-        widgets.button(c, VAL_X + 18, L.verbs + 2, swmButtonLabel(st, &swmb), fw == .export_swm);
-    }
+    drawVerbs(c, st, L, fw);
 
     sectionRule(c, L.setup_rule, " SETUP ");
-    drawSids(c, st, &buf, L.sids, synRowsFor(st, h), duskRowsFor(st, h));
+    drawSids(c, st, buf, L.sids, synRows(st), duskRows(st));
 
     sectionRule(c, L.files_rule, " FILES ");
 
     // ---- the files ----------------------------------------------------
     c.putStr(X, fy, "IT SONG", theme.ins_col, theme.bg);
     if (st.module_path) |p| {
-        line(c, VAL_X, fy, &buf, "{s}{s}", .{ base(p), if (st.dirty) " *" else "" });
+        line(c, VAL_X, fy, buf, "{s}{s}", .{ base(p), if (st.dirty) " *" else "" });
     } else {
-        line(c, VAL_X, fy, &buf, "(unsaved{s} - SAVE writes .zon + .it)", .{if (st.dirty) " *" else ""});
+        line(c, VAL_X, fy, buf, "(unsaved{s} - SAVE writes .zon + .it)", .{if (st.dirty) " *" else ""});
     }
     // the counts sit on the right edge — the same column every FILES
     // row's tail speaks, and the 80-col floor keeps them whole
-    countsLine(c, fy, &buf, "{d} pattern{s}" ++ DOT ++ "{d} sample{s}" ++ DOT ++ "{d} instrument{s}", .{
+    countsLine(c, fy, buf, "{d} pattern{s}" ++ DOT ++ "{d} sample{s}" ++ DOT ++ "{d} instrument{s}", .{
         m.patternCount(),    plural(m.patternCount()),
         m.sampleCount(),     plural(m.sampleCount()),
         m.instrumentCount(), plural(m.instrumentCount()),
@@ -1209,17 +1286,85 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
 
     // ... the module's own row ONLY when there is a module (s108): a
     // duet used to hold this line blank, and a blank line INSIDE a
-    // chapter reads as a hole in the list rather than as air. Closing
-    // it is what pays for DUSK's second switch row at the same height.
+    // chapter reads as a hole in the list rather than as air.
     if (st.swm != null) {
-        drawSwmInfo(c, st, &buf, fy + 1);
+        drawSwmInfo(c, st, buf, fy + 1);
         drawProject(c, st, fy + 2);
     } else {
         drawProject(c, st, fy + 1);
     }
+}
 
-    drawFieldHint(c, st, &buf);
-    footer(c, st);
+/// XXXIII THE RECENT LIST (m64's design, s177): the songs this machine
+/// opened or saved last, newest first, under the FILES inventory — on a
+/// tall window the whole list is simply THERE, on a short one the page
+/// scrolls to it (`[ RECENT ]` jumps). One row per file: the NAME (the
+/// focus look when the cursor is on it), its FOLDER dim beside it (cut
+/// from the left, so the end of the path — the part that tells two
+/// `song.zon`s apart — survives), and on the counts column what the
+/// file IS, plus `open now` on the session's own file. The full path
+/// is the ▸ hint's while the row is focused.
+fn drawRecent(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize) void {
+    const fw = focusedWid(st);
+    c.putStr(X, y0, "RECENT", theme.chan_hdr, theme.bg);
+    if (st.recent.len == 0) {
+        c.putStr(VAL_X, y0, "nothing yet - a song you open or save lands here", theme.text_dim, theme.bg);
+        return;
+    }
+    var hbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const home = configm.homeDir(&hbuf);
+    for (st.recent, 0..) |p, i| {
+        const y = y0 + i;
+        const name = base(p);
+        const shown = name[0..@min(name.len, NAME_W)];
+        if (fw == recWid(i)) {
+            widgets.valueChip(c, VAL_X, y, NAME_W, shown, true, false);
+        } else {
+            c.putStr(VAL_X, y, shown, theme.text_bright, theme.bg);
+        }
+        // the tail first, so the folder knows where it has to stop
+        const tail = std.fmt.bufPrint(buf, "{s}{s}", .{
+            recentKind(p), if (st.recent_cur == i) DOT ++ "open now" else "",
+        }) catch "";
+        const tx = @max(c.w -| tail.len -| 2, VAL_X + 28);
+        putJoined(c, tx, y, tail, theme.text_dim);
+        const fx = VAL_X + NAME_W + 2;
+        if (tx > fx + 1) {
+            var fbuf: [std.fs.max_path_bytes]u8 = undefined;
+            const folder = tildeDir(p, home, &fbuf);
+            const room = tx - fx - 1;
+            if (folder.len <= room) {
+                c.putStr(fx, y, folder, theme.text_dim, theme.bg);
+            } else if (room > 1) {
+                // cut from the LEFT: `…/gallery/duet` says more than
+                // `~/m64/space_64/du…`
+                c.put(fx, y, 0x2026, theme.dots, theme.bg); // …
+                c.putStr(fx + 1, y, folder[folder.len - (room - 1) ..], theme.text_dim, theme.bg);
+            }
+        }
+    }
+}
+
+/// What a RECENT entry IS, in the words the FILES chapter already uses
+/// for its own rows.
+pub fn recentKind(path: []const u8) []const u8 {
+    if (std.ascii.endsWithIgnoreCase(path, ".zon")) return "PROJECT";
+    if (std.ascii.endsWithIgnoreCase(path, ".it")) return "IT SONG";
+    return "SWM";
+}
+
+/// A file's folder with the home directory written `~` — the way the
+/// file dialog and every shell prompt spell it.
+pub fn tildeDir(path: []const u8, home: ?[]const u8, buf: []u8) []const u8 {
+    const dir = std.fs.path.dirname(path) orelse return "";
+    if (home) |hm| {
+        if (hm.len > 0 and std.mem.startsWith(u8, dir, hm) and
+            (dir.len == hm.len or std.fs.path.isSep(dir[hm.len])))
+        {
+            return std.fmt.bufPrint(buf, "~{s}", .{dir[hm.len..]}) catch dir;
+        }
+    }
+    return dir;
 }
 
 /// The PROJECT row: the `.zon` this session is, or the fact that it is
@@ -1300,6 +1445,24 @@ fn synHint(st: *const hud.State, buf: []u8) []const u8 {
     }) catch "arm a DUST slot";
 }
 
+/// XXXIII — a RECENT row's line: the two keys FIRST (they are what the
+/// line is for, and a narrow window cuts from the right), then the whole
+/// path, `~` for home. ENTER on the session's own file is a RELOAD, and
+/// the line says so rather than letting it look like a no-op.
+fn recentHint(st: *const hud.State, buf: []u8) []const u8 {
+    const i = widRec(@intFromEnum(focusedWid(st) orelse return "")) orelse return "";
+    if (i >= st.recent.len) return "";
+    const p = st.recent[i];
+    var hbuf: [std.fs.max_path_bytes]u8 = undefined;
+    var dbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = tildeDir(p, configm.homeDir(&hbuf), &dbuf);
+    const keys = if (st.recent_cur == i)
+        "open now: ENTER reloads it from disk, DEL takes it off the list"
+    else
+        "ENTER opens it, DEL takes it off the list (the file stays)";
+    return std.fmt.bufPrint(buf, "{s}  -  {s}/{s}", .{ keys, dir, base(p) }) catch keys;
+}
+
 /// XIV — the DUSK switches' hint, the SYN one's shape.
 fn duskHint(st: *const hud.State, buf: []u8) []const u8 {
     const i = widDusk(@intFromEnum(focusedWid(st) orelse return "")) orelse return "";
@@ -1337,6 +1500,13 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
         // columns away and that must never be a surprise
         .syn0, .syn1, .syn2, .syn3 => synHint(st, buf),
         .dusk0, .dusk1, .dusk2, .dusk3, .dusk4, .dusk5, .dusk6, .dusk7 => duskHint(st, buf),
+        // XXXIII THE RECENT LIST: the button says where it goes, and a
+        // row's line carries the FULL path its row had to cut
+        .recent => if (st.recent.len == 0)
+            "RECENT: nothing yet - a song you open or save is listed under FILES, newest first"
+        else
+            "RECENT: jump to the songs you opened or saved last - under FILES, newest first",
+        .rec0, .rec1, .rec2, .rec3, .rec4, .rec5, .rec6, .rec7, .rec8, .rec9, .rec10, .rec11 => recentHint(st, buf),
         // THE MODULE'S OWN FIELDS (s79). SID-Wizard gives a tune ONE
         // 40-character line and a convention for using it, so both
         // halves say that out loud rather than pretending to be two.
@@ -1640,26 +1810,24 @@ fn line(
 
 const tst = std.testing;
 
-// The one thing a height-driven layout must never do: write over the
-// ▸ hint line, the page rule or the footer. Every height from the
-// 80x24 floor up, both shapes, every chip count — the ladder either
-// finds a rhythm that fits or it degrades until one does.
-test "layout: nothing ever reaches the hint line" {
+// THE CHAPTERS LAND IN ORDER, in both shapes and every chip count —
+// and the page ends on the RECENT list, one row per entry (one line
+// when the list is empty). Since XXXIII there is no height in this:
+// the page is always the rich one, and a short window scrolls it.
+test "layout: the chapters land in order, and the page ends on the RECENT list" {
     for ([_]Shape{ .duet, .swm }) |shape| {
         var chips: usize = 1;
         while (chips <= sidrig.MAX_SIDS) : (chips += 1) {
-            var h: usize = 24;
-            while (h <= 80) : (h += 1) {
-                const l = layout(h, shape, chips);
-                try tst.expect(l.last + BELOW <= h);
-                // and the chapters stay in order, with the SIDS table
-                // (header + chips + describe) clearing the FILES rule
-                if (l.song_rule) |ry| try tst.expect(ry < l.name);
+            for (0..N_RECENT + 1) |n| {
+                const l = layoutInv(shape, chips, 0, invRows(shape, false), n);
+                try tst.expect(l.song_rule.? < l.name);
                 try tst.expect(l.verbs + 2 < l.setup_rule);
                 try tst.expect(l.setup_rule < l.sids);
                 try tst.expect(l.sids + chips + 1 < l.files_rule);
                 try tst.expect(l.files_rule < l.files);
-                try tst.expect(l.files <= l.last);
+                // a breath under the inventory, then the list
+                try tst.expectEqual(l.files + invRows(shape, false) + 1, l.recent);
+                try tst.expectEqual(l.recent + @max(n, 1) - 1, l.last);
                 if (shape == .duet) {
                     try tst.expect(l.name < l.author);
                     try tst.expect(l.author < l.nums);
@@ -1670,160 +1838,157 @@ test "layout: nothing ever reaches the hint line" {
     }
 }
 
-// XIII — THE DUST RUNG. Two more rows at the bottom of SETUP (the four
-// ARM switches, and the sentence that only exists while a slot is
-// armed) on a page whose 80x24 layout had exactly zero slack. So they
-// join the ladder: the sentence goes first, then the switch row, and at
-// the floor the cockpit is the page it was before the synth existed.
-test "layout: the DUST rows degrade, and the floor is the pre-DUST page" {
-    var chips: usize = 1;
-    while (chips <= sidrig.MAX_SIDS) : (chips += 1) {
-        var syn: usize = 0;
-        while (syn <= 2) : (syn += 1) {
-            var h: usize = 24;
-            while (h <= 80) : (h += 1) {
-                const l = layoutRows(h, .duet, chips, syn);
-                // the invariant that matters: with the rows the ladder
-                // ACTUALLY resolved, nothing reaches the hint line
-                if (l.last + BELOW <= h) {
-                    try tst.expect(l.sids + chips + syn + 1 < l.files_rule);
-                }
-            }
-        }
-    }
-    // AT THE FLOOR, ROW BY ROW — the ladder each shortening bought.
-    // DUST shipped against a FOUR-row inventory, where 80x24 had room
-    // for neither synth rung; s108 gave the duet three and bought
-    // DUST's switch row; XVII.A3 gave it two (the SWI POOL line went)
-    // and bought DUSK's row over it. XXVIII A5 took the two rules out of
-    // the page and 80x24 now seats every rung a duet asks for — DUST's
-    // switch row and DUSK's two with the three-row FILES chapter, DUST's
-    // two over the co-play's four.
-    const floor = layoutRows(24, .duet, sidrig.MAX_SIDS, 0);
-    try tst.expectEqual(layout(24, .duet, sidrig.MAX_SIDS).last, floor.last);
-    try tst.expect(layoutInv(24, .duet, sidrig.MAX_SIDS, 2, 4).last + BELOW <= 24);
-    try tst.expect(layoutInv(24, .duet, sidrig.MAX_SIDS, 3, 4).last + BELOW > 24);
-    try tst.expect(layoutInv(24, .duet, sidrig.MAX_SIDS, 3, 3).last + BELOW <= 24);
-    try tst.expect(layoutInv(24, .duet, sidrig.MAX_SIDS, 4, 3).last + BELOW > 24);
-    try tst.expect(layoutInv(24, .duet, sidrig.MAX_SIDS, 4, 2).last + BELOW <= 24);
-    // a roomy terminal keeps both, and every row still clears FILES
-    const roomy = layoutRows(40, .duet, sidrig.MAX_SIDS, 2);
-    try tst.expect(roomy.last + BELOW <= 40);
-    try tst.expect(roomy.sids + sidrig.MAX_SIDS + 2 + 1 < roomy.files_rule);
+// m64's s40 and s60 asks, now ALWAYS kept (XXXIII retired the ladder
+// that spent them on short windows): a blank above every chapter rule
+// and one under it, and the SONG rule that makes the top block a
+// chapter like the other two.
+test "layout: every rule keeps its air - the page no longer degrades" {
+    const l = layout(.duet, sidrig.MAX_SIDS);
+    try tst.expectEqual(@as(?usize, hud.BODY_TOP + 1), l.song_rule);
+    try tst.expectEqual(l.song_rule.? + 2, l.name); // rule, blank, NAME
+    try tst.expectEqual(@as(usize, 2), l.sids - l.setup_rule);
+    try tst.expectEqual(@as(usize, 2), l.files - l.files_rule);
+    try tst.expectEqual(@as(usize, 1), l.verbs - (l.nums + 1)); // s40's breath
 }
 
-// s108 — THE COLLAPSED FILES ROW PAYS FOR DUSK'S SECOND SWITCH ROW.
-// An unpaired session lists three files (IT SONG, SWI POOL, PROJECT),
-// not four: the module's row was being held blank, which is a hole in a
-// chapter, and giving it back is EXACTLY the row DUSK's two-row grid
-// costs. So every height that showed both synths before still shows
-// them — the page ends on the same line it always did.
-test "layout: the collapsed FILES row buys DUSK's second switch row" {
-    var syn: usize = 0;
-    while (syn <= 2) : (syn += 1) {
+// The synth rows sit between the chips and FILES at EVERY height now —
+// the 80x24 floor used to lose DUSK whole (XIV) and DUST's sentence
+// (XIII); it scrolls instead.
+test "layout: the synth rows clear FILES, and their counts are the shape's" {
+    for (0..3) |syn| {
+        for (0..4) |dusk| {
+            const l = layoutInv(.duet, sidrig.MAX_SIDS, syn + dusk, 2, 0);
+            try tst.expect(l.sids + 1 + sidrig.MAX_SIDS + syn + dusk < l.files_rule);
+        }
+    }
+    // hud.State{} has no song: no synth rows at all (strict duet)
+    var st = hud.State{};
+    try tst.expectEqual(@as(usize, 0), synRows(&st));
+    try tst.expectEqual(@as(usize, 0), duskRows(&st));
+    // the [SWM] page lists two files, and the list after them
+    const sw = layoutInv(.swm, 1, 0, invRows(.swm, true), 0);
+    try tst.expectEqual(sw.files + 3, sw.recent);
+}
+
+// XXXIII THE SCROLL: on a window too short for the page, EVERY widget
+// the cursor can stand on scrolls onto the screen when focused — never
+// onto the header band and never under the ▸ hint — and the first row
+// scrolls all the way home. Both forms, the 80x24 floor up.
+test "XXXIII: followScroll puts every focusable row on screen at every height" {
+    const gpa = tst.allocator;
+    const m = try itf.Module.createEmpty(gpa, "t");
+    defer m.deinit();
+    const list = [_][]const u8{ "/a/one.zon", "/b/two.it", "/c/three.swm", "/d/four.zon", "/e/five.it", "/f/six.it", "/g/seven.zon", "/h/eight.it", "/i/nine.it", "/j/ten.zon", "/k/eleven.it", "/l/twelve.zon" };
+    for ([_]bool{ true, false }) |is_duet| {
+        var st = hud.State{};
+        if (is_duet) st.module = m;
+        st.recent = &list;
+        st.proj_form = .{ .widgets = if (is_duet) &FORM_WIDGETS else &FORM_WIDGETS_SWM };
+        st.proj_form.setHidden(hiddenMask(&st));
         var h: usize = 24;
-        while (h <= 80) : (h += 1) {
-            // s107's page: one DUSK row, four FILES rows ...
-            const before = layoutInv(h, .duet, sidrig.MAX_SIDS, syn + 1, 4);
-            // ... and this one: two DUSK rows, three FILES rows
-            const after = layoutInv(h, .duet, sidrig.MAX_SIDS, syn + 2, 3);
-            try tst.expectEqual(before.last, after.last);
-        }
-    }
-}
-
-// XIV/s108 — THE DUSK RUNGS. Three of them now (both switch rows plus
-// the armed sentence, both rows alone, one compact row of eight), and
-// whichever the ladder resolves, the SETUP table's last line still
-// clears the FILES rule and the chapter still ends on `last`.
-test "layout: the DUSK rows degrade without ever reaching FILES" {
-    var syn: usize = 0;
-    while (syn <= 2) : (syn += 1) {
-        var dusk: usize = 0;
-        while (dusk <= 3) : (dusk += 1) {
-            var h: usize = 24;
-            while (h <= 80) : (h += 1) {
-                const l = layoutInv(h, .duet, sidrig.MAX_SIDS, syn + dusk, 3);
-                if (l.last + BELOW > h) continue; // below the floor: it clips
-                // the SIDS header, the chips, both synth blocks and the
-                // arithmetic line all land above the next chapter
-                try tst.expect(l.sids + 1 + sidrig.MAX_SIDS + syn + dusk < l.files_rule);
-                // ... and the three FILES rows end on the page's last
-                try tst.expectEqual(l.files + 2, l.last);
+        while (h <= 60) : (h += 1) {
+            const L = layoutFor(&st);
+            for (st.proj_form.widgets, 0..) |w, i| {
+                if (st.proj_form.isHidden(i)) continue;
+                st.proj_form.focus = i;
+                followScroll(&st, h);
+                const y = widY(&st, L, w.id);
+                try tst.expect(st.proj_scroll <= maxScroll(&st, h));
+                try tst.expect(y >= hud.BODY_TOP + st.proj_scroll); // under the header
+                try tst.expect(y - st.proj_scroll <= h - BELOW); // above the ▸ hint
+                if (w.row == 0) try tst.expectEqual(@as(usize, 0), st.proj_scroll);
             }
         }
+        // a window tall enough for the whole page never scrolls
+        const tall = layoutFor(&st).last + BELOW;
+        st.proj_form.focus = st.proj_form.widgets.len - 1; // the last file
+        followScroll(&st, tall);
+        try tst.expectEqual(@as(usize, 0), st.proj_scroll);
     }
-    // the [SWM] page lists two files, and says so
-    const sw = layoutInv(40, .swm, 1, 0, invRows(.swm, true));
-    try tst.expectEqual(sw.files + 1, sw.last);
 }
 
-// m64's s60 ruling: a modern terminal is 30+ rows, so the page is laid
-// out RICH and degrades — the SONG rule first, then the blank BELOW
-// each rule, then s40's blank above it. At the 80x24 floor the result
-// is exactly the packed layout that shipped before this session.
-test "layout: the rhythm degrades in m64's order" {
-    const roomy = layout(40, .duet, sidrig.MAX_SIDS);
-    try tst.expect(roomy.song_rule != null);
-    try tst.expectEqual(@as(usize, 2), roomy.sids - roomy.setup_rule); // rule, blank, table
-    try tst.expectEqual(@as(usize, 2), roomy.files - roomy.files_rule);
+// XXXIII: `[ RECENT ]` lands the list near the top of the window — or
+// as far as the page goes — and the list's rows past its length are
+// not there for the cursor (the same hiding a parked chip's PAN gets).
+test "XXXIII: RECENT scrolls to the list, and only listed rows are focusable" {
+    var st = hud.State{};
+    const two = [_][]const u8{ "/x/a.zon", "/y/b.it" };
+    st.recent = &two;
+    st.proj_form = .{ .widgets = &FORM_WIDGETS_SWM };
+    const mask = hiddenMask(&st);
+    for (FORM_WIDGETS_SWM, 0..) |w, i| {
+        const r = widRec(w.id) orelse continue;
+        try tst.expectEqual(r >= 2, (mask >> @intCast(i)) & 1 == 1);
+    }
+    scrollToRecent(&st, 24);
+    const L = layoutFor(&st);
+    try tst.expect(st.proj_scroll > 0);
+    try tst.expect(L.recent >= hud.BODY_TOP + st.proj_scroll); // on screen ...
+    try tst.expect(L.last - st.proj_scroll <= 24 - BELOW); // ... the whole list
+    scrollToRecent(&st, 200); // a page that fits does not move
+    try tst.expectEqual(@as(usize, 0), st.proj_scroll);
+}
 
-    // the SONG rule goes FIRST: the blank under a rule is what m64 asked
-    // for, the extra chapter is this session's own idea. XXVIII A5 gave
-    // the page two rows, so every rung arrives two rows earlier than it
-    // did (the SONG rule stays down to 29, the air to 26).
-    const mid = layout(28, .duet, sidrig.MAX_SIDS);
-    try tst.expectEqual(@as(?usize, null), mid.song_rule);
-    try tst.expectEqual(@as(usize, 2), mid.sids - mid.setup_rule);
+// XXXIII: the save row is a GRID with the rows around it — RECENT under
+// OPEN, SAVE under NEW IT and over EXPORT SID — so UP and DOWN land
+// where the eye points.
+test "XXXIII: RECENT sits under OPEN, SAVE under NEW IT, EXPORT SID under SAVE" {
+    const W = FORM_WIDGETS;
+    const at = struct {
+        fn f(id: Wid) widgets.FormWidget {
+            return W[focusOf(&W, id)];
+        }
+    }.f;
+    try tst.expectEqual(at(.open).col, at(.recent).col);
+    try tst.expectEqual(at(.open).row + 1, at(.recent).row);
+    try tst.expectEqual(at(.new_it).col, at(.save).col);
+    try tst.expectEqual(at(.save).col, at(.export_swm).col);
+    try tst.expectEqual(at(.new_swm).col, at(.save_as).col);
+    // the walk: DOWN from OPEN is RECENT, DOWN from NEW IT is SAVE
+    var f = widgets.Form{ .widgets = &W, .focus = focusOf(&W, .open) };
+    _ = f.key(.down);
+    try tst.expectEqual(@as(u8, @intFromEnum(Wid.recent)), f.focused().id);
+    f.focus = focusOf(&W, .new_it);
+    _ = f.key(.down);
+    try tst.expectEqual(@as(u8, @intFromEnum(Wid.save)), f.focused().id);
+    // the form still fits the 64-bit hidden mask
+    try tst.expect(W.len <= 64);
+}
 
-    // ... then the air. XVII.A3 gave the FILES chapter a row back (the
-    // SWI POOL line), so every rung below the top one now arrives ONE
-    // ROW LATER: what needed h=28 to stay roomy needs h=28 still, and
-    // the air is not spent until 27.
-    const tight = layout(25, .duet, sidrig.MAX_SIDS);
-    try tst.expectEqual(@as(usize, 1), tight.sids - tight.setup_rule);
-    try tst.expectEqual(@as(usize, 1), tight.verbs - (tight.nums + 1)); // s40's blank survives
-    try tst.expectEqual(@as(usize, 2), layout(26, .duet, sidrig.MAX_SIDS).sids -
-        layout(26, .duet, sidrig.MAX_SIDS).setup_rule);
-
-    // the floor keeps s40's blank now: the pre-s60 packing plus a breath
-    const floor = layout(24, .duet, sidrig.MAX_SIDS);
-    try tst.expectEqual(@as(?usize, null), floor.song_rule);
-    try tst.expectEqual(@as(usize, 2), floor.name);
-    try tst.expectEqual(@as(usize, 10), floor.setup_rule);
-    try tst.expectEqual(@as(usize, 11), floor.sids);
-    try tst.expectEqual(@as(usize, 19), floor.files);
+test "XXXIII: a folder reads ~ for home, and the kind is the FILES chapter's word" {
+    var buf: [256]u8 = undefined;
+    try tst.expectEqualStrings("~/songs", tildeDir("/home/m/songs/a.zon", "/home/m", &buf));
+    try tst.expectEqualStrings("~", tildeDir("/home/m/a.it", "/home/m", &buf));
+    // a sibling that merely STARTS with the home's name is not home
+    try tst.expectEqualStrings("/home/mx/songs", tildeDir("/home/mx/songs/a.it", "/home/m", &buf));
+    try tst.expectEqualStrings("/srv", tildeDir("/srv/a.it", null, &buf));
+    try tst.expectEqualStrings("PROJECT", recentKind("/a/b.zon"));
+    try tst.expectEqualStrings("IT SONG", recentKind("/a/b.IT"));
+    try tst.expectEqualStrings("SWM", recentKind("/a/b.sws"));
 }
 
 // The wordmark stands in the room the page has to SPARE — never in a
-// row of facts, never on the hint line, and at the floor never at all.
-test "markBand: the wordmark's room clears both ends, and the floor has none" {
-    // THE FLOOR DRAWS NO MARK — pinned as what that MEANS rather than as
-    // "no band exists". XVII.A3 freed a FILES row, so the last rung now
-    // finds a one-row band at 24 where it used to find none, and nothing
-    // changed on screen: `markScale` will not take a box under
-    // `logo_mark_min_px` OUTPUT pixels, and a text row is two of them.
-    const floor = layout(24, .duet, sidrig.MAX_SIDS);
-    for (0..MARK_RUNGS) |rung| {
-        const px = if (markBand(24, floor, rung)) |b| (b.bot - b.top) * 2 else 0;
-        try tst.expect(px < @as(usize, @intCast(theme.logo_mark_min_px)));
-    }
+// row of facts, never on the hint line, and on a page that has to
+// scroll never at all (XXXIII: the band is under the LAST row).
+test "markBand: the wordmark's room clears both ends, and a scrolling page has none" {
+    const l = layout(.duet, sidrig.MAX_SIDS);
+    // the 80x24 floor cannot hold the page, so there is no spare room
+    try tst.expect(l.last + BELOW > 24);
+    for (0..MARK_RUNGS) |rung| try tst.expectEqual(@as(?@TypeOf(markBand(24, l, rung).?), null), markBand(24, l, rung));
 
-    const roomy = layout(40, .duet, sidrig.MAX_SIDS);
-    const band = markBand(40, roomy, 0).?;
-    try tst.expect(band.top > roomy.last); // clear of the last chapter
-    try tst.expect(band.bot < 40 - 2); // ... and of the ▸ hint
+    const rows = l.last + BELOW + 8;
+    const band = markBand(rows, l, 0).?;
+    try tst.expect(band.top > l.last); // clear of the last chapter
+    try tst.expect(band.bot < rows - 2); // ... and of the ▸ hint
     try tst.expect(band.bot > band.top);
 }
 
 // THE LADDER (s63): every rung is roomier than the one before it, and
-// none of them ever reaches a row of facts or the ▸ hint. m64's case
-// was 36 rows — four empty rows under the page, two of them spent as
-// clearance and the mark then too big for the other two.
+// none of them ever reaches a row of facts or the ▸ hint.
 test "markBand: the rungs only ever spend AIR, and each gives more room" {
-    var rows: usize = 24;
+    const l = layout(.duet, sidrig.MAX_SIDS);
+    var rows: usize = l.last + BELOW;
     while (rows <= 80) : (rows += 1) {
-        const l = layout(rows, .duet, sidrig.MAX_SIDS);
         var prev_h: usize = 0;
         for (0..MARK_RUNGS) |rung| {
             const b = markBand(rows, l, rung) orelse continue;
@@ -1834,16 +1999,6 @@ test "markBand: the rungs only ever spend AIR, and each gives more room" {
             prev_h = b.bot - b.top;
         }
     }
-    // the 36-row cockpit: rung 0 has two rows, the last rung has five.
-    // Both are one MORE than before XVII.A3, which gave the wordmark the
-    // row the SWI POOL line used to stand on — a chapter that shortens
-    // hands its room straight to the band under it.
-    const l36 = layout(36, .duet, sidrig.MAX_SIDS);
-    // (XXVIII A5's two rows went to the band: four and seven now)
-    try tst.expectEqual(@as(usize, 4), markBand(36, l36, 0).?.bot - markBand(36, l36, 0).?.top);
-    const wide = markBand(36, l36, MARK_RUNGS - 1).?;
-    try tst.expectEqual(@as(usize, 7), wide.bot - wide.top);
-    try tst.expectEqual(l36.last + 1, wide.top);
 }
 
 test "the sampling switch is on the SIDS header row of BOTH cockpits" {
@@ -1929,10 +2084,9 @@ test "the DUSK switches walk two rows of four, column-aligned" {
 }
 
 // ... and the DRAWING agrees: DUSK's cells land on DUST's own column
-// grid, DUSK5 directly under DUSK1 — and at the tight rung all eight
-// are still on screen, because a switch you can reach beats a name you
-// can read (the sampling knob's own rule, one table over).
-test "drawSids: DUSK's two rows share DUST's grid, and the tight rung keeps all eight" {
+// grid, DUSK5 directly under DUSK1. (The tight one-line rung the 80x24
+// floor fell back to went with the ladder, XXXIII: that height scrolls.)
+test "drawSids: DUSK's two rows share DUST's grid" {
     var c = try TextCanvas.init(tst.allocator, 100, 30);
     defer c.deinit();
     var st = hud.State{};
@@ -1952,11 +2106,6 @@ test "drawSids: DUSK's two rows share DUST's grid, and the tight rung keeps all 
     // at 72, which is why the grid is four wide and not five
     try tst.expect(x4 + 6 + 8 <= 80);
 
-    c.clear();
-    drawSids(&c, &st, &buf, 0, 1, 1); // the tight rung: one compact line
-    try tst.expect(rowHas(&c, dust_y + 1, VAL_X, "1"));
-    try tst.expect(rowHas(&c, dust_y + 1, VAL_X + 7 * 8, "8"));
-    try tst.expect(!rowHas(&c, dust_y + 2, VAL_X, "DUSK5")); // no second row
 }
 
 /// Is `want` written at (x, y)? The canvas is the only place the

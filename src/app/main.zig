@@ -829,6 +829,13 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 false
             else
                 return usageError("--osc-scale <auto|hold>");
+        } else if (std.mem.eql(u8, a, "--recent-list")) {
+            // XXXIII: THE RECENT LIST as a FILE — one absolute path a
+            // line — for dumps, scripted shots and ptydrive: this run's
+            // list, shown and pushed to, never written to config.zon
+            if (i + 1 >= args.len) return usageError("--recent-list <path>");
+            recent_list_file = args[i + 1];
+            i += 1;
         } else if (std.mem.eql(u8, a, "--clipboard-file")) {
             // XXIV: the SYSTEM CLIPBOARD as a FILE — the headless twin's
             // clipboard, so ptydrive and --gui-keys can copy in one run
@@ -4907,6 +4914,8 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --clipboard-file <f> the system clipboard as a file: ALT+V's COPY writes
         \\                       it, PASTE reads it (a test's clipboard; the machine's
         \\                       own is untouched)
+        \\  --recent-list <f>    the PROJECT page's RECENT list from a file, one path
+        \\                       a line (a test's list; config.zon's is untouched)
         \\  --osc-state <s>      with --page osc: keys|chan|sid|dust|dusk (the source)
         \\  --osc-size <s>       with --page osc: normal|large (ALT+O's second press)
         \\  --osc-scale <s>      with --page osc: auto|hold (ALT+O's third press holds the
@@ -5673,9 +5682,17 @@ fn runDumpScreen(
     }
     st.seedChordSel(); // the column shows what $7F runs (the live twin)
     st.noteInsSelection(); // seed the LAST chip for headless dumps
-    // XIII: the cockpit's DUST rows degrade with the height, and the
-    // key path resolves the same rung the draw path does
+    // the cockpit's height, mirrored for the key path (the s60 ladder
+    // read it; since XXXIII the page's SCROLL does)
     st.proj_h = canvas.h;
+    // XXXIII THE RECENT LIST: a dump never reads the user's own (the same
+    // page on every machine) — a `--recent-list` fixture, or nothing
+    var dump_cfg = configm.Config{ .gpa = allocator };
+    defer dump_cfg.deinit();
+    if (recent_list_file) |rl| loadRecentFixture(allocator, &dump_cfg, rl) else dump_cfg.fixRecent(&.{});
+    st.recent = dump_cfg.recentList();
+    st.recent_cur = recentCurOf(allocator, st.recent, module_path orelse swm_path);
+    projview.followScroll(&st, canvas.h);
     mixerview.clampMixScroll(&st, canvas.w); // ... and the console's (IX.7)
     fxview.clampScroll(&st, canvas.w); // ... and its FX face's (M32)
     // the tempo pane's FIT is a frame fact too (s80/IX.7's lesson)
@@ -7073,6 +7090,11 @@ fn blockGather(sess: *const Session, st: *const hud.State, r: patsel.Rect, g: pa
 /// `--clipboard-file`: the system clipboard as a FILE, for the headless
 /// twins. Null = the frontend's real one.
 var sysclip_file: ?[]const u8 = null;
+
+/// `--recent-list` (XXXIII): THE RECENT LIST as a FILE. Null = the
+/// config's own list (a live session), or none at all (a scripted shot,
+/// a dump — the same picture on every machine).
+var recent_list_file: ?[]const u8 = null;
 
 fn sysclipRead(comptime FE: type, fe: *FE, allocator: std.mem.Allocator) !?[]u8 {
     if (sysclip_file) |path| {
@@ -17077,6 +17099,11 @@ const Session = struct {
     module_path: ?[]u8 = null, // owned dupes — dialog paths are transient
     swm_path: ?[]u8 = null,
     proj_path: ?[]u8 = null, // the .zon this session saves to (F10)
+    /// XXXIII THE RECENT LIST's mailbox: the absolute path of the file
+    /// an open or a save just made this session's own (`noteRecentPath`).
+    /// The loop hands it to the config once a frame — one writer of
+    /// config.zon, however many roads opened or saved something.
+    recent_note: ?[]u8 = null,
     /// sid_channels came from the duet template (bare launch), not the
     /// user — released when real content replaces the untitled song
     template_rig: bool = false,
@@ -17188,6 +17215,8 @@ const Session = struct {
         self.swm_path = null;
         if (self.proj_path) |p| allocator.free(p);
         self.proj_path = null;
+        if (self.recent_note) |p| allocator.free(p);
+        self.recent_note = null;
         // the picker cannot be open across a content swap (it is modal),
         // but a borrowed module must never outlive the session either
         if (self.import_src) |m| m.deinit();
@@ -18843,6 +18872,10 @@ fn applyOpen(
     } else {
         st.setStatus(std.fmt.bufPrint(&buf, "OPENED {s}", .{base}) catch "OPENED");
     }
+    // XXXIII: a song that became THE session goes on the RECENT list —
+    // never an instrument or a sample, and never the half a + CO-PLAY
+    // added beside one
+    if (!adding and (kind == .it or kind == .swm or kind == .zon)) noteRecentPath(allocator, sess, path);
 }
 
 /// VIII.6 — what arming a chip COSTS. SID-Wizard's instrument cap
@@ -19247,6 +19280,7 @@ fn applySave(
                 if (sess.song.swi_pool.count() > 0) "; loose .swi not referenced" else "",
             })) catch "SAVED");
         openSaveReport(allocator, sess, st, std.fs.path.basename(zon_path));
+        noteRecentPath(allocator, sess, zon_path); // XXXIII: the project, saved
         return;
     };
     var ibuf: [std.fs.max_path_bytes]u8 = undefined;
@@ -19321,6 +19355,7 @@ fn applySave(
             std.fs.path.basename(zon_path), std.fs.path.basename(it_path),
         })) catch "SAVED");
     openSaveReport(allocator, sess, st, std.fs.path.basename(it_path));
+    noteRecentPath(allocator, sess, zon_path); // XXXIII: the project, saved
 }
 
 /// A project save must not lose sounds: an instrument born in this
@@ -20251,6 +20286,7 @@ fn saveAction(
                 std.fs.path.basename(sess.swm_path.?),
             }) catch "SAVED");
             openSaveReport(allocator, sess, st, std.fs.path.basename(sess.swm_path.?));
+            noteRecentPath(allocator, sess, sess.swm_path.?); // XXXIII
         }
         return;
     }
@@ -20333,6 +20369,9 @@ fn applySwmSaveAs(
             std.fs.path.basename(path),
         })) catch "SAVED");
     openSaveReport(allocator, sess, st, std.fs.path.basename(path));
+    // XXXIII: a bare [SWM] session's file IS the module; in a project
+    // the .zon is what the list remembers (its own save notes it)
+    if (!in_project) noteRecentPath(allocator, sess, path);
 }
 
 /// Persist the session's (edited) SWM back to its .swm file.
@@ -20370,6 +20409,7 @@ fn writeSessionIt(
             std.fs.path.basename(path),
         }) catch "SAVED");
     openSaveReport(allocator, sess, st, std.fs.path.basename(path));
+    noteRecentPath(allocator, sess, path); // XXXIII: [IT]'s file, saved
     return true;
 }
 
@@ -21356,6 +21396,134 @@ fn setSongMv(sess: *Session, st: *hud.State, v: u8) void {
     st.dirty = true;
 }
 
+// ---------------------------------------------- XXXIII THE RECENT LIST
+//
+// m64's design (s177): the PROJECT page's FILES chapter lists the songs
+// this machine opened or saved last, newest first, and ENTER on one
+// opens it. The list is the CONFIG's (it is the user's, never a song's);
+// every road that makes a file this session's own drops its absolute
+// path in `sess.recent_note`, and the loop hands that to the config once
+// a frame — `cfg.noteRecent` re-reads the list on disk first, so two
+// DUETs running side by side never erase each other's entries.
+
+/// The file this session IS: its project, else its song, else its
+/// module — the one OPEN would bring back.
+fn sessIdentity(sess: *const Session) ?[]const u8 {
+    return sess.proj_path orelse sess.module_path orelse sess.swm_path;
+}
+
+/// An open or a save made `path` this session's own: remember it
+/// (absolute — a CLI path is relative to wherever DUET was started).
+fn noteRecentPath(allocator: std.mem.Allocator, sess: *Session, path: []const u8) void {
+    const abs = std.fs.cwd().realpathAlloc(allocator, path) catch return;
+    if (sess.recent_note) |old| allocator.free(old);
+    sess.recent_note = abs;
+}
+
+/// Which entry, if any, is this session's own file — the row that reads
+/// `open now`.
+fn recentCurOf(allocator: std.mem.Allocator, list: []const []const u8, ident: ?[]const u8) ?usize {
+    const p = ident orelse return null;
+    const abs = std.fs.cwd().realpathAlloc(allocator, p) catch return null;
+    defer allocator.free(abs);
+    for (list, 0..) |e, i| if (std.mem.eql(u8, e, abs)) return i;
+    return null;
+}
+
+/// Re-take the list the page draws (it borrows the config's strings,
+/// so this follows EVERY change to it) and the `open now` mark.
+fn refreshRecent(allocator: std.mem.Allocator, st: *hud.State, sess: *const Session, cfg: *const configm.Config) void {
+    st.recent = cfg.recentList();
+    st.recent_cur = recentCurOf(allocator, st.recent, sessIdentity(sess));
+}
+
+/// `--recent-list FILE`: one path a line, blank lines skipped, read into
+/// a FIXTURE list (shown, pushed to, never written to config.zon). A
+/// missing file is an empty list — the run still starts.
+fn loadRecentFixture(allocator: std.mem.Allocator, cfg: *configm.Config, path: []const u8) void {
+    var paths: [configm.N_RECENT][]const u8 = undefined;
+    var n: usize = 0;
+    const bytes = std.fs.cwd().readFileAlloc(allocator, path, 1 << 16) catch {
+        cfg.fixRecent(&.{});
+        return;
+    };
+    defer allocator.free(bytes);
+    var it = std.mem.tokenizeAny(u8, bytes, "\r\n");
+    while (it.next()) |line| {
+        if (n == configm.N_RECENT) break;
+        paths[n] = line;
+        n += 1;
+    }
+    cfg.fixRecent(paths[0..n]);
+}
+
+/// ENTER on a RECENT row: the NEW buttons' press-twice gate over unsaved
+/// changes (a row is one ENTER on a page you walk with arrows — the
+/// dialog's OPEN has the dialog itself as its second step), then the
+/// readable check again (a file can vanish while DUET runs), then the
+/// very road the OPEN dialog's pick takes.
+fn openRecent(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    cfg: *configm.Config,
+    audio_ok: *bool,
+    was_confirm: bool,
+    i: usize,
+) void {
+    if (i >= st.recent.len) return;
+    var buf: [128]u8 = undefined;
+    const name = std.fs.path.basename(st.recent[i]);
+    const gate = std.fmt.bufPrint(&buf, "OPEN {s}: unsaved changes - ENTER again discards them", .{name}) catch
+        "RECENT: unsaved changes - ENTER again discards them";
+    if (!newGateOk(sess, st, was_confirm, projview.recWid(i), gate)) return;
+    // the path is the CONFIG's string: copy it, because the open notes
+    // a new top entry and the list it lives in is re-taken next frame
+    const path = allocator.dupe(u8, st.recent[i]) catch return;
+    defer allocator.free(path);
+    if (!configm.fileReadable(path)) {
+        cfg.forgetRecent(path);
+        refreshRecent(allocator, st, sess, cfg);
+        recentRefocus(st, i);
+        st.setStatusImportant(std.fmt.bufPrint(&buf, "{s} is gone (moved or deleted) - taken off the RECENT list", .{
+            std.fs.path.basename(path),
+        }) catch "that file is gone - taken off the RECENT list");
+        return;
+    }
+    // an open from this list REPLACES, always: a pairing or a per-slot
+    // LOAD left armed by a dialog that was closed does not ride along
+    sess.add_coplay = false;
+    sess.load_into = null;
+    applyOpen(allocator, sess, st, audio_ok, path);
+}
+
+/// DEL (or BKSP, the lists' own clear key) on a RECENT row: off the
+/// list, the file untouched.
+fn forgetRecentRow(allocator: std.mem.Allocator, sess: *const Session, st: *hud.State, cfg: *configm.Config, i: usize) void {
+    if (i >= st.recent.len) return;
+    var buf: [128]u8 = undefined;
+    const path = allocator.dupe(u8, st.recent[i]) catch return;
+    defer allocator.free(path);
+    cfg.forgetRecent(path);
+    refreshRecent(allocator, st, sess, cfg);
+    recentRefocus(st, i);
+    st.setStatus(std.fmt.bufPrint(&buf, "{s} taken off the RECENT list - the file itself is untouched", .{
+        std.fs.path.basename(path),
+    }) catch "taken off the RECENT list");
+}
+
+/// After a row went: the cursor stays on the same ROW (now the next
+/// file), or the new last one, or — the list empty — on `[ RECENT ]`.
+fn recentRefocus(st: *hud.State, i: usize) void {
+    const ws = st.proj_form.widgets;
+    const target: projview.Wid = if (st.recent.len == 0)
+        .recent
+    else
+        projview.recWid(@min(i, st.recent.len - 1));
+    st.proj_form.focus = projview.focusOf(ws, target);
+    st.proj_form.setHidden(projview.hiddenMask(st));
+}
+
 fn projNav(
     allocator: std.mem.Allocator,
     st: *hud.State,
@@ -21366,6 +21534,18 @@ fn projNav(
     model: sid_eng.Model,
     k: anytype,
 ) bool {
+    // XXXIII: DEL — and BKSP, the lists' clear key (the Mac's own
+    // `delete`) — on a RECENT row takes it off the list. Asked before the
+    // form, which would read BKSP as a digit erase and DEL as nothing.
+    if ((k.type == .Delete or k.type == .Backspace) and !st.proj_form.editing) {
+        if (st.proj_form.widgets.len > 0) {
+            if (projview.widRec(st.proj_form.focused().id)) |ri| {
+                forgetRecentRow(allocator, sess, st, cfg, ri);
+                projview.followScroll(st, st.proj_h);
+                return true;
+            }
+        }
+    }
     // SWM-only sessions drive the buttons-only form (same Wid ids);
     // the module-field events below can never fire from it
     const fk = movyToFormKey(k) orelse return false;
@@ -21556,6 +21736,24 @@ fn projNav(
             // the 'o' key's twin (m64, s39): the button opens ANY
             // supported file, not just .zon — one OPEN, one meaning
             .open => dlg.openFor(.any, sessFileMode(sess), sessArms(sess), cfg),
+            // XXXIII — `[ RECENT ]`, under OPEN: the cursor (and the
+            // page's scroll) to the list's first file
+            .recent => if (st.recent.len == 0) {
+                st.setStatus("RECENT: nothing yet - a song you open or save is listed under FILES");
+            } else {
+                st.proj_form.focus = projview.focusOf(st.proj_form.widgets, .rec0);
+                projview.scrollToRecent(st, st.proj_h);
+                st.setStatus("RECENT: ENTER opens the file, DEL takes it off the list");
+            },
+            .rec0, .rec1, .rec2, .rec3, .rec4, .rec5, .rec6, .rec7, .rec8, .rec9, .rec10, .rec11 => openRecent(
+                allocator,
+                sess,
+                st,
+                cfg,
+                audio_ok,
+                was_confirm,
+                projview.widRec(id).?,
+            ),
             // X.5 — THE PAIRING VERB, and its inverse in the same cell.
             // OPEN replaces since X.4, so this is the only road into
             // co-play: the dialog opens narrowed to the half this
@@ -21983,6 +22181,25 @@ fn runSession(
         // ... and the ORDER RAIL's fold (XXVIII B1), by the same rule
         st.rail_folded = cfg.rail_folded;
     }
+    // XXXIII THE RECENT LIST, at the start. A FIXTURE when one is named
+    // (`--recent-list`), an EMPTY one in a scripted shot (the same
+    // picture on every machine, the scheme's own rule) — and in a live
+    // session the config's list, minus every file that can no longer be
+    // read (m64's rule: deleted or moved files go), plus the file this
+    // session was launched with, which is the newest song there is.
+    if (recent_list_file) |rl| {
+        loadRecentFixture(allocator, &cfg, rl);
+    } else if (scripted_shot) {
+        cfg.fixRecent(&.{});
+    } else if (cfg.pruneRecent(&configm.fileReadable) > 0) {
+        cfg.save();
+    }
+    if (!scripted_shot) if (sessIdentity(sess)) |p| noteRecentPath(allocator, sess, p);
+    refreshRecent(allocator, &st, sess, &cfg);
+    // the loop re-takes the list when the session's file changes (an
+    // open, a save as, a NEW) — compared by the identity's pointer,
+    // which every one of those roads re-allocates
+    var recent_ident: ?[*]const u8 = if (sessIdentity(sess)) |p| p.ptr else null;
     var dlg = filedialog.FileDialog{ .gpa = allocator };
     defer dlg.deinit();
     // SPACE in the dialog plays the highlighted file (the preview PCM
@@ -24419,6 +24636,26 @@ fn runSession(
         // XIII: the cockpit's DUST rows degrade with the HEIGHT, and
         // the key path must resolve the same rung the draw path did
         st.proj_h = rows;
+        // XXXIII: an open or a save noted a file — the config takes it
+        // (one writer, once a frame), and the page's list follows. A
+        // changed session file re-reads the `open now` mark too.
+        {
+            var stale = false;
+            if (sess.recent_note) |np| {
+                cfg.noteRecent(np);
+                allocator.free(np);
+                sess.recent_note = null;
+                stale = true;
+            }
+            const ident: ?[*]const u8 = if (sessIdentity(sess)) |p| p.ptr else null;
+            if (stale or ident != recent_ident) {
+                recent_ident = ident;
+                refreshRecent(allocator, &st, sess, &cfg);
+            }
+        }
+        // ... and THE PAGE SCROLLS: the window follows the cursor's row
+        // and stays inside a page that may have grown or shrunk
+        if (st.page() == .project) projview.followScroll(&st, rows);
         // ... and the console's own, for the same reason one page over
         mixerview.clampMixScroll(&st, cols);
         fxview.clampScroll(&st, cols);

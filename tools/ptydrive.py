@@ -15,9 +15,13 @@ both kept showing the rig from before the switch.
   tools/ptydrive.py --kitty song.swm -- senter        # the KITTY ON path
 
 --cwd runs the tracker somewhere else (the file dialog opens there when
-nothing is remembered); --home points $HOME at a scratch directory, so
-the dialog cannot inherit -- or overwrite -- the real config's last-used
-folder. tools/ins-matrix.py uses both.
+nothing is remembered); --home points $HOME at a directory of your
+choosing. WITHOUT --home every run gets a FRESH EMPTY HOME (s177,
+XXXIII): a driven session is a LIVE one, and a live session writes
+~/.config/duet/config.zon -- the dialog's last folders, and since the
+RECENT list every song it opens or saves. A test run must never touch
+the user's own (nor read the user's keys.zon, which would make a battery row
+depend on whose machine ran it). tools/ins-matrix.py uses both flags.
 
 Key names: up/down/left/right, cup/cdown/cleft/cright (ctrl+arrows =
 the screen map, except on the pattern page where they hop channels),
@@ -44,6 +48,8 @@ import sys
 import termios
 import fcntl
 import codecs
+import shutil
+import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -187,7 +193,8 @@ def run(args, keys, settle=1.5, per=0.35, cwd=None, env=None, kitty=False):
     dialog's last-used directory LIVES and where picking a file WRITES
     one. A battery that does not move HOME is neither repeatable (it
     opens wherever the human last browsed) nor polite (it edits that
-    memory). Both default to today's behaviour.
+    memory) -- which is why `main` hands every run a scratch HOME unless
+    --home names one (s177).
 
     `kitty` ANSWERS THE HANDSHAKE (s75). A pty is not a terminal: it
     never replies to `CSI ? u`, so detectKittyKeyboard times out and
@@ -326,8 +333,16 @@ def main(argv):
         rest.append(a)
         i += 1
     args = rest
-    lines = screen(run(args, keys, cwd=cwd,
-                       env={"HOME": home} if home else None, kitty=kitty))
+    # no --home: a throwaway one (see the docstring) — never the user's
+    scratch = None
+    if home is None:
+        scratch = tempfile.mkdtemp(prefix="ptydrive-home-")
+        home = scratch
+    try:
+        lines = screen(run(args, keys, cwd=cwd, env={"HOME": home}, kitty=kitty))
+    finally:
+        if scratch:
+            shutil.rmtree(scratch, ignore_errors=True)
     for i, line in enumerate(lines):
         if not line.strip():
             continue

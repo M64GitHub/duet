@@ -62,6 +62,11 @@ SHOTS = {
     "proj": ("f12", DEMO),
     "proj-btn": ("f12 down down down down down down down down down", DEMO),
     "proj-edit": ("f12 enter", DEMO),
+    # XXXIII THE RECENT LIST (s177): [ RECENT ] pressed — NAME, AUTHOR,
+    # SPEED, OPEN, then the button under OPEN. Give the sheet a list with
+    # --recent N; on a binary older than the list the same keys land on
+    # SAVE instead, so shoot this one with the new binary alone
+    "proj-recent": ("f12 down down down down enter", DEMO),
     "mixer": ("cdown", DEMO),
     "help": ("?", DEMO),
     "iti-gen": ("f4 right", "tests/corpus/inst/env-loop.it"),
@@ -85,7 +90,27 @@ SHOTS = {
 }
 
 
-def shoot(bindir, shot, size, scheme, out_png, frames, work):
+# XXXIII: the names a --recent N fixture lists, newest first (under the
+# scratch HOME, so the page reads `~/...` the way it does on a machine)
+RECENT_FIXTURE = [
+    "music/duet/acid-demo.zon", "music/duet/bam1.zon", "music/it/blue-flame.it",
+    "music/sid/childhood.sws", "music/duet/co3-demo.zon", "music/it/ca-gitan.it",
+    "music/sid/clear-sky.swm", "music/duet/dust-topos.zon", "music/it/moog.it",
+    "music/duet/sending-demo.zon", "music/sid/congabeat.swm", "music/it/dk-tune.it",
+]
+_knows_recent = {}
+
+
+def knows_recent(bindir):
+    """Does this build have `--recent-list`? A 'before' binary from
+    ahead of XXXIII does not, and gets no list rather than a refusal."""
+    if bindir not in _knows_recent:
+        r = subprocess.run([os.path.join(bindir, "duet-gui"), "--help"], capture_output=True, text=True)
+        _knows_recent[bindir] = "--recent-list" in (r.stdout + r.stderr)
+    return _knows_recent[bindir]
+
+
+def shoot(bindir, shot, size, scheme, out_png, frames, work, recent=0):
     keys, song = SHOTS[shot]
     src = os.path.join(ROOT, song)
     if not os.path.exists(src):
@@ -101,6 +126,11 @@ def shoot(bindir, shot, size, scheme, out_png, frames, work):
            "--gui-size", size, "--gui-keys", keys]
     if scheme:
         cmd += ["--scheme", scheme]
+    if recent and knows_recent(bindir):
+        lst = os.path.join(work, "recent.txt")
+        with open(lst, "w") as fh:
+            fh.write("\n".join(os.path.join(home, f) for f in RECENT_FIXTURE[:recent]) + "\n")
+        cmd += ["--recent-list", lst]
     cmd.append(os.path.join(sdir, os.path.basename(src)))
     env = dict(os.environ, HOME=home)
     r = subprocess.run(cmd, env=env, capture_output=True, text=True, cwd=work)
@@ -155,6 +185,8 @@ def main():
     ap.add_argument("--scale", type=float, default=0, help="thumbnail scale (0 = by size)")
     ap.add_argument("--out", required=True)
     ap.add_argument("--list", action="store_true")
+    ap.add_argument("--recent", type=int, default=0,
+                    help="XXXIII: a RECENT list of N fixture songs (0-12) for builds that have one")
     a = ap.parse_args()
     if a.list:
         for k, (keys, song) in SHOTS.items():
@@ -173,7 +205,7 @@ def main():
             for ri, sc in enumerate(schemes):
                 for ci, (lbl, bd) in enumerate(bins):
                     p = os.path.join(a.out, f"{shot}-{size}-{sc}-{lbl}.png")
-                    shoot(os.path.abspath(bd), shot, size, sc, p, a.frames, work)
+                    shoot(os.path.abspath(bd), shot, size, sc, p, a.frames, work, a.recent)
                     cells[(ri, ci)] = p
             out = os.path.join(a.out, f"SHEET-{shot}-{size}.png")
             made.append(sheet(cells, [b[0] for b in bins], schemes,

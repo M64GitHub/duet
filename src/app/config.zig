@@ -9,6 +9,10 @@
 //!   - THE COLOUR SCHEME (s166): the project page's COLOURS pick —
 //!     the user's, never a song's, so it lives here and nowhere else
 //!
+//!   - THE RECENT LIST (s177, XXXIII): the last 12 songs opened or
+//!     saved, newest first, absolute paths — the PROJECT page's FILES
+//!     chapter lists them. Yours, not a song's, like the favorites
+//!
 //! Reads are forgiving (missing file = defaults, unknown fields
 //! ignored so newer configs load in older builds); writes go through
 //! a temp file + rename so a crash never eats the config.
@@ -17,6 +21,10 @@ const std = @import("std");
 const builtin = @import("builtin");
 
 pub const N_FAVS = 8;
+
+/// THE RECENT LIST's length (s177, m64's ruling: "12" over the 8 of the
+/// first sketch — the page scrolls, so a longer list costs nothing).
+pub const N_RECENT = 12;
 
 /// The user's home directory — $HOME on posix, %USERPROFILE% on windows
 /// (WTF-16 there, hence the buffer; posix ignores it). Null when unset.
@@ -65,7 +73,40 @@ const Disk = struct {
     scheme: []const u8 = "",
     /// XXVIII B1: the pattern page's order rail folded away (ALT+R)
     rail_folded: bool = false,
+    /// XXXIII THE RECENT LIST, newest first. A NESTED struct, not twelve
+    /// more flat fields: std.zon's parser unrolls a struct's fields at
+    /// comptime and the flat Disk ran out of branch quota the moment it
+    /// grew past ~30 (the same wall the favorites comment names); a
+    /// nested struct is its own instantiation with its own quota.
+    recent: RecentDisk = .{},
 };
+
+/// `.recent = .{ .r1 = "/path/newest.zon", .r2 = ... }` — "" = unused.
+const RecentDisk = struct {
+    r1: []const u8 = "",
+    r2: []const u8 = "",
+    r3: []const u8 = "",
+    r4: []const u8 = "",
+    r5: []const u8 = "",
+    r6: []const u8 = "",
+    r7: []const u8 = "",
+    r8: []const u8 = "",
+    r9: []const u8 = "",
+    r10: []const u8 = "",
+    r11: []const u8 = "",
+    r12: []const u8 = "",
+};
+
+/// The field for slot `i` (0 = newest), read off the struct itself —
+/// a `comptimePrint` per field inside every unrolled loop ran the
+/// caller out of branch quota.
+fn recentField(comptime i: usize) []const u8 {
+    return std.meta.fields(RecentDisk)[i].name;
+}
+
+comptime {
+    std.debug.assert(std.meta.fields(RecentDisk).len == N_RECENT);
+}
 
 fn favField(disk: anytype, comptime i: usize) @TypeOf(@field(disk, "fav1")) {
     return @field(disk, std.fmt.comptimePrint("fav{d}", .{i + 1}));
@@ -81,6 +122,13 @@ pub const Config = struct {
     /// The ORDER RAIL's fold (ALT+R, s168) — a view preference, kept
     /// like the scheme so the next start opens the page the same way.
     rail_folded: bool = false,
+    /// XXXIII THE RECENT LIST: owned absolute paths, newest first.
+    recent: [N_RECENT][]const u8 = @splat(""),
+    recent_n: usize = 0,
+    /// A FIXTURE LIST (`--recent-list`, and every scripted shot or dump):
+    /// the list is this run's alone — read, shown, pushed to, and never
+    /// written back over the user's own.
+    recent_fixed: bool = false,
 
     pub fn deinit(self: *Config) void {
         for (&self.favorites) |*f| {
@@ -94,6 +142,125 @@ pub const Config = struct {
         }
         if (self.scheme) |sc| self.gpa.free(sc);
         self.scheme = null;
+        self.clearRecent();
+    }
+
+    // ------------------------------------------- XXXIII THE RECENT LIST
+
+    /// The list, newest first — the slice the PROJECT page draws. It
+    /// borrows this config's strings: re-take it after every change.
+    pub fn recentList(self: *const Config) []const []const u8 {
+        return self.recent[0..self.recent_n];
+    }
+
+    fn clearRecent(self: *Config) void {
+        for (self.recent[0..self.recent_n]) |p| self.gpa.free(p);
+        self.recent = @splat("");
+        self.recent_n = 0;
+    }
+
+    /// Put `path` (absolute) at the top: an entry already in the list
+    /// MOVES there, and the oldest falls off the end past `N_RECENT`.
+    /// Pure — no disk; `noteRecent` is the road that also writes.
+    pub fn pushRecent(self: *Config, path: []const u8) void {
+        if (path.len == 0) return;
+        const copy = self.gpa.dupe(u8, path) catch return;
+        self.dropRecent(path);
+        if (self.recent_n == N_RECENT) {
+            self.gpa.free(self.recent[N_RECENT - 1]);
+            self.recent_n -= 1;
+        }
+        var i = self.recent_n;
+        while (i > 0) : (i -= 1) self.recent[i] = self.recent[i - 1];
+        self.recent[0] = copy;
+        self.recent_n += 1;
+    }
+
+    /// Take `path` out of the list, wherever it stands. Pure.
+    pub fn dropRecent(self: *Config, path: []const u8) void {
+        var i: usize = 0;
+        while (i < self.recent_n) {
+            if (std.mem.eql(u8, self.recent[i], path)) {
+                self.gpa.free(self.recent[i]);
+                var j = i;
+                while (j + 1 < self.recent_n) : (j += 1) self.recent[j] = self.recent[j + 1];
+                self.recent_n -= 1;
+                self.recent[self.recent_n] = "";
+            } else i += 1;
+        }
+    }
+
+    /// m64's rule: only files that can be READ stay listed — a song
+    /// that was deleted or moved goes. `readable` is the test (the app
+    /// passes `fileReadable`; the unit tests pass their own). Returns
+    /// how many entries went.
+    pub fn pruneRecent(self: *Config, readable: *const fn ([]const u8) bool) usize {
+        var gone: usize = 0;
+        var i: usize = 0;
+        while (i < self.recent_n) {
+            if (readable(self.recent[i])) {
+                i += 1;
+                continue;
+            }
+            self.dropRecent(self.recent[i]);
+            gone += 1;
+        }
+        return gone;
+    }
+
+    /// THE ROAD THAT WRITES: re-read the list on disk first (a second
+    /// DUET may have opened something since this one loaded), put
+    /// `path` on top, save. A fixture list never touches the disk.
+    pub fn noteRecent(self: *Config, path: []const u8) void {
+        if (!self.recent_fixed) self.reloadRecent();
+        self.pushRecent(path);
+        if (!self.recent_fixed) self.save();
+    }
+
+    /// ... and its twin for DEL on an entry: the same re-read, out, save.
+    pub fn forgetRecent(self: *Config, path: []const u8) void {
+        if (!self.recent_fixed) self.reloadRecent();
+        self.dropRecent(path);
+        if (!self.recent_fixed) self.save();
+    }
+
+    /// Replace the in-memory list with the one on disk. Only the list:
+    /// favorites and last directories keep this session's own values,
+    /// exactly as they always have. A missing or broken file leaves the
+    /// list as it stands.
+    fn reloadRecent(self: *Config) void {
+        var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const path = configPath(&path_buf) orelse return;
+        var parsed = readDisk(self.gpa, path) orelse return;
+        defer parsed.deinit(self.gpa);
+        self.clearRecent();
+        self.takeRecent(parsed.disk);
+    }
+
+    fn takeRecent(self: *Config, disk: Disk) void {
+        inline for (0..N_RECENT) |i| {
+            const v = @field(disk.recent, recentField(i));
+            if (v.len > 0 and self.recent_n < N_RECENT) {
+                if (self.gpa.dupe(u8, v)) |copy| {
+                    self.recent[self.recent_n] = copy;
+                    self.recent_n += 1;
+                } else |_| {}
+            }
+        }
+    }
+
+    /// `--recent-list FILE` (and the blank list every scripted shot and
+    /// dump gets): this run's list, one absolute path per line, never
+    /// written back.
+    pub fn fixRecent(self: *Config, paths: []const []const u8) void {
+        self.clearRecent();
+        self.recent_fixed = true;
+        for (paths) |p| {
+            if (self.recent_n == N_RECENT) break;
+            const copy = self.gpa.dupe(u8, p) catch break;
+            self.recent[self.recent_n] = copy;
+            self.recent_n += 1;
+        }
     }
 
     pub fn favorite(self: *const Config, slot: usize) ?[]const u8 {
@@ -162,6 +329,18 @@ pub const Config = struct {
         disk.last_wav = self.last.get(.wav) orelse "";
         disk.scheme = self.scheme orelse "";
         disk.rail_folded = self.rail_folded;
+        inline for (0..N_RECENT) |i| {
+            @field(disk.recent, recentField(i)) = if (i < self.recent_n) self.recent[i] else "";
+        }
+        // A FIXTURE LIST IS NEVER WRITTEN: a favorite stored during a
+        // `--recent-list` run keeps the list that is already on disk
+        var kept = if (self.recent_fixed) readDisk(self.gpa, path) else null;
+        defer if (kept) |*k| k.deinit(self.gpa);
+        if (self.recent_fixed) {
+            inline for (0..N_RECENT) |i| {
+                @field(disk.recent, recentField(i)) = if (kept) |k| @field(k.disk.recent, recentField(i)) else "";
+            }
+        }
 
         var aw = std.Io.Writer.Allocating.init(self.gpa);
         defer aw.deinit();
@@ -188,25 +367,9 @@ pub fn load(gpa: std.mem.Allocator) Config {
     var cfg = Config{ .gpa = gpa };
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const path = configPath(&path_buf) orelse return cfg;
-    const src = std.fs.cwd().readFileAllocOptions(
-        gpa,
-        path,
-        1 << 20,
-        null,
-        .of(u8),
-        0,
-    ) catch return cfg;
-    defer gpa.free(src);
-
-    var diag: std.zon.parse.Diagnostics = .{};
-    defer diag.deinit(gpa);
-    const raw = std.zon.parse.fromSlice(Disk, gpa, src, &diag, .{
-        .ignore_unknown_fields = true,
-    }) catch {
-        std.debug.print("config: {s}: parse failed — using defaults\n", .{path});
-        return cfg;
-    };
-    defer std.zon.parse.free(gpa, raw);
+    var parsed = readDisk(gpa, path) orelse return cfg;
+    defer parsed.deinit(gpa);
+    const raw = parsed.disk;
 
     inline for (0..N_FAVS) |i| {
         const f = favField(raw, i);
@@ -221,7 +384,47 @@ pub fn load(gpa: std.mem.Allocator) Config {
     setIf(&cfg, .wav, raw.last_wav);
     if (raw.scheme.len > 0) cfg.scheme = gpa.dupe(u8, raw.scheme) catch null;
     cfg.rail_folded = raw.rail_folded;
+    cfg.takeRecent(raw);
     return cfg;
+}
+
+/// The file on disk, parsed — or null when it is missing (silently) or
+/// broken (with a warning: the user typed something into it).
+const Parsed = struct {
+    disk: Disk,
+    fn deinit(self: *Parsed, gpa: std.mem.Allocator) void {
+        std.zon.parse.free(gpa, self.disk);
+    }
+};
+
+fn readDisk(gpa: std.mem.Allocator, path: []const u8) ?Parsed {
+    const src = std.fs.cwd().readFileAllocOptions(
+        gpa,
+        path,
+        1 << 20,
+        null,
+        .of(u8),
+        0,
+    ) catch return null;
+    defer gpa.free(src);
+    var diag: std.zon.parse.Diagnostics = .{};
+    defer diag.deinit(gpa);
+    const raw = std.zon.parse.fromSlice(Disk, gpa, src, &diag, .{
+        .ignore_unknown_fields = true,
+    }) catch {
+        std.debug.print("config: {s}: parse failed — using defaults\n", .{path});
+        return null;
+    };
+    return .{ .disk = raw };
+}
+
+/// m64's rule for THE RECENT LIST: listed means READABLE — opened for
+/// reading right now, not merely present (a file whose permissions
+/// changed is as gone as a deleted one).
+pub fn fileReadable(path: []const u8) bool {
+    const f = std.fs.cwd().openFile(path, .{}) catch return false;
+    f.close();
+    return true;
 }
 
 fn setIf(cfg: *Config, ctx: Context, val: []const u8) void {
@@ -233,4 +436,91 @@ fn configPath(buf: *[std.fs.max_path_bytes]u8) ?[]u8 {
     var hbuf: [std.fs.max_path_bytes]u8 = undefined;
     const home = homeDir(&hbuf) orelse return null;
     return std.fmt.bufPrint(buf, "{s}/.config/duet/config.zon", .{home}) catch null;
+}
+
+// ---------------------------------------------------------------- tests
+
+const tst = std.testing;
+
+fn listIs(cfg: *const Config, want: []const []const u8) !void {
+    try tst.expectEqual(want.len, cfg.recent_n);
+    for (want, cfg.recentList()) |w, got| try tst.expectEqualStrings(w, got);
+}
+
+test "XXXIII: the recent list is newest first, moves a repeat to the top, and keeps twelve" {
+    var cfg = Config{ .gpa = tst.allocator };
+    defer cfg.deinit();
+    cfg.pushRecent("/a.zon");
+    cfg.pushRecent("/b.it");
+    cfg.pushRecent("/c.swm");
+    try listIs(&cfg, &.{ "/c.swm", "/b.it", "/a.zon" });
+    // reopening one MOVES it, never lists it twice
+    cfg.pushRecent("/a.zon");
+    try listIs(&cfg, &.{ "/a.zon", "/c.swm", "/b.it" });
+    cfg.pushRecent(""); // nothing to remember
+    try tst.expectEqual(@as(usize, 3), cfg.recent_n);
+    // past twelve the OLDEST falls off the end
+    var buf: [16]u8 = undefined;
+    for (0..N_RECENT) |i| cfg.pushRecent(std.fmt.bufPrint(&buf, "/n{d}.it", .{i}) catch unreachable);
+    try tst.expectEqual(@as(usize, N_RECENT), cfg.recent_n);
+    try tst.expectEqualStrings("/n11.it", cfg.recentList()[0]);
+    try tst.expectEqualStrings("/n0.it", cfg.recentList()[N_RECENT - 1]);
+    for (cfg.recentList()) |p| try tst.expect(!std.mem.eql(u8, p, "/a.zon"));
+}
+
+test "XXXIII: DEL takes one entry out, and the prune drops what cannot be read" {
+    var cfg = Config{ .gpa = tst.allocator };
+    defer cfg.deinit();
+    cfg.pushRecent("/gone.it");
+    cfg.pushRecent("/here.zon");
+    cfg.pushRecent("/gone2.swm");
+    cfg.dropRecent("/here.zon");
+    try listIs(&cfg, &.{ "/gone2.swm", "/gone.it" });
+    cfg.dropRecent("/not-listed.it"); // a no-op, not an error
+    try tst.expectEqual(@as(usize, 2), cfg.recent_n);
+
+    cfg.pushRecent("/here.zon");
+    const R = struct {
+        fn readable(p: []const u8) bool {
+            return std.mem.indexOf(u8, p, "gone") == null;
+        }
+    };
+    try tst.expectEqual(@as(usize, 2), cfg.pruneRecent(&R.readable));
+    try listIs(&cfg, &.{"/here.zon"});
+}
+
+test "XXXIII: a fixture list is this run's own - pushed to in memory, never saved" {
+    var cfg = Config{ .gpa = tst.allocator };
+    defer cfg.deinit();
+    cfg.fixRecent(&.{ "/x.zon", "/y.it" });
+    try tst.expect(cfg.recent_fixed);
+    // noteRecent/forgetRecent take the fixture road: no reload, no save
+    // (a save here would write the test runner's own $HOME config)
+    cfg.noteRecent("/y.it");
+    try listIs(&cfg, &.{ "/y.it", "/x.zon" });
+    cfg.forgetRecent("/x.zon");
+    try listIs(&cfg, &.{"/y.it"});
+}
+
+test "XXXIII: the list survives the config's own text, slot for slot" {
+    const gpa = tst.allocator;
+    var cfg = Config{ .gpa = gpa };
+    defer cfg.deinit();
+    cfg.pushRecent("/one.it");
+    cfg.pushRecent("/two.zon");
+    var disk: Disk = .{};
+    inline for (0..N_RECENT) |i| {
+        @field(disk.recent, recentField(i)) = if (i < cfg.recent_n) cfg.recent[i] else "";
+    }
+    var aw = std.Io.Writer.Allocating.init(gpa);
+    defer aw.deinit();
+    try std.zon.stringify.serialize(disk, .{}, &aw.writer);
+    const src = try gpa.dupeZ(u8, aw.writer.buffered());
+    defer gpa.free(src);
+    const raw = try std.zon.parse.fromSlice(Disk, gpa, src, null, .{ .ignore_unknown_fields = true });
+    defer std.zon.parse.free(gpa, raw);
+    var back = Config{ .gpa = gpa };
+    defer back.deinit();
+    back.takeRecent(raw);
+    try listIs(&back, &.{ "/two.zon", "/one.it" });
 }
