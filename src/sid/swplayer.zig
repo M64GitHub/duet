@@ -155,6 +155,14 @@ pub const SwPlayer = struct {
     /// F8, a subtune change) leaves the mode.
     pattern_request: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     pattern_req: [MAX_TRACKS]u8 = @splat(1),
+    /// F7's PLAY FROM A POSITION (s179, the SWM SONG face): the UI
+    /// writes `seq_req` — ONE orderlist position for every track,
+    /// SID-Wizard's Shift+SPACE (all play-marks on the cursor's row) —
+    /// then release-stores the flag; the drain acq_rel-swaps it before
+    /// it reads the byte (the `pattern_req` idiom, one byte wide).
+    /// `startAt` is what the drain runs.
+    seq_request: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    seq_req: u8 = 0,
     /// Audio-thread state: advanceSequence loops instead of walking.
     pattern_mode: bool = false,
     /// Per-track audible position (the ui_* latches, not the raw
@@ -291,6 +299,49 @@ pub const SwPlayer = struct {
         t.halted = true;
     }
 
+    /// PLAY FROM A POSITION (s179): INITER, then every track starts at
+    /// orderlist entry `pos` of the current subtune instead of entry 0,
+    /// row 00 — SID-Wizard's F2 after Shift+SPACE put every track's
+    /// play-mark on one row. Position 0 IS the plain start.
+    ///
+    /// The entries BEFORE `pos` still count where they are orderlist FX
+    /// — transpose, main volume, track tempo, the last of each winning —
+    /// the way SW 1.97's F2 *"checks the orderlist for preceeding
+    /// orderlist-effects"* (its ChangeLog). Pattern FX before `pos` are
+    /// not replayed (SW's F2 does not either). From `pos` on the walk is
+    /// the song's own (`advanceSequence`): an FX applies, a `$FF` jumps,
+    /// a `$FE` halts — so a track whose list ENDS before `pos` does what
+    /// it would do when the song got there: loop where its jump says, or
+    /// stay silent. Indexes are BYTES, which is also the matrix's row
+    /// number: the only two-byte entry is the `$FF` that ends a list.
+    pub fn startAt(self: *SwPlayer, pos: u8) void {
+        self.setSubtune(self.subtune);
+        if (pos == 0) return;
+        for (self.tracks[0..self.n_tracks]) |*t| {
+            // a list that opens on its end primes halted, and a later
+            // start cannot find anything in it either
+            if (t.halted) continue;
+            const seq = self.module.sequences[t.seq_idx];
+            var y: usize = 0;
+            while (y < pos) : (y += 1) {
+                const v = if (y < seq.len) seq[y] else 0xFE;
+                if (v == 0xFE or v == 0xFF) break; // the list ended first
+                if (v >= 0x80) self.seqFx(t, v);
+            }
+            if (y == 0) continue; // unreachable past the halted guard
+            // advanceSequence starts one past seq_pos
+            t.seq_pos = @intCast(y - 1);
+            self.advanceSequence(t);
+            t.transp = t.transp2; // the start's transpose applies at once, as primeTrack's
+            t.fetch_row = 0;
+            t.ui_row = 0;
+            t.fetch_ptn = t.cur_ptn;
+            t.ui_ptn = t.cur_ptn;
+            t.fetch_seq = t.seq_pos;
+            t.ui_seq = t.seq_pos;
+        }
+    }
+
     fn tempoAt(self: *const SwPlayer, idx: u8) u8 {
         return self.tempo_tbl[@min(idx, self.tempo_tbl.len - 1)];
     }
@@ -349,6 +400,12 @@ pub const SwPlayer = struct {
                 tr.fetch_row = 0;
                 tr.ui_row = 0;
             }
+        }
+        // a position after a pattern loop in the same call wins over it
+        // (the later verb); the full reset below still wins over both
+        if (self.seq_request.swap(false, .acq_rel)) {
+            self.startAt(self.seq_req);
+            silence(self, e);
         }
         if (self.reset_request.swap(false, .acq_rel)) {
             self.setSubtune(self.subtune);
@@ -1249,6 +1306,92 @@ test "pattern mode: the combination loops polymetrically, reset leaves it" {
     p.reset_request.store(true, .release);
     p.playerCall(&fe);
     try std.testing.expect(!p.pattern_mode);
+}
+
+// F7 ON THE SWM SONG FACE (s179, m64: *"place the cursor on a row and
+// start from there"*): every track starts at ONE orderlist position —
+// SID-Wizard's Shift+SPACE then F2. The orderlist FX before it still
+// count; a position landing ON an FX applies it and plays the phrase
+// after; a track whose list ends first follows its own end (a jump
+// loops, an END halts); position 0 is the plain start.
+test "s179: startAt puts every track on one orderlist position" {
+    const gpa = std.testing.allocator;
+    const mod = try swmod.createTemplate(gpa, 1);
+    defer mod.deinit();
+    // track 1: 01, TRANSPOSE +2, 02, 03, then a jump back to 00
+    try std.testing.expect(mod.setSeq(0, &[_]u8{ 0x01, 0x92, 0x02, 0x03, 0xFF, 0x00 }));
+    // track 2: four phrases and a loop — a TRACK TEMPO before row 2
+    try std.testing.expect(mod.setSeq(1, &[_]u8{ 0x04, 0xB3, 0x05, 0x06, 0xFF, 0x00 }));
+    // track 3: one phrase and an END
+    try std.testing.expect(mod.setSeq(2, &[_]u8{ 0x07, 0xFE }));
+
+    var p = SwPlayer.init(mod, 0);
+
+    // ROW 2: track 1 on phrase 02 with the transpose before it applied,
+    // track 2 on 05 with its tempo pending, track 3 past its END: silent
+    p.startAt(2);
+    try std.testing.expectEqual(@as(u8, 2), p.tracks[0].seq_pos);
+    try std.testing.expectEqual(@as(u8, 2), p.tracks[0].cur_ptn);
+    try std.testing.expectEqual(@as(u8, 2), p.tracks[0].transp);
+    try std.testing.expectEqual(@as(u8, 0), p.tracks[0].ptn_pos);
+    try std.testing.expectEqual(@as(u8, 5), p.tracks[1].cur_ptn);
+    try std.testing.expectEqual(@as(u8, 3), p.tracks[1].seq_tempo);
+    try std.testing.expect(!p.tracks[0].halted);
+    try std.testing.expect(p.tracks[2].halted);
+    // ... and the playhead the UI reads says the same before a sound
+    try std.testing.expectEqual(@as(u8, 2), p.tracks[0].ui_seq);
+    try std.testing.expectEqual(@as(u8, 2), p.tracks[0].ui_ptn);
+
+    // ROW 1 stands on the TRANSPOSE: it applies, the phrase after plays
+    p.startAt(1);
+    try std.testing.expectEqual(@as(u8, 2), p.tracks[0].seq_pos);
+    try std.testing.expectEqual(@as(u8, 2), p.tracks[0].transp);
+    try std.testing.expect(p.tracks[2].halted); // row 1 IS its END
+
+    // PAST track 1's end its jump loops it to the top — with the
+    // transpose it passed on the way, as the song would have it there
+    p.startAt(9);
+    try std.testing.expectEqual(@as(u8, 0), p.tracks[0].seq_pos);
+    try std.testing.expectEqual(@as(u8, 1), p.tracks[0].cur_ptn);
+    try std.testing.expectEqual(@as(u8, 2), p.tracks[0].transp);
+
+    // ROW 0 is F5's start, field for field where it counts
+    p.startAt(0);
+    for (0..3) |t| try std.testing.expectEqual(@as(u8, 0), p.tracks[t].seq_pos);
+    try std.testing.expectEqual(@as(u8, 0), p.tracks[0].transp);
+    try std.testing.expect(!p.tracks[2].halted);
+}
+
+// ... and through the request the UI raises: the drain lands the
+// position, the transport plays from it, and the published playhead
+// stays on that row's phrases until they end.
+test "s179: seq_request plays from the position, and a reset still wins" {
+    const gpa = std.testing.allocator;
+    const mod = try swmod.createTemplate(gpa, 1);
+    defer mod.deinit();
+    try std.testing.expect(mod.setSeq(0, &[_]u8{ 0x01, 0x02, 0x03, 0xFF, 0x00 }));
+    try std.testing.expect(mod.setSeq(1, &[_]u8{ 0x01, 0x02, 0x03, 0xFF, 0x00 }));
+    try std.testing.expect(mod.setSeq(2, &[_]u8{ 0x01, 0x02, 0x03, 0xFF, 0x00 }));
+
+    var p = SwPlayer.init(mod, 0);
+    var fe = FakeEngine{};
+    p.seq_req = 2;
+    p.seq_request.store(true, .release);
+    p.playing.store(true, .release);
+    var i: u32 = 0;
+    while (i < 20) : (i += 1) p.playerCall(&fe);
+    try std.testing.expect(!p.seq_request.load(.acquire));
+    for (0..3) |t| {
+        try std.testing.expectEqual(@as(u8, 2), p.trackPub(t).seq);
+        try std.testing.expectEqual(@as(u8, 3), p.trackPub(t).ptn);
+    }
+
+    // both in one call: the full reset (F5) wins the tie
+    p.seq_req = 1;
+    p.seq_request.store(true, .release);
+    p.reset_request.store(true, .release);
+    p.playerCall(&fe);
+    for (0..3) |t| try std.testing.expectEqual(@as(u8, 0), p.tracks[t].seq_pos);
 }
 
 test "all vendored tunes run 10s without tripping safety checks" {

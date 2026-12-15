@@ -1109,7 +1109,8 @@ pub const Engine = struct {
     /// An Engine with nothing to play has ended already.
     pub fn ended(self: *const Engine) bool {
         if (self.player) |p| return p.ended and !p.restartPending();
-        if (self.sw_player) |sp| return sp.ended() and !sp.reset_request.load(.acquire);
+        if (self.sw_player) |sp| return sp.ended() and !sp.reset_request.load(.acquire) and
+            !sp.seq_request.load(.acquire);
         return true;
     }
 
@@ -1161,7 +1162,8 @@ pub const Engine = struct {
     /// ends the song as it would mid-song) and lands on `row` (XXI.d
     /// packs the row; the tracker's song-page F7 asks for 0). The SWM
     /// half of a co-play resets with it, so the duet stays
-    /// deterministic; a standalone SWM plays from its top.
+    /// deterministic; a standalone SWM plays from its top (its own
+    /// position verb is `playSwFrom`).
     pub fn playFrom(self: *Engine, order: u16, row: u16) void {
         if (self.player) |p| {
             p.order_request.store((@as(u32, order) + 1) | (@as(u32, row) << 16), .release);
@@ -1172,6 +1174,23 @@ pub const Engine = struct {
             sp.playing.store(true, .release);
         }
         self.paused.store(false, .release);
+    }
+
+    /// PLAY FROM A POSITION, a standalone SWM's (s179 — F7 on the SWM
+    /// SONG face): every track starts at orderlist entry `pos` of the
+    /// subtune `sw_player.subtune` names, row 00 — SID-Wizard's
+    /// Shift+SPACE then F2, the orderlist FX before `pos` counted
+    /// (`SwPlayer.startAt`). In a co-play the IT is the clock and
+    /// `playFrom` is the verb, so with an IT player this one does
+    /// nothing and answers false; so does an Engine with no SWM.
+    pub fn playSwFrom(self: *Engine, pos: u8) bool {
+        if (self.player != null) return false;
+        const sp = self.sw_player orelse return false;
+        sp.seq_req = pos;
+        sp.seq_request.store(true, .release);
+        sp.playing.store(true, .release);
+        self.paused.store(false, .release);
+        return true;
     }
 
     /// Loop ONE IT pattern from `row` (F6's IT half; `startPatternAt`

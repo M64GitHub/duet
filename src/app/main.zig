@@ -23775,6 +23775,9 @@ fn runSession(
                             // want to hear is the transition INTO the
                             // section you are looking at. Everywhere
                             // else it keeps meaning "carry on".
+                            // s179 (m64): the SWM SONG face of a lone
+                            // .swm speaks it too — the cursor's ROW is
+                            // the mark, for every track at once.
                             .play_resume => {
                                 if (sw_player == null and itPlacesNothing(sess)) {
                                     st.setStatusImportant(EMPTY_ORDERS_MSG);
@@ -23787,6 +23790,15 @@ fn runSession(
                                     // the verb resets a co-play's SW half
                                     // with it — the duet stays deterministic
                                     sess.eng.playFrom(@intCast(st.song.order), 0);
+                                } else if (st.page() == .song_swm and player_inst == null and
+                                    sess.eng.playSwFrom(@intCast(@min(st.seq_pos, 0xFF))))
+                                {
+                                    play_t_carry = 0;
+                                    play_t_anchor = audio.state.frames.load(.monotonic);
+                                    var fb: [48]u8 = undefined;
+                                    st.setStatus(std.fmt.bufPrint(&fb, "F7: playing from POS {X:0>2}", .{
+                                        @min(st.seq_pos, 0xFF),
+                                    }) catch "F7: playing from the cursor's row");
                                 } else sess.eng.playOn();
                             },
                             .play_pattern => {

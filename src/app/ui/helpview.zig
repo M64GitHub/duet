@@ -763,6 +763,9 @@ fn drawSong(p: *Pane, lx: usize, rx: usize, top: usize) void {
     y += 1;
     fixed(p, rx, y, "SH+ENTER", "the WHOLE ROW on the grid");
     y += 1;
+    // s179: the IT list's "F7 play the song FROM HERE", one face over
+    fixed(p, rx, y, "F7", "play from THIS row");
+    y += 1;
     fixed(p, rx, y, "^P", "that list, from any cell");
     y += 1;
     fixed(p, rx, y, "SH+ARR", "count up/down (1 / 10)");
