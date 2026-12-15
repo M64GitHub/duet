@@ -469,6 +469,17 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     var render_fade: u32 = 0; // --fade N: cos^2 tail over the last N s
     var render_bare = false; // --bare: the honesty switch, headless
     var render_stems = false; // --stems: one wav per console strip
+    // THE FILE'S LEVEL (s178, ultimon's ask): `--normalize` (the sheet's
+    // flag, read from sheet_opts) or `--gain <dB>` multiplies the FILE,
+    // never the mix — SETTLED § THE LEVEL LAW stays as it is
+    var render_gain_db: ?f32 = null;
+    // --rate (s178): the render's rate; the sheet keeps its own 44100 default
+    var render_rate: u32 = SAMPLE_RATE;
+    var rate_typed = false;
+    // a --wav-sheet-only option, named, so another mode refuses it instead
+    // of parsing it and dropping it (s178: `--render --normalize` used to
+    // run without a word and write a file at the mix's level)
+    var sheet_only: ?[]const u8 = null;
     var bounce_block_arg: ?[]const u8 = null; // M39: --bounce-block spec
     var bounce_tail_secs: f32 = 0; // M39: --tail ring-out seconds
     var bounce_tail_set = false; // ... and whether the flag was given at all
@@ -627,6 +638,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
         {
             if (i + 1 >= args.len) return usageError("--wav-sheet's option needs a value");
             const v = args[i + 1];
+            if (!std.mem.eql(u8, a, "--rate")) sheet_only = a;
             if (std.mem.eql(u8, a, "--ins")) {
                 sheet_ins = wavsheet.parseIns(v) orelse return usageError("--ins P01|I01|S01|D01|K01 (the slot in hex)");
             } else if (std.mem.eql(u8, a, "--notes")) {
@@ -644,14 +656,28 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             } else {
                 sheet_opts.rate = std.fmt.parseInt(u32, v, 10) catch 0;
                 if (sheet_opts.rate != 44100 and sheet_opts.rate != 48000) return usageError("--rate 44100|48000");
+                // one word, two modes: the sheet's rate and the render's
+                render_rate = sheet_opts.rate;
+                rate_typed = true;
             }
             i += 1;
         } else if (std.mem.eql(u8, a, "--mono")) {
             sheet_opts.mono = true;
+            sheet_only = a;
         } else if (std.mem.eql(u8, a, "--normalize")) {
+            // the sheet's, and since s178 the render's: one gain to -1 dBFS
             sheet_opts.normalize = true;
+        } else if (std.mem.eql(u8, a, "--gain")) {
+            // s178: a fixed gain on the render's file, in dB (+12, -3.5)
+            if (i + 1 >= args.len) return usageError("--gain <dB> (e.g. 12 or -3.5)");
+            const g = std.fmt.parseFloat(f32, args[i + 1]) catch
+                return usageError("--gain <dB> (e.g. 12 or -3.5)");
+            if (!(g >= -60 and g <= 60)) return usageError("--gain <dB>: -60 to +60");
+            render_gain_db = g;
+            i += 1;
         } else if (std.mem.eql(u8, a, "--markers")) {
             sheet_opts.markers = true; // XXXI ruling 10: the M8's slice cue points
+            sheet_only = a;
         } else if (std.mem.eql(u8, a, "--subtune")) {
             if (i + 1 >= args.len) return usageError("--subtune <n> (0-based)");
             subtune = try std.fmt.parseInt(u8, args[i + 1], 10);
@@ -712,6 +738,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             if (std.mem.indexOfScalar(u8, v, '/') != null or std.mem.eql(u8, v, "none") or std.mem.eql(u8, v, "--")) {
                 sheet_opts.tail = duet.sheet.Value.parse(v) orelse
                     return usageError("--tail none|1/16|1/8|1/4|1/2|1/1|2/1 .. 64/1 (a wav sheet)");
+                sheet_only = "--tail <note value>";
             } else {
                 bounce_tail_secs = std.fmt.parseFloat(f32, v) catch
                     return usageError("--tail <seconds> (a block bounce) or <1/16..64/1|none> (a wav sheet)");
@@ -1287,6 +1314,27 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     // never reads it, both used to pass without a word
     if (bounce_tail_set and bounce_block_arg == null)
         return usageError("--tail needs --bounce-block (a whole-song render ends with --fade / --seconds)");
+    // s178: an option some other mode would only parse and drop is refused
+    // by name — ultimon's `--render --normalize` once wrote a file at the
+    // mix's level without a word
+    {
+        const is_sheet = mode == .wav_sheet;
+        const is_render = mode == .render;
+        const is_trace = mode == .dust_trace or mode == .dusk_trace or mode == .it_trace;
+        var eb: [160]u8 = undefined;
+        if (sheet_only) |f| if (!is_sheet)
+            return usageError(std.fmt.bufPrint(&eb, "{s} is a --wav-sheet option{s}", .{
+                f, @as([]const u8, if (is_render and std.mem.eql(u8, f, "--mono")) " - --render writes stereo, at the mix's own pan" else ""),
+            }) catch "a --wav-sheet option outside --wav-sheet");
+        if (sheet_opts.normalize and !is_sheet and !is_render)
+            return usageError("--normalize is a --render / --wav-sheet option (it changes the file they write)");
+        if (render_gain_db != null and !is_render)
+            return usageError("--gain is a --render option (the wav sheet has --normalize)");
+        if (render_gain_db != null and sheet_opts.normalize)
+            return usageError("--gain or --normalize: the file gets one gain, not both");
+        if (rate_typed and !is_sheet and !is_render and !is_trace)
+            return usageError("--rate is a --render / --wav-sheet option (and the traces' clock)");
+    }
     if (bounce_block_arg != null and mode != .render and mode != .dust_trace and mode != .dusk_trace and mode != .it_trace)
         return usageError("--bounce-block is a --render modifier (also --dust-trace / --dusk-trace / --it-trace) - the live twin is ^B on the pattern page");
 
@@ -1846,10 +1894,12 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             // chords and BOTH synth banks (song data: `--bare` keeps
             // them), the room and the saved SID mutes unless `--bare`,
             // the honesty switch, strips them.
+            // --rate (s178): 48000 unless the line says 44100 — the
+            // Engine takes any rate (the wav sheet renders at 44100)
             var spec = render.Spec{
-                .sample_rate = SAMPLE_RATE,
-                .max_frames = @as(u64, render_seconds) * SAMPLE_RATE,
-                .fade_frames = @as(u64, render_fade) * SAMPLE_RATE,
+                .sample_rate = render_rate,
+                .max_frames = @as(u64, render_seconds) * render_rate,
+                .fade_frames = @as(u64, render_fade) * render_rate,
                 .song = song,
                 .bare = render_bare,
             };
@@ -1883,7 +1933,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 sc.row0 = bb.r0;
                 sc.row1 = bb.r1;
                 sc.tail_frames = @intFromFloat(@max(0.0, bounce_tail_secs) *
-                    @as(f32, @floatFromInt(SAMPLE_RATE)));
+                    @as(f32, @floatFromInt(render_rate)));
                 spec.scope = sc;
             }
             if (mode == .dust_trace or mode == .dusk_trace or mode == .it_trace) {
@@ -1898,6 +1948,12 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 render_path.?,
                 song.sid_chan_count,
                 render_stems,
+                if (sheet_opts.normalize)
+                    .normalize
+                else if (render_gain_db) |g|
+                    .{ .gain_db = g }
+                else
+                    .none,
                 dust_trace_path,
                 dusk_trace_path,
                 it_trace_path,
@@ -2168,8 +2224,40 @@ fn printRenderLine(
     } else {
         std.debug.print("rendered {d:.2}s  peak {d:.3}  -> {s}\n", .{ secs, st.peak, path });
     }
-    if (st.clips > 0)
-        std.debug.print("  {d} samples clipped — the mixer's DYN limiter would prevent this\n", .{st.clips});
+}
+
+/// 20·log10, for the level line (`x` > 0).
+fn dbOf(x: f32) f64 {
+    return 20.0 * std.math.log10(@as(f64, x));
+}
+
+/// "+" for a gain of 0 dB or more: std.fmt has no sign flag.
+fn signStr(db: f64) []const u8 {
+    return if (db >= 0) "+" else "";
+}
+
+/// THE FILE'S LEVEL (s178), under the render line: peak and RMS in dBFS
+/// as the file holds them (the RMS over every sample of both channels,
+/// 20·log10 of it, a full-scale square at 0), and the gain the line asked
+/// for. Worded so the render line's `peak <n>` stays the one number a tool
+/// reads (dust-ab, dusk-ab, battery-check). Then the clip count.
+fn printLevelLine(level: wavfile.Level, gain: f32, peak: f32, rms: f32, clips: u64) void {
+    var gbuf: [48]u8 = undefined;
+    const why: []const u8 = switch (level) {
+        .none => "",
+        .normalize => blk: {
+            const d = dbOf(gain);
+            break :blk std.fmt.bufPrint(&gbuf, " (--normalize: {s}{d:.1} dB)", .{ signStr(d), d }) catch "";
+        },
+        .gain_db => |d| std.fmt.bufPrint(&gbuf, " (--gain {s}{d:.1} dB)", .{ signStr(d), d }) catch "",
+    };
+    if (peak > 0) {
+        std.debug.print("  level: {d:.1} dBFS peak, {d:.1} dBFS RMS{s}\n", .{ dbOf(peak), dbOf(rms), why });
+    } else std.debug.print("  level: silent\n", .{});
+    if (clips > 0) switch (level) {
+        .gain_db => std.debug.print("  {d} samples clipped - lower --gain, or use --normalize\n", .{clips}),
+        else => std.debug.print("  {d} samples clipped — the mixer's DYN limiter would prevent this\n", .{clips}),
+    };
 }
 
 /// The CLI bounce: the mix, then (--stems) one fresh job per console
@@ -2180,12 +2268,31 @@ fn runRenderCli(
     path: []const u8,
     sid_chan_count: usize,
     stems: bool,
+    level: wavfile.Level,
     dust_trace_path: ?[]const u8,
     dusk_trace_path: ?[]const u8,
     it_trace_path: ?[]const u8,
     it_trace_chans: u64,
 ) !void {
     var spec = spec_in;
+    // THE FILE'S LEVEL (s178): --normalize renders TWICE. The first pass
+    // goes to the discard sink and reads the job's own peak (post-fade:
+    // what the file would hold); the second writes through the gain. A
+    // render is a pure function of the document (lib-ab pins it), so the
+    // second pass peaks at exactly the first's times the gain, and that is
+    // checked before the file is kept. Rendering twice instead of holding
+    // the render keeps the memory flat at any length (the 10-minute cap is
+    // 230 MB of f32) and puts the gain in float, BEFORE the PCM16 law —
+    // scaling the 16-bit file after would lift its noise floor with it.
+    var peak1: f32 = 0;
+    if (level == .normalize) {
+        var s1 = spec;
+        s1.sink = render.discard;
+        const j1 = try render.Job.create(allocator, s1);
+        defer j1.destroy();
+        peak1 = (try j1.runToEnd()).peak;
+    }
+    const gain = level.gain(peak1);
     {
         // the sinks OUTLIVE the job (declared first, freed last): a
         // job's graph may write a register on its way down, and a
@@ -2200,7 +2307,11 @@ fn runRenderCli(
         // THE WAV (XXI.e): the library renders to a FileSink the app
         // owns — --render is pcm16. A failed render deletes the partial.
         var fs = try wavfile.FileSink.begin(path, spec.sample_rate, .pcm16, 2);
-        spec.sink = fs.sink();
+        // the gain in front of the PCM16 law (s178): 1 unless --normalize
+        // or --gain, and 1 is the samples untouched — the default file is
+        // byte-identical to the one the job wrote straight to the FileSink
+        var gs = wavfile.GainSink{ .inner = fs.sink(), .gain = gain };
+        spec.sink = gs.sink();
         const job = try render.Job.create(allocator, spec);
         defer job.destroy();
         if (dust_trace_path != null) try sink.install(job);
@@ -2210,11 +2321,24 @@ fn runRenderCli(
             fs.abort();
             return e;
         };
+        if (level == .normalize and gs.peak != peak1 * gain) {
+            fs.abort();
+            std.debug.print("--normalize: the second pass peaked at {d:.6}, the first promised {d:.6} - the render did not repeat itself; nothing written\n", .{
+                gs.peak, peak1 * gain,
+            });
+            std.process.exit(1);
+        }
         fs.finish() catch |e| {
             fs.abort();
             return e;
         };
-        printRenderLine(&spec, st, sid_chan_count, path);
+        // the receipt describes the FILE (the job's own rule, one sink
+        // further on): its peak and clips are the gain sink's
+        var file_st = st;
+        file_st.peak = gs.peak;
+        file_st.clips = gs.clips;
+        printRenderLine(&spec, file_st, sid_chan_count, path);
+        printLevelLine(level, gain, gs.peak, gs.rms(), gs.clips);
         // the MIX carries the trace; --stems' per-strip jobs re-render
         // and would tell the same story once per file
         if (dust_trace_path) |tp| try sink.finish(&spec, st, tp);
@@ -2249,13 +2373,13 @@ fn runRenderCli(
     var c: u8 = 0;
     while (c < it_ch) : (c += 1) {
         const label = try std.fmt.bufPrint(&lbuf, "CH{d:0>2}", .{c + 1});
-        try runStemJob(allocator, &stem_spec, dir, idx, label, .{ .chan = c }, &pbuf);
+        try runStemJob(allocator, &stem_spec, dir, idx, label, .{ .chan = c }, &pbuf, gain);
         idx += 1;
     }
     for (chips, 0..) |on, k| {
         if (!on) continue;
         const label = try std.fmt.bufPrint(&lbuf, "SID{d}", .{k + 1});
-        try runStemJob(allocator, &stem_spec, dir, idx, label, .{ .chip = @intCast(k) }, &pbuf);
+        try runStemJob(allocator, &stem_spec, dir, idx, label, .{ .chip = @intCast(k) }, &pbuf, gain);
         idx += 1;
     }
     // ... and DUST's armed slots (XIII.b+): a slot is a whole reSID and
@@ -2266,7 +2390,7 @@ fn runRenderCli(
         for (doc.rig.dust, 0..) |d, k| {
             if (!d.on) continue;
             const label = try std.fmt.bufPrint(&lbuf, "DUST{d}", .{k + 1});
-            try runStemJob(allocator, &stem_spec, dir, idx, label, .{ .syn = @intCast(k) }, &pbuf);
+            try runStemJob(allocator, &stem_spec, dir, idx, label, .{ .syn = @intCast(k) }, &pbuf, gain);
             idx += 1;
         }
         // XIV.b+ — DUSK's armed slots, the same law: a stereo stem out
@@ -2274,11 +2398,15 @@ fn runRenderCli(
         for (doc.rig.dusk, 0..) |d, k| {
             if (!d.on) continue;
             const label = try std.fmt.bufPrint(&lbuf, "DUSK{d}", .{k + 1});
-            try runStemJob(allocator, &stem_spec, dir, idx, label, .{ .dusk = @intCast(k) }, &pbuf);
+            try runStemJob(allocator, &stem_spec, dir, idx, label, .{ .dusk = @intCast(k) }, &pbuf, gain);
             idx += 1;
         }
     }
     std.debug.print("stems: {d} wavs -> {s}/ (each stem skips the master DYN, the DRIVE and every DUCK - the nonlinear stages)\n", .{ idx - 1, dir });
+    if (gain != 1) {
+        const d = dbOf(gain);
+        std.debug.print("  every stem carries the mix's gain, {s}{d:.1} dB, so the set still sums to the file\n", .{ signStr(d), d });
+    }
 }
 
 fn runStemJob(
@@ -2289,12 +2417,15 @@ fn runStemJob(
     label: []const u8,
     solo: render.Solo,
     pbuf: []u8,
+    gain: f32,
 ) !void {
     var spec = base.*;
     spec.solo = solo;
     const path = try std.fmt.bufPrint(pbuf, "{s}/{d:0>2}-{s}.wav", .{ dir, idx, label });
     var fs = try wavfile.FileSink.begin(path, spec.sample_rate, .pcm16, 2);
-    spec.sink = fs.sink();
+    // the MIX's gain (s178), never a stem's own: the stems sum to the file
+    var gs = wavfile.GainSink{ .inner = fs.sink(), .gain = gain };
+    spec.sink = gs.sink();
     const job = try render.Job.create(allocator, spec);
     defer job.destroy();
     const st = job.runToEnd() catch |e| {
@@ -2307,7 +2438,7 @@ fn runStemJob(
     };
     const secs = @as(f64, @floatFromInt(st.frames)) /
         @as(f64, @floatFromInt(spec.sample_rate));
-    std.debug.print("  stem {d:0>2} {s}  {d:.2}s  peak {d:.3}\n", .{ idx, label, secs, st.peak });
+    std.debug.print("  stem {d:0>2} {s}  {d:.2}s  peak {d:.3}\n", .{ idx, label, secs, gs.peak });
 }
 
 /// XIII.f — THE DUST TRACE. The write funnel has carried WHO-WROTE-THAT
@@ -4857,6 +4988,11 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --fade <n>           cos^2 fade over the render's last n seconds
         \\  --bare               render the engines alone: no mixer, no saved SID mutes
         \\  --stems              also write every mixer strip -> <out>-stems/
+        \\  --normalize          one gain on the file: its peak at -1 dBFS (it renders
+        \\                       twice; the mix and its levels stay as they are)
+        \\  --gain <dB>          a fixed gain on the file instead (12, -3.5); the
+        \\                       stems carry the same gain as the mix
+        \\  --rate <hz>          48000 (default) or 44100
         \\  --bounce-block <P:R0-R1[:C0-C1]>
         \\                       render one block only: pattern and rows in HEX (the
         \\                       grid's numbers), channels DECIMAL, 1-based (the

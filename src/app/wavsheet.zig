@@ -144,8 +144,9 @@ pub const Result = struct {
     gain: f32,
 };
 
-/// NORMALIZE's target: −1 dBFS, linear.
-pub const NORM_TARGET: f32 = 0.891;
+/// NORMALIZE's target: −1 dBFS, linear — the render's `--normalize` too
+/// (s178), so the one constant lives with the file roads.
+pub const NORM_TARGET = wavfile.NORM_TARGET;
 
 /// What the file gets on top of the rendered slices (the dialog's
 /// write-time knobs; a change to one of these never re-renders).
