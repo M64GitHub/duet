@@ -236,6 +236,7 @@ const Mode = union(enum) {
     swi_test: ?[]const u8, // optional wav path; null = live playback
     swi_dump,
     swm_trace: []const u8, // register-trace output path
+    swm_rows, // s178: the play position as text alone (path rides swm_rows_path)
     dust_trace, // XIII.f: DUST's attributed write stream (path rides dust_trace_path)
     dusk_trace, // XIV.g: DUSK's attributed event stream (path rides dusk_trace_path)
     it_trace, // XXVII.b: the IT player's decision stream (path rides it_trace_path)
@@ -495,6 +496,10 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     // line for the channels --it-trace-chan names (decimal, 1-based)
     var it_trace_path: ?[]const u8 = null;
     var it_trace_chans: u64 = 0;
+    // --swm-rows (s178, ultimon's ask): the SW player's position as text,
+    // one line a row, in --swm-trace's own call numbers. A MODIFIER on
+    // --swm-trace (one run, both files) and a mode of its own without it.
+    var swm_rows_path: ?[]const u8 = null;
     var swi_dir: ?[]const u8 = null;
     var start_page: hud.Page = .pattern;
     // Did a FLAG name the first screen? A bare launch lands on the
@@ -889,8 +894,11 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             } };
             i += 2;
         } else if (std.mem.eql(u8, a, "--dump-pat")) {
-            if (i + 1 >= args.len) return usageError("--dump-pat <pattern#> <song.it>");
-            mode = .{ .dump_pat = try std.fmt.parseInt(usize, args[i + 1], 10) };
+            // HEX, as the grid shows a pattern (s178, ultimon's ask): the
+            // CLI's other pattern numbers are hex too (--bounce-block, --ins)
+            if (i + 1 >= args.len) return usageError("--dump-pat <pattern, hex> <song>");
+            mode = .{ .dump_pat = parseHexArg(args[i + 1]) orelse
+                return usageError("--dump-pat <pattern>: hex, as the grid shows it (2A, 0x2A or '$2A', quoted)") };
             i += 1;
         } else if (std.mem.eql(u8, a, "--dump")) {
             mode = .dump;
@@ -938,6 +946,13 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
         } else if (std.mem.eql(u8, a, "--swm-trace")) {
             if (i + 1 >= args.len) return usageError("--swm-trace <out.trace>");
             mode = .{ .swm_trace = args[i + 1] };
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--swm-rows")) {
+            if (i + 1 >= args.len) return usageError("--swm-rows <out.txt>");
+            swm_rows_path = args[i + 1];
+            // --swm-trace given (before OR after) wins the mode; the path
+            // then rides along as its modifier
+            if (mode == .run) mode = .swm_rows;
             i += 1;
         } else if (std.mem.eql(u8, a, "--resave")) {
             if (i + 1 >= args.len) return usageError("--resave <out.it|out.swm|out.swi|out.zon>");
@@ -1672,7 +1687,11 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
         },
         .swm_trace => |path| {
             const sm = song.sw_module orelse return usageError("--swm-trace needs a .swm file");
-            try runSwmTrace(allocator, sm, path, render_seconds, subtune);
+            try runSwmTrace(allocator, sm, path, swm_rows_path, swm_path orelse "", render_seconds, subtune);
+        },
+        .swm_rows => {
+            const sm = song.sw_module orelse return usageError("--swm-rows needs a .swm file");
+            try runSwmTrace(allocator, sm, null, swm_rows_path, swm_path orelse "", render_seconds, subtune);
         },
         .resave => |out_path| {
             // A SW module out = the SWM writer path (load + write, the
@@ -1787,9 +1806,12 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             // 23 KB .it over what the caller plainly meant as a project
             // — the same silent-wrong-format class the SWM export got
             // told off for. Name the format or say nothing.
-            if (!std.ascii.endsWithIgnoreCase(out_path, ".it"))
-                return usageError("--resave <out>: the extension picks the writer " ++
-                    "(.it | .swm | .swi | .zon)");
+            if (!std.ascii.endsWithIgnoreCase(out_path, ".it")) {
+                // ... and say which format THIS file wants (s178, ultimon:
+                // the four-way list left the reader to work it out)
+                var eb: [640]u8 = undefined;
+                return usageError(resaveRefusal(&eb, out_path, song, project_path, module_path, swm_path));
+            }
             // no module = write a fresh duet-template song — the
             // headless check that a from-scratch "untitled" is IT-kosher
             const m = song.module orelse try itf.Module.createEmpty(allocator, "untitled");
@@ -2947,6 +2969,58 @@ const ItTraceSink = struct {
 /// omitted = all 64. Rows are inclusive and clamp to the pattern's
 /// end; a backwards range is an error, never a silent swap.
 const BounceBlockArg = struct { pat: u16, r0: u16, r1: u16, lo: usize, hi: usize };
+
+/// `--resave` with an extension no writer owns (s178): the sentence names
+/// the format the session's own file resaves as — the extension picks the
+/// writer, so the name has to say the file's format.
+fn resaveRefusal(
+    buf: []u8,
+    out: []const u8,
+    song: *const song_mod.Song,
+    project_path: ?[]const u8,
+    module_path: ?[]const u8,
+    swm_path: ?[]const u8,
+) []const u8 {
+    const base = std.fs.path.basename;
+    const fallback = "--resave <out>: the extension picks the writer (.it | .swm | .swi | .zon)";
+    if (project_path) |pp|
+        return std.fmt.bufPrint(buf, "--resave {s}: {s} is a project, so it resaves as .zon - give the output a .zon name", .{
+            out, base(pp),
+        }) catch fallback;
+    if (song.sw_module) |sm| {
+        if (song.module != null)
+            return std.fmt.bufPrint(buf, "--resave {s}: the session holds {s} and {s} - the song resaves as .it, the module as {s}", .{
+                out, base(module_path orelse "the song"), base(swm_path orelse "the module"), sm.layout.ext,
+            }) catch fallback;
+        return std.fmt.bufPrint(buf, "--resave {s}: {s} is a {d}SID SID-Wizard module, so it resaves as {s} - give the output a {s} name", .{
+            out, base(swm_path orelse "the module"), sm.chips(), sm.layout.ext, sm.layout.ext,
+        }) catch fallback;
+    }
+    if (song.module != null)
+        return std.fmt.bufPrint(buf, "--resave {s}: {s} is an IT module, so it resaves as .it - give the output a .it name", .{
+            out, base(module_path orelse "the song"),
+        }) catch fallback;
+    if (song.swi_pool.count() > 0)
+        return std.fmt.bufPrint(buf, "--resave {s}: {s} is a SID-Wizard instrument, so it resaves as .swi - give the output a .swi name", .{
+            out, song.swi_pool.names[0],
+        }) catch fallback;
+    return fallback;
+}
+
+/// A hex number from the command line (s178): `2A`, `$2A` or `0x2A`,
+/// either case — how the grid writes a pattern, and how C and the 6502
+/// world prefix one. Null for anything else (empty, a stray character, or
+/// past usize).
+fn parseHexArg(arg: []const u8) ?usize {
+    var s = arg;
+    if (std.mem.startsWith(u8, s, "$")) {
+        s = s[1..];
+    } else if (s.len > 2 and s[0] == '0' and (s[1] == 'x' or s[1] == 'X')) {
+        s = s[2..];
+    }
+    if (s.len == 0) return null;
+    return std.fmt.parseInt(usize, s, 16) catch null;
+}
 
 fn parseBounceBlock(arg: []const u8, m: *const itf.Module) !BounceBlockArg {
     var it = std.mem.splitScalar(u8, arg, ':');
@@ -4760,7 +4834,12 @@ fn pcmTwinOpen(allocator: std.mem.Allocator, m: ?*const itf.Module, st: *hud.Sta
 fn runSwmTrace(
     allocator: std.mem.Allocator,
     sm: *swmod.SwModule,
-    path: []const u8,
+    /// the binary register trace (--swm-trace); null = --swm-rows alone
+    path: ?[]const u8,
+    /// THE ROWS (s178, --swm-rows): the play position as text, one line a
+    /// row, stamped with the trace's own call numbers so the two join
+    rows_path: ?[]const u8,
+    file_name: []const u8,
     seconds: u32,
     subtune: u8,
 ) !void {
@@ -4768,7 +4847,9 @@ fn runSwmTrace(
         out: std.ArrayList(u8) = .{},
         allocator: std.mem.Allocator,
         call: u32 = 0,
+        keep: bool = true,
         pub fn write(self: *@This(), sid_idx: usize, addr: u8, value: u8) void {
+            if (!self.keep) return;
             var rec: [6]u8 = undefined;
             std.mem.writeInt(u32, rec[0..4], self.call, .little);
             // A SID register address is 5 bits, so the chip index rides
@@ -4780,8 +4861,12 @@ fn runSwmTrace(
             self.out.appendSlice(self.allocator, &rec) catch {};
         }
     };
-    var te = TraceEngine{ .allocator = allocator };
+    var te = TraceEngine{ .allocator = allocator, .keep = path != null };
     defer te.out.deinit(allocator);
+    var rows: std.ArrayList(u8) = .{};
+    defer rows.deinit(allocator);
+    var rows_n: u32 = 0;
+    var rows_prev: [swmod.MAX_TRACKS][3]u8 = @splat(@splat(0xAA));
 
     const player = try allocator.create(swplayer.SwPlayer);
     defer allocator.destroy(player);
@@ -4789,6 +4874,7 @@ fn runSwmTrace(
     player.playing.store(true, .release);
 
     const calls: u32 = seconds * 50 * sm.header.fspeed;
+    if (rows_path != null) try swmRowsHeader(allocator, &rows, sm, file_name, subtune, player.n_tracks);
     // SWM_ROWLOG=1: log row/orderlist transitions (call number + per-track
     // seqpos/pattern/row) to stderr — maps trace_diff call numbers to
     // musical events when hunting transport divergences.
@@ -4833,6 +4919,25 @@ fn runSwmTrace(
                 });
             }
         }
+        if (rows_path != null) {
+            // a line whenever any track's position moves: between two
+            // lines nothing changes, so the call number pins each row
+            var state: [swmod.MAX_TRACKS][3]u8 = @splat(@splat(0));
+            for (player.tracks[0..player.n_tracks], 0..) |*t, ti|
+                state[ti] = .{ t.seq_pos, t.cur_ptn, t.row };
+            if (!std.mem.eql(u8, @as([]const u8, @ptrCast(&state)), @as([]const u8, @ptrCast(&rows_prev)))) {
+                var lb: [256]u8 = undefined;
+                var n = (std.fmt.bufPrint(&lb, "{d:>8} {d:>7}", .{ i, (i - 1) / sm.header.fspeed }) catch unreachable).len;
+                for (state[0..player.n_tracks]) |st3| {
+                    const cell = std.fmt.bufPrint(lb[n..], "  {X:0>2}:{X:0>2}:{X:0>2}", .{ st3[0], st3[1], st3[2] }) catch unreachable;
+                    n += cell.len;
+                }
+                lb[n] = '\n';
+                try rows.appendSlice(allocator, lb[0 .. n + 1]);
+                rows_n += 1;
+                rows_prev = state;
+            }
+        }
         if (rowlog) {
             var state: [swmod.MAX_TRACKS][3]u8 = @splat(@splat(0));
             for (player.tracks[0..player.n_tracks], 0..) |*t, ti|
@@ -4850,10 +4955,52 @@ fn runSwmTrace(
             }
         }
     }
-    try std.fs.cwd().writeFile(.{ .sub_path = path, .data = te.out.items });
-    std.debug.print("swm-trace: {d} calls ({d}s, fspeed {d}x), {d} writes -> {s}\n", .{
-        calls, seconds, sm.header.fspeed, te.out.items.len / 6, path,
-    });
+    if (path) |p| {
+        try std.fs.cwd().writeFile(.{ .sub_path = p, .data = te.out.items });
+        std.debug.print("swm-trace: {d} calls ({d}s, fspeed {d}x), {d} writes -> {s}\n", .{
+            calls, seconds, sm.header.fspeed, te.out.items.len / 6, p,
+        });
+    }
+    if (rows_path) |rp| {
+        var fb: [128]u8 = undefined;
+        try rows.appendSlice(allocator, std.fmt.bufPrint(&fb, "# {d} rows over {d} calls ({d} s)\n", .{
+            rows_n, calls, seconds,
+        }) catch unreachable);
+        try std.fs.cwd().writeFile(.{ .sub_path = rp, .data = rows.items });
+        std.debug.print("swm-rows: {d} rows over {d} calls ({d}s, fspeed {d}x) -> {s}\n", .{
+            rows_n, calls, seconds, sm.header.fspeed, rp,
+        });
+    }
+}
+
+/// --swm-rows' header (s178): what the file is, then what a line is. The
+/// track labels are the SWM SONG page's own (`chip:voice`, 1-based).
+fn swmRowsHeader(
+    gpa: std.mem.Allocator,
+    rows: *std.ArrayList(u8),
+    sm: *const swmod.SwModule,
+    file_name: []const u8,
+    subtune: u8,
+    n_tracks: usize,
+) !void {
+    var b: [512]u8 = undefined;
+    try rows.appendSlice(gpa, "# duet --swm-rows v1\n");
+    try rows.appendSlice(gpa, try std.fmt.bufPrint(&b, "# {s} \"{s}\"  subtune {d}/{d}  {d}x multispeed  {d} tracks\n", .{
+        std.fs.path.basename(file_name), swmod.authorTrim(&sm.header),
+        @as(usize, subtune) + 1, sm.subtuneCount(), sm.header.fspeed, n_tracks,
+    }));
+    try rows.appendSlice(gpa, "# a line is written whenever a track's position moves: <call> <frame>, then each track's POS:PAT:ROW\n" ++
+        "# in hex, as the SWM SONG page's POS column and the grid number them. <call> is --swm-trace's own\n" ++
+        "# (1-based, every multispeed call counted); <frame> the PAL frame (0-based, 50 a second)\n");
+    var n = (try std.fmt.bufPrint(&b, "#{s:>7} {s:>7}", .{ "call", "frame" })).len;
+    for (0..n_tracks) |ti| {
+        const lab = try std.fmt.bufPrint(b[n..], "  {d}:{d}     ", .{ ti / 3 + 1, ti % 3 + 1 });
+        n += lab.len;
+    }
+    // the last label's padding is not needed
+    while (n > 0 and b[n - 1] == ' ') n -= 1;
+    b[n] = '\n';
+    try rows.appendSlice(gpa, b[0 .. n + 1]);
 }
 
 /// What a key layout that failed to load has to say for itself — one
@@ -5022,6 +5169,9 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --it-trace-chan <l>  ... plus a per-tick state line (freq, vol, fade,
         \\                       envelope, gain) for these channels: 1,14 (1-based)
         \\  --swm-trace <out>    dump the SID-Wizard player's SID-register stream
+        \\  --swm-rows <out>     the player's position as text, a line a row: each
+        \\                       track's POS:PAT:ROW in hex, at --swm-trace's call
+        \\                       number (alone, or beside --swm-trace)
         \\  --dust-trace <out>   DUST's register stream, every write attributed to
         \\                       its source (alone, or beside --render)
         \\  --dusk-trace <out>   DUSK's note-engine event stream, attributed the
@@ -5057,7 +5207,9 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --osc-scale <s>      with --page osc: auto|hold (ALT+O's third press holds the
         \\                       scale at the last note's peak; implies --osc-size large)
         \\  --dump               print .it header / samples / instruments
-        \\  --dump-pat <n>       print pattern n as text
+        \\  --dump-pat <n>       print pattern n as text; n in hex, as the grid
+        \\                       shows it: 2A, 0x2A, or '$2A' quoted (a shell
+        \\                       reads an unquoted $2 as its own)
         \\  --swi-dump           print parsed .swi headers + tables
         \\  --sid-test [o.wav]   SID engine check (1x/2x/4x clock lanes)
         \\  --dust-test [o.wav]  DUST: the default patch through a real slot
@@ -5975,7 +6127,7 @@ fn dumpSwmPattern(sm: *const swmod.SwModule, num: usize) !void {
     const w = &bw.interface;
     if (num == 0 or num > sm.patterns.len) return usageError("pattern number out of range");
     const p = &sm.patterns[num - 1];
-    try w.print("pattern {d}: {d} rows\n", .{ num, p.rows });
+    try w.print("pattern {X:0>2}: {d} rows\n", .{ num, p.rows }); // hex, as asked (s178)
     var nb: [3]u8 = undefined;
     for (p.rows_data, 0..) |row, r| {
         const note = swmod.noteText(row.note, &nb);

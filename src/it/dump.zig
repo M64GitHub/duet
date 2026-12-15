@@ -119,7 +119,9 @@ pub fn patternText(gpa: std.mem.Allocator, m: *const itf.Module, idx: usize) ![]
     }
     const nchan: usize = if (any) @min(max_chan + 1, 16) else 4;
 
-    try w.print("PAT {d:0>2}  rows={d}  showing ch 1-{d}\n", .{ idx, pat.rows, nchan });
+    // the pattern in HEX, as the grid and `--dump-pat` spell it (s178);
+    // the row count stays a count
+    try w.print("PAT {X:0>2}  rows={d}  showing ch 1-{d}\n", .{ idx, pat.rows, nchan });
     row = 0;
     while (row < pat.rows) : (row += 1) {
         try w.print("{X:0>2} |", .{row});

@@ -2609,7 +2609,9 @@ pub fn drawHeader(c: *TextCanvas, st: *const State) void {
         c.putStr(w - pinfo.len - mode_s.len - 3, 1, pinfo, theme.text, theme.header_bg);
 }
 
-/// The song line's right side: `[ORD aa/bb ROW rr  ]identity`.
+/// The song line's right side: `[ORD aa/bb ROW rr  ]identity`. ORD and
+/// ROW are HEX (s178, m64): the SONG pages' ORD/POS columns, the grids'
+/// row numbers and the PAT chip beside them all count in hex.
 fn headerInfo(st: *const State, buf: []u8) []const u8 {
     var used: usize = 0;
     // THE PURE SWM GRID HAS NO "PAT" CHIP, on purpose (m64, s25): the
@@ -2619,7 +2621,7 @@ fn headerInfo(st: *const State, buf: []u8) []const u8 {
     // the SWM SONG face's picker and everything else SW-numbered.
     if (st.swmView()) |sm| {
         if (st.playing) {
-            const s = std.fmt.bufPrint(buf[used..], "ORD {d:0>2} ROW {d:0>2}  ", .{
+            const s = std.fmt.bufPrint(buf[used..], "ORD {X:0>2} ROW {X:0>2}  ", .{
                 st.play_order, st.play_row,
             }) catch return buf[0..used];
             used += s.len;
@@ -2631,7 +2633,7 @@ fn headerInfo(st: *const State, buf: []u8) []const u8 {
     }
     if (st.playing) {
         const total: usize = if (st.module) |m| m.orders.len else 0;
-        const s = std.fmt.bufPrint(buf[used..], "ORD {d:0>2}/{d:0>2} ROW {d:0>2}  ", .{
+        const s = std.fmt.bufPrint(buf[used..], "ORD {X:0>2}/{X:0>2} ROW {X:0>2}  ", .{
             st.play_order, total, st.play_row,
         }) catch return buf[0..used];
         used += s.len;
@@ -5525,4 +5527,39 @@ test "s102: jamSelPlayable covers BOTH synth sections, and spares the button row
     // so 'i'/'o' keep reaching the keymap there
     st.ins_sel = st.secBase(.dusk) + duskm.PATCHES;
     try t.expect(!st.jamSelPlayable());
+}
+
+// s178 (m64): the song line's play position is HEX, as the SONG pages'
+// ORD/POS columns and the grids' row numbers are — `ORD 11 ROW 30` was
+// decimal beside a hex PAT chip, and read as $11/$30 it pointed elsewhere.
+test "the song line's play position: ORD and ROW in hex, the IT total too" {
+    const t = std.testing;
+    var buf: [160]u8 = undefined;
+
+    var m = itf.Module{
+        .gpa = t.allocator,
+        .arena = std.heap.ArenaAllocator.init(t.allocator),
+    };
+    defer m.arena.deinit();
+    var orders = [_]u8{0} ** 31;
+    m.orders = &orders;
+    var st = State{};
+    st.module = &m;
+    st.playing = true;
+    st.play_order = 11;
+    st.play_row = 30;
+    try t.expect(std.mem.startsWith(u8, headerInfo(&st, &buf), "ORD 0B/1F ROW 1E  "));
+    st.playing = false; // stopped: no position at all
+    try t.expect(std.mem.indexOf(u8, headerInfo(&st, &buf), "ORD") == null);
+
+    const bytes = try std.fs.cwd().readFileAlloc(t.allocator, "tests/corpus/swm/congabeat.swm", 1 << 20);
+    defer t.allocator.free(bytes);
+    const sm = try swmod.load(t.allocator, bytes);
+    defer sm.deinit(); // frees the module itself
+    var sw = State{};
+    sw.swm = sm;
+    sw.playing = true;
+    sw.play_order = 11;
+    sw.play_row = 30;
+    try t.expect(std.mem.startsWith(u8, headerInfo(&sw, &buf), "ORD 0B ROW 1E  SID-WIZARD"));
 }
