@@ -4866,7 +4866,19 @@ fn runSwmTrace(
     var rows: std.ArrayList(u8) = .{};
     defer rows.deinit(allocator);
     var rows_n: u32 = 0;
-    var rows_prev: [swmod.MAX_TRACKS][3]u8 = @splat(@splat(0xAA));
+    // THE AUDIBLE ROW (s178c): the player's own `.row` event, which tick2
+    // emits the moment a fetched row starts SOUNDING — never the raw
+    // seq_pos/cur_ptn/row counters, which run a whole row ahead of the
+    // audio (the 6502's fetch-ahead; SWM_ROWLOG prints those). The header's
+    // ORD/ROW and the event ring read the same latches.
+    const RowHook = struct {
+        fired: u32 = 0, // tracks whose row started on this call
+        fn onEvent(ctx: *anyopaque, ev: swplayer.Ev) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            if (ev.kind == .row) self.fired |= @as(u32, 1) << @intCast(ev.track);
+        }
+    };
+    var row_hook = RowHook{};
 
     const player = try allocator.create(swplayer.SwPlayer);
     defer allocator.destroy(player);
@@ -4874,7 +4886,11 @@ fn runSwmTrace(
     player.playing.store(true, .release);
 
     const calls: u32 = seconds * 50 * sm.header.fspeed;
-    if (rows_path != null) try swmRowsHeader(allocator, &rows, sm, file_name, subtune, player.n_tracks);
+    if (rows_path != null) {
+        try swmRowsHeader(allocator, &rows, sm, file_name, subtune, player.n_tracks);
+        player.event_fn = RowHook.onEvent;
+        player.event_ctx = &row_hook;
+    }
     // SWM_ROWLOG=1: log row/orderlist transitions (call number + per-track
     // seqpos/pattern/row) to stderr — maps trace_diff call numbers to
     // musical events when hunting transport divergences.
@@ -4919,24 +4935,20 @@ fn runSwmTrace(
                 });
             }
         }
-        if (rows_path != null) {
-            // a line whenever any track's position moves: between two
-            // lines nothing changes, so the call number pins each row
-            var state: [swmod.MAX_TRACKS][3]u8 = @splat(@splat(0));
-            for (player.tracks[0..player.n_tracks], 0..) |*t, ti|
-                state[ti] = .{ t.seq_pos, t.cur_ptn, t.row };
-            if (!std.mem.eql(u8, @as([]const u8, @ptrCast(&state)), @as([]const u8, @ptrCast(&rows_prev)))) {
-                var lb: [256]u8 = undefined;
-                var n = (std.fmt.bufPrint(&lb, "{d:>8} {d:>7}", .{ i, (i - 1) / sm.header.fspeed }) catch unreachable).len;
-                for (state[0..player.n_tracks]) |st3| {
-                    const cell = std.fmt.bufPrint(lb[n..], "  {X:0>2}:{X:0>2}:{X:0>2}", .{ st3[0], st3[1], st3[2] }) catch unreachable;
-                    n += cell.len;
-                }
-                lb[n] = '\n';
-                try rows.appendSlice(allocator, lb[0 .. n + 1]);
-                rows_n += 1;
-                rows_prev = state;
+        if (rows_path != null and row_hook.fired != 0) {
+            // a line on every call where a row starts sounding on any
+            // track: each track's audible POS:PAT:ROW (a track that did
+            // not move keeps its own); between two lines nothing starts
+            var lb: [256]u8 = undefined;
+            var n = (std.fmt.bufPrint(&lb, "{d:>8} {d:>7}", .{ i, (i - 1) / sm.header.fspeed }) catch unreachable).len;
+            for (player.tracks[0..player.n_tracks]) |*t| {
+                const cell = std.fmt.bufPrint(lb[n..], "  {X:0>2}:{X:0>2}:{X:0>2}", .{ t.ui_seq, t.ui_ptn, t.ui_row }) catch unreachable;
+                n += cell.len;
             }
+            lb[n] = '\n';
+            try rows.appendSlice(allocator, lb[0 .. n + 1]);
+            rows_n += 1;
+            row_hook.fired = 0;
         }
         if (rowlog) {
             var state: [swmod.MAX_TRACKS][3]u8 = @splat(@splat(0));
@@ -4989,9 +5001,9 @@ fn swmRowsHeader(
         std.fs.path.basename(file_name), swmod.authorTrim(&sm.header),
         @as(usize, subtune) + 1, sm.subtuneCount(), sm.header.fspeed, n_tracks,
     }));
-    try rows.appendSlice(gpa, "# a line is written whenever a track's position moves: <call> <frame>, then each track's POS:PAT:ROW\n" ++
-        "# in hex, as the SWM SONG page's POS column and the grid number them. <call> is --swm-trace's own\n" ++
-        "# (1-based, every multispeed call counted); <frame> the PAL frame (0-based, 50 a second)\n");
+    try rows.appendSlice(gpa, "# a line on every call where a row starts SOUNDING on any track: <call> <frame>, then each track's\n" ++
+        "# audible POS:PAT:ROW in hex, as the SWM SONG page's POS column and the grid number them. <call> is\n" ++
+        "# --swm-trace's own (1-based, every multispeed call counted); <frame> the PAL frame (0-based, 50 a second)\n");
     var n = (try std.fmt.bufPrint(&b, "#{s:>7} {s:>7}", .{ "call", "frame" })).len;
     for (0..n_tracks) |ti| {
         const lab = try std.fmt.bufPrint(b[n..], "  {d}:{d}     ", .{ ti / 3 + 1, ti % 3 + 1 });
@@ -5169,9 +5181,9 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --it-trace-chan <l>  ... plus a per-tick state line (freq, vol, fade,
         \\                       envelope, gain) for these channels: 1,14 (1-based)
         \\  --swm-trace <out>    dump the SID-Wizard player's SID-register stream
-        \\  --swm-rows <out>     the player's position as text, a line a row: each
-        \\                       track's POS:PAT:ROW in hex, at --swm-trace's call
-        \\                       number (alone, or beside --swm-trace)
+        \\  --swm-rows <out>     the player's position as text, a line as each row
+        \\                       starts sounding: each track's POS:PAT:ROW in hex,
+        \\                       at --swm-trace's call number (alone, or beside it)
         \\  --dust-trace <out>   DUST's register stream, every write attributed to
         \\                       its source (alone, or beside --render)
         \\  --dusk-trace <out>   DUSK's note-engine event stream, attributed the
