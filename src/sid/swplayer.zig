@@ -131,6 +131,13 @@ pub const SwPlayer = struct {
     /// FIRST. See callUngated.
     mul_cnt: u8 = 0,
 
+    /// PLAYERZP, the zero-page pointer every `lda (PLAYERZP),y` goes
+    /// through — ONE for all voices. A track that has an instrument loads
+    /// it first and never notices; a track that has none yet does not
+    /// (LEGATOO jumps past the load), so its row FX read through whatever
+    /// the voice before it left there. See `leaveZp`, tick2.
+    zp: *const swinst.SwInstrument = &swinst.DEAD_RAM,
+
     // UI control (audio thread reads, UI writes)
     playing: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     reset_request: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
@@ -553,6 +560,10 @@ pub const SwPlayer = struct {
         // chip, then voice 2 of every chip, then voice 1 — VOICE-major,
         // because "leftmost wins" filter takeover is decided among one
         // chip's own three voices, and each chip resolves it separately.
+        // the player saves the caller's two zero-page bytes and does not
+        // clear them, so the first voice inherits the CALLER's pointer:
+        // nothing a module knows — RAM nobody wrote
+        self.zp = &swinst.DEAD_RAM;
         var vi: i8 = VOICES - 1;
         while (vi >= 0) : (vi -= 1) {
             for (0..self.n_chips) |c| {
@@ -577,6 +588,7 @@ pub const SwPlayer = struct {
         if (t.halted) {
             // end of tune: the last state keeps sounding (SPDCNT frozen)
             if (t.cur_ins != 0) v.tickFull(chip, sink, vi);
+            self.leaveZp(t, 1, .full);
             return;
         }
 
@@ -614,6 +626,24 @@ pub const SwPlayer = struct {
             .tables_only => v.tickTablesOnly(chip, sink, vi, self.instrument(t.cur_ins)),
             .none => {},
         }
+        self.leaveZp(t, tick, action);
+    }
+
+    /// What PLAYERZP holds when a track is done, for the next voice's sake.
+    fn leaveZp(self: *SwPlayer, t: *const Track, tick: u8, action: ChainAction) void {
+        // a staccato hard restart returns with the UPCOMING instrument
+        // loaded: hardRestartPhase put it there
+        if (tick < 2 and action == .none) return;
+        // CNTPLAY and STRTINS load CURINS's instrument if there is one,
+        // HRENDER loads it unasked (0 = instrument 1, see instrument())
+        if (t.cur_ins != 0 or action == .tables_only) {
+            if (self.instrument(t.cur_ins)) |i| self.zp = i;
+        } else if (tick < 2) {
+            // ticks 0 and 1 loaded the PATTERN's address and nothing
+            // replaced it. Pattern bytes are not modelled: only a track
+            // running at another tempo from its first row could read them
+            self.zp = &swinst.DEAD_RAM;
+        } // later ticks touch nothing: the voice before's stands
     }
 
     /// TICK_0 (1388-1524): fetch the row, apply delayed seq-FX, HR mask 2.
@@ -692,7 +722,10 @@ pub const SwPlayer = struct {
         const insnum = if (t.cur_ifx != 0 and t.cur_ifx < 0x3F) t.cur_ifx else t.cur_ins;
         const upcoming = self.instrument(insnum) orelse return .tables_only;
         if (upcoming.byte(swinst.OFF_CTRL) & mask != 0) {
-            if (v.hardRestartWith(upcoming, sink, vi)) return .none; // staccato
+            if (v.hardRestartWith(upcoming, sink, vi)) { // staccato
+                self.zp = upcoming;
+                return .none;
+            }
         }
         // note pending: vibrato/filter/pulse are skipped these frames
         return .tables_only;
@@ -789,7 +822,15 @@ pub const SwPlayer = struct {
         // the lookup resolved — instrument 0 resolves fine (see
         // instrument()), it is just not "selected".
         if (t.cur_ins == 0) {
+            // ... and INSPTFX runs without an instrument pointer of its own:
+            // the FX that take a byte from the instrument (`$2x`/`$3x`/`$5x`/
+            // `$6x`, the vibrato's, `$0A`/`$0B`) take it through PLAYERZP as
+            // the voice before left it. FuuKak opens with `$7E $60` on
+            // track 2 and gets instrument 1's sustain off track 3 (s180).
+            const none = v.inst;
+            v.inst = self.zp;
             self.insPtFx(t, v, sink, ti);
+            v.inst = none;
             v.writeWaveOnly(sink, vi);
             return .none;
         }
@@ -1419,5 +1460,52 @@ test "all vendored tunes run 10s without tripping safety checks" {
         const calls = 500 * @as(u32, mod.header.fspeed);
         while (i < calls) : (i += 1) p.playerCall(&fe);
         try std.testing.expect(fe.writes > 1000);
+    }
+}
+
+// ------------------------------------------- the .sid's own player (s180)
+//
+// ultimon's request 10: tunes read back out of their .sid files, where the
+// player inside the .sid and DUET disagreed. Each test is one cause on a
+// template module; the whole-tune proof is ultimon's kit (BATTERY).
+
+/// A template with phrases 1-3 set (one per track) and its playing flag up.
+fn sidRig(gpa: std.mem.Allocator, rows: [3][]const swmod.Row) !*swmod.SwModule {
+    const mod = try swmod.createTemplate(gpa, 1);
+    errdefer mod.deinit();
+    for (rows, 0..) |r, i| {
+        try std.testing.expect(mod.setSeq(i, &[_]u8{ @intCast(i + 1), 0xFF, 0x00 }));
+        try std.testing.expect(mod.setPatternRows(i, r));
+    }
+    return mod;
+}
+
+test "s180: a row FX on a track with no instrument reads the voice before's" {
+    const gpa = std.testing.allocator;
+    const rest = [_]swmod.Row{ .{}, .{} };
+    const note = [_]swmod.Row{ .{ .note = 0x30, .ins = 1 }, .{} };
+    const fx = [_]swmod.Row{ .{ .note = 0x7E, .ins = 0x60 }, .{} }; // gate off, release 0
+    // voices run 3, 2, 1: track 3's instrument is what track 2's `$60` finds
+    {
+        const mod = try sidRig(gpa, .{ &rest, &fx, &note });
+        defer mod.deinit();
+        mod.instruments[0].data[swinst.OFF_SR] = 0x8A;
+        var p = SwPlayer.init(mod, 0);
+        var e = FakeEngine{};
+        for (0..3) |_| p.callUngated(&e); // ticks 0, 1, 2
+        try std.testing.expectEqual(@as(u8, 0x80), e.regs[7 + 6]);
+        try std.testing.expectEqual(@as(u8, 0), p.tracks[1].cur_ins); // still none of its own
+        try std.testing.expect(p.chips[0].voices[1].inst == null);
+    }
+    // ... and on track 3, the first to run, there is no voice before: RAM
+    {
+        const mod = try sidRig(gpa, .{ &note, &rest, &fx });
+        defer mod.deinit();
+        mod.instruments[0].data[swinst.OFF_SR] = 0x8A;
+        var p = SwPlayer.init(mod, 0);
+        var e = FakeEngine{};
+        e.regs[14 + 6] = 0x55;
+        for (0..3) |_| p.callUngated(&e);
+        try std.testing.expectEqual(@as(u8, 0x00), e.regs[14 + 6]);
     }
 }

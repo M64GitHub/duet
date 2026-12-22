@@ -621,6 +621,7 @@ pub const SwChip = struct {
     /// to: a module cannot answer that, so the table ends there ($FF). No
     /// tune of the 145 in ultimon's kit reads that far.
     fn readPast(self: *const SwChip, inst: *const ins.SwInstrument, i: u8) u8 {
+        if (inst == &ins.DEAD_RAM) return 0;
         const at = @intFromPtr(inst);
         for (self.banks) |bank| {
             const base = @intFromPtr(bank.ptr);

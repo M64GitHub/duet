@@ -147,6 +147,11 @@ pub const SwInstrument = struct {
     }
 };
 
+/// RAM nobody wrote: what the player reads through a pointer that leads
+/// nowhere in the tune. Every byte is 0 (`SwChip.read` keeps it so past
+/// MAX_SIZE too).
+pub const DEAD_RAM = SwInstrument{ .data = @splat(0), .size = MAX_SIZE - 1, .name = @splat(0) };
+
 pub const ParseError = error{
     TooShort,
     TooLong,
