@@ -1216,6 +1216,43 @@ pub const Row = struct {
     val: u8 = 0, // big-FX parameter
 };
 
+/// A row's bytes in the packed stream, the terminator and the packed rests
+/// aside — `swwriter.emitRow`'s encoding, for the player's byte position.
+pub fn rowBytes(r: Row) struct { b: [4]u8, n: u8 } {
+    if (r.ins == 0 and r.fx == 0) return .{ .b = .{ r.note, 0, 0, 0 }, .n = 1 };
+    if (r.fx == 0) return .{ .b = .{ r.note | 0x80, r.ins, 0, 0 }, .n = 2 };
+    return .{
+        .b = .{ r.note | 0x80, r.ins | 0x80, r.fx, r.val },
+        .n = if (r.fx < 0x20) 4 else 3,
+    };
+}
+
+pub fn rowIsRest(r: Row) bool {
+    return r.note == 0 and r.ins == 0 and r.fx == 0;
+}
+
+/// The row a tick 0 plays when the last one played rest `i` and no tick 1
+/// stepped on. A lone $00 is read again. A PACKED rest ($70-$77 = 2..9
+/// rows, one byte) counts down on every tick 0, so the row does advance,
+/// through the packed run and round again. The run's packing is SID-Wizard's
+/// (swwriter's comment): a leading literal $00 unless the byte before is $00.
+pub fn restAgain(rows: []const Row, i: u8) u8 {
+    var s: usize = i;
+    while (s > 0 and rowIsRest(rows[s - 1])) s -= 1;
+    if (s == 0) {
+        s = 1; // a pattern never starts on a packed rest
+    } else {
+        const e = rowBytes(rows[s - 1]);
+        if (e.b[e.n - 1] != 0) s += 1;
+    }
+    if (i < s) return i; // the literal
+    const start = s + (i - s) / 9 * 9;
+    var end: usize = i;
+    while (end < rows.len and end < start + 9 and rowIsRest(rows[end])) end += 1;
+    if (end - start < 2) return i; // a run's odd one out is a literal too
+    return if (i + 1 < end) i + 1 else @intCast(start);
+}
+
 /// Decoder for the file's variable-length row stream (after packed-NOP
 /// expansion) — the loader's half of the encoding swwriter.zig emits.
 pub const RowIter = struct {

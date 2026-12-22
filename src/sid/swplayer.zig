@@ -41,6 +41,14 @@ const Track = struct {
     // walked stream bytes; decoded rows fetch identically — tick 1
     // advances to the next row, pattern end = one past the last row)
     row: u8 = 0, // musical row (for UI; not 6502 state)
+    // PTNPOS is a BYTE position and tick 0 leaves it on the LAST BYTE of the
+    // row it read; the step past it is tick 1's. A track whose tempo gives it
+    // no tick 1 (0 or 1) therefore reads that last byte again as a new row's
+    // first — an instrument number becomes a note. These four carry it.
+    read: bool = false, // tick 0 has read a row, no tick 1 has stepped on
+    ptn_k: u8 = 0, // the byte in row ptn_pos: where a read starts / ended
+    mid: bool = false, // the read did not start on a row's first byte
+    pack_cnt: u8 = 0, // PACKCNT, for a packed rest met on such a read
     spd_cnt: u8 = 0, // SPDCNT
     tmp_base: u8 = 0, // TMPBASE (index into the assembled tempo table)
     tmp_pos: u8 = 0, // TMPPOS
@@ -71,6 +79,79 @@ const Track = struct {
     ui_row: u8 = 0,
     ui_ptn: u8 = 1,
     ui_seq: u8 = 0,
+
+    /// To a row's first byte (PTNPLAY's `ldy #0`, tick 1's step).
+    fn seekRow(t: *Track, r: u8) void {
+        t.ptn_pos = r;
+        t.row = r;
+        t.ptn_k = 0;
+        t.mid = false;
+        t.read = false;
+    }
+
+    /// READROW..SETPPOS (1424-1498): the row tick 0 plays. Rows on the grid
+    /// come decoded; a read that starts inside one goes byte by byte.
+    fn readRow(t: *Track, rows: []const swmod.Row) swmod.Row {
+        if (t.pack_cnt != 0) { // PACKNOP: counting, nothing is read
+            t.pack_cnt -= 1;
+            t.read = true;
+            return .{};
+        }
+        if (t.read) { // no tick 1 since: again from the last byte
+            if (!t.mid and t.ptn_pos < rows.len and swmod.rowIsRest(rows[t.ptn_pos])) {
+                t.ptn_pos = swmod.restAgain(rows, t.ptn_pos);
+                t.row = t.ptn_pos;
+                return .{};
+            }
+            t.mid = true;
+        }
+        t.read = true;
+        if (t.mid) return t.readBytes(rows);
+        // degenerate zero-row pattern: the byte-walk read the $FF
+        // terminator as row bytes ($7F note, $7F ins, $FF fx)
+        if (t.ptn_pos >= rows.len) return .{ .note = 0x7F, .ins = 0x7F, .fx = 0xFF };
+        const r = rows[t.ptn_pos];
+        t.ptn_k = @intCast(swmod.rowBytes(r).n - 1);
+        return r;
+    }
+
+    fn readBytes(t: *Track, rows: []const swmod.Row) swmod.Row {
+        var out = swmod.Row{};
+        const b1 = t.byteAt(rows);
+        if (b1 >= 0x70 and b1 <= 0x77) { // a packed rest: $70 = 2 rows
+            t.pack_cnt = b1 - 0x6E - 1; // this one is played
+            return out;
+        }
+        out.note = b1 & 0x7F;
+        if (b1 & 0x80 == 0) return out;
+        t.stepByte(rows);
+        const b2 = t.byteAt(rows);
+        out.ins = b2 & 0x7F;
+        if (b2 & 0x80 == 0) return out;
+        t.stepByte(rows);
+        out.fx = t.byteAt(rows);
+        if (out.fx & 0xE0 != 0) return out;
+        t.stepByte(rows);
+        out.val = t.byteAt(rows);
+        return out;
+    }
+
+    /// The pattern's byte at the position; behind the last row its $FF.
+    fn byteAt(t: *const Track, rows: []const swmod.Row) u8 {
+        if (t.ptn_pos >= rows.len) return 0xFF;
+        const e = swmod.rowBytes(rows[t.ptn_pos]);
+        return e.b[@min(t.ptn_k, e.n - 1)];
+    }
+
+    fn stepByte(t: *Track, rows: []const swmod.Row) void {
+        if (t.ptn_pos >= rows.len) return;
+        if (t.ptn_k + 1 < swmod.rowBytes(rows[t.ptn_pos]).n) {
+            t.ptn_k += 1;
+        } else {
+            t.ptn_pos +|= 1;
+            t.ptn_k = 0;
+        }
+    }
 };
 
 /// What a track's tick decided the voice chain should do this call
@@ -282,8 +363,7 @@ pub const SwPlayer = struct {
             if (v < 0x80) {
                 t.cur_ptn = if (v == 0) 1 else v;
                 t.seq_pos = y;
-                t.ptn_pos = 0;
-                t.row = 0;
+                t.seekRow(0);
                 t.transp = t.transp2; // initial transpose applies at once
                 // UI latches start at the same position (nothing fetched
                 // or audible yet — show the first row of the first pattern)
@@ -406,8 +486,7 @@ pub const SwPlayer = struct {
                 const tr = &self.tracks[t];
                 const num = self.pattern_req[t];
                 tr.cur_ptn = if (num == 0) 1 else num;
-                tr.ptn_pos = 0;
-                tr.row = 0;
+                tr.seekRow(0);
                 // a track whose orderlist opens degenerate ($FE first)
                 // primes HALTED — but in pattern mode it has a real
                 // pattern to loop, so it plays like everyone else
@@ -596,22 +675,19 @@ pub const SwPlayer = struct {
         const sink_v = self.sinkFor(e, chipOf(ti));
         const sink = &sink_v;
         if (t.halted) {
-            // end of tune: the last state keeps sounding (SPDCNT frozen)
-            if (t.cur_ins != 0) v.tickFull(chip, sink, vi);
-            self.leaveZp(t, 1, .full);
-            return;
-        }
-
-        // tempo compare (1341-1384): exact match -> advance in program;
-        // bit7 entry with SPDCNT >= tempo&$7F -> loop to TMPBASE
-        const tp = self.tempoAt(t.tmp_pos);
-        if (t.spd_cnt == tp) {
-            t.spd_cnt = 0;
-            t.tmp_pos +%= 1;
-        } else if (tp & 0x80 != 0 and t.spd_cnt >= (tp & 0x7F)) {
-            t.spd_cnt = 0;
-            t.tmp_pos = t.tmp_base;
-        }
+            // END OF TUNE: tick 1 found the $FE and took SPDCNT back to 1
+            // (`dec SPDCNT,x`), so it finds it again on every call and the
+            // last state keeps sounding. Unless another track sets a tempo
+            // of 0 or 1: then this one never sees tick 1 either, and falls
+            // through to tick 0 over and over.
+            t.spd_cnt = 1;
+            if (t.read) self.tempoStep(t);
+            if (t.spd_cnt != 0) {
+                if (t.cur_ins != 0) v.tickFull(chip, sink, vi);
+                self.leaveZp(t, 1, .full);
+                return;
+            }
+        } else self.tempoStep(t);
         const tick = t.spd_cnt;
         t.spd_cnt +%= 1;
 
@@ -637,6 +713,20 @@ pub const SwPlayer = struct {
             .none => {},
         }
         self.leaveZp(t, tick, action);
+    }
+
+    /// The tempo compare (1341-1384): exact match -> the next row, advance
+    /// in the program; a bit7 entry with SPDCNT >= tempo&$7F -> the next
+    /// row, loop to TMPBASE.
+    fn tempoStep(self: *const SwPlayer, t: *Track) void {
+        const tp = self.tempoAt(t.tmp_pos);
+        if (t.spd_cnt == tp) {
+            t.spd_cnt = 0;
+            t.tmp_pos +%= 1;
+        } else if (tp & 0x80 != 0 and t.spd_cnt >= (tp & 0x7F)) {
+            t.spd_cnt = 0;
+            t.tmp_pos = t.tmp_base;
+        }
     }
 
     /// What PLAYERZP holds when a track is done, for the next voice's sake.
@@ -670,23 +760,14 @@ pub const SwPlayer = struct {
             t.seq_tempo = 0;
         }
 
-        const pat = self.pattern(t.cur_ptn);
-        if (t.ptn_pos < pat.rows_data.len) {
-            const r = pat.rows_data[t.ptn_pos];
-            t.cur_not = r.note;
-            t.cur_ifx = r.ins;
-            t.cur_fx2 = r.fx;
-            // CURVAL loads only under a big-FX byte (the 6502 read a
-            // value byte only then); a stale CURVAL is unobservable —
-            // bigFx always runs on the tick that assigned it fresh
-            if (r.fx != 0 and r.fx & 0xE0 == 0) t.cur_val = r.val;
-        } else {
-            // degenerate zero-row pattern: the byte-walk read the $FF
-            // terminator as row bytes ($7F note, $7F ins, $FF fx)
-            t.cur_not = 0x7F;
-            t.cur_ifx = 0x7F;
-            t.cur_fx2 = 0xFF;
-        }
+        const r = t.readRow(self.pattern(t.cur_ptn).rows_data);
+        t.cur_not = r.note;
+        t.cur_ifx = r.ins;
+        t.cur_fx2 = r.fx;
+        // CURVAL loads only under a big-FX byte (the 6502 read a
+        // value byte only then); a stale CURVAL is unobservable —
+        // bigFx always runs on the tick that assigned it fresh
+        if (r.fx != 0 and r.fx & 0xE0 == 0) t.cur_val = r.val;
         return self.hardRestartPhase(t, v, sink, ti, 2);
     }
 
@@ -694,14 +775,21 @@ pub const SwPlayer = struct {
     /// orderlist walk, HR mask 1.
     fn tick1(self: *SwPlayer, t: *Track, v: *swv.SwVoice, sink: anytype, ti: u8) ChainAction {
         t.transp = t.transp2;
-        const pat = self.pattern(t.cur_ptn);
-        const y: usize = @as(usize, t.ptn_pos) + 1;
-        if (y >= pat.rows_data.len) { // the byte-walk's $FF lookahead
-            self.advanceSequence(t);
-            if (t.halted) return .full;
-        } else {
-            t.ptn_pos = @intCast(@min(y, 255));
-            t.row +%= 1;
+        if (t.pack_cnt == 0) { // PACKCNT counting: PTNPOS stays in place
+            const rows = self.pattern(t.cur_ptn).rows_data;
+            var next = t.*;
+            if (t.mid) {
+                next.stepByte(rows);
+                next.row = next.ptn_pos;
+                next.mid = next.ptn_k != 0;
+                next.read = false;
+            } else next.seekRow(t.ptn_pos +| 1);
+            // the byte-walk's $FF lookahead (a row's own $FF too, when the
+            // walk came to stand inside one)
+            if (next.byteAt(rows) == 0xFF) {
+                self.advanceSequence(t);
+                if (t.halted) return .full;
+            } else t.* = next;
         }
         return self.hardRestartPhase(t, v, sink, ti, 1);
     }
@@ -746,8 +834,7 @@ pub const SwPlayer = struct {
         if (self.pattern_mode) {
             // F6: the pattern IS the loop — each track wraps at its own
             // length (polymetric), and the orderlist is not consulted
-            t.ptn_pos = 0;
-            t.row = 0;
+            t.seekRow(0);
             return;
         }
         var seq = self.module.sequences[t.seq_idx];
@@ -758,8 +845,7 @@ pub const SwPlayer = struct {
             if (val < 0x80) { // pattern number
                 t.cur_ptn = if (val == 0) 1 else val;
                 t.seq_pos = @intCast(@min(y, 255));
-                t.ptn_pos = 0;
-                t.row = 0;
+                t.seekRow(0);
                 return;
             }
             if (val == 0xFE) { // end of tune: freeze this track
@@ -787,8 +873,7 @@ pub const SwPlayer = struct {
             y += 1;
             // illegal FX-then-$FF: skip looping, replay current pattern
             if (y < seq.len and seq[y] == 0xFF) {
-                t.ptn_pos = 0;
-                t.row = 0;
+                t.seekRow(0);
                 return;
             }
         }
@@ -1542,4 +1627,71 @@ test "s180: a number past the tune's last instrument plays RAM, not the blank sl
     for (0..5) |_| p.callUngated(&e);
     try std.testing.expectEqual(@as(u8, 0xF4), e.regs[6]);
     try std.testing.expectEqual(@as(u8, 0x21), e.regs[4]);
+}
+
+test "s180: a tempo of 0 reads the row's last byte again, as a note" {
+    // Stalker-Bandit_Base_Radio ends on `$10 00`: the track that runs
+    // after the FX in the same call falls back to tick 0 and stays there.
+    const gpa = std.testing.allocator;
+    const rest = [_]swmod.Row{ .{}, .{}, .{} };
+    const ins2 = [_]swmod.Row{ .{ .note = 0x30, .ins = 1 }, .{ .note = 0x31, .ins = 0x0A }, .{} };
+    const stop = [_]swmod.Row{ .{ .fx = 0x10, .val = 0 }, .{}, .{} };
+    const mod = try sidRig(gpa, .{ &ins2, &stop, &rest });
+    defer mod.deinit();
+    var p = SwPlayer.init(mod, 0);
+    var e = FakeEngine{};
+    // calls 1, 2: ticks 0, 1; call 3: track 2's tick 2 sets tempo 0, and
+    // track 1 (it runs last) reads row 1 instead of starting row 0's note
+    for (0..3) |_| p.callUngated(&e);
+    try std.testing.expectEqual(@as(u8, 0x31), p.tracks[0].cur_not);
+    try std.testing.expectEqual(@as(u8, 0x0A), p.tracks[0].cur_ifx);
+    for (0..4) |_| { // ... and from now on that row's last byte, the `0A`
+        p.callUngated(&e);
+        try std.testing.expectEqual(@as(u8, 0x0A), p.tracks[0].cur_not);
+        try std.testing.expectEqual(@as(u8, 0), p.tracks[0].cur_ifx);
+    }
+}
+
+test "s180: PTNPOS inside a row: the walk runs into the next rows, and tick 1 steps a byte" {
+    const rows = [_]swmod.Row{
+        .{ .note = 0x25, .fx = 0x9C }, // A5 80 9C
+        .{ .note = 0x26, .ins = 3 }, // A6 03
+        .{ .fx = 0x0D, .val = 0x71 }, // 80 80 0D 71
+        .{},
+    };
+    var t = Track{};
+    var r = t.readRow(&rows);
+    try std.testing.expectEqual(@as(u8, 0x9C), r.fx);
+    // no tick 1: `9C A6 03` = note $1C, ins $26 | bit 7, fx $03 — a big FX,
+    // whose value is the next row's first byte
+    r = t.readRow(&rows);
+    try std.testing.expectEqual(swmod.Row{ .note = 0x1C, .ins = 0x26, .fx = 0x03, .val = 0x80 }, r);
+    try std.testing.expectEqual(@as(u8, 2), t.ptn_pos);
+    try std.testing.expectEqual(@as(u8, 0), t.ptn_k);
+
+    // a last byte of $70-$77 is a packed rest: $71 = three rows, counted down
+    t = .{ .ptn_pos = 2 };
+    _ = t.readRow(&rows);
+    r = t.readRow(&rows);
+    try std.testing.expectEqual(swmod.Row{}, r);
+    try std.testing.expectEqual(@as(u8, 2), t.pack_cnt);
+}
+
+test "s180: restAgain follows SID-Wizard's packing of a run of rests" {
+    // literal, then 9 packed, then the odd one out: rows 1 | 2..10 | 11
+    var rows: [13]swmod.Row = @splat(.{});
+    rows[0].note = 0x30;
+    rows[12].note = 0x31;
+    try std.testing.expectEqual(@as(u8, 1), swmod.restAgain(&rows, 1));
+    try std.testing.expectEqual(@as(u8, 3), swmod.restAgain(&rows, 2));
+    try std.testing.expectEqual(@as(u8, 2), swmod.restAgain(&rows, 10)); // round again
+    try std.testing.expectEqual(@as(u8, 11), swmod.restAgain(&rows, 11));
+    // behind a $00 value byte the run is packed from its first row
+    rows[0] = .{ .fx = 0x10, .val = 0 };
+    try std.testing.expectEqual(@as(u8, 2), swmod.restAgain(&rows, 1));
+    // and a pattern never opens on a packed rest
+    const open = [_]swmod.Row{ .{}, .{}, .{} };
+    try std.testing.expectEqual(@as(u8, 0), swmod.restAgain(&open, 0));
+    try std.testing.expectEqual(@as(u8, 2), swmod.restAgain(&open, 1));
+    try std.testing.expectEqual(@as(u8, 1), swmod.restAgain(&open, 2));
 }
