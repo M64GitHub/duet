@@ -352,15 +352,18 @@ pub fn computeTempoBases(table: []const u8, bases: *[64]u8) void {
     }
 }
 
+/// ... and the pointer BEHIND the last chord too, as SID-Maker writes it
+/// (`inx / sta CHDPTRLO+1,x` on every mark, the last one included): chord
+/// n+1 of an n-chord table starts where the table ends, at TEMPOTBL, and a
+/// tune that names it plays the tempo bytes (SwChip.chordByte). Chord 0 is
+/// not in this array: its pointer is the tempo table's (SwChip.chordBase).
 pub fn computeChordBases(chords: []const u8, bases: *[MAX_CHORDS]u8) void {
     bases.* = @splat(0);
-    if (chords.len == 0) return;
     var chord: usize = 1;
-    bases[1] = 0;
     for (chords, 0..) |b, k| {
-        if ((b == 0x7E or b == 0x7F) and chord + 1 < MAX_CHORDS and k + 1 < chords.len) {
+        if ((b == 0x7E or b == 0x7F) and chord + 1 < MAX_CHORDS) {
             chord += 1;
-            bases[chord] = @intCast(k + 1);
+            bases[chord] = @truncate(k + 1);
         }
     }
 }

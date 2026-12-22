@@ -632,13 +632,31 @@ pub const SwChip = struct {
         return 0xFF;
     }
 
+    /// CHDPTRLO[chord]. **Chord 0 is a real pointer, and not chord 1's.**
+    /// SID-Maker lays the chord pointers straight behind the tempo
+    /// programs' (packdepack.inc: "pointer 0 & 1 not be set"), so entry 0
+    /// is the byte the tempo table left there: where the program AFTER the
+    /// last one would start, the pairs' workspace included — 8 on one SID
+    /// with no programs. An instrument whose default chord is 0, or a
+    /// `$70`, plays the chord table from THAT entry. No tempo table (the
+    /// hybrid, the jam: IT owns their time) = the table's start, as chord 1.
     pub fn chordBase(self: *const SwChip, chord: u8) u8 {
+        if (chord == 0) {
+            const pairs = 2 + 6 * @as(usize, self.voices[0].sid_amount);
+            var n = self.tempo.len;
+            while (n > pairs and self.tempo[n - 1] < 0x80) n -= 1;
+            return @truncate(n);
+        }
         if (chord < self.chord_bases.len) return self.chord_bases[chord];
         return 0;
     }
+    /// CHORDS[pos]: past the table the tempo table follows (see `banks`),
+    /// and its bytes are chord entries like any other.
     pub fn chordByte(self: *const SwChip, pos: u8) u8 {
         if (pos < self.chords.len) return self.chords[pos];
-        return 0x7E; // beyond table: behave as chord-return
+        const off = pos - self.chords.len;
+        if (off < self.tempo.len) return self.tempo[off];
+        return 0x7E; // beyond both: behave as chord-return
     }
 
     /// Filter arbitration at note start (1931-2009): decided by the FIRST
@@ -998,4 +1016,32 @@ test "a pulse sweep left standing runs on into the next instrument's bytes" {
     try std.testing.expectEqual(@as(u8, 0x08), sink.regs[R_PW_HI]);
     try std.testing.expectEqual(@as(u8, 0x40), sink.regs[R_PW_LO]);
     try std.testing.expectEqual(@as(u8, 0x15 + 6), v.pwt_pos);
+}
+
+test "chord 0 starts where the tempo pointers left off, and chords run on into TEMPOTBL" {
+    const mod = @import("swmod.zig");
+    const chords = [_]u8{ 0x00, 0x04, 0x07, 0x7F, 0x00, 0x05, 0x7E, 0x00, 0x03, 0x0C, 0x7F };
+    var bases: [mod.MAX_CHORDS]u8 = undefined;
+    mod.computeChordBases(&chords, &bases);
+    var tempo: [8 + 4]u8 = @splat(0x86);
+    @memcpy(tempo[8..], &[_]u8{ 0x06, 0x85, 0x04, 0x83 });
+    var chip = SwChip{ .chords = &chords, .chord_bases = &bases, .tempo = tempo[0..8] };
+
+    try std.testing.expectEqual(@as(u8, 0), chip.chordBase(1));
+    try std.testing.expectEqual(@as(u8, 4), chip.chordBase(2));
+    try std.testing.expectEqual(@as(u8, 7), chip.chordBase(3));
+    try std.testing.expectEqual(@as(u8, chords.len), chip.chordBase(4)); // behind the last one
+    try std.testing.expectEqual(@as(u8, 0x86), chip.chordByte(chords.len)); // = TEMPOTBL
+    try std.testing.expectEqual(@as(u8, 0x7E), chip.chordByte(chords.len + 8));
+
+    try std.testing.expectEqual(@as(u8, 8), chip.chordBase(0)); // no programs: the pairs' 8
+    chip.tempo = &tempo;
+    try std.testing.expectEqual(@as(u8, 12), chip.chordBase(0)); // behind two programs
+    tempo[11] = 0x03; // an unterminated tail starts no program
+    try std.testing.expectEqual(@as(u8, 10), chip.chordBase(0));
+
+    // no tempo table behind it (the hybrid, the jam): chord 1's start
+    chip.tempo = &.{};
+    try std.testing.expectEqual(@as(u8, 0), chip.chordBase(0));
+    try std.testing.expectEqual(@as(u8, 0x7E), chip.chordByte(chords.len));
 }
