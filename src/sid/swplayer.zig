@@ -145,10 +145,12 @@ const Track = struct {
 
     fn stepByte(t: *Track, rows: []const swmod.Row) void {
         if (t.ptn_pos >= rows.len) return;
-        if (t.ptn_k + 1 < swmod.rowBytes(rows[t.ptn_pos]).n) {
+        const r = rows[t.ptn_pos];
+        if (t.ptn_k + 1 < swmod.rowBytes(r).n) {
             t.ptn_k += 1;
         } else {
-            t.ptn_pos +|= 1;
+            // a packed rest is ONE byte however many rows it stands for
+            t.ptn_pos = if (swmod.rowIsRest(r)) swmod.restSpan(rows, t.ptn_pos)[1] else t.ptn_pos +| 1;
             t.ptn_k = 0;
         }
     }
@@ -702,7 +704,10 @@ pub const SwPlayer = struct {
 
         const action: ChainAction = switch (tick) {
             0 => self.tick0(t, v, sink, ti),
-            1 => self.tick1(t, v, sink, ti),
+            // `cmp #2 / bpl` is signed: $82-$FF are "below 2" as well. Only
+            // a funktempo of 0 lets a row run that long (`$11 05`): then
+            // tick 1 steps a byte on every call until SPDCNT wraps to 0
+            1, 0x82...0xFF => self.tick1(t, v, sink, ti),
             2 => self.tick2(t, v, sink, ti),
             else => .full,
         };
@@ -788,10 +793,16 @@ pub const SwPlayer = struct {
     /// orderlist walk, HR mask 1.
     fn tick1(self: *SwPlayer, t: *Track, v: *swv.SwVoice, sink: anytype, ti: u8) ChainAction {
         t.transp = t.transp2;
-        if (t.pack_cnt == 0) { // PACKCNT counting: PTNPOS stays in place
-            const rows = self.pattern(t.cur_ptn).rows_data;
+        const rows = self.pattern(t.cur_ptn).rows_data;
+        // PACKCNT counting: PTNPOS stays in place. The grid's own packed
+        // rests count by row, so a SECOND tick 1 in one of them (tick $82
+        // and up) finds the first one's step not yet taken by a tick 0
+        const counting = t.pack_cnt != 0 or (!t.read and !t.mid and
+            t.ptn_pos < rows.len and swmod.rowIsRest(rows[t.ptn_pos]) and
+            swmod.restSpan(rows, t.ptn_pos)[0] != t.ptn_pos);
+        if (!counting) {
             var next = t.*;
-            if (t.mid) {
+            if (t.mid or !t.read) { // off the grid, or stepping again
                 next.stepByte(rows);
                 next.row = next.ptn_pos;
                 next.mid = next.ptn_k != 0;
@@ -1010,7 +1021,9 @@ pub const SwPlayer = struct {
             return;
         }
         switch (n) {
-            0x78 => { // portamento note-FX: default speed 110
+            // portamento note-FX: default speed 110. $7F is it again: NOTEFXTBL
+            // ends on a 0, the branch offset of the first routine
+            0x78, 0x7F => {
                 v.slidevib = 0xFF;
                 v.setFmod(110);
             },
@@ -1742,4 +1755,30 @@ test "s180: a tempo below the running tick starts the next row at $80, and progr
     p = SwPlayer.init(mod, 0);
     for (0..3) |_| p.callUngated(&e);
     try std.testing.expectEqual(@as(u8, 0), p.tracks[0].tmp_base); // still the main pair
+
+    // a FUNK pair opening on 0 matches nothing below the wrap, and from
+    // tick $82 on every call is a tick 1: the pattern runs past at a byte
+    // a call (nine bytes here: the FX row's end, eight notes)
+    var run: [9]swmod.Row = @splat(.{ .note = 0x30 });
+    run[0] = .{ .fx = 0x14, .val = 0x05 };
+    try std.testing.expect(mod.setPatternRows(0, &run));
+    p = SwPlayer.init(mod, 0);
+    for (0..0x82) |_| p.callUngated(&e); // ticks 0..$81
+    try std.testing.expectEqual(@as(u8, 1), p.tracks[0].ptn_pos);
+    p.callUngated(&e);
+    try std.testing.expectEqual(@as(u8, 2), p.tracks[0].ptn_pos);
+    p.callUngated(&e);
+    try std.testing.expectEqual(@as(u8, 3), p.tracks[0].ptn_pos);
+}
+
+test "s180: note FX $7F is the portamento again" {
+    const gpa = std.testing.allocator;
+    const rest = [_]swmod.Row{ .{}, .{} };
+    const fx = [_]swmod.Row{ .{ .note = 0x7F, .ins = 1 }, .{} };
+    const mod = try sidRig(gpa, .{ &fx, &rest, &rest });
+    defer mod.deinit();
+    var p = SwPlayer.init(mod, 0);
+    var e = FakeEngine{};
+    for (0..3) |_| p.callUngated(&e);
+    try std.testing.expectEqual(@as(u8, 0xFF), p.chips[0].voices[0].slidevib);
 }

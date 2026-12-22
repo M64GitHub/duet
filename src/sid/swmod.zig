@@ -1231,12 +1231,11 @@ pub fn rowIsRest(r: Row) bool {
     return r.note == 0 and r.ins == 0 and r.fx == 0;
 }
 
-/// The row a tick 0 plays when the last one played rest `i` and no tick 1
-/// stepped on. A lone $00 is read again. A PACKED rest ($70-$77 = 2..9
-/// rows, one byte) counts down on every tick 0, so the row does advance,
-/// through the packed run and round again. The run's packing is SID-Wizard's
-/// (swwriter's comment): a leading literal $00 unless the byte before is $00.
-pub fn restAgain(rows: []const Row, i: u8) u8 {
+/// The rows [start, end) that rest `i` shares ONE byte of the stream with.
+/// A lone $00 is itself; a packed rest ($70-$77) is 2..9 rows. The packing
+/// is SID-Wizard's (swwriter's comment): a run leads with a literal $00
+/// unless the byte before it is $00 already.
+pub fn restSpan(rows: []const Row, i: u8) [2]u8 {
     var s: usize = i;
     while (s > 0 and rowIsRest(rows[s - 1])) s -= 1;
     if (s == 0) {
@@ -1245,12 +1244,19 @@ pub fn restAgain(rows: []const Row, i: u8) u8 {
         const e = rowBytes(rows[s - 1]);
         if (e.b[e.n - 1] != 0) s += 1;
     }
-    if (i < s) return i; // the literal
+    if (i < s) return .{ i, i +| 1 }; // the literal
     const start = s + (i - s) / 9 * 9;
     var end: usize = i;
     while (end < rows.len and end < start + 9 and rowIsRest(rows[end])) end += 1;
-    if (end - start < 2) return i; // a run's odd one out is a literal too
-    return if (i + 1 < end) i + 1 else @intCast(start);
+    return .{ @intCast(start), @intCast(@min(end, 255)) }; // a run's odd one out: a literal too
+}
+
+/// The row a tick 0 plays when the last one played rest `i` and no tick 1
+/// stepped on. A lone $00 is read again. A packed rest counts down on every
+/// tick 0, so the row does advance, through the packed run and round again.
+pub fn restAgain(rows: []const Row, i: u8) u8 {
+    const span = restSpan(rows, i);
+    return if (i + 1 < span[1]) i + 1 else span[0];
 }
 
 /// Decoder for the file's variable-length row stream (after packed-NOP
