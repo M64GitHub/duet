@@ -126,7 +126,7 @@ const REF_PITCH: u8 = 48; // C-4 in SW's own index
 
 /// `freq16(REF_PITCH)` — the denominator of every SW ratio here.
 fn refFreq() u32 {
-    return (@as(u32, swtbl.freqHi(REF_PITCH)) << 8) | swtbl.freqLo(REF_PITCH, 1);
+    return (@as(u32, swtbl.freqHi(REF_PITCH, 1)) << 8) | swtbl.freqLo(REF_PITCH, 1);
 }
 
 /// FREQMOD for a speed byte — `swvoice.setFmod` at REF_PITCH, mirrored
@@ -139,7 +139,7 @@ fn swFmod(a: u8) u32 {
     if (idx > 203) idx = 203; // the player's own clamp
     if (idx < swtbl.EXPTRESHOLD) return swtbl.exptabH(idx, 1);
     const n = idx - swtbl.EXPTRESHOLD;
-    return (@as(u32, swtbl.freqHi(n)) << 8) | swtbl.freqLo(n, 1);
+    return (@as(u32, swtbl.freqHi(n, 1)) << 8) | swtbl.freqLo(n, 1);
 }
 
 /// The numerator of IT's own per-tick step: `linear_slide_up[xx]` is

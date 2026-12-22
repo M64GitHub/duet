@@ -160,7 +160,10 @@ pub const SwVoice = struct {
         self.slidevib = ctrl_m & 0x30; // vibrato type; cancels slide
 
         if (ctrl_m & 8 != 0) { // 1st-frame waveform (test-bit start)
-            w.vwrite(voice, R_FREQ_HI, tbl.freqHi(self.dpitch & 0x7F));
+            // `ldy DPITCH,x / lda FREQTBH,y`: the WHOLE byte. A note
+            // shifted below C-1 wraps to $80-$FF and reads on past the
+            // table (only the arp's index is masked, ABSPTCH)
+            w.vwrite(voice, R_FREQ_HI, tbl.freqHi(self.dpitch, self.sid_amount));
             self.wf_ghost = instrument.byte(ins.OFF_FRAME1_WF);
         }
         self.wft_pos = ins.WF_TABLE;
@@ -250,7 +253,7 @@ pub const SwVoice = struct {
             self.freqmod_hi = 0;
         } else {
             self.freqmod_lo = tbl.freqLo(idx - tbl.EXPTRESHOLD, self.sid_amount);
-            self.freqmod_hi = tbl.freqHi(idx - tbl.EXPTRESHOLD);
+            self.freqmod_hi = tbl.freqHi(idx - tbl.EXPTRESHOLD, self.sid_amount);
         }
     }
 
@@ -279,8 +282,8 @@ pub const SwVoice = struct {
         }
         if (sv >= 0x83) { // portamento toward DPITCH (steps FREQMOD+1)
             const target: u16 =
-                (@as(u16, tbl.freqHi(self.dpitch & 0x7F)) << 8) |
-                tbl.freqLo(self.dpitch & 0x7F, self.sid_amount);
+                (@as(u16, tbl.freqHi(self.dpitch, self.sid_amount)) << 8) |
+                tbl.freqLo(self.dpitch, self.sid_amount); // unmasked, as STRTSND's
             const cur = self.freq16();
             const fm: u32 = self.fmod16();
             if (target >= cur) {
@@ -481,7 +484,7 @@ pub const SwVoice = struct {
 
     fn pitchIdx(self: *SwVoice, idx: u8) void {
         self.freq_lo = tbl.freqLo(idx, self.sid_amount);
-        self.freq_hi = tbl.freqHi(idx);
+        self.freq_hi = tbl.freqHi(idx, self.sid_amount);
     }
 
     /// WRPITCH + WRWFGHO (2539-2606): the every-entry register tail.
@@ -947,7 +950,7 @@ test "portamento: a distance equal to the speed steps past the note going up, sn
     var v = SwVoice{};
     v.slidevib = 0x83;
     v.dpitch = 58; // A-440
-    const target: u16 = (@as(u16, tbl.freqHi(58)) << 8) | tbl.freqLo(58, 1);
+    const target: u16 = (@as(u16, tbl.freqHi(58, 1)) << 8) | tbl.freqLo(58, 1);
     v.freqmod_lo = 0x40;
 
     v.setFreq16(target - 0x41); // one more than the speed: lands exactly
@@ -1065,4 +1068,23 @@ test "a table jump's times three keeps the 6502's carries" {
     try std.testing.expectEqual(@as(u8, 0xD6), tableRow(0x97, 0x10)); // the asl carries
     // $FF: asl -> $FE C=1; + $FF + 1 -> $FE C=1; + $10 + 1 -> $0F
     try std.testing.expectEqual(@as(u8, 0x0F), tableRow(0xFF, 0x10));
+}
+
+test "a pitch below the table reads on past it, on the first frame and as a portamento target" {
+    var inst = ins.defaultInstrument();
+    inst.data[ins.OFF_OCTAVE] = 0xE8; // two octaves down
+    var chip = SwChip{};
+    var sink = CaptureSink{};
+    const v = &chip.voices[0];
+    v.noteStart(&chip, &sink, 0, 0x0D, 0, &inst, true); // C-2 - 24 = $F5
+    try std.testing.expectEqual(@as(u8, 0xF5), v.dpitch);
+    try std.testing.expectEqual(tbl.freqHi(0xF5, 1), sink.regs[R_FREQ_HI]);
+    try std.testing.expect(tbl.freqHi(0xF5, 1) != tbl.freqHi(0x75, 1)); // what a mask would read
+
+    v.slidevib = 0x83;
+    v.freqmod_hi = 0x7F; // legato's speed: there in one step or two
+    v.vibSlide();
+    v.vibSlide();
+    try std.testing.expectEqual(tbl.freqLo(0xF5, 1), v.freq_lo);
+    try std.testing.expectEqual(tbl.freqHi(0xF5, 1), v.freq_hi);
 }
