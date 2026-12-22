@@ -18,6 +18,11 @@
 //!   $13 SDx / $14 Txx DO run in the duet — as IT-clock effects the
 //!   standalone SWM cannot express (time belongs to the IT master).
 //!   Either way the byte is dropped and the receipt says so.
+//! - the resonance small FX ($Fx) and the filter table jump ($0B) from a
+//!   chip past the FIRST dropped + counted: SID-Wizard's player stores
+//!   both in chip 1's filter whatever chip the track plays (s180), so in
+//!   the .sws they would bend another chip's sound. The duet's own chip
+//!   does what they say.
 //! - out-of-range notes octave-wrapped + counted (what the duet PLAYS
 //!   is what exports), dangling ins refs counted (silent both sides)
 //!
@@ -63,6 +68,7 @@ pub const Stats = struct {
     notes: usize = 0, // real notes exported
     dropped_tempo_fx: usize = 0, // $10-$15/$1D/$1E bytes (no-ops here)
     dropped_duet_fx: usize = 0, // M33 sends: a 6581 has no reverb
+    dropped_chip_fx: usize = 0, // $Fx/$0B past the first chip (firstChipFx)
     wrapped_notes: usize = 0, // notes octave-wrapped into SW range
     dangling_ins: usize = 0, // ins refs beyond the pool (silent)
 };
@@ -208,6 +214,7 @@ pub fn build(
                         itp,
                         channels[v],
                         pool_len,
+                        v < swmod.VOICES,
                         st,
                     );
                     try pat_map.put(key, ptn_no);
@@ -259,6 +266,13 @@ pub fn tempoFamilyBigFx(fx: u8) bool {
     return (fx >= 0x10 and fx <= 0x15) or fx == 0x1D or fx == 0x1E;
 }
 
+/// The two FX SID-Wizard always sends to the FIRST chip (player.asm:
+/// SMALFXF `sta RESONIB+1`, BIGFX0B `sta flprog1.FLTPOSI+1`) — `fx` as
+/// the SW byte, big or small.
+pub fn firstChipFx(fx: u8) bool {
+    return fx == 0x0B or fx & 0xF0 == 0xF0;
+}
+
 fn convertPattern(
     gpa: std.mem.Allocator,
     pats: *std.ArrayList(swmod.Pattern),
@@ -266,6 +280,7 @@ fn convertPattern(
     itp: *const itf.Pattern,
     chan: u8,
     pool_len: usize,
+    first_chip: bool,
     st: *Stats,
 ) BuildError!u8 {
     const rows = try gpa.alloc(swmod.Row, itp.rows);
@@ -292,12 +307,18 @@ fn convertPattern(
             .big => |b| {
                 if (tempoFamilyBigFx(b.fx)) {
                     st.dropped_tempo_fx += 1;
+                } else if (!first_chip and firstChipFx(b.fx)) {
+                    st.dropped_chip_fx += 1;
                 } else {
                     row.fx = b.fx;
                     row.val = b.val;
                 }
             },
-            .small => |s| row.fx = s,
+            .small => |s| if (!first_chip and firstChipFx(s)) {
+                st.dropped_chip_fx += 1;
+            } else {
+                row.fx = s;
+            },
             // M33: the grid's own sends drive the ROOM, and the room
             // does not fit in a .swm — the receipt says so rather than
             // shipping a byte the C64 would read as a cutoff shift.
@@ -441,4 +462,27 @@ test "export: constraint surfacing — speed and instrument caps refuse" {
         BuildError.TooManyInstruments,
         build(gpa, m, &.{4}, &big_pool, .{ .speed = 6 }, null),
     );
+}
+
+test "export: $Fx and $0B leave with the first chip only" {
+    const gpa = t.allocator;
+    const m = try itf.Module.createSeeded(gpa, "chips");
+    defer m.deinit();
+    const p = &m.patterns[0];
+    for ([_]usize{ 4, 7 }) |chan| { // chip 1 voice 1, chip 2 voice 1
+        p.cells[0 * itf.MAX_CHANNELS + chan] = .{ .fx = sdfx.SMALL_FX_ESCAPE, .fxparam = 0xF9 };
+        p.cells[1 * itf.MAX_CHANNELS + chan] = .{ .fx = 0x0B, .fxparam = 0x01 };
+        p.cells[2 * itf.MAX_CHANNELS + chan] = .{ .fx = sdfx.SMALL_FX_ESCAPE, .fxparam = 0xB4 }; // the band travels
+    }
+    var st = Stats{};
+    const sm = try build(gpa, m, &.{ 4, 5, 6, 7, 8, 9 }, &.{}, .{ .speed = 6 }, &st);
+    defer sm.deinit();
+    try t.expectEqual(@as(usize, 2), st.dropped_chip_fx);
+    const one = sm.patterns[sm.sequences[0][0] - 1].rows_data;
+    const two = sm.patterns[sm.sequences[3][0] - 1].rows_data;
+    try t.expectEqual(swmod.Row{ .fx = 0xF9 }, one[0]);
+    try t.expectEqual(swmod.Row{ .fx = 0x0B, .val = 1 }, one[1]);
+    try t.expectEqual(swmod.Row{}, two[0]);
+    try t.expectEqual(swmod.Row{}, two[1]);
+    try t.expectEqual(swmod.Row{ .fx = 0xB4 }, two[2]);
 }

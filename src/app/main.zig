@@ -19416,7 +19416,7 @@ fn applyExportSwm(
         return;
     };
     const bent = stats.dropped_tempo_fx + stats.wrapped_notes + stats.dangling_ins +
-        stats.dropped_duet_fx;
+        stats.dropped_duet_fx + stats.dropped_chip_fx;
     const msg = (if (bent > 0)
         std.fmt.bufPrint(&sbuf, "exported {s} - {d} ptn, {d} bent (--export-swm details)", .{
             std.fs.path.basename(real_path), stats.patterns, bent,
@@ -19500,6 +19500,10 @@ fn printExportNotes(stats: *const swexport.Stats, tempo: u8, r: ?sidrig.Rig) voi
     if (stats.dropped_duet_fx > 0) std.debug.print(
         "  note: {d} DUET send FX dropped (a/b/c/d drive DUET's own send FX — a SID has no reverb to send to)\n",
         .{stats.dropped_duet_fx},
+    );
+    if (stats.dropped_chip_fx > 0) std.debug.print(
+        "  note: {d} filter FX past the first chip dropped ($Fx resonance, $0B filter jump: SID-Wizard sends both to chip 1)\n",
+        .{stats.dropped_chip_fx},
     );
     if (stats.wrapped_notes > 0) std.debug.print(
         "  note: {d} notes octave-wrapped into SW's C-1..A#8\n",

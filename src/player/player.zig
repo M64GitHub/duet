@@ -6475,8 +6475,17 @@ test "EXPORT oracle: a TWO-CHIP rig exports a .sws that replays both chips" {
     const ROT = [3]usize{ 2, 0, 1 }; // chip 2 voice v plays chip 1's ROT[v]
     for (0..ROWS) |row| {
         for (0..3) |v| {
-            cells[row * itf.MAX_CHANNELS + 3 + v] =
-                cells[row * itf.MAX_CHANNELS + ROT[v]];
+            const c = &cells[row * itf.MAX_CHANNELS + 3 + v];
+            c.* = cells[row * itf.MAX_CHANNELS + ROT[v]];
+            // the resonance FX and the filter jump cannot travel from chip
+            // 2 (swexport.firstChipFx: SID-Wizard sends them to chip 1), so
+            // the script goes without them there; the export's own test
+            // holds that they are dropped and counted
+            const fx = if (c.fx == sdfx.SMALL_FX_ESCAPE) c.fxparam else c.fx;
+            if (swexport.firstChipFx(fx)) {
+                c.fx = 0;
+                c.fxparam = 0;
+            }
         }
     }
     var it_pats = [1]itf.Pattern{.{ .rows = ROWS, .cells = &cells }};
@@ -6489,14 +6498,16 @@ test "EXPORT oracle: a TWO-CHIP rig exports a .sws that replays both chips" {
     };
 
     // ---- export: six channels in chip-then-voice order -> 2SID
+    var stats2 = swexport.Stats{};
     const built = try swexport.build(
         gpa,
         &it_mod,
         &.{ 0, 1, 2, 3, 4, 5 },
         &insts,
         .{ .speed = 6, .author = "2SID EXPORT ORACLE" },
-        null,
+        &stats2,
     );
+    try std.testing.expectEqual(@as(usize, 0), stats2.dropped_chip_fx);
     defer built.deinit();
     try std.testing.expectEqual(@as(usize, 2), built.chips());
     try std.testing.expectEqual(@as(usize, 6), built.sequences.len);
