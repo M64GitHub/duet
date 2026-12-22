@@ -228,6 +228,9 @@ pub const SwJam = struct {
         }
         while (self.ring.pop()) |raw| self.applyCmd(raw);
 
+        // re-read like the chords: both arrays are live
+        self.chip.banks = .{ self.pool, self.bank };
+
         // 6502 channel order 3->2->1 keeps the leftmost-wins filter
         // arbitration on simultaneous starts
         var vi: i8 = 2;

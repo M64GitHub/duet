@@ -94,8 +94,10 @@ pub const SwVoice = struct {
     /// CHN_AMOUNT (swtables.SEQFX). Set once at init; 1 unless told.
     sid_amount: u8 = 1,
 
-    inline fn ib(self: *const SwVoice, i: u8) u8 {
-        return self.inst.?.byte(i);
+    /// `lda (PLAYERZP),y`: the instrument's own byte, or past its end
+    /// whatever the C64 has in memory there (SwChip.read).
+    inline fn ib(self: *const SwVoice, chip: *const SwChip, i: u8) u8 {
+        return chip.read(self.inst.?, i);
     }
 
     // ---------------------------------------------------- note lifecycle
@@ -319,35 +321,35 @@ pub const SwVoice = struct {
     // ------------------------------------------------------ pulse table
 
     /// SETPWID (2332-2394). Runs gate-independent, every chain entry.
-    fn pulseProg(self: *SwVoice, w: anytype, voice: u8) void {
+    fn pulseProg(self: *SwVoice, chip: *const SwChip, w: anytype, voice: u8) void {
         const b = self.pwt_pos;
-        const cmd = self.ib(b);
+        const cmd = self.ib(chip, b);
         if (cmd < 0x80) { // sweep row [dur, delta, kbtrack]
             if (cmd == self.pweep_cnt) {
-                self.pwAdvanceFrom(b);
+                self.pwAdvanceFrom(chip, b);
             } else {
                 self.pweep_cnt +%= 1;
-                const param = self.ib(b +% 1);
+                const param = self.ib(chip, b +% 1);
                 if (param >= 0x80) self.pw_hi -%= 1; // sign extension
                 const r = @as(u16, self.pw_lo) + param;
                 self.pw_lo = @truncate(r);
                 if (r > 0xFF) self.pw_hi +%= 1;
             }
         } else if (cmd == 0xFE) { // jump [FE, target] (instrument-relative)
-            const target = self.ib(b +% 1);
+            const target = self.ib(chip, b +% 1);
             if (target != b) { // self-jump = hold forever
-                if (self.ib(target) < 0x80) {
+                if (self.ib(chip, target) < 0x80) {
                     self.pwt_pos = target; // sweep target: starts next frame
                     self.pweep_cnt = 0;
-                } else if (self.ib(target) != 0xFE and self.ib(target) != 0xFF) {
-                    self.pwSetRow(target); // set target executes THIS frame
+                } else if (self.ib(chip, target) != 0xFE and self.ib(chip, target) != 0xFF) {
+                    self.pwSetRow(chip, target); // set target executes THIS frame
                 } else {
                     // degenerate jump-to-jump/end: 6502 stores it as a set
-                    self.pwSetRow(target);
+                    self.pwSetRow(chip, target);
                 }
             }
         } else if (cmd != 0xFF) { // set row $80..$FD
-            self.pwSetRow(b);
+            self.pwSetRow(chip, b);
         }
         // else $FF end: hold, output continues
 
@@ -376,14 +378,14 @@ pub const SwVoice = struct {
         self.wr_carry = c_after; // Q-1: skip-tick carry into WRPITCH
     }
 
-    fn pwSetRow(self: *SwVoice, b: u8) void {
-        self.pw_hi = self.ib(b) & 0x7F; // 7 bits, not a nibble
-        self.pw_lo = self.ib(b +% 1);
-        self.pwAdvanceFrom(b);
+    fn pwSetRow(self: *SwVoice, chip: *const SwChip, b: u8) void {
+        self.pw_hi = self.ib(chip, b) & 0x7F; // 7 bits, not a nibble
+        self.pw_lo = self.ib(chip, b +% 1);
+        self.pwAdvanceFrom(chip, b);
     }
 
-    fn pwAdvanceFrom(self: *SwVoice, b: u8) void {
-        self.pkbd_trk = self.ib(b +% 2); // col3 read on row completion only
+    fn pwAdvanceFrom(self: *SwVoice, chip: *const SwChip, b: u8) void {
+        self.pkbd_trk = self.ib(chip, b +% 2); // col3 read on row completion only
         self.pwt_pos = b +% 3;
         self.pweep_cnt = 0;
     }
@@ -400,13 +402,13 @@ pub const SwVoice = struct {
         var guard: u8 = 0;
         rdwfrow: while (guard < 96) : (guard += 1) { // re-entered by chord-return
             var y = self.wft_pos;
-            var wf = self.ib(y);
+            var wf = self.ib(chip, y);
             if (wf == 0xFF) { // table end: park (cmp #$FE left C=1)
                 self.wr_carry = true;
                 return;
             }
             if (wf == 0xFE) { // jump
-                const target = self.ib(y +% 1);
+                const target = self.ib(chip, y +% 1);
                 if (target & 0x80 != 0) { // halt parked on the $FE row
                     self.wr_carry = true;
                     return;
@@ -415,7 +417,7 @@ pub const SwVoice = struct {
                 // is stored blindly (no $FE/$FF/repeat re-dispatch — 2429)
                 self.wft_pos = target;
                 y = target;
-                wf = self.ib(y);
+                wf = self.ib(chip, y);
                 self.wf_ghost = wf & self.ptn_gate;
             } else if (wf >= 0x10) {
                 self.wf_ghost = wf & self.ptn_gate; // SEWFARP
@@ -424,9 +426,9 @@ pub const SwVoice = struct {
             }
 
             // SETJARP: arp + detune columns
-            const arp = self.ib(y +% 1);
+            const arp = self.ib(chip, y +% 1);
             if (arp == 0x7F) { // chord call — row does NOT advance
-                self.detuner = self.ib(y +% 2); // unconditional (Q-3)
+                self.detuner = self.ib(chip, y +% 2); // unconditional (Q-3)
                 var c = chip.chordByte(self.chord_pos);
                 if (c == 0x7E) { // return from chord
                     self.chord_pos = chip.chordBase(self.cur_chord);
@@ -441,7 +443,7 @@ pub const SwVoice = struct {
                 self.pitchRel(c); // chord entries are DPITCH-relative
                 return;
             }
-            const det = self.ib(y +% 2);
+            const det = self.ib(chip, y +% 2);
             if (det != 0xFF) self.detuner = det;
             self.wft_pos = y +% 3;
 
@@ -492,7 +494,7 @@ pub const SwVoice = struct {
         if (self.inst == null) return;
         self.vibSlide();
         if (chip.flt_ctrl == voice) chip.filterProg(self);
-        self.pulseProg(w, voice);
+        self.pulseProg(chip, w, voice);
         self.wfArp(chip);
         self.writePitchWave(w, voice);
     }
@@ -548,9 +550,9 @@ pub const SwVoice = struct {
         const b7 = inst_.byte(ins.OFF_ARP_SPEED);
         if (b7 & 0x80 != 0) {
             if (chip.flt_ctrl == voice) chip.filterProg(self);
-            self.pulseProg(w, voice);
+            self.pulseProg(chip, w, voice);
         } else if (b7 & 0x40 != 0) {
-            self.pulseProg(w, voice);
+            self.pulseProg(chip, w, voice);
         }
         self.wfArp(chip);
         self.writePitchWave(w, voice);
@@ -579,7 +581,56 @@ pub const SwChip = struct {
     chords: []const u8 = &DEFAULT_CHORDS,
     chord_bases: []const u8 = &.{}, // chord number -> index into chords
 
+    /// WHAT STANDS BEHIND AN INSTRUMENT (s180). A table position is a byte
+    /// offset from the instrument's base and nothing on the 6502 checks it
+    /// against the instrument's size: select a SHORTER instrument on a row
+    /// without a note and the running tables keep the longer one's offsets,
+    /// so the player reads on into whatever SID-Maker laid down next. That
+    /// is defined memory, and tunes play it: the instruments follow each
+    /// other (data + the restored $FF, the names dropped), then the chord
+    /// table, then TEMPOTBL — the live tempo pairs and the programs. These
+    /// slices are that chain; the transport sets them, `read` walks it.
+    ///
+    /// Two banks because the jam plays two (the S## pool, the module's
+    /// W##); each is its own chain. An instrument in neither (an audition
+    /// slot) has nothing behind it.
+    banks: [2][]const ins.SwInstrument = .{ &.{}, &.{} },
+    tempo: []const u8 = &.{},
+
     pub const NO_CONTROLLER: u8 = 0x0F;
+
+    /// inst[i] as the player reads it, `i` a full byte.
+    pub inline fn read(self: *const SwChip, inst: *const ins.SwInstrument, i: u8) u8 {
+        if (i <= inst.size) return inst.byte(i);
+        return self.readPast(inst, i);
+    }
+
+    /// The walk down the chain. Past TEMPOTBL come the subtunes' orderlist
+    /// POINTERS, whose values depend on the address the tune was exported
+    /// to: a module cannot answer that, so the table ends there ($FF). No
+    /// tune of the 145 in ultimon's kit reads that far.
+    fn readPast(self: *const SwChip, inst: *const ins.SwInstrument, i: u8) u8 {
+        const at = @intFromPtr(inst);
+        for (self.banks) |bank| {
+            const base = @intFromPtr(bank.ptr);
+            if (at < base or at >= base + bank.len * @sizeOf(ins.SwInstrument)) continue;
+            var k = (at - base) / @sizeOf(ins.SwInstrument);
+            // the file ends at its last filled slot (THE SLOT LAW): the
+            // blank rest of the bank is DUET's, not the tune's memory
+            var n = bank.len;
+            while (n > k + 1 and bank[n - 1].isBlank()) n -= 1;
+            var off: usize = i;
+            while (k < n) : (k += 1) {
+                if (off <= bank[k].size) return bank[k].byte(@intCast(off));
+                off -= @as(usize, bank[k].size) + 1;
+            }
+            if (off < self.chords.len) return self.chords[off];
+            off -= self.chords.len;
+            if (off < self.tempo.len) return self.tempo[off];
+            break;
+        }
+        return 0xFF;
+    }
 
     pub fn chordBase(self: *const SwChip, chord: u8) u8 {
         if (chord < self.chord_bases.len) return self.chord_bases[chord];
@@ -594,7 +645,7 @@ pub const SwChip = struct {
     /// byte of the instrument's filter table.
     pub fn filterArbitrate(self: *SwChip, voice: u8, instrument: *const ins.SwInstrument) void {
         const y = instrument.byte(ins.OFF_FLT_PTR);
-        const first = instrument.byte(y);
+        const first = self.read(instrument, y);
         const bit = @as(u8, 1) << @intCast(voice);
         if (first == 0x00) { // passive: routed, doesn't control
             self.fswitch |= bit;
@@ -611,13 +662,13 @@ pub const SwChip = struct {
     /// flprog (2218-2303) — runs inside the CONTROLLER voice's chain.
     fn filterProg(self: *SwChip, v: *SwVoice) void {
         const b = self.flt_posi;
-        const cmd = v.ib(b);
+        const cmd = v.ib(self, b);
         if (cmd < 0x80) { // sweep [dur, delta, col3] — 11-bit cutoff math
             if (cmd == self.cwep_cnt) {
                 self.fltAdvanceFrom(v, b);
             } else {
                 self.cwep_cnt +%= 1;
-                const param = v.ib(b +% 1);
+                const param = v.ib(self, b +% 1);
                 var carry: u8 = 0;
                 if (param >= 0x80) {
                     const t = @as(u16, self.ctf_lo) + (param | 0xF8);
@@ -632,9 +683,9 @@ pub const SwChip = struct {
                 self.ctf_hi = self.ctf_hi +% hiadd +% carry;
             }
         } else if (cmd == 0xFE) { // jump
-            const target = v.ib(b +% 1);
+            const target = v.ib(self, b +% 1);
             if (target != b) { // self-jump = rest
-                if (v.ib(target) < 0x80) {
+                if (v.ib(self, target) < 0x80) {
                     self.flt_posi = target;
                     self.cwep_cnt = 0;
                 } else {
@@ -647,16 +698,16 @@ pub const SwChip = struct {
     }
 
     fn fltSetRow(self: *SwChip, v: *SwVoice, b: u8) void {
-        const cmd = v.ib(b);
+        const cmd = v.ib(self, b);
         self.flt_band = cmd & 0x70; // band bits -> $D418 hi-nibble
         self.reso_nib = cmd << 4; // resonance -> $D417 hi-nibble
-        self.ctf_hi = v.ib(b +% 1);
+        self.ctf_hi = v.ib(self, b +% 1);
         self.ctf_lo = 0;
         self.fltAdvanceFrom(v, b);
     }
 
     fn fltAdvanceFrom(self: *SwChip, v: *SwVoice, b: u8) void {
-        const c3 = v.ib(b +% 2);
+        const c3 = v.ib(self, b +% 2);
         if (c3 >= 0x80 and c3 < 0x90) {
             self.fswitch = c3 & 0x0F; // absolute override (whole nibble)
             self.ckbd_trk = 0;
@@ -889,4 +940,62 @@ test "portamento: a distance equal to the speed steps past the note going up, sn
     v.setFreq16(target + 0x41);
     v.vibSlide();
     try std.testing.expectEqual(target, v.freq16());
+}
+
+/// A minimal instrument for the memory tests: `size` bytes of `fill`
+/// behind a header whose tables all start at $10.
+fn memInst(size: u8, fill: u8, name: *const [ins.NAME_LEN]u8) ins.SwInstrument {
+    var i = ins.SwInstrument{ .data = @splat(0xFF), .size = size, .name = name.* };
+    @memset(i.data[0..size], fill);
+    return i;
+}
+
+test "a read past an instrument's end walks on: the next ones, the chords, the tempo table" {
+    var bank = [_]ins.SwInstrument{
+        memInst(0x14, 0x11, "ONE     "),
+        memInst(0x13, 0x22, "TWO     "),
+        ins.blankInstrument(), // an empty slot IN the file: its bytes count
+        memInst(0x15, 0x44, "FOUR    "),
+        ins.blankInstrument(), // ... and past the last filled one: not there
+        ins.blankInstrument(),
+    };
+    bank[1].data[0] = 0x2A; // a landmark at TWO's first byte
+    var chip = SwChip{ .banks = .{ &bank, &.{} }, .chords = &.{ 0x00, 0x07, 0x7F }, .tempo = &.{ 0x86, 0x83 } };
+    const one = &bank[0];
+
+    try std.testing.expectEqual(@as(u8, 0x11), chip.read(one, 0x13)); // its own last byte
+    try std.testing.expectEqual(@as(u8, 0xFF), chip.read(one, 0x14)); // its terminator
+    try std.testing.expectEqual(@as(u8, 0x2A), chip.read(one, 0x15)); // TWO, right behind it
+    try std.testing.expectEqual(@as(u8, 0xFF), chip.read(one, 0x15 + 0x13)); // TWO's terminator
+    try std.testing.expectEqual(bank[2].data[0], chip.read(one, 0x15 + 0x14)); // the blank in the file
+
+    // from the LAST instrument: the chords, then the tempo table, then nothing
+    const four = &bank[3];
+    try std.testing.expectEqual(@as(u8, 0x00), chip.read(four, 0x16));
+    try std.testing.expectEqual(@as(u8, 0x7F), chip.read(four, 0x18));
+    try std.testing.expectEqual(@as(u8, 0x86), chip.read(four, 0x19));
+    try std.testing.expectEqual(@as(u8, 0x83), chip.read(four, 0x1A));
+    try std.testing.expectEqual(@as(u8, 0xFF), chip.read(four, 0x1B));
+
+    // an instrument in no bank (an audition slot) has nothing behind it
+    const lone = memInst(0x14, 0x11, "LONE    ");
+    try std.testing.expectEqual(@as(u8, 0xFF), chip.read(&lone, 0x15));
+}
+
+test "a pulse sweep left standing runs on into the next instrument's bytes" {
+    // Perpetual_Motion's case: the running position is past the newly
+    // selected instrument's end, and the row it finds there is the NEXT
+    // instrument's. Parking on $FF held the pulse for the whole note.
+    var bank = [_]ins.SwInstrument{ memInst(0x14, 0x00, "SHORT   "), memInst(0x20, 0x00, "NEXT    ") };
+    bank[1].data[3] = 0x88; // set the pulse to $8 40
+    bank[1].data[4] = 0x40;
+    var chip = SwChip{ .banks = .{ &bank, &.{} } };
+    var sink = CaptureSink{};
+    const v = &chip.voices[0];
+    v.inst = &bank[0];
+    v.pwt_pos = 0x15 + 3;
+    v.pulseProg(&chip, &sink, 0);
+    try std.testing.expectEqual(@as(u8, 0x08), sink.regs[R_PW_HI]);
+    try std.testing.expectEqual(@as(u8, 0x40), sink.regs[R_PW_LO]);
+    try std.testing.expectEqual(@as(u8, 0x15 + 6), v.pwt_pos);
 }

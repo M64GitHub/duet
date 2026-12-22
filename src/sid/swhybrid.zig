@@ -189,6 +189,9 @@ pub const HybridSid = struct {
             self.chip.chords = cs.*;
             if (self.chord_bases_src) |bs| self.chip.chord_bases = bs;
         }
+        // what a table read past an instrument's end finds: the pool lies
+        // in the export exactly as it does here, slot after slot
+        self.chip.banks = .{ self.pool, &.{} };
         const sink = Sink{ .h = self };
         var vi: i8 = 2;
         while (vi >= 0) : (vi -= 1) {

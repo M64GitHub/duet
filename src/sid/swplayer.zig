@@ -469,7 +469,14 @@ pub const SwPlayer = struct {
         // beside an immortal ptr is one of the two valid lengths (the
         // pattern-table argument) — and LIVE chord edits stay audible
         // without waiting for the next transport reset
-        for (self.chips[0..self.n_chips]) |*c| c.chords = self.module.chords;
+        // ... and with it what an instrument read runs on into past its
+        // end (SwChip.banks): the bank, the chords, TEMPOTBL as it stands
+        const tempo_len = @min(self.tempoProgs() + self.module.tempo_table.len, self.tempo_tbl.len);
+        for (self.chips[0..self.n_chips]) |*c| {
+            c.chords = self.module.chords;
+            c.banks = .{ self.module.instruments, &.{} };
+            c.tempo = self.tempo_tbl[0..tempo_len];
+        }
         self.call_no +%= 1;
         self.mul_cnt +%= 1;
         if (self.mul_cnt >= self.module.header.fspeed) {

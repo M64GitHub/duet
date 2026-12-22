@@ -63,9 +63,10 @@ pub const SwInstrument = struct {
 
     // ---- 6502-style access (the voice runtime uses only this) ----------
 
-    /// inst[i] as the player reads it. Reads past the buffer (degenerate
-    /// pointers/jumps; the C64 would read the NEXT instrument's memory)
-    /// yield $FF = table end, parking the table deterministically.
+    /// The instrument's own byte i; past its end $FF, a table end. What
+    /// the PLAYER reads there is whatever stands behind the instrument in
+    /// the C64's memory: that is `swvoice.SwChip.read`, which knows the
+    /// bank. Header bytes and the UI are always inside and use this.
     pub inline fn byte(self: *const SwInstrument, i: u8) u8 {
         if (i >= MAX_SIZE) return 0xFF;
         return self.data[i];
