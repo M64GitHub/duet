@@ -271,13 +271,19 @@ pub const SwVoice = struct {
             const cur = self.freq16();
             const fm: u32 = self.fmod16();
             if (target >= cur) {
-                if (@as(u32, target - cur) < fm + 1) {
+                // PORTAUP `sbc FREQMOD / bcc PORTEND`, C=1: a distance
+                // EQUAL to the speed borrows nothing, so it still steps,
+                // and ADDFREQ's carry makes the step FREQMOD+1 — one PAST
+                // the note. The next frame comes back down onto it.
+                if (@as(u32, target - cur) < fm) {
                     self.setFreq16(target); // snap on reach/overshoot
                 } else {
                     self.setFreq16(cur +% @as(u16, @truncate(fm + 1)));
                 }
             } else {
-                if (@as(u32, cur - target) < fm + 1) {
+                // PORTADN `adc FREQMOD / bcc SUBFREQ`, C=0: here equal
+                // DOES carry — the way down snaps where the way up steps
+                if (@as(u32, cur - target) <= fm) {
                     self.setFreq16(target);
                 } else {
                     self.setFreq16(cur -% @as(u16, @truncate(fm + 1)));
@@ -851,4 +857,36 @@ test "pulse sweep row: N adds over N+1 frames, then col3 loads" {
     v.tickFull(&chip, &sink, 0); // counter==dur -> advance, col3 loads
     try std.testing.expectEqual(@as(u8, 0x30), v.pw_lo); // no 4th add
     try std.testing.expectEqual(@as(u8, 0x07), v.pkbd_trk);
+}
+
+test "portamento: a distance equal to the speed steps past the note going up, snaps going down" {
+    // PORTAUP's `sbc FREQMOD / bcc PORTEND` borrows only when the note is
+    // CLOSER than the speed; ADDFREQ then adds FREQMOD plus its carry.
+    // PORTADN's `adc` carries on equality, so the two directions differ.
+    var v = SwVoice{};
+    v.slidevib = 0x83;
+    v.dpitch = 58; // A-440
+    const target: u16 = (@as(u16, tbl.freqHi(58)) << 8) | tbl.freqLo(58, 1);
+    v.freqmod_lo = 0x40;
+
+    v.setFreq16(target - 0x41); // one more than the speed: lands exactly
+    v.vibSlide();
+    try std.testing.expectEqual(target, v.freq16());
+
+    v.setFreq16(target - 0x40); // EQUAL: one past it ...
+    v.vibSlide();
+    try std.testing.expectEqual(target + 1, v.freq16());
+    v.vibSlide(); // ... and back down on the next frame
+    try std.testing.expectEqual(target, v.freq16());
+
+    v.setFreq16(target - 0x3F); // closer than the speed: snaps
+    v.vibSlide();
+    try std.testing.expectEqual(target, v.freq16());
+
+    v.setFreq16(target + 0x40); // the way down snaps on equality
+    v.vibSlide();
+    try std.testing.expectEqual(target, v.freq16());
+    v.setFreq16(target + 0x41);
+    v.vibSlide();
+    try std.testing.expectEqual(target, v.freq16());
 }
