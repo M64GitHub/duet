@@ -35,6 +35,17 @@ const R_SR = 6;
 /// reading garbage. Real chord data arrives with SWM song import.
 pub const DEFAULT_CHORDS = [_]u8{0x7E};
 
+/// `base + 3 * val` the way the big-FX table jumps ($09/$0A/$0B) add it:
+/// MULTI3C is `sta tmp / asl / adc tmp / rts` and the caller goes straight
+/// on with `adc base`, no `clc` anywhere — so from $80 up the bits that
+/// fall off the top come back in as +1. `$09 97` lands on $D6, not $D5
+/// (A_Crazy_Xmas plays it).
+pub fn tableRow(val: u8, base: u8) u8 {
+    const dbl = @as(u16, val) << 1; // asl
+    const tri = (dbl & 0xFF) + val + (dbl >> 8); // adc tmp
+    return @truncate((tri & 0xFF) + base + (tri >> 8)); // adc base
+}
+
 pub const SwVoice = struct {
     inst: ?*const ins.SwInstrument = null,
 
@@ -1044,4 +1055,13 @@ test "chord 0 starts where the tempo pointers left off, and chords run on into T
     chip.tempo = &.{};
     try std.testing.expectEqual(@as(u8, 0), chip.chordBase(0));
     try std.testing.expectEqual(@as(u8, 0x7E), chip.chordByte(chords.len));
+}
+
+test "a table jump's times three keeps the 6502's carries" {
+    try std.testing.expectEqual(@as(u8, 0x10), tableRow(0, 0x10));
+    try std.testing.expectEqual(@as(u8, 0x1F), tableRow(5, 0x10));
+    try std.testing.expectEqual(@as(u8, 0x10 + 0x7E * 3 - 0x100 + 1), tableRow(0x7E, 0x10)); // the sum carries
+    try std.testing.expectEqual(@as(u8, 0xD6), tableRow(0x97, 0x10)); // the asl carries
+    // $FF: asl -> $FE C=1; + $FF + 1 -> $FE C=1; + $10 + 1 -> $0F
+    try std.testing.expectEqual(@as(u8, 0x0F), tableRow(0xFF, 0x10));
 }

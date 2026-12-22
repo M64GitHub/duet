@@ -971,13 +971,13 @@ pub const SwPlayer = struct {
                 if (v.inst) |i| v.slidevib = i.byte(swinst.OFF_CTRL) & 0x30;
                 v.setVibr(val);
             },
-            0x09 => v.wft_pos = swinst.WF_TABLE +% (val *% 3), // WF table jump
+            0x09 => v.wft_pos = swv.tableRow(val, swinst.WF_TABLE), // WF table jump
             0x0A => if (v.inst) |i| { // PW table jump
-                v.pwt_pos = i.byte(swinst.OFF_PW_PTR) +% (val *% 3);
+                v.pwt_pos = swv.tableRow(val, i.byte(swinst.OFF_PW_PTR));
                 v.pweep_cnt = 0;
             },
             0x0B => if (v.inst) |i| { // filter table jump (no ctrl check)
-                chip.flt_posi = i.byte(swinst.OFF_FLT_PTR) +% (val *% 3);
+                chip.flt_posi = swv.tableRow(val, i.byte(swinst.OFF_FLT_PTR));
                 chip.cwep_cnt = 0;
             },
             0x0C => { // chord/arp speed
