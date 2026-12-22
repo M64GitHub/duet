@@ -343,7 +343,13 @@ pub const SwPlayer = struct {
         const plen = @min(mod.tempo_table.len, self.tempo_tbl.len - progs);
         @memcpy(self.tempo_tbl[progs .. progs + plen], mod.tempo_table[0..plen]);
 
-        for (&self.tracks, 0..) |*t, ti| {
+        // LAST TRACK FIRST (INITPTN: `ldx #(CHN_AMOUNT-1)*7 ... sbc #7 /
+        // bpl`): two orderlists that both open on a main volume leave the
+        // LOWER track's (Ill_Savior: $AF on track 1, $A3 on track 2)
+        var ti: usize = self.tracks.len;
+        while (ti > 0) {
+            ti -= 1;
+            const t = &self.tracks[ti];
             t.* = .{ .seq_idx = if (ti < self.n_tracks)
                 @as(usize, st) * self.n_tracks + ti
             else
@@ -404,7 +410,10 @@ pub const SwPlayer = struct {
     pub fn startAt(self: *SwPlayer, pos: u8) void {
         self.setSubtune(self.subtune);
         if (pos == 0) return;
-        for (self.tracks[0..self.n_tracks]) |*t| {
+        var ti: usize = self.n_tracks; // SW's F2 walks them in INITPTN's order
+        while (ti > 0) {
+            ti -= 1;
+            const t = &self.tracks[ti];
             // a list that opens on its end primes halted, and a later
             // start cannot find anything in it either
             if (t.halted) continue;
@@ -715,15 +724,19 @@ pub const SwPlayer = struct {
         self.leaveZp(t, tick, action);
     }
 
-    /// The tempo compare (1341-1384): exact match -> the next row, advance
-    /// in the program; a bit7 entry with SPDCNT >= tempo&$7F -> the next
-    /// row, loop to TMPBASE.
+    /// The tempo compare (1341-1384), `sec / sbc tempo / beq / bvc`: equal
+    /// -> the next row, on in the program; a SIGNED OVERFLOW -> the next
+    /// row, back to TMPBASE. For a bit7 entry that is SPDCNT >= tempo&$7F.
+    /// It has a second case: a tempo set BELOW the tick the row has already
+    /// reached never matches, and SPDCNT runs up until $80 minus anything
+    /// overflows — a row of 128 calls, not of the 256 a wrap would take.
     fn tempoStep(self: *const SwPlayer, t: *Track) void {
         const tp = self.tempoAt(t.tmp_pos);
-        if (t.spd_cnt == tp) {
+        const r = t.spd_cnt -% tp;
+        if (r == 0) {
             t.spd_cnt = 0;
             t.tmp_pos +%= 1;
-        } else if (tp & 0x80 != 0 and t.spd_cnt >= (tp & 0x7F)) {
+        } else if ((t.spd_cnt ^ tp) & (t.spd_cnt ^ r) & 0x80 != 0) {
             t.spd_cnt = 0;
             t.tmp_pos = t.tmp_base;
         }
@@ -1132,7 +1145,7 @@ pub const SwPlayer = struct {
                 self.tempo_tbl[1] = (val & 0x0F) | 0x80;
                 self.allTracksTempoBase(0);
             },
-            0x12 => self.allTracksTempoBase(self.progBase(val)), // main program
+            0x12 => if (val != 0) self.allTracksTempoBase(self.progBase(val)), // main program; 0: `beq RTBIGFX`
             0x13 => self.setTrackTempo(t, ti, val | 0x80), // track tempo
             0x14 => { // track funktempo
                 const slot = trkSlot(ti);
@@ -1141,7 +1154,7 @@ pub const SwPlayer = struct {
                 t.tmp_base = slot;
                 t.tmp_pos = slot;
             },
-            0x15 => { // track tempo program
+            0x15 => if (val != 0) { // track tempo program; there is no 0
                 t.tmp_base = self.progBase(val);
                 t.tmp_pos = t.tmp_base;
             },
@@ -1172,7 +1185,7 @@ pub const SwPlayer = struct {
 
     /// TEMPTRLO[vv]: tempo program vv (1-based) -> assembled-table index.
     fn progBase(self: *const SwPlayer, val: u8) u8 {
-        const idx: usize = if (val == 0) 0 else val - 1;
+        const idx: usize = val - 1; // the FX keep 0 out
         if (idx >= self.module.tempo_prog_bases.len) return self.tempoProgs();
         return self.tempoProgs() +% self.module.tempo_prog_bases[idx];
     }
@@ -1694,4 +1707,39 @@ test "s180: restAgain follows SID-Wizard's packing of a run of rests" {
     try std.testing.expectEqual(@as(u8, 0), swmod.restAgain(&open, 0));
     try std.testing.expectEqual(@as(u8, 2), swmod.restAgain(&open, 1));
     try std.testing.expectEqual(@as(u8, 1), swmod.restAgain(&open, 2));
+}
+
+test "s180: the tracks are primed from the last to the first, so track 1's volume stands" {
+    const gpa = std.testing.allocator;
+    const rest = [_]swmod.Row{ .{}, .{} };
+    const mod = try sidRig(gpa, .{ &rest, &rest, &rest });
+    defer mod.deinit();
+    try std.testing.expect(mod.setSeq(0, &[_]u8{ 0xAF, 0x01, 0xFF, 0x00 }));
+    try std.testing.expect(mod.setSeq(1, &[_]u8{ 0xA3, 0x02, 0xFF, 0x00 }));
+    var p = SwPlayer.init(mod, 0);
+    try std.testing.expectEqual(@as(u8, 0x0F), p.seq_volu[0]);
+    p.startAt(1); // ... and the same from a row
+    try std.testing.expectEqual(@as(u8, 0x0F), p.seq_volu[0]);
+}
+
+test "s180: a tempo below the running tick starts the next row at $80, and program 0 is none" {
+    const gpa = std.testing.allocator;
+    const rest = [_]swmod.Row{ .{}, .{}, .{} };
+    // track tempo 1|2 as a FUNK pair: slot 0 is a plain 1, tick 2 is past it
+    const funk = [_]swmod.Row{ .{ .fx = 0x14, .val = 0x12 }, .{}, .{} };
+    const mod = try sidRig(gpa, .{ &funk, &rest, &rest });
+    defer mod.deinit();
+    var p = SwPlayer.init(mod, 0);
+    var e = FakeEngine{};
+    var calls: usize = 0;
+    while (calls < 3) : (calls += 1) p.callUngated(&e); // the FX lands on tick 2
+    while (p.tracks[0].spd_cnt != 1) : (calls += 1) p.callUngated(&e);
+    try std.testing.expectEqual(@as(usize, 129), calls); // ticks 0..127, then tick 0
+
+    const none = [_]swmod.Row{ .{ .fx = 0x12, .val = 0 }, .{}, .{} };
+    try std.testing.expect(mod.setPatternRows(0, &none));
+    try std.testing.expect(mod.setTempoTable(&[_]u8{ 0x04, 0x85 }));
+    p = SwPlayer.init(mod, 0);
+    for (0..3) |_| p.callUngated(&e);
+    try std.testing.expectEqual(@as(u8, 0), p.tracks[0].tmp_base); // still the main pair
 }

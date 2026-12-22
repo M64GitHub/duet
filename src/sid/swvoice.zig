@@ -663,6 +663,14 @@ pub const SwChip = struct {
             return @truncate(n);
         }
         if (chord < self.chord_bases.len) return self.chord_bases[chord];
+        // SID-Wizard 1.1-1.7 allowed more chords than 1.9's 32, and the
+        // exported table has a pointer for each
+        var n: usize = 1;
+        for (self.chords, 0..) |b, k| {
+            if (b != 0x7E and b != 0x7F) continue;
+            n += 1;
+            if (n == chord) return @truncate(k + 1);
+        }
         return 0;
     }
     /// CHORDS[pos]: past the table the tempo table follows (see `banks`),
@@ -1087,4 +1095,18 @@ test "a pitch below the table reads on past it, on the first frame and as a port
     v.vibSlide();
     try std.testing.expectEqual(tbl.freqLo(0xF5, 1), v.freq_lo);
     try std.testing.expectEqual(tbl.freqHi(0xF5, 1), v.freq_hi);
+}
+
+test "a chord number past SID-Wizard 1.9's 32 finds its chord" {
+    const mod = @import("swmod.zig");
+    var chords: [80]u8 = undefined; // forty chords of two bytes
+    for (&chords, 0..) |*b, k| b.* = if (k & 1 == 0) @intCast(k / 2) else 0x7F;
+    var bases: [mod.MAX_CHORDS]u8 = undefined;
+    mod.computeChordBases(&chords, &bases);
+    const chip = SwChip{ .chords = &chords, .chord_bases = &bases };
+    try std.testing.expectEqual(@as(u8, 62), chip.chordBase(32));
+    try std.testing.expectEqual(@as(u8, 64), chip.chordBase(33));
+    try std.testing.expectEqual(@as(u8, 78), chip.chordBase(40));
+    try std.testing.expectEqual(@as(u8, 80), chip.chordBase(41)); // behind the last
+    try std.testing.expectEqual(@as(u8, 0), chip.chordBase(42));
 }
