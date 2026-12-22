@@ -368,10 +368,20 @@ pub const SwPlayer = struct {
     /// index this table with CURINS without checking it for zero (see
     /// hardRestartPhase / doTrack), so a virgin voice reads instrument 1.
     fn instrument(self: *const SwPlayer, num: u8) ?*const swinst.SwInstrument {
-        if (self.module.instruments.len == 0) return null;
-        if (num == 0) return &self.module.instruments[0]; // INSPT[0] = INSPT[1]
-        if (num > self.module.instruments.len) return null;
-        return &self.module.instruments[num - 1];
+        const bank = self.module.instruments;
+        if (bank.len == 0) return null;
+        if (num == 0) return &bank[0]; // INSPT[0] = INSPT[1]
+        // A NUMBER THE TUNE HAS NO INSTRUMENT FOR: INSPTLO[n] past its end
+        // is INSPTHI's first bytes and INSPTHI[n] the pattern pointers', so
+        // the pointer leads wherever those spell — nearly always RAM nobody
+        // wrote, and a note on zeros is silent (Insidious: 7 instruments,
+        // `08` on a row, $A81E). THE SLOT LAW gives every bank its 36 slots
+        // from birth, so "no instrument" is a blank slot past the last
+        // filled one: what the file will not hold, the player must not play.
+        if (num > bank.len) return &swinst.DEAD_RAM;
+        const slot = &bank[num - 1];
+        if (slot.isBlank() and num > self.module.instrumentCount()) return &swinst.DEAD_RAM;
+        return slot;
     }
 
     pub fn ended(self: *const SwPlayer) bool {
@@ -1508,4 +1518,28 @@ test "s180: a row FX on a track with no instrument reads the voice before's" {
         for (0..3) |_| p.callUngated(&e);
         try std.testing.expectEqual(@as(u8, 0x00), e.regs[14 + 6]);
     }
+}
+
+test "s180: a number past the tune's last instrument plays RAM, not the blank slot" {
+    const gpa = std.testing.allocator;
+    const rest = [_]swmod.Row{ .{}, .{} };
+    const note = [_]swmod.Row{ .{ .note = 0x30, .ins = 5 }, .{} };
+    const mod = try sidRig(gpa, .{ &note, &rest, &rest });
+    defer mod.deinit();
+    try std.testing.expect(mod.instruments[4].isBlank());
+    var p = SwPlayer.init(mod, 0);
+    var e = FakeEngine{};
+    e.regs[5] = 0x55;
+    for (0..5) |_| p.callUngated(&e);
+    // the blank slot's own body is a playable saw: $00/$F4, waveform $21
+    try std.testing.expectEqual(@as(u8, 0x00), e.regs[5]);
+    try std.testing.expectEqual(@as(u8, 0x00), e.regs[6]);
+    try std.testing.expectEqual(@as(u8, 0x00), e.regs[4]);
+
+    // a blank slot BELOW a filled one is in the file, body and all
+    mod.instruments[6] = swinst.defaultInstrument();
+    p = SwPlayer.init(mod, 0);
+    for (0..5) |_| p.callUngated(&e);
+    try std.testing.expectEqual(@as(u8, 0xF4), e.regs[6]);
+    try std.testing.expectEqual(@as(u8, 0x21), e.regs[4]);
 }
