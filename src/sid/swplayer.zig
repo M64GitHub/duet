@@ -1092,7 +1092,9 @@ pub const SwPlayer = struct {
             // storing ("rts ;jmp WRITEWF", 3405-3412). Verified: futuco
             // p$24 uses $E0 and the .sid export's ghost is unchanged.
             0xE => {},
-            0xF => chip.reso_nib = x << 4, // resonance
+            // resonance: `sta RESONIB+1`, the FIRST chip's, whatever chip the
+            // track plays (the band one case up does ask, SIDBND2)
+            0xF => self.chips[0].reso_nib = x << 4,
             else => {},
         }
     }
@@ -1131,8 +1133,10 @@ pub const SwPlayer = struct {
                 v.pweep_cnt = 0;
             },
             0x0B => if (v.inst) |i| { // filter table jump (no ctrl check)
-                chip.flt_posi = swv.tableRow(val, i.byte(swinst.OFF_FLT_PTR));
-                chip.cwep_cnt = 0;
+                // `sta flprog1.FLTPOSI+1`: always the FIRST chip's program
+                // ("other SIDs? (2SID/3SID)", Hermit's own note there)
+                self.chips[0].flt_posi = swv.tableRow(val, i.byte(swinst.OFF_FLT_PTR));
+                self.chips[0].cwep_cnt = 0;
             },
             0x0C => { // chord/arp speed
                 v.arp_sped = val;
@@ -1166,7 +1170,9 @@ pub const SwPlayer = struct {
             0x16 => v.slidevib = val & 0x30, // vibrato type
             0x17...0x1C => chip.flshift = val, // $17-$1B alias $1C
             0x1D, 0x1E => {}, // track/note delay: EXTRA player only
-            0x1F => { // raw $D417
+            // raw $D417. From chips 3 and 4 SID-Wizard's own returns with its
+            // `pha` still on the stack and derails; ours does what it means
+            0x1F => {
                 chip.fswitch = val & 0x0F;
                 chip.reso_nib = val & 0xF0;
             },
@@ -1773,4 +1779,21 @@ test "s180: note FX $7F is the portamento again" {
     var e = FakeEngine{};
     for (0..3) |_| p.callUngated(&e);
     try std.testing.expectEqual(@as(u8, 0xFF), p.chips[0].voices[0].slidevib);
+}
+
+test "s180: the resonance FX and the filter jump always reach the first chip" {
+    const gpa = std.testing.allocator;
+    const mod = try swmod.createTemplate(gpa, 2);
+    defer mod.deinit();
+    try std.testing.expect(mod.setSeq(3, &[_]u8{ 0x04, 0xFF, 0x00 })); // track 4 = chip 2, voice 1
+    try std.testing.expect(mod.setPatternRows(3, &[_]swmod.Row{ .{ .note = 0x30, .ins = 1, .fx = 0xF9 }, .{ .fx = 0x0B, .val = 2 }, .{} }));
+    var p = SwPlayer.init(mod, 0);
+    var e = FakeEngine{};
+    for (0..3) |_| p.callUngated(&e);
+    try std.testing.expectEqual(@as(u8, 0x90), p.chips[0].reso_nib);
+    try std.testing.expectEqual(@as(u8, 0), p.chips[1].reso_nib);
+    const parked = p.chips[1].flt_posi;
+    while (p.tracks[3].ui_row != 1) p.callUngated(&e);
+    try std.testing.expectEqual(mod.instruments[0].data[swinst.OFF_FLT_PTR] + 6, p.chips[0].flt_posi);
+    try std.testing.expectEqual(parked, p.chips[1].flt_posi);
 }
