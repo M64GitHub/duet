@@ -1068,17 +1068,9 @@ pub const SwPlayer = struct {
         const chip = &self.chips[chipOf(ti)];
         _ = t;
         const x: u8 = fx & 0x0F;
-        const inst_ = v.inst;
         switch (fx >> 4) {
-            0x2 => if (inst_) |i| // attack nibble
-                sink.vwrite(voiceOf(ti), 5, (i.byte(swinst.OFF_AD) & 0x0F) | (x << 4)),
-            0x3 => if (inst_) |i| // decay nibble
-                sink.vwrite(voiceOf(ti), 5, (i.byte(swinst.OFF_AD) & 0xF0) | x),
+            0x2, 0x3, 0x5, 0x6 => v.envNibble(sink, voiceOf(ti), fx), // attack, decay, sustain, release
             0x4 => v.wf_ghost = (x << 4) | (v.wf_ghost & 0x0F), // waveform
-            0x5 => if (inst_) |i| // sustain (note volume)
-                sink.vwrite(voiceOf(ti), 6, (i.byte(swinst.OFF_SR) & 0x0F) | (x << 4)),
-            0x6 => if (inst_) |i| // release
-                sink.vwrite(voiceOf(ti), 6, (i.byte(swinst.OFF_SR) & 0xF0) | x),
             0x7 => { // chord select
                 v.cur_chord = x;
                 v.chord_pos = chip.chordBase(x);
@@ -1123,8 +1115,8 @@ pub const SwPlayer = struct {
                 v.setFmod(val);
             },
             0x04 => v.wf_ghost = val, // waveform-control raw
-            0x05 => sink.vwrite(voiceOf(ti), 5, val), // AD raw
-            0x06 => sink.vwrite(voiceOf(ti), 6, val), // SR raw
+            0x05 => v.writeAd(sink, voiceOf(ti), val), // AD raw
+            0x06 => v.writeSr(sink, voiceOf(ti), val), // SR raw
             0x07 => { // chord select (full byte)
                 v.cur_chord = val;
                 v.chord_pos = chip.chordBase(val);

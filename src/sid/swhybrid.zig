@@ -406,17 +406,9 @@ pub const HybridSid = struct {
     fn smallFx(self: *HybridSid, vi: u8, fx: u8, sink: *const Sink) void {
         const v = &self.chip.voices[vi];
         const x: u8 = fx & 0x0F;
-        const inst_ = v.inst;
         switch (fx >> 4) {
-            0x2 => if (inst_) |i| // attack nibble
-                sink.vwrite(vi, 5, (i.byte(swinst.OFF_AD) & 0x0F) | (x << 4)),
-            0x3 => if (inst_) |i| // decay nibble
-                sink.vwrite(vi, 5, (i.byte(swinst.OFF_AD) & 0xF0) | x),
+            0x2, 0x3, 0x5, 0x6 => v.envNibble(sink, vi, fx), // attack, decay, sustain, release
             0x4 => v.wf_ghost = (x << 4) | (v.wf_ghost & 0x0F), // waveform
-            0x5 => if (inst_) |i| // sustain (note volume)
-                sink.vwrite(vi, 6, (i.byte(swinst.OFF_SR) & 0x0F) | (x << 4)),
-            0x6 => if (inst_) |i| // release
-                sink.vwrite(vi, 6, (i.byte(swinst.OFF_SR) & 0xF0) | x),
             0x7 => { // chord select
                 v.cur_chord = x;
                 v.chord_pos = self.chip.chordBase(x);
@@ -464,8 +456,8 @@ pub const HybridSid = struct {
                 v.setFmod(val);
             },
             0x04 => v.wf_ghost = val, // waveform-control raw
-            0x05 => sink.vwrite(vi, 5, val), // AD raw
-            0x06 => sink.vwrite(vi, 6, val), // SR raw
+            0x05 => v.writeAd(sink, vi, val), // AD raw
+            0x06 => v.writeSr(sink, vi, val), // SR raw
             0x07 => { // chord select (full byte)
                 v.cur_chord = val;
                 v.chord_pos = self.chip.chordBase(val);

@@ -84,6 +84,11 @@ pub const SwVoice = struct {
     pweep_cnt: u8 = 0, // PWEEPCNT (counts UP, survives note start)
     pkbd_trk: u8 = 0, // PKBDTRK
 
+    // envelope: what the voice's AD and SR registers hold (SIDG, the ghost
+    // registers every player for two and more SIDs has)
+    ad: u8 = 0,
+    sr: u8 = 0,
+
     // vibrato / slide / portamento
     slidevib: u8 = 0, // SLIDEVIB ($00/$10/$20/$30 vib, $81/$82 slide, >=$83 porta)
     freqmod_lo: u8 = 0, // FREQMODL
@@ -125,8 +130,8 @@ pub const SwVoice = struct {
     ) bool {
         self.ptn_gate = 0xFE;
         self.wf_ghost &= 0xFE;
-        w.vwrite(voice, R_SR, upcoming.byte(ins.OFF_HR_SR));
-        w.vwrite(voice, R_AD, upcoming.byte(ins.OFF_HR_AD));
+        self.writeSr(w, voice, upcoming.byte(ins.OFF_HR_SR));
+        self.writeAd(w, voice, upcoming.byte(ins.OFF_HR_AD));
         if (upcoming.byte(ins.OFF_CTRL) & 4 != 0) { // staccato HR type
             self.wf_ghost = 0x18;
             w.vwrite(voice, R_CTRL, 0x18);
@@ -184,8 +189,37 @@ pub const SwVoice = struct {
         if (ctrl_m & 0x80 == 0) { // filter reset / controller arbitration
             chip.filterArbitrate(voice, instrument);
         }
-        w.vwrite(voice, R_SR, instrument.byte(ins.OFF_SR));
-        w.vwrite(voice, R_AD, instrument.byte(ins.OFF_AD));
+        self.writeSr(w, voice, instrument.byte(ins.OFF_SR));
+        self.writeAd(w, voice, instrument.byte(ins.OFF_AD));
+    }
+
+    pub fn writeAd(self: *SwVoice, w: anytype, voice: u8, val: u8) void {
+        self.ad = val;
+        w.vwrite(voice, R_AD, val);
+    }
+    pub fn writeSr(self: *SwVoice, w: anytype, voice: u8, val: u8) void {
+        self.sr = val;
+        w.vwrite(voice, R_SR, val);
+    }
+
+    /// SMALFX2/3/5/6: one nibble of the envelope. Where the OTHER nibble
+    /// comes from depends on the player: on one SID it is the instrument's
+    /// (`ldy #3 / jsr SETINBH`), so `$5x` then `$6x` undoes the `$5x`; with
+    /// two and more SIDs the ghost registers exist and it is the register's
+    /// (`lda SIDG.SR,x / jsr SETNIBH`), so the two add up.
+    pub fn envNibble(self: *SwVoice, w: anytype, voice: u8, fx: u8) void {
+        const x = fx & 0x0F;
+        const ghost = self.sid_amount > 1;
+        const inst_ = self.inst orelse if (ghost) &ins.DEAD_RAM else return;
+        const ad = if (ghost) self.ad else inst_.byte(ins.OFF_AD);
+        const sr = if (ghost) self.sr else inst_.byte(ins.OFF_SR);
+        switch (fx >> 4) {
+            0x2 => self.writeAd(w, voice, (ad & 0x0F) | (x << 4)), // attack
+            0x3 => self.writeAd(w, voice, (ad & 0xF0) | x), // decay
+            0x5 => self.writeSr(w, voice, (sr & 0x0F) | (x << 4)), // sustain
+            0x6 => self.writeSr(w, voice, (sr & 0xF0) | x), // release
+            else => {},
+        }
     }
 
     /// WRWFGHO alone (LEGATOO / end-of-tick-2 paths).
@@ -1109,4 +1143,21 @@ test "a chord number past SID-Wizard 1.9's 32 finds its chord" {
     try std.testing.expectEqual(@as(u8, 78), chip.chordBase(40));
     try std.testing.expectEqual(@as(u8, 80), chip.chordBase(41)); // behind the last
     try std.testing.expectEqual(@as(u8, 0), chip.chordBase(42));
+}
+
+test "an envelope small FX keeps the instrument's other nibble on one SID, the register's on two" {
+    const inst = memInst(0x14, 0x77, "SEVENS  ");
+    var sink = CaptureSink{};
+    for ([_]u8{ 1, 2 }) |sids| {
+        var v = SwVoice{ .inst = &inst, .sid_amount = sids };
+        v.writeAd(&sink, 0, 0x77);
+        v.writeSr(&sink, 0, 0x77);
+        v.envNibble(&sink, 0, 0x5A); // sustain A ...
+        try std.testing.expectEqual(@as(u8, 0xA7), sink.regs[R_SR]);
+        v.envNibble(&sink, 0, 0x62); // ... then release 2
+        try std.testing.expectEqual(@as(u8, if (sids == 1) 0x72 else 0xA2), sink.regs[R_SR]);
+        v.envNibble(&sink, 0, 0x21);
+        v.envNibble(&sink, 0, 0x3B);
+        try std.testing.expectEqual(@as(u8, if (sids == 1) 0x7B else 0x1B), sink.regs[R_AD]);
+    }
 }
