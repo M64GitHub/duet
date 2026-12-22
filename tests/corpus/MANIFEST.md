@@ -1161,11 +1161,10 @@ Byte-identical `write(load(f))` is pinned for all fifteen in
 stream is 252 bytes — over SWM-spec's own 249 cap, so real SID-Wizard
 could not hold it either).
 
-**One tune in the SW tree is NOT byte-exact against its export** and is
-deliberately left out of the corpus: `egblues.sws`, score 470, entirely
-`FAULTY-FILES.md` §2 (its TAMBURIN jumps 184 bytes past the instrument's
-own end, and SID-Wizard's editor and exporter disagree about what is
-there). `ramos.swt` was the other one — 1319 in session 19, 146 after
+**Every NORMAL tune in the SW tree with an export is byte-exact against it
+since session 180.** `egblues.sws` was left out of the corpus for its 470,
+entirely `FAULTY-FILES.md` §2 (its TAMBURIN jumps 184 bytes past the
+instrument's own end); it scores 0 now. `ramos.swt` was the other one — 1319 in session 19, 146 after
 session 20's bare-instrument fix, **0 since session 21** (the PW keyboard
 track reads 45 bytes past FREQTBL, `internal_docs/DESIGN.md` M13d) — so it is now
 a candidate for the corpus like any other exact tune.

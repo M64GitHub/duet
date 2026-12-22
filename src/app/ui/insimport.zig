@@ -262,8 +262,10 @@ pub fn callsChord(inst: *const Ins) bool {
 }
 
 /// The chord number this instrument would RUN, or null when it never
-/// calls one. Byte $08 of 0 is chord 1 in the player (chordBase(0) and
-/// chordBase(1) are both the table's start), so it reads as 1 here —
+/// calls one. Byte $08 of 0 is chord 1 where the instrument is going to
+/// play from a pool (no tempo table behind the chords: SwChip.chordBase;
+/// a .swm's own chord 0 starts at the tempo pointers' leftover, which no
+/// import could carry), so it reads as 1 here —
 /// import has to make that implicit reference explicit, since our
 /// chord 1 is not their chord 1.
 pub fn chordOf(inst: *const Ins) ?u8 {
