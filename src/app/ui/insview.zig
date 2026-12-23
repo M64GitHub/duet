@@ -958,7 +958,12 @@ fn drawDetail(c: *TextCanvas, st: *const hud.State) void {
             // instruments cannot
             .it => c.putStr(DETAIL_X, 6, "IMPORT  a sample out of another .it song", theme.text, theme.bg),
         }
-        c.putStr(DETAIL_X, 7, "        -> the next free slot, always", theme.text_dim, theme.bg);
+        // m64, s181: a SID instrument keeps its number (`insimport.slotFor`)
+        c.putStr(DETAIL_X, 7, switch (st.fileMode()) {
+            .swm => "        -> its own number if that slot is free, else the next free one",
+            .co, .zon => "        -> the next free slot; a SID instrument keeps its number if it is free",
+            .it => "        -> the next free slot, always",
+        }, theme.text_dim, theme.bg);
         // +I## says which of its two rails is holding it, since a dim
         // chip with no sentence beside it reads as a broken key
         if (st.module) |m| {

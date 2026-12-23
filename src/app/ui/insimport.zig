@@ -586,6 +586,19 @@ pub const Plan = struct {
     full: ?Full = null,
 };
 
+/// WHERE A SID INSTRUMENT LANDS (m64, s181): on its SOURCE number when
+/// that slot is empty here, so a pattern pasted from the same tune names
+/// the right one, else in the first empty slot. `num` is 0-based; null =
+/// no empty slot at all. A number past this bank (a `.sws` has fewer
+/// slots) is simply not free.
+pub fn slotFor(bank: []const Ins, num: usize) ?usize {
+    if (num < bank.len and bank[num].isBlank()) return num;
+    for (bank, 0..) |*ins, i| {
+        if (ins.isBlank()) return i;
+    }
+    return null;
+}
+
 /// The one decision. `out` receives the rebuilt destination table when
 /// the plan grows it (chordedit's caller-buffer idiom — no allocator in
 /// a reducer).
@@ -671,6 +684,22 @@ fn mkIns(arp_rows: []const [3]u8, chord: u8) Ins {
     inst.data[swinst.OFF_PW_PTR] = @intCast(i + 1);
     inst.size = @intCast(i + 1);
     return inst;
+}
+
+test "an import keeps its source number when that slot is empty (m64, s181)" {
+    var bank = [_]Ins{swinst.blankInstrument()} ** 5;
+    // the empty bank: every number is its own
+    for (0..bank.len) |i| try t.expectEqual(@as(?usize, i), slotFor(&bank, i));
+    // 03 taken: a second 03 goes to the first empty slot, the others stay
+    bank[2] = swinst.defaultInstrument();
+    try t.expectEqual(@as(?usize, 0), slotFor(&bank, 2));
+    try t.expectEqual(@as(?usize, 3), slotFor(&bank, 3));
+    // a number this bank does not have
+    try t.expectEqual(@as(?usize, 0), slotFor(&bank, 30));
+    // ... and a full one
+    for (&bank) |*b| b.* = swinst.defaultInstrument();
+    try t.expectEqual(@as(?usize, null), slotFor(&bank, 2));
+    try t.expectEqual(@as(?usize, null), slotFor(&.{}, 0));
 }
 
 test "the chord call is a $7F ARP, not the byte" {

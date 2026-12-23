@@ -11221,7 +11221,17 @@ const AddSrc = union(enum) {
     /// Somebody else's module, read for parts (the IMPORT picker).
     /// `from` is the source file's basename — the S## road shows it as
     /// the instrument's origin, the way a loaded .swi shows its file.
-    import: struct { inst: swinst.SwInstrument, from: []const u8 },
+    /// `num` is its number there (0-based): it keeps it when that slot
+    /// is empty here (`insimport.slotFor`).
+    import: struct { inst: swinst.SwInstrument, from: []const u8, num: usize },
+
+    /// Where it lands in `bank`; null = no empty slot.
+    fn slot(self: AddSrc, bank: []const swinst.SwInstrument) ?usize {
+        return switch (self) {
+            .clone => insimport.slotFor(bank, bank.len), // the first empty one
+            .import => |im| insimport.slotFor(bank, im.num),
+        };
+    }
 
     fn verb(self: AddSrc) []const u8 {
         return switch (self) {
@@ -11296,8 +11306,8 @@ fn swiAddInstrument(
     sess.eng.stop();
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
-    // WHERE IT LANDED — the FIRST BLANK slot in either home (VIII.3b),
-    // so clearing S02 and adding puts the newcomer back in S02
+    // WHERE IT LANDED: an import on its source number when that is empty,
+    // anything else in the FIRST BLANK slot (VIII.3b), in either home
     var landed: ?usize = null;
     // XVII — the S## arrival is RECORDED (the same package the LOAD
     // road pushes): the slot it lands in is blank, so one ^Z takes it
@@ -11305,13 +11315,17 @@ fn swiAddInstrument(
     var before: ?[]u8 = null;
     defer if (before) |b| allocator.free(b);
     if (to_bank) {
-        landed = sess.song.sw_module.?.addInstrument(inst);
+        const sm = sess.song.sw_module.?;
+        landed = src.slot(sm.instruments);
+        if (landed) |d| sm.instruments[d] = inst;
     } else {
-        if (sess.song.swi_pool.firstBlank()) |d| before = packPoolSlot(allocator, sess, d);
-        landed = sess.song.swi_pool.add(allocator, inst, name) catch blk: {
-            allocator.free(name);
-            break :blk null;
-        };
+        defer allocator.free(name); // `set` keeps its own copy
+        if (src.slot(sess.song.swi_pool.insts)) |d| {
+            before = packPoolSlot(allocator, sess, d);
+            if (sess.song.swi_pool.set(allocator, d, inst, name)) |_| {
+                landed = d;
+            } else |_| {}
+        }
     }
     graphBuild(sess);
     if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
@@ -18470,12 +18484,13 @@ fn applyImport(
     // the call and named the newcomer by the length afterwards, which
     // was the append law. Neither array has grown since VIII.3b, so the
     // tag was never built and the chord clause below it never reached
-    // the screen. The destination is the FIRST BLANK slot, which is
-    // exactly what `addInstrument`/`poolAdd` pick.
-    const bank_dest = if (sess.song.sw_module) |sm| sm.firstBlankInstrument() else null;
-    const pool_dest = sess.song.swi_pool.firstBlank();
+    // the screen. The destination is `insimport.slotFor`'s, the same
+    // answer `swiAddInstrument` lands on.
+    const num = st.import.sel;
+    const bank_dest = if (sess.song.sw_module) |sm| insimport.slotFor(sm.instruments, num) else null;
+    const pool_dest = insimport.slotFor(sess.song.swi_pool.insts, num);
     swiAddInstrument(allocator, sess, st, audio_ok, .{
-        .import = .{ .inst = plan.inst, .from = sess.importName() },
+        .import = .{ .inst = plan.inst, .from = sess.importName(), .num = num },
     });
     if (note.len == 0) return; // swiAddInstrument's own receipt stands
 

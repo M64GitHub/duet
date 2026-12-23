@@ -880,6 +880,8 @@ fn drawInstruments(
     y += 1;
     fixed(p, lx, y, "IMPORT", "parts -> next free slot");
     y += 1;
+    fixed(p, lx, y, "", "S## W## keep their number");
+    y += 1;
     fixed(p, lx, y, "+I##", "new I##: pick its sample");
     y += 1;
     // the step is ONE knob (hud.RACK_EXTENT_STEP) and this line used to
