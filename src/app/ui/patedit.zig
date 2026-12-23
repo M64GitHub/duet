@@ -660,7 +660,8 @@ pub fn swmTranspose(ed: *Editor, row: swmod.Row, delta: i8, stamp: u8) ?SwWrite 
     return .{ .row = r, .preview = r.note };
 }
 
-/// Shift+arrow transpose on the cell under the cursor (any field):
+/// Shift+arrow transpose on the cell under the cursor (its NOTE field:
+/// `nudge` below picks by field):
 /// ±1 semitone / ±12 octave on a real note; on an EMPTY note inserts
 /// the last entered note first, then applies (m64's LSDJ rule) —
 /// stamping the instrument only when the cell has none. Off/cut/fade
@@ -678,6 +679,143 @@ pub fn transpose(ed: *Editor, cell: itf.Cell, delta: i8, stamp: u8) ?Write {
     ed.last_note = n;
     return .{ .cell = c, .preview = n };
 }
+
+// ------------------------------------------------- SHIFT+arrows, by field
+//
+// "CHANGE THE VALUE UNDER THE CURSOR" (the LSDJ law) READS THE FIELD
+// (m64, s181). Until then both transposes ran wherever the cursor stood,
+// so SHIFT+RIGHT on an effect value moved the note three stops to its
+// left. The NOTE field transposes; every number steps by 1 and by $10 -
+// one hex digit, and TEN on the volume column, the grid's one decimal.
+//
+// A NUDGE NEVER EMPTIES A CELL. An address and an effect number stop at
+// 01 (their 00 is "nothing here", and '.' is the key that says that);
+// at a rail the answer is null, so the history gains no empty step.
+
+/// One SHIFT+arrow press: LEFT/RIGHT fine, UP/DOWN `big`.
+pub const Nudge = struct {
+    dir: i8, // -1 / +1
+    big: bool = false,
+
+    pub fn semis(n: Nudge) i8 {
+        return if (n.big) n.dir * 12 else n.dir;
+    }
+    fn hex(n: Nudge) i16 {
+        return if (n.big) @as(i16, n.dir) * 0x10 else n.dir;
+    }
+    fn dec(n: Nudge) i16 {
+        return if (n.big) @as(i16, n.dir) * 10 else n.dir;
+    }
+};
+
+/// `v` moved by `d` inside lo..hi; null when it cannot move.
+fn stepByte(v: u8, d: i16, lo: u8, hi: u8) ?u8 {
+    const nv: u8 = @intCast(std.math.clamp(@as(i16, v) + d, lo, hi));
+    return if (nv == v) null else nv;
+}
+
+/// ... for a number whose 0 means EMPTY: up from nothing starts it,
+/// down from nothing is nothing, and down never gets back to 0.
+fn stepNumber(v: u8, d: i16, hi: u8) ?u8 {
+    if (v == 0 and d < 0) return null;
+    return stepByte(v, d, 1, hi);
+}
+
+/// SHIFT+arrow on the field under the cursor, IT-stored cells (IT, SID,
+/// DUST and DUSK columns). null = nothing to change (`nudgeWhy` says
+/// why when the field holds no number).
+pub fn nudge(ed: *Editor, kind: ColKind, field: Field, cell: itf.Cell, n: Nudge, stamp: u8) ?Write {
+    var c = cell;
+    switch (field) {
+        .note => return transpose(ed, cell, n.semis(), stamp),
+        // no 99 rail on the hex kinds, for the reason `key` has none;
+        // an SD ins byte is seven bits
+        .ins => c.ins = stepNumber(c.ins, n.hex(), if (kind == .sd) 0x7F else 0xFF) orelse return null,
+        .vol => {
+            // a DUST velocity is only ever a plain level (`key`'s rule)
+            if (kind == .syn and c.volcmd != .vol) {
+                c.volcmd = .none;
+                c.volparam = 0;
+            }
+            const cur: u8 = if (c.volcmd == .none) 0 else c.volparam;
+            c.volparam = stepByte(cur, n.dec(), 0, volMax(c.volcmd)) orelse return null;
+            if (c.volcmd == .none) c.volcmd = .vol;
+        },
+        .fx => {
+            if (kind != .sd) return null; // a letter
+            const was_small = switch (decodeSdFx(c)) {
+                .duet => return null, // a send's letter
+                .small => true,
+                .none, .big => false,
+            };
+            var nb = stepNumber(sdFxByte(c), n.hex(), 0xFF) orelse return null;
+            // $17-$1B are not SW effects here: the small-FX escape and
+            // DUET's sends live on them. The step goes over them.
+            if (nb >= SMALL_FX_ESCAPE and nb <= 0x1B) nb = if (n.dir > 0) 0x1C else 0x16;
+            if (nb < 0x20) {
+                c.fx = nb;
+                if (was_small) c.fxparam = 0;
+            } else {
+                c.fx = SMALL_FX_ESCAPE;
+                c.fxparam = nb;
+            }
+        },
+        .param => {
+            if (c.fx == 0) return null; // no effect, no value
+            if (kind == .sd and decodeSdFx(c) == .small) return null;
+            if (duetSend(kind, c)) |d| {
+                // the AMOUNT moves on its 0..100 rail; the pair bit rides
+                const v = stepByte(d.val, n.hex(), 0, fxm.SEND_MAX) orelse return null;
+                c.fxparam = fxm.sendParam(if (kind == .sd) .sd else .it, d.unit, v);
+            } else {
+                c.fxparam = stepByte(c.fxparam, n.hex(), 0, 0xFF) orelse return null;
+            }
+        },
+    }
+    return .{ .cell = c };
+}
+
+/// ... and on a real SWM row, where a small-FX lives in the fx byte.
+pub fn swmNudge(ed: *Editor, field: Field, row: swmod.Row, n: Nudge, stamp: u8) ?SwWrite {
+    var r = row;
+    switch (field) {
+        .note => return swmTranspose(ed, row, n.semis(), stamp),
+        .ins => r.ins = stepNumber(r.ins, n.hex(), 0x7F) orelse return null,
+        .fx => {
+            const was_small = r.fx >= 0x20;
+            r.fx = stepNumber(r.fx, n.hex(), 0xFF) orelse return null;
+            if (was_small and r.fx < 0x20) r.val = 0;
+        },
+        .param => {
+            if (r.fx == 0 or r.fx >= 0x20) return null;
+            r.val = stepByte(r.val, n.hex(), 0, 0xFF) orelse return null;
+        },
+        .vol => return null, // the SW walker has no vol stop
+    }
+    return .{ .row = r };
+}
+
+/// Why SHIFT+arrows found no number here, for the status line. null =
+/// it is a number (at its rail), or a note mark: nothing to explain.
+pub fn nudgeWhy(kind: ColKind, field: Field, cell: itf.Cell) ?[]const u8 {
+    return switch (field) {
+        .fx => if (kind != .sd or decodeSdFx(cell) == .duet)
+            "this is an effect LETTER - ENTER lists them; SHIFT+arrows move the value beside it"
+        else
+            null,
+        .param => if (cell.fx == 0) NO_FX else if (kind == .sd and decodeSdFx(cell) == .small) SMALL_FX else null,
+        else => null,
+    };
+}
+
+pub fn swmNudgeWhy(field: Field, row: swmod.Row) ?[]const u8 {
+    if (field != .param) return null;
+    if (row.fx == 0) return NO_FX;
+    return if (row.fx >= 0x20) SMALL_FX else null;
+}
+
+const NO_FX = "no effect on this row - set one first, then its value moves";
+const SMALL_FX = "effects from 20 up carry their value in themselves - step the effect number";
 
 // ------------------------------------------------------------------ tests
 
@@ -1152,4 +1290,127 @@ test "XIII.e: a SYN cell's vol column is velocity, and only a number" {
     const send = itf.Cell{ .fx = itf.DUET_SEND_FX[0], .fxparam = 40 };
     try t.expect(duetSend(.syn, send) != null);
     try t.expectEqual(duetSend(.it, send).?.unit, duetSend(.syn, send).?.unit);
+}
+
+test "s181 nudge: only the NOTE field moves the note, on every kind of column" {
+    var ed = Editor{};
+    const c = itf.Cell{ .note = 49, .ins = 0x05, .volcmd = .vol, .volparam = 32, .fx = 4, .fxparam = 0x20 };
+    inline for (.{ ColKind.it, .sd, .syn, .dusk }) |kind| {
+        for (fields(kind)) |f| {
+            for ([_]Nudge{ .{ .dir = 1 }, .{ .dir = -1 }, .{ .dir = 1, .big = true }, .{ .dir = -1, .big = true } }) |n| {
+                const w = nudge(&ed, kind, f, c, n, 0) orelse {
+                    // the only silent field here is the effect letter
+                    try t.expect(f == .fx and kind != .sd);
+                    try t.expect(nudgeWhy(kind, f, c) != null);
+                    continue;
+                };
+                try t.expectEqual(f == .note, w.cell.note != c.note);
+                try t.expectEqual(f == .note, w.preview != null);
+            }
+        }
+    }
+    // the SWM row, the same law
+    const r = swmod.Row{ .note = 0x25, .ins = 0x05, .fx = 0x03, .val = 0x40 };
+    for (fields(.sd)) |f| {
+        const w = swmNudge(&ed, f, r, .{ .dir = 1 }, 0).?;
+        try t.expectEqual(f == .note, w.row.note != r.note);
+        try t.expectEqual(f == .note, w.preview != null);
+    }
+}
+
+test "s181 nudge: 1 and $10 on hex, 1 and 10 on the decimal volume, no wrap" {
+    var ed = Editor{};
+    const right = Nudge{ .dir = 1 };
+    const left = Nudge{ .dir = -1 };
+    const up = Nudge{ .dir = 1, .big = true };
+    const down = Nudge{ .dir = -1, .big = true };
+    const c = itf.Cell{ .ins = 0x05, .volcmd = .vol, .volparam = 32, .fx = 4, .fxparam = 0xF8 };
+    try t.expectEqual(@as(u8, 0x06), nudge(&ed, .it, .ins, c, right, 0).?.cell.ins);
+    try t.expectEqual(@as(u8, 0x15), nudge(&ed, .it, .ins, c, up, 0).?.cell.ins);
+    try t.expectEqual(@as(u8, 33), nudge(&ed, .it, .vol, c, right, 0).?.cell.volparam);
+    try t.expectEqual(@as(u8, 42), nudge(&ed, .it, .vol, c, up, 0).?.cell.volparam);
+    try t.expectEqual(@as(u8, 0xE8), nudge(&ed, .it, .param, c, down, 0).?.cell.fxparam);
+    try t.expectEqual(@as(u8, 0xFF), nudge(&ed, .it, .param, c, up, 0).?.cell.fxparam);
+    // at the rail: null, so no record
+    const top = itf.Cell{ .ins = 0x7F, .volcmd = .vol, .volparam = 64, .fx = 4, .fxparam = 0xFF };
+    try t.expectEqual(@as(?Write, null), nudge(&ed, .sd, .ins, top, right, 0));
+    try t.expectEqual(@as(?Write, null), nudge(&ed, .it, .vol, top, up, 0));
+    try t.expectEqual(@as(?Write, null), nudge(&ed, .it, .param, top, right, 0));
+    // a volume LETTER keeps its letter and its 0-9 rail (s43's volMax)
+    const g = itf.Cell{ .volcmd = .tone_porta, .volparam = 7 };
+    const gu = nudge(&ed, .it, .vol, g, up, 0).?.cell;
+    try t.expectEqual(itf.VolCmd.tone_porta, gu.volcmd);
+    try t.expectEqual(@as(u8, 9), gu.volparam);
+    // ... and an empty volume starts a plain level, never on the way down
+    const v = nudge(&ed, .it, .vol, .{}, up, 0).?.cell;
+    try t.expectEqual(itf.VolCmd.vol, v.volcmd);
+    try t.expectEqual(@as(u8, 10), v.volparam);
+    try t.expectEqual(@as(?Write, null), nudge(&ed, .it, .vol, .{}, left, 0));
+}
+
+test "s181 nudge: it never empties a cell, and never starts one downwards" {
+    var ed = Editor{};
+    const down = Nudge{ .dir = -1, .big = true };
+    const left = Nudge{ .dir = -1 };
+    // 05 - $10 is 01, not an erased instrument; 01 stays put
+    try t.expectEqual(@as(u8, 1), nudge(&ed, .it, .ins, .{ .ins = 5 }, down, 0).?.cell.ins);
+    try t.expectEqual(@as(?Write, null), nudge(&ed, .it, .ins, .{ .ins = 1 }, left, 0));
+    try t.expectEqual(@as(?Write, null), nudge(&ed, .it, .ins, .{}, left, 0));
+    try t.expectEqual(@as(u8, 1), swmNudge(&ed, .fx, .{ .fx = 5, .val = 0x40 }, down, 0).?.row.fx);
+    try t.expectEqual(@as(?SwWrite, null), swmNudge(&ed, .ins, .{}, down, 0));
+    // a value with no effect in front of it is not a value, and says so
+    try t.expectEqual(@as(?Write, null), nudge(&ed, .it, .param, .{}, .{ .dir = 1 }, 0));
+    try t.expect(nudgeWhy(.it, .param, .{}) != null);
+    try t.expect(swmNudgeWhy(.param, .{}) != null);
+}
+
+test "s181 nudge: SID effects cross 1F/20 whole, and step over the escape and the sends" {
+    var ed = Editor{};
+    const right = Nudge{ .dir = 1 };
+    const left = Nudge{ .dir = -1 };
+    const up = Nudge{ .dir = 1, .big = true };
+    // SD: no step from any plain effect may land on $17-$1B
+    var b: u16 = 0;
+    while (b <= 0xFF) : (b += 1) {
+        const c = if (b < 0x20) itf.Cell{ .fx = @intCast(b), .fxparam = 0x10 } else itf.Cell{ .fx = SMALL_FX_ESCAPE, .fxparam = @intCast(b) };
+        if (b >= 0x17 and b <= 0x1B) continue;
+        for ([_]Nudge{ right, left, up, .{ .dir = -1, .big = true } }) |n| {
+            const w = nudge(&ed, .sd, .fx, c, n, 0) orelse continue;
+            const nb = sdFxByte(w.cell);
+            try t.expect(nb != 0 and !(nb >= 0x17 and nb <= 0x1B));
+            try t.expect(decodeSdFx(w.cell) != .duet);
+            // the step really went the way the key points
+            try t.expect(if (n.dir > 0) nb > b else nb < b);
+        }
+    }
+    try t.expectEqual(@as(u8, 0x1C), sdFxByte(nudge(&ed, .sd, .fx, .{ .fx = 0x16 }, right, 0).?.cell));
+    // small -> big starts the value at 00, as typing it does
+    const big = nudge(&ed, .sd, .fx, .{ .fx = SMALL_FX_ESCAPE, .fxparam = 0x20 }, left, 0).?.cell;
+    try t.expectEqual(SdFx{ .big = .{ .fx = 0x1F, .val = 0 } }, decodeSdFx(big));
+    // the SWM row holds the byte itself
+    const r = swmNudge(&ed, .fx, .{ .fx = 0x20, .val = 0x33 }, left, 0).?.row;
+    try t.expectEqual(@as(u8, 0x1F), r.fx);
+    try t.expectEqual(@as(u8, 0), r.val);
+    try t.expectEqual(@as(u8, 0x17), swmNudge(&ed, .fx, .{ .fx = 0x16 }, right, 0).?.row.fx);
+    try t.expectEqual(@as(?SwWrite, null), swmNudge(&ed, .param, .{ .fx = 0x76 }, right, 0));
+    try t.expect(swmNudgeWhy(.param, .{ .fx = 0x76 }) != null);
+}
+
+test "s181 nudge: a send's amount stops at 100 and keeps its unit" {
+    var ed = Editor{};
+    const up = Nudge{ .dir = 1, .big = true };
+    inline for (.{ .{ ColKind.it, fxm.Dialect.it, fxm.IT_SEND_FX }, .{ ColKind.sd, fxm.Dialect.sd, fxm.SD_SEND_FX } }) |k| {
+        for (k[2], 0..) |fxb, i| {
+            const unit: fxm.Unit = @enumFromInt(i);
+            const c = itf.Cell{ .fx = fxb, .fxparam = fxm.sendParam(k[1], unit, 90) };
+            const w = nudge(&ed, k[0], .param, c, up, 0).?.cell;
+            const d = duetSend(k[0], w).?;
+            try t.expectEqual(unit, d.unit);
+            try t.expectEqual(@as(u8, 100), d.val);
+            try t.expectEqual(@as(?Write, null), nudge(&ed, k[0], .param, w, up, 0));
+            // its letter is a letter on the SID column too
+            try t.expectEqual(@as(?Write, null), nudge(&ed, k[0], .fx, c, up, 0));
+            try t.expect(nudgeWhy(k[0], .fx, c) != null);
+        }
+    }
 }

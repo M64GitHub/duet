@@ -502,17 +502,18 @@ fn drawPattern(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, 
     y += 1;
     p.str(rx, y, "in JAM: arrows step channels", theme.text_dim, theme.bg);
     y += 2;
-    sec(p, rx, y, "TRANSPOSE (SHIFT+..)");
+    // THE VALUE UNDER THE CURSOR, by its field (m64, s181)
+    sec(p, rx, y, "CHANGE THE VALUE (SHIFT+..)");
     y += 1;
-    fixed(p, rx, y, "LT/RT", "semitone -/+");
+    fixed(p, rx, y, "LT/RT", "-/+ 1   note: semitone");
     y += 1;
-    fixed(p, rx, y, "UP/DN", "octave +/-");
+    fixed(p, rx, y, "UP/DN", "+/- 10  note: octave");
+    y += 1;
+    p.str(rx, y, "10 is hex; VOL counts decimal", theme.text_dim, theme.bg);
     y += 1;
     p.str(rx, y, "empty note: last note lands", theme.text_dim, theme.bg);
     y += 1;
-    p.str(rx, y, "on a vbX cell: LT/RT dials", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(rx, y, "the vibrato amplitude", theme.text_dim, theme.bg);
+    p.str(rx, y, "vbX: LT/RT dial the vibrato", theme.text_dim, theme.bg);
     y += 2;
     // THE MARK (XII). IT's block keys, and the two sentences that make
     // the state legible: how the block grows, and how it ends.

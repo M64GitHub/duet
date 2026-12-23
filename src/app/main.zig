@@ -17299,9 +17299,11 @@ fn patternCharCaptured(st: *const hud.State, sess: *const Session, ch: u8) bool 
     }
 }
 
-/// Shift+arrows on the pattern page: LSDJ transpose (EDIT mode, IT
-/// grid) — LT/RT ±1 semitone, UP/DN ±12 octave; an empty cell gets
-/// the last entered note first (m64's rule). Consumes the key.
+/// Shift+arrows on the pattern page (EDIT mode): THE VALUE UNDER THE
+/// CURSOR, by its field (m64, s181). A note transposes, LT/RT a semitone
+/// and UP/DN an octave, an empty one getting the last entered note first
+/// (m64's LSDJ rule); a number steps 1 and $10 (`patedit.nudge`).
+/// Consumes the key.
 fn patternShiftEdit(
     st: *hud.State,
     sess: *Session,
@@ -17309,11 +17311,11 @@ fn patternShiftEdit(
     jam_hold: *[96]u64,
     k: anytype,
 ) bool {
-    const delta: i8 = switch (k.type) {
-        .ShiftLeft => -1,
-        .ShiftRight => 1,
-        .ShiftUp => 12,
-        .ShiftDown => -12,
+    const n: patedit.Nudge = switch (k.type) {
+        .ShiftLeft => .{ .dir = -1 },
+        .ShiftRight => .{ .dir = 1 },
+        .ShiftUp => .{ .dir = 1, .big = true },
+        .ShiftDown => .{ .dir = -1, .big = true },
         else => return false,
     };
     if (!st.edit_mode) return false;
@@ -17324,24 +17326,30 @@ fn patternShiftEdit(
     if (st.sel.on) return blockRun(
         sess,
         st,
-        if (delta == 1 or delta == -1) .transpose else .octave,
-        delta,
+        if (n.big) .octave else .transpose,
+        n.semis(),
     );
     switch (editTarget(st, sess)) {
         .none => return false,
         .sw_cell => |t| {
             const sm = sess.song.sw_module.?;
             const row = sm.patterns[st.swm_ptns[@min(t.track, swmod.MAX_TRACKS - 1)]].rowAt(t.row);
-            if (patedit.swmTranspose(&st.ed, row, delta, st.stampForSw())) |w|
-                applySwCellWrite(sess, st, jam_hold, t.track, t.row, w, 15);
+            const field = patedit.fieldAt(.sd, st.cursor_field);
+            if (patedit.swmNudge(&st.ed, field, row, n, st.stampForSw())) |w|
+                applySwCellWrite(sess, st, jam_hold, t.track, t.row, w, 15)
+            else if (patedit.swmNudgeWhy(field, row)) |why|
+                st.setStatus(why);
             return true;
         },
         .cell => |t| {
             const m = sess.song.module.?;
             const pat = &m.patterns[st.pattern_idx];
             const cell = pat.at(t.row, st.cursor_chan);
-            if (patedit.transpose(&st.ed, cell, delta, st.stampForChan(st.cursor_chan))) |w|
-                applyCellWrite(sess, st, player_inst, jam_hold, t.row, t.kind, w, 15);
+            const field = patedit.fieldAt(t.kind, st.cursor_field);
+            if (patedit.nudge(&st.ed, t.kind, field, cell, n, st.stampForChan(st.cursor_chan))) |w|
+                applyCellWrite(sess, st, player_inst, jam_hold, t.row, t.kind, w, 15)
+            else if (patedit.nudgeWhy(t.kind, field, cell)) |why|
+                st.setStatus(why);
             return true;
         },
     }
