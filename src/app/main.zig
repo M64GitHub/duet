@@ -14263,17 +14263,14 @@ fn rackClearVerb(
     if (st.ins_sel < base) return;
     const i = st.ins_sel - base;
     if (i >= sess.song.swi_pool.insts.len) {
-        // a W##: the .swm's own bank (IV.1). One guard: SW's own files
-        // always carry an instrument, so the LAST one stays — a bank
-        // the format can't write refuses with the reason, not a crash
-        // three saves later
+        // a W##: the .swm's own bank (IV.1), the last one included: a
+        // file always holds an instrument because `instrumentCount` is
+        // floored at 1, so an emptied bank saves W01 as SID-Wizard's
+        // unnamed default (s181; the guard here was older than the slot
+        // law, when a CLEAR took the slot away)
         const sm = sess.song.sw_module orelse return;
         const wi = i - sess.song.swi_pool.insts.len;
         if (wi >= sm.instruments.len) return;
-        if (sm.instrumentCount() <= 1 and wi == 0) {
-            st.setStatusImportant("CLEAR: the bank keeps W01 - a .swm wants at least one instrument");
-            return;
-        }
         rackDeleteVerb(allocator, sess, st, audio_ok, .swm_inst, wi, with_notes);
         return;
     }
@@ -20931,7 +20928,7 @@ fn newItSession(
 /// authoring, exactly the shape `duet song.swm` boots into, except the
 /// module was born here (swmod.createTemplate — VIII.4: **the way
 /// SID-Wizard opens**, the one-row orderlist `01 02 03` over three
-/// empty 64-row phrases, SW's own saw-solo as W01). `^S` opens the
+/// empty 64-row phrases, every W## slot blank). `^S` opens the
 /// save dialog and writes the file.
 ///
 /// `chips` picks the FORMAT, and nothing else in here changes: the
@@ -20987,9 +20984,9 @@ fn newSwmSession(
     var sbuf: [112]u8 = undefined;
     const n = sm.chips();
     st.setStatus(std.fmt.bufPrint(&sbuf, "NEW {s}: untitled {d}SID - {d} tracks on phrases 01-{X:0>2}, " ++
-        "W01 saw-solo, ins cap {d}", .{
+        "every W## empty, ins cap {d}", .{
         swExtUpperBuf(n, sbuf[96..]), n, sm.tracks(), sm.tracks(), projview.swInstCap(n),
-    }) catch "NEW SWM: untitled - orderlist 01 02 03, W01 saw-solo");
+    }) catch "NEW SWM: untitled - orderlist 01 02 03, every W## empty");
 }
 
 /// ".SWS" — the extension as a receipt spells it (projview's own

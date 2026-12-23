@@ -4347,7 +4347,7 @@ pub fn drawNewSwPopup(c: *TextCanvas, st: *const State) void {
         }) catch "";
         c.putStr(x0 + 12, y, s, fg, bg);
     }
-    c.putStr(x0 + 3, y0 + h - 3, "a fresh tune: one phrase per voice, W01 saw-solo", theme.text_dim, theme.bg);
+    c.putStr(x0 + 3, y0 + h - 3, "a fresh tune: one phrase per voice, every W## empty", theme.text_dim, theme.bg);
     const hint = " UP/DOWN  ENTER makes it  ESC ";
     if (hint.len + 4 < w)
         c.putStr(x0 + w - hint.len - 3, y0 + h - 1, hint, theme.text_dim, theme.header_bg);

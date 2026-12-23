@@ -881,8 +881,8 @@ pub const SwModule = struct {
 /// program): the header template, the ONE-ROW orderlist `01 02 03`
 /// (each voice on a phrase of its own, then `$FF $00` — SW's own loop
 /// tail), all three phrases EMPTY at the default 64 rows, a single
-/// funktempo pair at the classic 6, and SID-Wizard's own default
-/// instrument as W01.
+/// funktempo pair at the classic 6, and every instrument slot blank
+/// (SID-Wizard's default body, unnamed; W01 had a name until s181).
 ///
 /// `chips` picks WHICH of the four formats is born (s59): a 2SID tune
 /// is the same tune with six tracks on phrases `01..06`, a 3SID nine,
@@ -959,10 +959,10 @@ pub fn createTemplate(gpa: std.mem.Allocator, chips: usize) !*SwModule {
         s.* = try allocSeq(gpa, &[_]u8{ @intCast(v + 1), 0xFE });
 
     mod.instruments = try allocInstBank(gpa, layout.chips, 1);
-    // W01 is the NAMED default (`isBlank` says "somebody has been
-    // here"), so a fresh module still saves insamo 1 while W02.. are
-    // the blank slots the law says were always there.
-    mod.instruments[0] = swinst.defaultInstrument();
+    // EVERY SLOT IS BLANK, W01 too (m64, s181): the first instrument
+    // that comes in takes W01, so a remix keeps its source's numbers. A
+    // blank slot still sounds (SID-Wizard's default body), and
+    // `instrumentCount`'s floor saves W01 as that body, unnamed.
 
     const cbuf = try gpa.alloc(u8, CHORDS_CAP);
     mod.chords = cbuf[0..0];

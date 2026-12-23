@@ -311,8 +311,7 @@ test "slot law: the blank SW slot is SW's default body under no name" {
 
     // the DEFAULT instrument is the same body WITH a name — and a name
     // is what tells "SID-Wizard handed me this" from "nobody has been
-    // here". NEW SWM's W01 is the named one, so a fresh module saves
-    // insamo 1 rather than 0.
+    // here". A fresh module's slots are all the unnamed one (s181).
     const dflt = defaultInstrument();
     try std.testing.expect(!dflt.isBlank());
     try std.testing.expectEqualStrings("saw-solo", dflt.nameTrim());

@@ -1494,7 +1494,7 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
         .export_wav => "EXPORT WAV: render the song to a .wav - length, fade and stems next (^E)",
         .new => "NEW: a fresh untitled DUET - PCM channels + a SID chip, saves as .zon project",
         .new_it => "NEW IT: a fresh Impulse Tracker song - pure PCM, no chips, SAVE writes the .it",
-        .new_swm => "NEW SW TUNE: pick .swm/.sws/.swt/.swq - 1-4 SIDs, 3-12 tracks, W01 saw-solo",
+        .new_swm => "NEW SW TUNE: pick .swm/.sws/.swt/.swq - 1-4 SIDs, 3-12 tracks, every W## empty",
         // XIII: what a SYN slot IS, in the one line the switch has —
         // and it names the price, because arming one takes four IT
         // columns away and that must never be a surprise

@@ -377,7 +377,7 @@ test "NEW SWM template: write(createTemplate) round-trips byte-identically" {
     defer mod.deinit();
     // the shape NEW SWM promises (VIII.4 — the way SID-Wizard opens):
     // 1SID, the one-row orderlist `01 02 03`, all three phrases empty
-    // at 64 rows, SW's own saw-solo as W01 — and since s72 a row 001
+    // at 64 rows, every W## blank (s181) — and since s72 a row 001
     // that says END on every track, because every SID-Wizard orderlist
     // ends in an END or a JUMP and a fresh tune should show the law
     // rather than hide it in a `$FF 00` loop (m64)
@@ -394,13 +394,16 @@ test "NEW SWM template: write(createTemplate) round-trips byte-identically" {
         try std.testing.expect(mod.patternIsBlank(p));
         try std.testing.expectEqual(@as(usize, 64), mod.patterns[p].rows_data.len);
     }
+    // no instrument yet, and the file still says 1: W01 is written as
+    // the unnamed default, which reloads as an empty slot
+    for (mod.instruments) |*ins| try std.testing.expect(ins.isBlank());
     try std.testing.expectEqual(@as(usize, 1), mod.instrumentCount());
-    try std.testing.expectEqualStrings("saw-solo", mod.instruments[0].nameTrim());
 
     const bytes = try write(gpa, mod);
     defer gpa.free(bytes);
     const back = try swmod.load(gpa, bytes);
     defer back.deinit();
+    try std.testing.expectEqual(@as(?usize, 0), back.firstBlankInstrument());
     const again = try write(gpa, back);
     defer gpa.free(again);
     try std.testing.expectEqualSlices(u8, bytes, again);
@@ -431,7 +434,7 @@ test "NEW SWS/SWT/SWQ: every format's template writes, reloads and matches" {
         try std.testing.expectEqual(tracks, mod.highestPlacedPattern());
         try std.testing.expectEqual(tracks, mod.patternCount());
         try std.testing.expectEqual(swmod.instBankCap(chips), mod.instruments.len);
-        try std.testing.expectEqualStrings("saw-solo", mod.instruments[0].nameTrim());
+        try std.testing.expectEqual(@as(?usize, 0), mod.firstBlankInstrument());
 
         const bytes = try write(gpa, mod);
         defer gpa.free(bytes);
@@ -498,13 +501,14 @@ test "[+ SUBTUNE]: a created subtune writes, reloads and re-writes identically" 
     }
 }
 
-test "THE BANK RULE (s41): the rack's NEW appends W02 and round-trips byte-identically" {
+test "THE BANK RULE (s41, s181): a fresh bank fills from W01 and round-trips byte-identically" {
     const gpa = std.testing.allocator;
     const mod = try swmod.createTemplate(gpa, 1);
     defer mod.deinit();
-    // the verb's exact mutation: SW's default instrument into the
-    // FIRST BLANK slot of the module's own bank — W01 keeps its
-    // meaning, no pattern ins byte moves (m64's no-renumbering rule)
+    // the verb's exact mutation: an instrument into the FIRST BLANK
+    // slot of the module's own bank, W01 in a fresh module, so a remix
+    // keeps its source's numbers (m64, s181)
+    try std.testing.expectEqual(@as(?usize, 0), mod.addInstrument(swinst.defaultInstrument()));
     try std.testing.expectEqual(@as(?usize, 1), mod.addInstrument(swinst.defaultInstrument()));
     try std.testing.expectEqual(@as(usize, 2), mod.instrumentCount());
     try std.testing.expectEqualStrings("saw-solo", mod.instruments[0].nameTrim());
