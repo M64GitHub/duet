@@ -523,6 +523,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     var start_savereport = false; // --page savereport: VIII.5's popup up
     var start_fxreport = false; // --page fxreport: XII.7's TRANSLATE REPORT
     var start_clip = false; // --page clip: XXIV's SYSTEM CLIPBOARD picker up
+    var start_history = false; // --page history: THE CLIPBOARD'S HISTORY up (XXXIV.3b)
     var export_state: exportedit.Phase = .setup; // --export-state twin
     var start_bounce = false; // --page bounce: M39's popup twin
     var bounce_state: bounceedit.Phase = .preview; // --bounce-state
@@ -1228,6 +1229,11 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             } else if (std.mem.eql(u8, pg, "clip")) blk: {
                 start_clip = true; // XXIV: the SYSTEM CLIPBOARD picker over the grid
                 break :blk .pattern;
+            } else if (std.mem.eql(u8, pg, "history")) blk: {
+                // XXXIV.3b, over --clipboard-dir's folder. The history is
+                // its page's: `--page ins --page history` is that list's
+                start_history = true;
+                break :blk if (start_page == .instruments) .instruments else .pattern;
             } else if (std.mem.eql(u8, pg, "fx")) blk: {
                 // THE FX PICKER over the grid; --fx-list picks WHICH
                 if (start_fx == null) start_fx = .it_fx;
@@ -1911,7 +1917,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, song, module_path, swm_path, start_page, start_viz, start_bars, grid, start_help, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, start_fxreport, start_clip, export_state, start_bounce, bounce_state, start_sheet, sheet_state, sheet_stale, start_fx, start_swi, start_smp, start_pcm, pcm_edited, oscTwinArg(start_osc, start_osc_large, start_osc_hold), start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face, &km),
+        .dump_screen => try runDumpScreen(allocator, song, module_path, swm_path, start_page, start_viz, start_bars, grid, start_help, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, start_fxreport, start_clip, start_history, export_state, start_bounce, bounce_state, start_sheet, sheet_state, sheet_stale, start_fx, start_swi, start_smp, start_pcm, pcm_edited, oscTwinArg(start_osc, start_osc_large, start_osc_hold), start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face, &km),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581, sid_quality orelse .interpolate),
         .dust_test => |maybe_wav| try runDustTest(allocator, maybe_wav, sid_quality orelse .interpolate),
         .dusk_test => |maybe_wav| try runDuskTest(allocator, maybe_wav),
@@ -2044,14 +2050,14 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                     std.process.exit(1);
                 };
                 defer fe.deinit(allocator);
-                try runSession(gui_fe.GuiFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, start_fxreport, start_clip, export_state, start_bounce, bounce_state, start_fx, start_swi, start_smp, start_pcm, pcm_edited, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face);
+                try runSession(gui_fe.GuiFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, start_fxreport, start_clip, start_history, export_state, start_bounce, bounce_state, start_fx, start_swi, start_smp, start_pcm, pcm_edited, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face);
             } else {
                 var fe = term_fe.TermFrontend.init(allocator) catch |err| switch (err) {
                     error.TermTooSmall => return, // the message already printed
                     else => return err,
                 };
                 defer fe.deinit(allocator);
-                try runSession(term_fe.TermFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, start_fxreport, start_clip, export_state, start_bounce, bounce_state, start_fx, start_swi, start_smp, start_pcm, pcm_edited, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face);
+                try runSession(term_fe.TermFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, start_fxreport, start_clip, start_history, export_state, start_bounce, bounce_state, start_fx, start_swi, start_smp, start_pcm, pcm_edited, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face);
             }
         },
     }
@@ -5104,9 +5110,12 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\                       mixfx2 = the FX units and their return strips).
         \\                       Popups over a page, mostly for --dump-screen:
         \\                       open|ptnlen|undo|export|bounce|sheet|pcm|newsw|
-        \\                       savereport|fxreport|clip|fx (fx = THE FX PICKER;
+        \\                       savereport|fxreport|clip|history|fx (fx = THE FX PICKER;
         \\                       --fx-list picks which; clip = the SYSTEM CLIPBOARD
-        \\                       list; sheet = THE WAV SHEET over the rack's pick)
+        \\                       list; history = ALT+SHIFT+P's list over the folder
+        \\                       --clipboard-dir names, after --page ins the
+        \\                       instruments' own; sheet = THE WAV SHEET over the
+        \\                       rack's pick)
         \\  --view <g>           co-play pattern grid: it|unity|poly|swm (^V cycles;
         \\                       --swm-view = --view swm)
         \\  --chan-view <c>      channel width: full|ins|note (^W cycles) — the narrow
@@ -5747,6 +5756,8 @@ fn runDumpScreen(
     /// --page clip: XXIV's SYSTEM CLIPBOARD picker, opened the way ALT+V
     /// opens it (the side marked, so the title has a scope to name)
     clip_popup: bool,
+    /// --page history: the clipboard's, over the folder --clipboard-dir names
+    history_popup: bool,
     export_phase: exportedit.Phase,
     bounce_popup: bool,
     bounce_phase: bounceedit.Phase,
@@ -6006,6 +6017,7 @@ fn runDumpScreen(
     // the cockpit's height, mirrored for the key path (the s60 ladder
     // read it; since XXXIII the page's SCROLL does)
     st.proj_h = canvas.h;
+    st.win_w = canvas.w;
     // XXXIII THE RECENT LIST: a dump never reads the user's own (the same
     // page on every machine) — a `--recent-list` fixture, or nothing
     var dump_cfg = configm.Config{ .gpa = allocator };
@@ -6043,6 +6055,17 @@ fn runDumpScreen(
     insview.followDetailScroll(&st, canvas.w, dump_pane_h);
     // XXXI's twin: the popup over the rack's selection, no job runs
     if (sheet_popup) sheetTwinOpen(song, &st, sheet_phase, sheet_stale);
+    // XXXIV.3b's: the list is the folder's own; without one there is none
+    if (history_popup) if (clip_dir) |d| {
+        const clips = clipfile.Clipboard{ .where = .{ .folder = d } };
+        histShow(&st, &clips, if (st.page() == .pattern) .pattern else switch (st.rackSec()) {
+            .iti => .instrument,
+            .smp => .sample,
+            .pool, .bank => .sw,
+            .dust => .dust,
+            .dusk => .dusk,
+        }, true);
+    };
     drawPage(&canvas, &st, km);
     if (open_dlg) {
         // --page open: the file dialog over the pattern chrome, pinned
@@ -6094,6 +6117,7 @@ fn drawPage(canvas: *canvas_mod.TextCanvas, st: *hud.State, km: *const keymap.Ke
     if (st.fx_popup) hud.drawFxPopup(canvas, st);
     if (st.ops_popup) hud.drawOpsPopup(canvas, st, km);
     if (st.clip_popup) hud.drawClipPopup(canvas, st, km);
+    if (st.hist_popup) hud.drawHistPopup(canvas, st);
     if (st.seq_popup) hud.drawSeqPopup(canvas, st);
     if (st.import_popup) insview.drawImportPopup(canvas, st);
     if (st.seed_popup) insview.drawSeedPopup(canvas, st);
@@ -7454,21 +7478,22 @@ fn clipPublish(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, hea
     return note;
 }
 
-/// THE HEADER CHIP follows what any DUET copied: a look at the folder's
-/// names, and one header read when the newest is another than last time.
+/// THE HEADER CHIP follows what any DUET copied, or what was picked here: a
+/// look at the folder's names, and one header read when the current item is
+/// another than last time.
 fn clipWatch(clips: *clipfile.Clipboard, st: *hud.State) void {
     const now = clips.now();
     const id: u64 = switch (now) {
-        .nothing => 0,
+        .nothing, .lost => 0, // ALT+P pastes nothing, so no chip
         .own => |h| h.id,
-        .file => |r| r.id,
+        .file, .picked => |r| r.id,
     };
     if (id == st.clip_id) return;
     st.clip_id = id;
     st.clip = switch (now) {
-        .nothing => null,
+        .nothing, .lost => null,
         .own => |h| h,
-        .file => |r| clips.header(r) catch null,
+        .file, .picked => |r| clips.header(r) catch null,
     };
 }
 
@@ -7481,8 +7506,9 @@ const CLIP_WATCH_FRAMES = 15;
 /// paste here, and the status line says what is held and where it goes.
 fn clipBring(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, want: ?clipfile.Ring) bool {
     var buf: [120]u8 = undefined;
-    // a file may go between the look and the read: an identical copy moved
-    // to the top. Then there is a newer one, so look again
+    // the newest file may go between the look and the read: an identical
+    // copy moved to the top. Then there is a newer one, so look again. NOT
+    // for one picked from the history: nothing else is what was chosen
     for (0..4) |_| {
         const now = sess.clips.now();
         const head = switch (now) {
@@ -7493,16 +7519,20 @@ fn clipBring(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, want:
                 }) catch "the clipboard is empty");
                 return false;
             },
+            .lost => |h| {
+                clipFailed(st, error.Gone, &h);
+                return false;
+            },
             .own => |h| h,
-            .file => |r| sess.clips.header(r) catch |err| {
-                if (err == error.Gone) continue;
+            .file, .picked => |r| sess.clips.header(r) catch |err| {
+                if (err == error.Gone) continue; // the next look says `.lost`
                 clipFailed(st, err, null);
                 return false;
             },
         };
         const ring = head.ringOf().?;
         if (want == null or ring != want.?) {
-            st.setStatus(clipitem.refusal(&head, ring, switch (st.page()) {
+            const said = clipitem.refusal(&head, ring, switch (st.page()) {
                 .pattern => .pattern,
                 .instruments => .instruments,
                 else => .elsewhere,
@@ -7510,11 +7540,22 @@ fn clipBring(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, want:
                 .dust => st.secExists(.dust),
                 .dusk => st.secExists(.dusk),
                 else => true,
-            }, &buf));
+            }, &buf);
+            // ... and the way to one that fits, where there is one and the
+            // window has the room
+            const k = st.key(.clip_history);
+            var tb: [120]u8 = undefined;
+            const more = std.fmt.bufPrint(&tb, "{s} - {s}: history", .{ said, k }) catch "";
+            const tail = more.len > 0 and more.len <= hud.statusRoom(st.win_w) and k.len > 0 and
+                want != null and sess.clips.any(want.?);
+            st.setStatus(if (tail) more else said);
             return false;
         }
-        if (now == .own) return true;
-        clipLoad(allocator, sess, now.file, ring) catch |err| {
+        const r = switch (now) {
+            .file, .picked => |r| r,
+            else => return true, // our own, in memory already
+        };
+        clipLoad(allocator, sess, r, ring) catch |err| {
             if (err == error.Gone) continue;
             clipFailed(st, err, &head);
             return false;
@@ -7528,6 +7569,7 @@ fn clipBring(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, want:
 fn clipFailed(st: *hud.State, err: clipfile.ReadError, head: ?*const clipfile.Header) void {
     var wb: [48]u8 = undefined;
     const what: []const u8 = if (head) |h| blk: {
+        if (h.format == 0) break :blk "that copy"; // its header says nothing
         const nm = clipfile.text(&h.name);
         break :blk std.fmt.bufPrint(&wb, "{s} {s}", .{ clipfile.text(&h.at), nm[0..@min(nm.len, 20)] }) catch "the copy";
     } else "the last copy";
@@ -7556,6 +7598,108 @@ fn clipLoad(allocator: std.mem.Allocator, sess: *Session, r: clipfile.Ref, ring:
         sess.block_mem.deinit();
         sess.block_mem = mem;
     }
+}
+
+// ------------------------------------ XXXIV.3b THE CLIPBOARD'S HISTORY
+//
+// ALT+SHIFT+P: the copies still kept of what THIS VIEW takes, newest first.
+// ENTER pastes one and makes it current in this DUET alone; the rows, the
+// pick and what DEL does to the folder are clipfile.zig's.
+
+fn histOpen(sess: *const Session, st: *hud.State) void {
+    var buf: [96]u8 = undefined;
+    const ring: clipfile.Ring = switch (st.page()) {
+        .pattern => .pattern,
+        .instruments => blk: {
+            if (st.text_edit) {
+                st.setStatus("finish the name first - ENTER keeps it, ESC takes it back");
+                return;
+            }
+            const here = insSlotHere(sess, st) orelse {
+                st.setStatus("the history pastes onto the slot under the cursor - pick one on the list");
+                return;
+            };
+            break :blk clipitem.ringOf(here.fam);
+        },
+        else => {
+            st.setStatus("only the patterns and the instruments have a history");
+            return;
+        },
+    };
+    histShow(st, &sess.clips, ring, clip_scripted);
+    if (st.hist_popup) return;
+    const k = st.key(.block_copy);
+    st.setStatus(std.fmt.bufPrint(&buf, "no {s} history yet{s}{s}{s}", .{
+        clipitem.word(ring), if (k.len > 0) @as([]const u8, " - ") else "",
+        k,                   if (k.len > 0) @as([]const u8, " copies") else "",
+    }) catch "no history yet");
+}
+
+/// The list, if it holds anything. `still` = ages count from the newest row.
+fn histShow(st: *hud.State, clips: *const clipfile.Clipboard, ring: clipfile.Ring, still: bool) void {
+    st.hist = clipfile.History.open(clips, ring);
+    st.hist_popup = st.hist.n > 0;
+    if (still and st.hist.n > 0) st.hist.from = st.hist.rows[0].time;
+}
+
+/// The history's keys while it is up; it owns the keyboard, like the other
+/// lists.
+fn histKey(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, audio_ok: *bool, k: anytype) bool {
+    if (!st.hist_popup) return false;
+    if (k.event != .Press and k.event != .Repeat) return true;
+    const h = &st.hist;
+    switch (k.type) {
+        .Escape => st.hist_popup = false,
+        .Up => h.move(-1),
+        .Down => h.move(1),
+        .Home, .PageUp => h.move(-99),
+        .End, .PageDown => h.move(99),
+        // a key HELD walks, and does nothing else: ENTER still down from
+        // `^P`, or a DEL that would empty the list
+        .Enter => if (k.event == .Press) histPaste(allocator, sess, st, audio_ok),
+        .Delete, .Backspace => if (k.event == .Press) {
+            h.remove(&sess.clips) catch {
+                st.setStatusImportant("it cannot be removed - is the clipboard's folder writable?");
+                return true;
+            };
+            clipWatch(&sess.clips, st); // the chip at once
+        },
+        else => if (k.event == .Press) {
+            const km = st.km orelse return true;
+            const act = km.action(movyToInKey(k) orelse return true) orelse return true;
+            if (act != .undo) return true;
+            const back = h.restore(&sess.clips) catch {
+                st.setStatusImportant("it cannot be brought back - its file is gone");
+                return true;
+            };
+            if (back) clipWatch(&sess.clips, st);
+        },
+    }
+    return true;
+}
+
+/// ENTER: read it, then make it current, then paste it. One that cannot be
+/// read says why, and leaves the list open and the clipboard as it was.
+fn histPaste(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, audio_ok: *bool) void {
+    var head = (st.hist.selected() orelse return).*;
+    const ring = st.hist.ring;
+    // twice: an identical copy may move it between the look and the read
+    for (0..2) |_| {
+        const r = sess.clips.find(&head) orelse break;
+        clipLoad(allocator, sess, r, ring) catch |err| {
+            if (err == error.Gone) continue;
+            return clipFailed(st, err, &head);
+        };
+        head.id = r.id;
+        sess.clips.pick(&head);
+        clipWatch(&sess.clips, st);
+        st.hist_popup = false;
+        if (ring == .pattern) {
+            _ = blockPasteFrom(sess, st, .paste, sess.block);
+        } else if (insSlotHere(sess, st)) |here| insPasteHeld(allocator, sess, st, audio_ok, here);
+        return;
+    }
+    clipFailed(st, error.Gone, &head);
 }
 
 /// The marked block's cells into `buf` (`rows * chans` of them, the
@@ -8650,6 +8794,7 @@ fn opsRun(
         .copy => blockCopyKey(allocator, sess, st),
         .cut => blockCutKey(allocator, sess, st),
         .paste => _ = blockPaste(allocator, sess, st, .paste),
+        .history => histOpen(sess, st),
         .mix => _ = blockPaste(allocator, sess, st, .mix),
         .translate => _ = blockPaste(allocator, sess, st, .translate),
         .clear => _ = blockRun(sess, st, .clear, 0),
@@ -8681,6 +8826,7 @@ fn slotOpsRun(
     const verb: screens.SlotBtn = switch (op) {
         .copy => return insCopy(allocator, sess, st),
         .paste => return insPaste(allocator, sess, st, audio_ok),
+        .history => return histOpen(sess, st),
         .new_ins => return itiSeedOpen(st),
         .import => return dlg.openFor(.import, st.fileMode(), st.synthArms(), cfg),
         .import_all => return dlg.openForWhole(cfg),
@@ -8721,7 +8867,9 @@ fn opsKey(
         .Backspace => st.ops.backspace(),
         .Enter => {
             const sel = st.ops.selected() orelse return true;
-            opsClose(st, false);
+            // the history has no use for a side marked only to name a scope:
+            // it would hide the header's chip, and stay behind after ESC
+            opsClose(st, std.meta.eql(sel.op, .{ .block = .history }));
             switch (sel.op) {
                 .block => |op| opsRun(allocator, sess, st, op),
                 .slot => |op| slotOpsRun(allocator, sess, st, audio_ok, dlg, cfg, op),
@@ -13704,7 +13852,18 @@ fn insPaste(
         }) catch "pick a slot on the list to paste onto");
         return;
     };
-    if (!clipBring(allocator, sess, st, clipitem.ringOf(here.fam))) return;
+    if (clipBring(allocator, sess, st, clipitem.ringOf(here.fam))) insPasteHeld(allocator, sess, st, audio_ok, here);
+}
+
+/// ... and what is in `sess.ins_clip` by now, of the family `here` takes.
+fn insPasteHeld(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    audio_ok: *bool,
+    here: InsSlot,
+) void {
+    var buf: [120]u8 = undefined;
     const clip = &sess.ins_clip;
     const fam = here.fam;
     var sb: [4]u8 = undefined;
@@ -22478,6 +22637,7 @@ fn runSession(
     start_savereport: bool,
     start_fxreport: bool,
     start_clip: bool,
+    start_history: bool,
     export_state: exportedit.Phase,
     start_bounce: bool,
     bounce_state: bounceedit.Phase,
@@ -22732,6 +22892,7 @@ fn runSession(
         st.setPage(start_page);
         pageTransitions(sess, &st, old);
     }
+    if (start_history) histOpen(sess, &st);
 
     // non-kitty terminals never send key releases: auto gate-off deadlines
     // per SW note value (frame numbers; 0 = inactive, ~1/3 s hold)
@@ -23328,6 +23489,13 @@ fn runSession(
                     if (opsKey(allocator, sess, &st, &audio_ok, &dlg, &cfg, k)) {
                         // an instrument's verbs rebuild the graph (the
                         // undo arm's rule): the loop's mirrors follow
+                        player_inst = sess.eng.player;
+                        sw_player = sess.eng.sw_player;
+                        continue;
+                    }
+                    // XXXIV.3b THE CLIPBOARD'S HISTORY: its ENTER pastes,
+                    // so the same mirrors follow
+                    if (histKey(allocator, sess, &st, &audio_ok, k)) {
                         player_inst = sess.eng.player;
                         sw_player = sess.eng.sw_player;
                         continue;
@@ -24313,6 +24481,7 @@ fn runSession(
                             } else {
                                 _ = blockPaste(allocator, sess, &st, .paste);
                             },
+                            .clip_history => histOpen(sess, &st),
                             .block_mix => _ = blockPaste(allocator, sess, &st, .mix),
                             .block_translate => _ = blockPaste(allocator, sess, &st, .translate),
                             .block_semi_up => _ = blockRun(sess, &st, .transpose, 1),
@@ -25155,6 +25324,7 @@ fn runSession(
         // XIII: the cockpit's DUST rows degrade with the HEIGHT, and
         // the key path must resolve the same rung the draw path did
         st.proj_h = rows;
+        st.win_w = cols;
         // XXXIII: an open or a save noted a file — the config takes it
         // (one writer, once a frame), and the page's list follows. A
         // changed session file re-reads the `open now` mark too.

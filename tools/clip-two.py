@@ -330,6 +330,133 @@ def damaged(home, open_):
     a.see(r"CLIP W03", 1)  # the next copy anywhere ends it
 
 
+def popup(d):
+    """The history's rows as they stand on the screen, without its frame."""
+    rows, on = [], False
+    for r in d.text().split("\n"):
+        if re.search(r"╭── .*HISTORY - \d+ OF 16 ─", r):
+            on = True
+        elif on and "╰──" in r:
+            return rows
+        elif on:
+            rows.append(re.search(r"│  (.*?)\s*│", r).group(1))
+    raise Fail("no history on the screen")
+
+
+def wants(d, *starts):
+    got = popup(d)
+    if len(got) != len(starts) or not all(g.startswith(s) for g, s in zip(got, starts)):
+        raise Fail(f"wanted rows {starts}, the history shows {got}")
+
+
+@case
+def pick(home, open_):
+    """A pick in B: B's header and ALT+P follow it, A's do not; A's DEL of
+    another item leaves it, A's next copy ends it."""
+    a = open_("--page", "ins", SWM + "clear-sky.swm")
+    b = open_("--page", "ins", SWM + "60minuteman.swm")
+    b.keys("alt+shift+p").see(r"no S## / W## history yet - ALT\+C copies")
+    a.keys("alt+c down alt+c down alt+c").see(r"COPIED W03 .* - 3 IN HISTORY")
+    b.see(r"CLIP W03 ", 1)
+    b.keys("alt+shift+p").see(r"S## / W## HISTORY - 3 OF 16", None)
+    wants(b, "W03  ", "W02  ", "W01  ")
+    b.keys("down down up enter").see(r"W01 <- .* - \^Z takes it back")
+    b.see(r"CLIP W02 ", 1)
+    a.see(r"CLIP W03 ", 1)
+    b.keys("down down alt+p").see(r"W03 <- ")
+    b.see(r"CLIP W02 ", 1)
+    a.keys("alt+shift+p del").see(r"CLIP W02 ", 1)  # the newest left is A's now, at once
+    a.keys("esc")
+    b.keys("f8")
+    b.see(r"CLIP W02 ", 1)
+    # from inside an instrument, and the way back to the first of them
+    b.keys("right alt+shift+p end enter").see(r"W03 <- ")
+    b.see(r"CLIP W01 ", 1)
+    a.keys("down alt+c").see(r"COPIED W04 ")
+    _, took = b.see(r"CLIP W04 ", 1)
+    b.keys("down alt+p").see(r"W04 <- ")
+    return f"A's copy ended the pick in {took * 1000:.0f} ms"
+
+
+@case
+def frozen(home, open_):
+    """B's list is open while A copies and removes."""
+    a = open_("--page", "ins", SWM + "clear-sky.swm")
+    b = open_("--page", "ins", SWM + "60minuteman.swm")
+    a.keys("alt+c down alt+c down alt+c down alt+c").see(r"COPIED W04 .* - 4 IN HISTORY")
+    b.keys("alt+shift+p").see(r"HISTORY - 4 OF 16", None)
+    a.keys("home alt+c").see(r"COPIED W01 .* - 4 IN HISTORY")  # moved to the top
+    a.keys("alt+shift+p down down del").see(r"HISTORY - 3 OF 16", None)  # W03 goes
+    wants(a, "W01  ", "W04  ", "W02  ")
+    b.see(r"CLIP W01 ", 1)
+    wants(b, "W04  ", "W03  ", "W02  ", "W01  ")
+    b.keys("down enter").see(r"W03 \S.* is gone from the clipboard - copy it again")
+    b.see(r"HISTORY - 4 OF 16", None)  # the list stays
+    b.see(r"CLIP W01 ", 1)  # ... and so does what was current
+    b.keys("end enter").see(r"W01 <- ")  # the moved one is found
+    # ^Z in A brings W03 back for both; then B picks it and A removes it
+    a.keys("^z").see(r"HISTORY - 4 OF 16", None)
+    wants(a, "W01  ", "W04  ", "W03  ", "W02  ")
+    b.keys("alt+shift+p").see(r"HISTORY - 4 OF 16", None)
+    b.keys("down down enter").see(r"W01 <- ")
+    b.see(r"CLIP W03 ", 1)
+    a.keys("del").see(r"HISTORY - 3 OF 16", None)
+    b.see(r"^(?!.*CLIP)", 1)  # ALT+P has nothing to paste, so no chip
+    for _ in range(2):
+        b.keys("f8 down alt+p").see(r"W03 \S.* is gone from the clipboard - copy it again")
+    # nothing left, and all of it back
+    a.keys("home bksp bksp bksp").see(r"nothing left - \^Z brings back what DEL removed", None)
+    a.keys("^z ^z ^z ^z").see(r"HISTORY - 4 OF 16", None)
+    a.keys("esc")
+    b.see(r"CLIP W03 ", 1)
+    b.keys("alt+p").see(r"W0\w <- ")
+
+
+@case
+def history_rows(home, open_):
+    """`^P`'s row on both pages, the wrong page's hint, and what cannot be
+    read: ENTER says why, DEL removes it."""
+    a = open_(SWM + "clear-sky.swm")
+    a.keys("alt+shift+p").see(r"no pattern history yet - ALT\+C copies")
+    a.keys("alt+b down down alt+c esc").see(r"unmarked")
+    a.keys("alt+b down down down alt+c esc").see(r"unmarked")
+    a.keys("home down f4 alt+p").see(r"the clipboard holds P\w\w \S+, 1 CH x 4 - paste on pattern page$")  # no list for here yet
+    a.keys("alt+c f2 alt+p").see(r"holds W01 \S.* - paste on instruments page, S## or W## list - ALT\+SHIFT\+P: history")
+    a.keys("^p h i s t").see(r"PASTE FROM HISTORY\.\.\. +ALT\+SHIFT\+P", None)
+    a.keys("enter").see(r"PATTERN HISTORY - 2 OF 16", None)
+    a.keys("down enter").see(r"PASTED 3 ROWS x 1 CH")
+    a.see(r"SW CLIP P\w\w \S+ 1 CH x 3", 1)  # no mark left behind to hide it
+    a.keys("alt+m").see(r"MIX PASTE: every field it would fill is already taken")
+    a.keys("f4 ^p h i s t enter").see(r"S## / W## HISTORY - 1 OF 16", None)
+    a.keys("esc")
+    # a newer format, a damaged body, a file cut short
+    d = os.path.join(home, FOLDER)
+    f = os.path.join(d, next(n for n in items(home) if n.endswith("-sw.clip")))
+    good = open(f, "rb").read()
+    for bad, row, why in (
+        (good[:8] + b"\x63" + good[9:], "W01  ", r"W01 \S.* is from a newer DUET, this one cannot read it"),
+        (good[:300] + bytes([good[300] ^ 1]) + good[301:], "W01  ", r"W01 \S.* is damaged - nothing pasted"),
+        (good[:100], "?  ", r"that copy is damaged - nothing pasted"),
+    ):
+        with open(f, "wb") as o:
+            o.write(bad)
+        a.keys("alt+shift+p").see(r"HISTORY - 1 OF 16", None)
+        wants(a, row)
+        a.keys("enter").see(why)
+        a.see(r"HISTORY - 1 OF 16", None)
+        a.keys("esc")
+    a.keys("alt+shift+p del").see(r"nothing left", None)
+    a.keys("esc alt+shift+p").see(r"no S## / W## history yet")
+    # a folder that cannot be written: said, and the row stays
+    a.keys("f2")
+    os.chmod(d, 0o555)
+    try:
+        a.keys("alt+shift+p del").see(r"it cannot be removed")
+        a.see(r"HISTORY - 2 OF 16", None)
+    finally:
+        os.chmod(d, 0o755)
+
+
 # --------------------------------------------------------------- the runner
 
 def run(name):

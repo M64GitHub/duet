@@ -28,7 +28,8 @@ const patedit = @import("patedit.zig");
 const patsel = @import("patsel.zig"); // THE MARK (XII)
 const opspick = @import("opspick.zig"); // ... and its ops picker (XII.3)
 const clippick = @import("clippick.zig"); // XXIV THE SYSTEM CLIPBOARD's picker (ALT+V)
-const clipfile = @import("../clipfile.zig"); // XXXIV.3 ONE CLIPBOARD: the header an item wears
+const clipfile = @import("../clipfile.zig"); // XXXIV.3 ONE CLIPBOARD: the header an item wears, its history
+const clipitem = @import("../clipitem.zig"); // ... and what a ring is called
 const seqpick = @import("seqpick.zig"); // the SWM orderlist's kind picker (s72)
 const kb_mod = @import("keymap.zig"); // the LIVE layout: the picker prints real keys
 const dustm = duet.sid.dust; // DUST (XIII) — the patch bank's shapes
@@ -428,6 +429,9 @@ pub const State = struct {
     /// The item the chip has looked at; the watch reads a file only when
     /// this changes.
     clip_id: u64 = 0,
+    /// THE CLIPBOARD'S HISTORY (Alt-Shift-P) and its frozen list.
+    hist_popup: bool = false,
+    hist: clipfile.History = .{},
     /// The LIVE layout (`buildKeyHint` points it): a receipt or a chip that
     /// names a key reads it here, never from a string.
     km: ?*const kb_mod.Keymap = null,
@@ -939,6 +943,8 @@ pub const State = struct {
     /// (`hiddenMask`) has to resolve the same rung the DRAW path did or
     /// the cursor can stand on a row that was not painted.
     proj_h: usize = 40,
+    /// ... and the width, for a message that says more where it has room.
+    win_w: usize = 80,
     /// XXXIII THE PAGE SCROLLS (s177, m64's ruling): how many content
     /// rows of the PROJECT page are scrolled off the top. The page is
     /// always laid out whole (the s60 ladder retired) and a window too
@@ -2330,7 +2336,7 @@ pub fn drawHeader(c: *TextCanvas, st: *const State) void {
         // clip is against the WORDMARK, not the window: at 80 columns a
         // long receipt used to start at column 3 and print `DUETGRID: a
         // duet is ONE grid…`.
-        const room = w -| 11;
+        const room = statusRoom(w);
         const shown = msg[0..@min(msg.len, room)];
         if (shown.len > 0) {
             right_x = w - shown.len - 1;
@@ -2428,6 +2434,12 @@ pub fn drawHeader(c: *TextCanvas, st: *const State) void {
     const pinfo = buf[0 .. info.len + chip.len];
     if (pinfo.len + mode_s.len + 3 < w)
         c.putStr(w - pinfo.len - mode_s.len - 3, 1, pinfo, theme.text, theme.header_bg);
+}
+
+/// The columns a status message has in a window this wide: all but the
+/// wordmark's.
+pub fn statusRoom(w: usize) usize {
+    return w -| 11;
 }
 
 /// The song line's right side: `[ORD aa/bb ROW rr  ]identity`. ORD and
@@ -4346,6 +4358,114 @@ pub fn drawClipPopup(c: *TextCanvas, st: *const State, km: *const kb_mod.Keymap)
     c.putStr(x0 + 3, y0 + h - 1, " ENTER runs  ESC ", theme.text_dim, theme.header_bg);
 }
 
+/// THE CLIPBOARD'S HISTORY (XXXIV.3b) — one row an item, newest first:
+/// where it was, what it holds, the song it came from, how old it is.
+pub fn drawHistPopup(c: *TextCanvas, st: *const State) void {
+    if (!st.hist_popup) return;
+    const h = &st.hist;
+    const w: usize = @min(c.w -| 4, 96);
+    const ph = @max(h.n, 1) + 2;
+    if (w < 60 or c.h < ph + 2) return;
+    const x0 = (c.w - w) / 2;
+    const y0 = (c.h - ph) / 2;
+    var tb: [48]u8 = undefined;
+    widgets.frame(c, x0, y0, w, ph, std.fmt.bufPrint(&tb, " {s} HISTORY - {d} OF {d} ", .{
+        if (h.ring == .pattern) "PATTERN" else clipitem.word(h.ring), h.n, clipfile.KEEP,
+    }) catch " HISTORY ");
+    const now = h.from orelse std.time.timestamp();
+    const l = HistCols.of(h, w - 6, now);
+    const undo_key = if (h.n_out > 0) st.key(.undo) else "";
+    if (h.n == 0) {
+        var nb: [64]u8 = undefined;
+        c.putStr(x0 + 3, y0 + 1, if (undo_key.len > 0)
+            std.fmt.bufPrint(&nb, "nothing left - {s} brings back what DEL removed", .{undo_key}) catch "nothing left"
+        else
+            "nothing left", theme.text_dim, theme.bg);
+    }
+    for (h.rows[0..h.n], 0..) |*r, i| {
+        const y = y0 + 1 + i;
+        const on = i == h.sel;
+        const fg = if (on) theme.bg else theme.text;
+        const dim = if (on) theme.bg else theme.text_dim;
+        const bg = if (on) theme.focus_bg else theme.bg;
+        c.putRepeat(x0 + 2, y, w - 4, ' ', fg, bg);
+        const right = x0 + w - 3;
+        var x = x0 + 3;
+        c.putStr(x, y, clipfile.text(&r.at), fg, bg);
+        x += l.at + HistCols.GAP;
+        const size = clipfile.text(&r.size);
+        const name = clipfile.text(&r.name);
+        if (h.ring == .pattern) {
+            c.putStr(x, y, size, fg, bg);
+            x += l.size + HistCols.GAP;
+            // whole notes: "C-5 D-5", never "C-5 D"
+            const n = if (name.len <= l.name) name.len else (l.name + 1) / 4 * 4 -| 1;
+            c.putStr(x, y, name[0..n], fg, bg);
+        } else {
+            // the name beside its number, as its list and the chip have it
+            c.putStr(x, y, name[0..@min(name.len, l.name)], fg, bg);
+            if (l.size > 0) c.putStr(x + l.name + HistCols.GAP, y, size, dim, bg);
+        }
+        const song = clipfile.text(&r.song);
+        const sn = @min(song.len, l.song);
+        c.putStr(right - l.age - HistCols.GAP - sn, y, song[0..sn], dim, bg);
+        var ab: [24]u8 = undefined;
+        const age = ago(&ab, now -| r.time);
+        c.putStr(right - age.len, y, age, dim, bg);
+    }
+    var fb: [80]u8 = undefined;
+    const foot = if (undo_key.len > 0)
+        std.fmt.bufPrint(&fb, " ENTER pastes  DEL removes  {s} brings back  ESC ", .{undo_key}) catch " ESC "
+    else
+        " ENTER pastes  DEL removes  ESC ";
+    if (foot.len + 4 < w) c.putStr(x0 + 3, y0 + ph - 1, foot, theme.text_dim, theme.header_bg);
+}
+
+/// The columns' widths, from what the rows hold. Where it was, its size and
+/// its age stand whole; the song's name gives way first, then the name.
+const HistCols = struct {
+    at: usize = 0,
+    size: usize = 0,
+    name: usize = 0,
+    song: usize = 0,
+    age: usize = 0,
+
+    const GAP = 2;
+    /// What the name keeps while the song's still has something to give:
+    /// five notes.
+    const NAME = 19;
+
+    fn of(h: *const clipfile.History, inner: usize, now: i64) HistCols {
+        var l = HistCols{};
+        for (h.rows[0..h.n]) |*r| {
+            var ab: [24]u8 = undefined;
+            l.at = @max(l.at, clipfile.text(&r.at).len);
+            l.size = @max(l.size, clipfile.text(&r.size).len);
+            l.name = @max(l.name, clipfile.text(&r.name).len);
+            l.song = @max(l.song, clipfile.text(&r.song).len);
+            l.age = @max(l.age, ago(&ab, now -| r.time).len);
+        }
+        const fixed = l.at + l.size + @as(usize, if (l.size > 0) GAP else 0) + l.age + 3 * GAP;
+        const rest = inner -| fixed;
+        l.song = @min(l.song, rest -| @min(l.name, NAME));
+        l.name = @min(l.name, rest - l.song);
+        return l;
+    }
+};
+
+fn ago(buf: *[24]u8, secs: i64) []const u8 {
+    const s: u64 = @intCast(@max(secs, 0)); // a clock that went back
+    const day = 24 * 3600;
+    return (if (s < 60)
+        std.fmt.bufPrint(buf, "{d} s", .{s})
+    else if (s < 3600)
+        std.fmt.bufPrint(buf, "{d} min", .{s / 60})
+    else if (s < day)
+        std.fmt.bufPrint(buf, "{d} h", .{s / 3600})
+    else
+        std.fmt.bufPrint(buf, "{d} day{s}", .{ s / day, if (s < 2 * day) @as([]const u8, "") else "s" })) catch "";
+}
+
 /// THE SEQUENCE KIND PICKER (s72) — what the cell under the cursor on
 /// the SWM song matrix may BECOME. Its title carries the scope the same
 /// way the ops picker's does: on the row that ends a track it names the
@@ -5420,4 +5540,108 @@ test "XXXIV.3: the clip chip says what ALT+P would paste, in the room there is" 
     try t.expectEqualStrings("  CLIP W03", clipChip(&st, 12, &buf));
     st.setPage(.mixer);
     try t.expectEqualStrings("", clipChip(&st, 99, &buf));
+}
+
+fn histFixture(ring: clipfile.Ring, rows: []const [5][]const u8, ages: []const i64) clipfile.History {
+    var h = clipfile.History{ .ring = ring, .n = rows.len, .from = 1_000_000 };
+    for (rows, ages, h.rows[0..rows.len]) |r, age, *d| {
+        d.* = .{ .format = 1, .time = 1_000_000 - age };
+        clipfile.setText(&d.ring, @tagName(ring));
+        clipfile.setText(&d.at, r[0]);
+        clipfile.setText(&d.size, r[1]);
+        clipfile.setText(&d.name, r[2]);
+        clipfile.setText(&d.song, r[3]);
+    }
+    return h;
+}
+
+/// The popup's own lines, off a canvas this wide.
+fn histText(st: *const State, w: usize, h: usize, out: *[40][400]u8) ![]const []const u8 {
+    const S = struct {
+        var lines: [40][]const u8 = undefined;
+    };
+    var c = try TextCanvas.init(std.testing.allocator, w, h);
+    defer c.deinit();
+    drawHistPopup(&c, st);
+    const all = try c.dumpAlloc(std.testing.allocator);
+    defer std.testing.allocator.free(all);
+    var n: usize = 0;
+    var it = std.mem.tokenizeScalar(u8, all, '\n');
+    while (it.next()) |line| {
+        const s = std.mem.trim(u8, line, " ");
+        if (s.len == 0) continue;
+        @memcpy(out[n][0..s.len], s);
+        S.lines[n] = out[n][0..s.len];
+        n += 1;
+    }
+    return S.lines[0..n];
+}
+
+test "XXXIV.3b: a history row at 80 and at 150 columns" {
+    const long = "a song with a very long name that nobody would type twice.swm";
+    const notes = "C-5 D-5 E-5 F-5 G-5 A-5 B-5 C-6 D-6 E-6 F-6 G-6 A-6 B-6 C-7 D-7";
+    var st = State{ .hist_popup = true };
+    st.hist = histFixture(.pattern, &.{
+        .{ "P13 00-05", "4 CH x 6", notes, long, "" },
+        .{ "PC7 00-C7", "64 CH x 200", "(no notes)", "clear-sky.swm", "" },
+    }, &.{ 0, 5 * 60 });
+    var b: [40][400]u8 = undefined;
+
+    // 80: where, size and age stand whole; the song's name gives way first,
+    // the notes keep five, and none is cut in half
+    var l = try histText(&st, 80, 24, &b);
+    try std.testing.expectEqual(@as(usize, 4), l.len);
+    try std.testing.expect(std.mem.indexOf(u8, l[0], " PATTERN HISTORY - 2 OF 16 ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, l[1], "P13 00-05  4 CH x 6     C-5 D-5 E-5 F-5 G-5  a song with a very") != null);
+    try std.testing.expect(std.mem.indexOf(u8, l[1], "  0 s ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, l[2], "PC7 00-C7  64 CH x 200  (no notes) ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, l[2], " clear-sky.swm  5 min ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, l[3], " ENTER pastes  DEL removes  ESC ") != null);
+    // 150: the popup is 96 wide, and more of the song's name stands
+    l = try histText(&st, 150, 40, &b);
+    try std.testing.expect(std.mem.indexOf(u8, l[1], "C-5 D-5 E-5 F-5 G-5  a song with a very long name that nobo    0 s ") != null);
+
+    // short names: nobody gives way, the name stands beside its number
+    st.hist = histFixture(.sw, &.{
+        .{ "W0A", "36 bytes + chord", "ORGANGLI", "clear-sky.swm", "" },
+        .{ "S03", "44 bytes", "BASS", "60minuteman.swm", "" },
+        .{ "?", "", "(damaged)", "", "" },
+    }, &.{ 90, 3 * 3600, 26 * 3600 });
+    l = try histText(&st, 80, 24, &b);
+    try std.testing.expect(std.mem.indexOf(u8, l[0], " S## / W## HISTORY - 3 OF 16 ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, l[1], "W0A  ORGANGLI   36 bytes + chord ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, l[1], " clear-sky.swm  1 min ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, l[2], "S03  BASS       44 bytes ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, l[2], " 60minuteman.swm    3 h ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, l[3], "?    (damaged) ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, l[3], " 1 day ") != null);
+}
+
+test "XXXIV.3b: the fullest history fits 80x24 whole, and an empty one names the way back" {
+    var st = State{ .hist_popup = true };
+    // every text as long as the header can hold it, and a clock that is behind
+    const x = "X" ** 64;
+    const rows: [clipfile.KEEP][5][]const u8 = @splat(.{ x[0..16], x[0..24], x, x, "" });
+    const ages: [clipfile.KEEP]i64 = @splat(400 * 24 * 3600);
+    st.hist = histFixture(.sample, &rows, &ages);
+    st.hist.rows[0].time = 2_000_000;
+    var b: [40][400]u8 = undefined;
+    var l = try histText(&st, 80, 24, &b);
+    try std.testing.expectEqual(@as(usize, clipfile.KEEP + 2), l.len);
+    for (l[1 .. l.len - 1]) |line| {
+        // nothing over the frame, and where it was stands whole
+        try std.testing.expect(std.mem.startsWith(u8, line, "│") and std.mem.endsWith(u8, line, "│"));
+        try std.testing.expect(std.mem.indexOf(u8, line, "  " ++ "X" ** 16 ++ "  X") != null);
+    }
+    try std.testing.expect(std.mem.indexOf(u8, l[1], " 0 s ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, l[2], " 400 days ") != null);
+
+    const km = kb_mod.default();
+    st.km = &km;
+    st.hist.n = 0;
+    st.hist.n_out = 2;
+    l = try histText(&st, 80, 24, &b);
+    try std.testing.expectEqual(@as(usize, 3), l.len);
+    try std.testing.expect(std.mem.indexOf(u8, l[1], "nothing left - ^Z brings back what DEL removed") != null);
+    try std.testing.expect(std.mem.indexOf(u8, l[2], " ENTER pastes  DEL removes  ^Z brings back  ESC ") != null);
 }

@@ -628,6 +628,10 @@ fn drawBlock(p: *Pane, km: *const kb.Keymap, lx: usize, rx: usize, top: usize) v
     // XXXIV.3 — the one thing the two verbs' names cannot say
     p.str(rx, y, "  one clipboard for all DUETs", theme.text_dim, theme.bg);
     y += 1;
+    if (km.label(.clip_history).len > 0) {
+        fixed(p, rx, y, km.label(.clip_history), "its last 16 blocks");
+        y += 1;
+    }
     // XII.7 — the one line that says what TRANSLATE is FOR, next to the
     // key. The verb's own name does not tell you it crosses a seam.
     p.str(rx, y, "  translate: onto another kind", theme.text_dim, theme.bg);
@@ -916,6 +920,10 @@ fn drawInstruments(
     }
     if (km.label(.block_paste).len > 0) {
         fixed(p, lx, y, km.label(.block_paste), "PASTE over it, ^Z undoes");
+        y += 1;
+    }
+    if (km.label(.clip_history).len > 0) {
+        fixed(p, lx, y, km.label(.clip_history), "PASTE an older one");
         y += 1;
     }
     fixed(p, lx, y, "^D", "DUPLICATE to a free slot");

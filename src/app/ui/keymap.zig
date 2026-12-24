@@ -155,6 +155,10 @@ pub const Action = enum {
     block_copy, // Alt-C
     block_cut, // Alt-Z
     block_paste, // Alt-P
+    /// XXXIV.3 — the paste's list: every copy still kept of what this view
+    /// takes, from any DUET, on the paste's own letter (m64: the two
+    /// *"should stay together"*).
+    clip_history, // Alt-Shift-P
     block_mix, // Alt-M: only into empty fields
     /// XII.7 — THE FX TRANSLATE. Alt-T: the paste, with the EFFECTS
     /// carried across the seam too. It is the second verb and not a wider
@@ -750,6 +754,7 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     .{ .block_copy, "alt+c" },
     .{ .block_cut, "alt+z" },
     .{ .block_paste, "alt+p" },
+    .{ .clip_history, "alt+shift+p" },
     .{ .block_mix, "alt+m" },
     .{ .block_translate, "alt+t" },
     .{ .block_semi_up, "alt+q" },
@@ -885,6 +890,7 @@ pub fn describe(a: Action) []const u8 {
         .block_copy => "copy block/instrument",
         .block_cut => "cut the block",
         .block_paste => "paste at the cursor",
+        .clip_history => "paste from history",
         .block_mix => "paste into gaps only",
         .block_semi_up => "block +1 semitone",
         .block_semi_down => "block -1 semitone",
@@ -980,6 +986,7 @@ const Raw = struct {
     block_copy: ?[]const u8 = null,
     block_cut: ?[]const u8 = null,
     block_paste: ?[]const u8 = null,
+    clip_history: ?[]const u8 = null,
     block_mix: ?[]const u8 = null,
     block_translate: ?[]const u8 = null,
     block_semi_up: ?[]const u8 = null,

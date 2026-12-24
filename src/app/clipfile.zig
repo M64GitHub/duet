@@ -20,11 +20,17 @@
 //! field comes out of `later`, where 0 = an older DUET wrote it. The body
 //! behind it has a format version, and a newer one is refused, not guessed.
 //!
+//! A PICK FROM THE HISTORY is this DUET's own (`Clipboard.pick`): no file
+//! says so, and the next copy anywhere ends it. WHAT DEL TAKES OUT keeps its
+//! bytes for a day under another name (`…-pattern.gone`), because the file is
+//! the only copy there is; it still holds its id, so no later copy gets it.
+//!
 //! Everything here works over a directory handle and draws nothing, so the
 //! tests below run in a temp folder.
 
 const std = @import("std");
 const builtin = @import("builtin");
+const clipfile = @This();
 
 comptime {
     // the header is written as it stands in memory
@@ -35,7 +41,8 @@ comptime {
 pub const KEEP = 16;
 /// The largest item that becomes a file (m64: per ITEM, no limit on a ring).
 pub const MAX_ITEM: usize = 64 << 20;
-/// A temp file older than this was left behind by a DUET that died.
+/// A temp file older than this was left behind by a DUET that died; a
+/// removed item older than this has gone for good.
 const STALE_NS: i128 = 24 * std.time.ns_per_hour;
 
 const MAGIC = "DUETCLIP".*;
@@ -73,6 +80,11 @@ pub const Header = extern struct {
     pub fn ringOf(self: *const Header) ?Ring {
         return std.meta.stringToEnum(Ring, text(&self.ring));
     }
+
+    /// The same bytes, whatever their ids.
+    fn twin(self: *const Header, o: *const Header) bool {
+        return self.body_len == o.body_len and self.body_hash == o.body_hash;
+    }
 };
 
 comptime {
@@ -100,34 +112,55 @@ pub const Ref = struct { id: u64, ring: ?Ring };
 
 const NAME_MAX = 16 + 1 + 32 + EXT.len;
 const EXT = ".clip";
+const GONE = ".gone";
 const TMP = ".tmp";
 const TMP_LEN = 16 + TMP.len;
+comptime {
+    std.debug.assert(GONE.len == EXT.len); // one buffer holds either
+}
 
 fn fileName(buf: *[NAME_MAX]u8, id: u64, ring: Ring) []const u8 {
     return std.fmt.bufPrint(buf, "{x:0>16}-{s}" ++ EXT, .{ id, @tagName(ring) }) catch unreachable;
+}
+
+fn goneName(buf: *[NAME_MAX]u8, id: u64, ring: Ring) []const u8 {
+    return std.fmt.bufPrint(buf, "{x:0>16}-{s}" ++ GONE, .{ id, @tagName(ring) }) catch unreachable;
 }
 
 fn tmpName(buf: *[TMP_LEN]u8, id: u64) []const u8 {
     return std.fmt.bufPrint(buf, "{x:0>16}" ++ TMP, .{id}) catch unreachable;
 }
 
-fn parseName(n: []const u8) ?Ref {
-    if (n.len < 16 + 1 + 1 + EXT.len or n[16] != '-' or !std.mem.endsWith(u8, n, EXT)) return null;
+fn parseName(n: []const u8, ext: []const u8) ?Ref {
+    if (n.len < 16 + 1 + 1 + ext.len or n[16] != '-' or !std.mem.endsWith(u8, n, ext)) return null;
     return .{
         .id = std.fmt.parseInt(u64, n[0..16], 16) catch return null,
-        .ring = std.meta.stringToEnum(Ring, n[17 .. n.len - EXT.len]),
+        .ring = std.meta.stringToEnum(Ring, n[17 .. n.len - ext.len]),
     };
 }
 
-/// The newest item of all, by its name alone: the current one.
-pub fn newest(d: std.fs.Dir) ?Ref {
-    var best: ?Ref = null;
+/// What the names alone say.
+const Look = struct {
+    /// The newest item of all: the current one.
+    top: ?Ref = null,
+    /// The highest id there is, a removed item's too: ids only grow, and
+    /// taking the newest item out is no new copy.
+    high: u64 = 0,
+    /// Is the item asked about there?
+    has: bool = false,
+};
+
+fn look(d: std.fs.Dir, ask: u64) Look {
+    var l = Look{};
     var it = d.iterate();
     while (it.next() catch null) |e| {
-        const r = parseName(e.name) orelse continue;
-        if (best == null or r.id > best.?.id) best = r;
+        if (parseName(e.name, EXT)) |r| {
+            l.high = @max(l.high, r.id);
+            if (l.top == null or r.id > l.top.?.id) l.top = r;
+            if (r.id == ask) l.has = true;
+        } else if (parseName(e.name, GONE)) |r| l.high = @max(l.high, r.id);
     }
-    return best;
+    return l;
 }
 
 /// One ring's ids, newest first — the newest `buf.len` of them.
@@ -135,7 +168,7 @@ pub fn list(d: std.fs.Dir, ring: Ring, buf: []u64) []u64 {
     var n: usize = 0;
     var it = d.iterate();
     while (it.next() catch null) |e| {
-        const r = parseName(e.name) orelse continue;
+        const r = parseName(e.name, EXT) orelse continue;
         if ((r.ring orelse continue) != ring) continue;
         if (n == buf.len) {
             if (r.id <= buf[n - 1]) continue;
@@ -175,10 +208,7 @@ pub fn write(d: std.fs.Dir, head: *Header, body: []const u8) !usize {
     var ids: [4 * KEEP]u64 = undefined;
     var kept: usize = 0;
     for (list(d, ring, &ids)) |id| {
-        const twin = id < head.id and if (readHeader(d, .{ .id = id, .ring = ring })) |o|
-            o.body_len == head.body_len and o.body_hash == head.body_hash
-        else |_|
-            false;
+        const twin = id < head.id and if (readHeader(d, .{ .id = id, .ring = ring })) |o| o.twin(head) else |_| false;
         if (twin or kept == KEEP) {
             d.deleteFile(fileName(&nb, id, ring)) catch {};
         } else kept += 1;
@@ -189,7 +219,7 @@ pub fn write(d: std.fs.Dir, head: *Header, body: []const u8) !usize {
 
 /// The temp file of an id nobody else has, this one or the next free one.
 fn claim(d: std.fs.Dir, id: *u64) !std.fs.File {
-    if (newest(d)) |r| id.* = @max(id.*, r.id +| 1);
+    id.* = @max(id.*, look(d, 0).high +| 1);
     var tries: usize = 0;
     while (tries < 1000) : (tries += 1) {
         var tb: [TMP_LEN]u8 = undefined;
@@ -201,31 +231,73 @@ fn claim(d: std.fs.Dir, id: *u64) !std.fs.File {
             },
             else => return err,
         };
-        const top = newest(d) orelse return f;
-        if (top.id < id.*) return f;
+        const high = look(d, 0).high;
+        if (high < id.*) return f;
         // one finished between our look and our claim
         f.close();
         d.deleteFile(tmp) catch {};
-        id.* = top.id +| 1;
+        id.* = high +| 1;
     }
     return error.NoId;
 }
 
-/// Temp files a dead DUET left. Never a young one: it is being written.
+/// Temp files a dead DUET left, and what DEL took out a day ago. Never a
+/// young one: it is being written, or somebody may want it back.
 fn sweep(d: std.fs.Dir) void {
-    var old: [8][TMP_LEN]u8 = undefined;
+    var old: [32][NAME_MAX]u8 = undefined;
+    var lens: [32]usize = undefined;
     var n: usize = 0;
     const now = std.time.nanoTimestamp();
     var it = d.iterate();
     while (it.next() catch null) |e| {
         if (n == old.len) break;
-        if (e.name.len != TMP_LEN or !std.mem.endsWith(u8, e.name, TMP)) continue;
+        const tmp = e.name.len == TMP_LEN and std.mem.endsWith(u8, e.name, TMP);
+        if (!tmp and parseName(e.name, GONE) == null or e.name.len > NAME_MAX) continue;
         const s = d.statFile(e.name) catch continue;
         if (now - s.mtime < STALE_NS) continue;
-        @memcpy(&old[n], e.name);
+        @memcpy(old[n][0..e.name.len], e.name);
+        lens[n] = e.name.len;
         n += 1;
     }
-    for (old[0..n]) |*name| d.deleteFile(name) catch {};
+    for (old[0..n], lens[0..n]) |*name, len| d.deleteFile(name[0..len]) catch {};
+}
+
+// ------------------------------------------------------- out, and back again
+
+/// Take one item out, for every DUET. Its bytes wait for `sweep`.
+fn takeOut(d: std.fs.Dir, id: u64, ring: Ring) !void {
+    var fb: [NAME_MAX]u8 = undefined;
+    var gb: [NAME_MAX]u8 = undefined;
+    const name = fileName(&fb, id, ring);
+    // the day counts from now, not from the copy
+    if (d.openFile(name, .{ .mode = .read_write })) |f| {
+        defer f.close();
+        const now = std.time.nanoTimestamp();
+        f.updateTimes(now, now) catch {};
+    } else |_| {}
+    try d.rename(name, goneName(&gb, id, ring));
+}
+
+fn putBack(d: std.fs.Dir, id: u64, ring: Ring) !void {
+    var fb: [NAME_MAX]u8 = undefined;
+    var gb: [NAME_MAX]u8 = undefined;
+    try d.rename(goneName(&gb, id, ring), fileName(&fb, id, ring));
+}
+
+/// Where an item is NOW: under its own id, or under the one an identical
+/// copy gave it since. null = it is gone.
+fn find(d: std.fs.Dir, h: *const Header) ?Ref {
+    const ring = h.ringOf() orelse return null;
+    const own = Ref{ .id = h.id, .ring = ring };
+    if (readHeader(d, own)) |_| return own else |err| if (err != error.Gone) return own;
+    if (h.format == 0) return null; // nobody knows what it held
+    var ids: [4 * KEEP]u64 = undefined;
+    for (list(d, ring, &ids)) |id| {
+        const r = Ref{ .id = id, .ring = ring };
+        const o = readHeader(d, r) catch continue;
+        if (o.twin(h)) return r;
+    }
+    return null;
 }
 
 // ----------------------------------------------------------------- a read
@@ -287,6 +359,8 @@ pub const Clipboard = struct {
     /// copy anywhere: without it a failed write would leave the item BEFORE
     /// it current, and ALT+P would paste that one.
     own: ?Own = null,
+    /// Picked from the history: current HERE until the next copy anywhere.
+    picked: ?Own = null,
 
     pub const Where = union(enum) {
         /// The folder's path; made by the first copy, not by looking.
@@ -296,9 +370,22 @@ pub const Clipboard = struct {
         /// No home directory, so no folder.
         none,
     };
+    /// An item, and the highest id there was when it became this DUET's
+    /// own: a higher one is a copy somebody made since. Never "another
+    /// one": a DEL lowers it, and that is no copy.
     const Own = struct { head: Header, seen: u64 };
 
-    pub const Now = union(enum) { nothing, own: Header, file: Ref };
+    pub const Now = union(enum) {
+        nothing,
+        own: Header,
+        /// The newest file. Gone a moment later = there is a newer one.
+        file: Ref,
+        /// The picked one. Gone a moment later = gone.
+        picked: Ref,
+        /// Picked here, and removed by another DUET since. A paste says so:
+        /// the next best item is not the one that was chosen.
+        lost: Header,
+    };
 
     /// What became of a copy.
     pub const Kept = union(enum) {
@@ -317,18 +404,48 @@ pub const Clipboard = struct {
         return std.fs.cwd().openDir(path, .{ .iterate = true });
     }
 
-    /// The current item: the last thing copied, in any DUET.
+    fn looked(self: *const Clipboard, ask: u64) Look {
+        var d = self.dir() catch return .{};
+        defer d.close();
+        return look(d, ask);
+    }
+
+    /// The current item: the last thing copied, in any DUET, or what was
+    /// picked here since.
     pub fn now(self: *Clipboard) Now {
-        const top: ?Ref = if (self.dir()) |dh| blk: {
-            var d = dh;
-            defer d.close();
-            break :blk newest(d);
-        } else |_| null;
+        const l = self.looked(if (self.picked) |*p| p.head.id else 0);
         if (self.own) |*o| {
-            if (top == null or top.?.id <= o.seen) return .{ .own = o.head };
+            if (l.high <= o.seen) return .{ .own = o.head };
             self.own = null;
         }
-        return if (top) |r| .{ .file = r } else .nothing;
+        if (self.picked) |*p| {
+            if (l.high <= p.seen) return if (l.has)
+                .{ .picked = .{ .id = p.head.id, .ring = p.head.ringOf() } }
+            else
+                .{ .lost = p.head };
+            self.picked = null;
+        }
+        return if (l.top) |r| .{ .file = r } else .nothing;
+    }
+
+    /// Make an item of the history current, here and nowhere else.
+    pub fn pick(self: *Clipboard, h: *const Header) void {
+        self.own = null;
+        self.picked = .{ .head = h.*, .seen = self.looked(0).high };
+    }
+
+    pub fn find(self: *const Clipboard, h: *const Header) ?Ref {
+        var d = self.dir() catch return null;
+        defer d.close();
+        return clipfile.find(d, h);
+    }
+
+    /// Does this ring hold anything to pick from?
+    pub fn any(self: *const Clipboard, ring: Ring) bool {
+        var d = self.dir() catch return false;
+        defer d.close();
+        var one: [1]u64 = undefined;
+        return list(d, ring, &one).len > 0;
     }
 
     /// A copy just made: `body` is its bytes, or why there are none.
@@ -337,14 +454,9 @@ pub const Clipboard = struct {
         const clock: u64 = @intCast(@max(std.time.microTimestamp(), 1));
         head.id = clock;
         head.time = @intCast(clock / std.time.us_per_s);
+        self.picked = null;
         const n = self.store(&head, body) catch |err| {
-            var seen: u64 = 0;
-            if (self.dir()) |dh| {
-                var d = dh;
-                defer d.close();
-                if (newest(d)) |r| seen = r.id;
-            } else |_| {}
-            self.own = .{ .head = head, .seen = seen };
+            self.own = .{ .head = head, .seen = self.looked(0).high };
             return .{ .own = err };
         };
         self.own = null;
@@ -369,6 +481,121 @@ pub const Clipboard = struct {
         var d = self.dir() catch return error.Gone;
         defer d.close();
         return read(gpa, d, r, format);
+    }
+};
+
+// ------------------------------------------------------------ the history
+
+/// ONE RING, AS THE POPUP SHOWS IT. Frozen while it is open (m64): what other
+/// DUETs copy or remove meanwhile moves no row under the cursor. So a row is
+/// the item as it WAS, and every verb finds it again first (`find`).
+pub const History = struct {
+    ring: Ring = .pattern,
+    /// Newest first. One whose header cannot be read has format 0, which no
+    /// DUET writes: it can still be removed.
+    rows: [KEEP]Header = undefined,
+    n: usize = 0,
+    sel: usize = 0,
+    /// What DEL took out while it is open, for `^Z`, the last one last.
+    out: [KEEP]Out = undefined,
+    n_out: usize = 0,
+    /// Ages count from here instead of the clock: a picture of the popup is
+    /// the same every day.
+    from: ?i64 = null,
+
+    const Out = struct { head: Header, row: usize, pick: ?Clipboard.Own };
+
+    pub fn open(clips: *const Clipboard, ring: Ring) History {
+        var h = History{ .ring = ring };
+        var d = clips.dir() catch return h;
+        defer d.close();
+        // an item that goes between its name and its header has moved to the
+        // top: look again, or it would be missing
+        for (0..4) |_| {
+            h.n = 0;
+            var moved = false;
+            var ids: [KEEP]u64 = undefined;
+            for (list(d, ring, &ids)) |id| {
+                h.rows[h.n] = readHeader(d, .{ .id = id, .ring = ring }) catch |err| blk: {
+                    if (err == error.Gone) {
+                        moved = true;
+                        continue;
+                    }
+                    break :blk unread(id, ring);
+                };
+                h.n += 1;
+            }
+            if (!moved) break;
+        }
+        return h;
+    }
+
+    fn unread(id: u64, ring: Ring) Header {
+        var h = Header{ .id = id, .time = std.math.cast(i64, id / std.time.us_per_s) orelse 0 };
+        setText(&h.ring, @tagName(ring));
+        setText(&h.at, "?");
+        setText(&h.name, "(damaged)");
+        return h;
+    }
+
+    pub fn move(self: *History, by: isize) void {
+        if (self.n == 0) return;
+        const to = @as(isize, @intCast(self.sel)) + by;
+        self.sel = @intCast(std.math.clamp(to, 0, @as(isize, @intCast(self.n - 1))));
+    }
+
+    pub fn selected(self: *const History) ?*const Header {
+        return if (self.sel < self.n) &self.rows[self.sel] else null;
+    }
+
+    /// DEL: the row, and its item for every DUET. Was it the picked one, the
+    /// newest one left is current.
+    pub fn remove(self: *History, clips: *Clipboard) !void {
+        var h = (self.selected() orelse return).*;
+        var d = try clips.dir();
+        defer d.close();
+        var there = true;
+        if (clipfile.find(d, &h)) |r| {
+            h.id = r.id;
+            takeOut(d, r.id, self.ring) catch |err| switch (err) {
+                error.FileNotFound => there = false,
+                else => return err,
+            };
+        } else there = false; // another DUET was first
+        var o = Out{ .head = h, .row = self.sel, .pick = null };
+        if (clips.picked) |p| if (p.head.id == h.id) {
+            o.pick = p;
+            clips.picked = null;
+        };
+        if (there and self.n_out < self.out.len) {
+            self.out[self.n_out] = o;
+            self.n_out += 1;
+        }
+        std.mem.copyForwards(Header, self.rows[self.sel .. self.n - 1], self.rows[self.sel + 1 .. self.n]);
+        self.n -= 1;
+        self.move(0);
+    }
+
+    /// `^Z`: the last one DEL took out, where it was. False = there is none.
+    pub fn restore(self: *History, clips: *Clipboard) !bool {
+        if (self.n_out == 0 or self.n == self.rows.len) return false;
+        var o = self.out[self.n_out - 1];
+        var d = try clips.dir();
+        defer d.close();
+        if (clipfile.find(d, &o.head)) |r| {
+            o.head.id = r.id; // copied again since: it is there already
+        } else {
+            try putBack(d, o.head.id, self.ring);
+            // `now` ends it if somebody copied meanwhile
+            if (clips.picked == null and clips.own == null) clips.picked = o.pick;
+        }
+        self.n_out -= 1;
+        const at = @min(o.row, self.n);
+        std.mem.copyBackwards(Header, self.rows[at + 1 .. self.n + 1], self.rows[at..self.n]);
+        self.rows[at] = o.head;
+        self.n += 1;
+        self.sel = at;
+        return true;
     }
 };
 
@@ -399,11 +626,11 @@ fn entries(d: std.fs.Dir, suffix: []const u8) usize {
 test "XXXIV.3: the newest file of all is current, whatever its ring, and ids only grow" {
     var tmp = t.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    try t.expectEqual(@as(?Ref, null), newest(tmp.dir));
+    try t.expectEqual(@as(?Ref, null), look(tmp.dir, 0).top);
     const a = try put(tmp.dir, .pattern, "a block");
     const b = try put(tmp.dir, .sw, "a bass");
     try t.expect(b.id > a.id);
-    try t.expectEqual(b, newest(tmp.dir).?);
+    try t.expectEqual(b, look(tmp.dir, 0).top.?);
     // a clock that went back an hour still hands out a higher id
     var h = headOf(.dust, "x");
     h.id = 5;
@@ -458,7 +685,7 @@ test "XXXIV.3: a half-written file is never an item, and is swept a day later, n
     var tb: [TMP_LEN]u8 = undefined;
     try tmp.dir.writeFile(.{ .sub_path = tmpName(&tb, far), .data = "DUETCL" });
     const a = try put(tmp.dir, .pattern, "a");
-    try t.expectEqual(a, newest(tmp.dir).?);
+    try t.expectEqual(a, look(tmp.dir, 0).top.?);
     try t.expectEqual(@as(usize, 1), entries(tmp.dir, TMP));
     {
         const f = try tmp.dir.openFile(tmpName(&tb, far), .{ .mode = .read_write });
@@ -512,7 +739,7 @@ test "XXXIV.3: a damaged item, a newer one, and one from a ring we do not know" 
     var fb: [64]u8 = undefined;
     const theirs = try std.fmt.bufPrint(&fb, "{x:0>16}-pulsetable.clip", .{h.id + 1});
     try tmp.dir.writeFile(.{ .sub_path = theirs, .data = whole });
-    const top = newest(tmp.dir).?;
+    const top = look(tmp.dir, 0).top.?;
     try t.expectEqual(h.id + 1, top.id);
     try t.expectError(error.Newer, readHeader(tmp.dir, top));
 }
@@ -628,4 +855,257 @@ test "XXXIV.3: a header's text is cut between characters, and holds no control b
     try t.expectEqualStrings("a b c", text(&f));
     setText(&f, "123456");
     try t.expectEqualStrings("123456", text(&f));
+}
+
+fn gone(tmp: *t.TmpDir) usize {
+    return entries(tmp.dir, GONE);
+}
+
+/// Two DUETs over one folder, as every test below wants them.
+const Pair = struct {
+    tmp: t.TmpDir,
+    path: [std.fs.max_path_bytes]u8 = undefined,
+    here: Clipboard = .{},
+    there: Clipboard = .{},
+
+    fn init(self: *Pair) !void {
+        self.* = .{ .tmp = t.tmpDir(.{ .iterate = true }) };
+        const p = try self.tmp.dir.realpath(".", &self.path);
+        self.here.where = .{ .folder = p };
+        self.there.where = .{ .folder = p };
+    }
+
+    /// A copy made in one of them; its header, as a list shows it.
+    fn copy(self: *Pair, who: *Clipboard, ring: Ring, body: []const u8) !Header {
+        try t.expect(who.publish(headOf(ring, body[0..@min(body.len, 20)]), body) == .file);
+        return readHeader(self.tmp.dir, look(self.tmp.dir, 0).top.?);
+    }
+};
+
+fn expectNames(h: *const History, want: []const []const u8) !void {
+    try t.expectEqual(want.len, h.n);
+    for (want, h.rows[0..h.n]) |w, *r| try t.expectEqualStrings(w, text(&r.name));
+}
+
+test "XXXIV.3b: a pick is current here only, until the next copy anywhere" {
+    var p: Pair = undefined;
+    try p.init();
+    defer p.tmp.cleanup();
+    const a = try p.copy(&p.here, .pattern, "a");
+    const b = try p.copy(&p.here, .sw, "b");
+    const c = try p.copy(&p.there, .pattern, "c");
+
+    p.here.pick(&a);
+    try t.expectEqual(a.id, p.here.now().picked.id);
+    try t.expectEqual(c.id, p.there.now().file.id);
+    // a DEL elsewhere lowers the newest id: that is no copy
+    var hist = History.open(&p.there, .pattern);
+    try hist.remove(&p.there);
+    try t.expectEqual(b.id, p.there.now().file.id);
+    try t.expectEqual(a.id, p.here.now().picked.id);
+    // ... and neither is its ^Z
+    try t.expect(try hist.restore(&p.there));
+    try t.expectEqual(a.id, p.here.now().picked.id);
+
+    // a copy elsewhere ends it, and it does not come back
+    const d = try p.copy(&p.there, .dust, "d");
+    try t.expectEqual(d.id, p.here.now().file.id);
+    // a copy HERE ends it too, one that is no file as well
+    p.here.pick(&a);
+    const e = try p.copy(&p.here, .dusk, "e");
+    try t.expectEqual(e.id, p.here.now().file.id);
+    p.here.pick(&a);
+    _ = p.here.publish(headOf(.sample, "poor"), error.OutOfMemory);
+    try t.expectEqualStrings("poor", text(&p.here.now().own.name));
+    // ... and a pick takes over from that one
+    p.here.pick(&b);
+    try t.expectEqual(b.id, p.here.now().picked.id);
+
+    // a copy that was made and removed between two looks was a copy
+    _ = try p.copy(&p.there, .sw, "short");
+    hist = History.open(&p.there, .sw);
+    try hist.remove(&p.there);
+    try t.expectEqual(e.id, p.here.now().file.id);
+}
+
+test "XXXIV.3b: a picked item that is gone is said to be gone, never replaced" {
+    var p: Pair = undefined;
+    try p.init();
+    defer p.tmp.cleanup();
+    const a = try p.copy(&p.here, .pattern, "a");
+    _ = try p.copy(&p.here, .pattern, "b");
+    p.here.pick(&a);
+    var hist = History.open(&p.there, .pattern);
+    hist.move(1);
+    try hist.remove(&p.there);
+    try t.expectEqualStrings("a", text(&p.here.now().lost.name));
+    try t.expectEqualStrings("a", text(&p.here.now().lost.name)); // every time
+    try t.expect(try hist.restore(&p.there));
+    try t.expectEqual(a.id, p.here.now().picked.id);
+}
+
+test "XXXIV.3b: the open list is frozen, and finds an item that moved" {
+    var p: Pair = undefined;
+    try p.init();
+    defer p.tmp.cleanup();
+    _ = try p.copy(&p.here, .pattern, "a");
+    const b = try p.copy(&p.here, .pattern, "b");
+    _ = try p.copy(&p.here, .pattern, "c");
+    var h = History.open(&p.here, .pattern);
+    try expectNames(&h, &.{ "c", "b", "a" });
+    try t.expectEqual(@as(usize, 0), h.sel);
+
+    // moved to the top by an identical copy elsewhere
+    const moved = try p.copy(&p.there, .pattern, "a");
+    try expectNames(&h, &.{ "c", "b", "a" });
+    try t.expectEqual(moved.id, p.here.find(&h.rows[2]).?.id);
+    // removed elsewhere
+    var other = History.open(&p.there, .pattern);
+    other.move(2);
+    try t.expectEqual(b.id, other.selected().?.id);
+    try other.remove(&p.there);
+    try t.expectEqual(@as(?Ref, null), p.here.find(&h.rows[1]));
+    // the same bytes in another ring are another item
+    _ = try p.copy(&p.there, .sw, "b");
+    try t.expectEqual(@as(?Ref, null), p.here.find(&h.rows[1]));
+    // pushed out by sixteen newer ones
+    var i: u8 = 0;
+    while (i < KEEP) : (i += 1) _ = try p.copy(&p.there, .pattern, &.{ 'n', 'a' + i });
+    try t.expectEqual(@as(?Ref, null), p.here.find(&h.rows[0]));
+
+    // DEL finds a moved one too, and a row whose item is gone just goes
+    h = History.open(&p.here, .pattern);
+    const last = h.rows[KEEP - 1];
+    const again = try p.copy(&p.there, .pattern, "na");
+    h.move(99);
+    try h.remove(&p.here);
+    try t.expectError(error.Gone, readHeader(p.tmp.dir, .{ .id = again.id, .ring = .pattern }));
+    try t.expectEqual(@as(?Ref, null), p.here.find(&last));
+    var twice = History.open(&p.there, .pattern);
+    try h.remove(&p.here); // "nb", from under the other list
+    twice.move(99);
+    const outs = twice.n_out;
+    try twice.remove(&p.there);
+    try t.expectEqual(@as(usize, KEEP - 2), h.n);
+    try t.expectEqual(@as(usize, KEEP - 2), twice.n);
+    try t.expectEqual(outs, twice.n_out); // nothing of its own to bring back
+}
+
+test "XXXIV.3b: DEL takes the middle one, the last one and the current one; ^Z brings each back" {
+    var p: Pair = undefined;
+    try p.init();
+    defer p.tmp.cleanup();
+    const a = try p.copy(&p.here, .sw, "a");
+    const b = try p.copy(&p.here, .sw, "b");
+    const c = try p.copy(&p.here, .sw, "c");
+    var h = History.open(&p.here, .sw);
+    h.move(1);
+    p.here.pick(&b);
+    try h.remove(&p.here); // the middle one, and the picked one
+    try expectNames(&h, &.{ "c", "a" });
+    try t.expectEqual(a.id, h.selected().?.id);
+    try t.expectEqual(c.id, p.here.now().file.id); // the newest left is current
+    h.move(1);
+    try h.remove(&p.here); // the last row: the cursor goes up
+    try t.expectEqual(c.id, h.selected().?.id);
+    try h.remove(&p.here); // the newest, and the only one
+    try t.expectEqual(@as(usize, 0), h.n);
+    try t.expect(h.selected() == null);
+    try h.remove(&p.here); // nothing to do
+    try t.expect(p.here.now() == .nothing);
+    try t.expect(!p.here.any(.sw));
+    try t.expectEqual(@as(usize, 3), gone(&p.tmp));
+
+    // an id somebody had is never given out again, also with nothing left
+    var x = headOf(.dust, "x");
+    x.id = 5;
+    _ = try write(p.tmp.dir, &x, "x");
+    try t.expect(x.id > c.id);
+
+    for ([_][]const []const u8{ &.{"c"}, &.{ "c", "a" }, &.{ "c", "b", "a" } }) |want| {
+        try t.expect(try h.restore(&p.here));
+        try expectNames(&h, want);
+    }
+    try t.expect(!try h.restore(&p.here));
+    try t.expectEqual(b.id, h.selected().?.id);
+    try t.expectEqual(@as(usize, 0), gone(&p.tmp));
+    const body = try p.here.load(t.allocator, .{ .id = b.id, .ring = .sw }, 1);
+    defer t.allocator.free(body);
+    try t.expectEqualStrings("b", body);
+    // the pick it was came back with it, and ended: x was copied since
+    try t.expectEqual(x.id, p.here.now().file.id);
+
+    // copied again before the ^Z: one item, not two
+    h.move(-9);
+    try h.remove(&p.here);
+    const c2 = try p.copy(&p.there, .sw, "c");
+    try t.expect(try h.restore(&p.here));
+    try t.expectEqual(c2.id, h.selected().?.id);
+    var ids: [8]u64 = undefined;
+    try t.expectEqual(@as(usize, 3), list(p.tmp.dir, .sw, &ids).len);
+}
+
+test "XXXIV.3b: DEL, then ^Z, on the picked one: it is the picked one again" {
+    var p: Pair = undefined;
+    try p.init();
+    defer p.tmp.cleanup();
+    const a = try p.copy(&p.here, .sw, "a");
+    const b = try p.copy(&p.here, .sw, "b");
+    p.here.pick(&a);
+    var h = History.open(&p.here, .sw);
+    h.move(1);
+    try h.remove(&p.here);
+    try t.expectEqual(b.id, p.here.now().file.id);
+    try t.expect(try h.restore(&p.here));
+    try t.expectEqual(a.id, p.here.now().picked.id);
+}
+
+test "XXXIV.3b: a removed item goes for good a day after it was removed" {
+    var p: Pair = undefined;
+    try p.init();
+    defer p.tmp.cleanup();
+    const a = try p.copy(&p.here, .sw, "a");
+    var nb: [NAME_MAX]u8 = undefined;
+    const old = std.time.nanoTimestamp() - 3 * STALE_NS;
+    {
+        // copied three days ago, removed now
+        const f = try p.tmp.dir.openFile(fileName(&nb, a.id, .sw), .{ .mode = .read_write });
+        defer f.close();
+        try f.updateTimes(old, old);
+    }
+    var h = History.open(&p.here, .sw);
+    try h.remove(&p.here);
+    _ = try p.copy(&p.here, .sw, "b");
+    try t.expectEqual(@as(usize, 1), gone(&p.tmp));
+    {
+        const f = try p.tmp.dir.openFile(goneName(&nb, a.id, .sw), .{ .mode = .read_write });
+        defer f.close();
+        try f.updateTimes(old, old);
+    }
+    _ = try p.copy(&p.here, .sw, "c");
+    try t.expectEqual(@as(usize, 0), gone(&p.tmp));
+    try t.expectError(error.FileNotFound, h.restore(&p.here));
+}
+
+test "XXXIV.3b: an item too new, and one with no header, have a row and can be removed" {
+    var p: Pair = undefined;
+    try p.init();
+    defer p.tmp.cleanup();
+    _ = try p.copy(&p.here, .dust, "fine");
+    var h2 = headOf(.dust, "NEW THING");
+    h2.format = 9;
+    _ = try write(p.tmp.dir, &h2, "??");
+    var nb: [NAME_MAX]u8 = undefined;
+    const id = h2.id + 1;
+    try p.tmp.dir.writeFile(.{ .sub_path = fileName(&nb, id, .dust), .data = "DUETCL" });
+
+    var h = History.open(&p.here, .dust);
+    try expectNames(&h, &.{ "(damaged)", "NEW THING", "fine" });
+    try t.expectEqual(id, p.here.find(h.selected().?).?.id); // it is there ...
+    try t.expectError(error.Damaged, p.here.load(t.allocator, .{ .id = id, .ring = .dust }, 1));
+    try h.remove(&p.here); // ... and it goes
+    try t.expectError(error.Newer, p.here.load(t.allocator, p.here.find(h.selected().?).?, 1));
+    try h.remove(&p.here);
+    try expectNames(&h, &.{"fine"});
+    try t.expectEqual(@as(usize, 2), gone(&p.tmp));
 }

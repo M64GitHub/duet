@@ -449,6 +449,12 @@ fn firstNotes(b: *const Block, buf: *[64]u8) []const u8 {
     return "(no notes)";
 }
 
+/// A ring in the words of its history: "no P## history yet".
+pub fn word(ring: Ring) []const u8 {
+    const fam = familyOf(ring) orelse return "pattern";
+    return if (fam == .sw) "S## / W##" else fam.list();
+}
+
 /// Which page a paste was pressed on.
 pub const Here = enum { pattern, instruments, elsewhere };
 

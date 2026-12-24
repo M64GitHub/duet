@@ -180,6 +180,9 @@ def keybytes(k):
 
 CUP = re.compile(r"\x1b\[(\d*);?(\d*)H")
 OTHER = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07|\x1b[()][B0]")
+# the first frame: a cell painted in a colour of its own (the start's own
+# escapes position nothing and colour nothing)
+FRAME = re.compile(r"\x1b\[\d+;\d+H(?:\x1b\[[0-9;]*m)+[^\x1b]")
 # an escape the capture CUT OFF: the stream ends inside it, because the
 # last read landed while the tracker was mid-frame (s156)
 TORN = re.compile(r"\x1b(?:\[[0-9;?]*|\][^\x07]*|[()])?\Z")
@@ -239,6 +242,13 @@ def run(args, keys, settle=1.5, per=0.35, cwd=None, env=None, kitty=False):
                     os.write(fd, b"\x1b[?11u\x1b[?62;c")
 
     pump(settle)
+    # A key sent before DUET listens is LOST (its start reads the terminal's
+    # answers and drops the rest), and on a bare launch the logo then eats the
+    # next one (s182). So the first key waits for the first frame, which only a
+    # slow start notices.
+    late = time.time() + 10
+    while time.time() < late and not FRAME.search("".join(buf)):
+        pump(0.05)
     for k in keys:
         os.write(fd, keybytes(k))
         pump(per)

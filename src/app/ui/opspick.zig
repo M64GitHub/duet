@@ -47,6 +47,7 @@ pub const Block = enum {
     copy,
     cut,
     paste,
+    history,
     mix,
     translate,
     clear,
@@ -66,6 +67,7 @@ pub const Block = enum {
 pub const Slot = enum {
     copy,
     paste,
+    history,
     new_ins,
     edit,
     import,
@@ -117,6 +119,7 @@ pub const BLOCK_ROWS = [_]Entry{
     .{ .op = .{ .block = .copy }, .name = "COPY", .act = .block_copy, .desc = "take the block - to paste here or in another DUET" },
     .{ .op = .{ .block = .cut }, .name = "CUT", .act = .block_cut, .desc = "copy it, then empty it" },
     .{ .op = .{ .block = .paste }, .name = "PASTE", .act = .block_paste, .desc = "the clipboard at the cursor, on the fields it was cut from" },
+    .{ .op = .{ .block = .history }, .name = "PASTE FROM HISTORY...", .act = .clip_history, .desc = "pick one of the last 16 copies, from any DUET" },
     .{ .op = .{ .block = .mix }, .name = "MIX PASTE", .act = .block_mix, .desc = "paste into the GAPS only - what is already playing stays" },
     .{ .op = .{ .block = .translate }, .name = "TRANSLATE PASTE", .act = .block_translate, .desc = "paste across a seam with the EFFECTS translated - a report says what crossed" },
     .{ .op = .{ .block = .clear }, .name = "CLEAR", .desc = "empty every field the block covers (DEL does it too)" },
@@ -145,6 +148,7 @@ pub const BLOCK_ROWS = [_]Entry{
 pub const SLOT_ROWS = [_]Entry{
     .{ .op = .{ .slot = .copy }, .name = "COPY", .act = .block_copy, .desc = "take it - for another slot, another song or another DUET" },
     .{ .op = .{ .slot = .paste }, .name = "PASTE OVER", .act = .block_paste, .desc = "put the copied one in this slot, over what it holds" },
+    .{ .op = .{ .slot = .history }, .name = "PASTE FROM HISTORY...", .act = .clip_history, .desc = "pick one of the last 16 copies, from any DUET" },
     .{ .op = .{ .slot = .new_ins }, .on = Lists.initOne(.instrument), .name = "NEW FROM A SAMPLE...", .desc = "a new I## in the first empty slot - you pick its sample" },
     .{ .op = .{ .slot = .edit }, .on = Lists.initOne(.sample), .name = "EDIT THE SAMPLE...", .key = "A", .desc = "crop, reverse, normalize, fade - hear it before you keep it" },
     .{ .op = .{ .slot = .import }, .name = "IMPORT...", .desc = "pick parts out of another file, one at a time" },
@@ -348,12 +352,12 @@ fn offered(on: List, out: *[SLOT_ROWS.len]Slot) []const Slot {
 
 test "XXXIV.2: which rows each instrument list offers, in the trial's order" {
     var b: [SLOT_ROWS.len]Slot = undefined;
-    const sw = [_]Slot{ .copy, .paste, .import, .import_all, .duplicate, .load, .save, .clear, .clear_notes, .sheet, .osc };
+    const sw = [_]Slot{ .copy, .paste, .history, .import, .import_all, .duplicate, .load, .save, .clear, .clear_notes, .sheet, .osc };
     try t.expectEqualSlices(Slot, &sw, offered(.swi, &b));
     try t.expectEqualSlices(Slot, &sw, offered(.swm_inst, &b));
-    try t.expectEqualSlices(Slot, &.{ .copy, .paste, .edit, .import, .duplicate, .load, .save, .clear, .clear_notes, .sheet, .osc }, offered(.sample, &b));
-    try t.expectEqualSlices(Slot, &.{ .copy, .paste, .new_ins, .import, .duplicate, .clear, .clear_notes, .sheet, .osc }, offered(.instrument, &b));
-    const synth = [_]Slot{ .copy, .paste, .import, .duplicate, .clear, .clear_notes, .sheet, .osc };
+    try t.expectEqualSlices(Slot, &.{ .copy, .paste, .history, .edit, .import, .duplicate, .load, .save, .clear, .clear_notes, .sheet, .osc }, offered(.sample, &b));
+    try t.expectEqualSlices(Slot, &.{ .copy, .paste, .history, .new_ins, .import, .duplicate, .clear, .clear_notes, .sheet, .osc }, offered(.instrument, &b));
+    const synth = [_]Slot{ .copy, .paste, .history, .import, .duplicate, .clear, .clear_notes, .sheet, .osc };
     try t.expectEqualSlices(Slot, &synth, offered(.dust, &b));
     try t.expectEqualSlices(Slot, &synth, offered(.dusk, &b));
 
@@ -391,6 +395,14 @@ test "XXXIV.2: the filter on each instrument list" {
         try t.expectEqual(Slot.clear, clr.selected().?.op.slot);
         clr.move(12, 1);
         try t.expectEqual(Slot.clear_notes, clr.selected().?.op.slot);
+        // XXXIV.3b: `paste` + ENTER stays the paste, `hist` is the list
+        var pst = State{ .on = l };
+        for ("paste") |ch| pst.type_(ch);
+        try t.expectEqual(Slot.paste, pst.selected().?.op.slot);
+        var his = State{ .on = l };
+        for ("hist") |ch| his.type_(ch);
+        try t.expectEqual(@as(usize, 1), his.count());
+        try t.expectEqual(Slot.history, his.selected().?.op.slot);
         // nothing of the grid's leaks in, and nothing for the program
         for ([_][]const u8{ "transpose", "bounce", "project", "export" }) |word| {
             var no = State{ .on = l };
