@@ -49,7 +49,8 @@ const MAGIC = "DUETCLIP".*;
 pub const HEAD_LEN = 256;
 
 /// What an item is. The tag's name is in the file's name and in its header.
-pub const Ring = enum { pattern, sample, instrument, sw, dust, dusk };
+/// The `sw_` ones are parts of a SID instrument (`ui/tabclip.zig`).
+pub const Ring = enum { pattern, sample, instrument, sw, dust, dusk, sw_wf, sw_pulse, sw_filter, sw_chord };
 
 pub const Header = extern struct {
     magic: [8]u8 = MAGIC,
@@ -66,15 +67,18 @@ pub const Header = extern struct {
     ring: [12]u8 = @splat(0),
     /// A pattern: the columns it came from, `fxacross.Dialect`'s own word.
     kind: [4]u8 = @splat(0),
-    /// Where it was: "P13 00-05", "W03".
+    /// Where it was: "P13 00-05", "W03"; a chord's number.
     at: [16]u8 = @splat(0),
     /// "4 CH x 32", "3 samples, 120 KB".
     size: [24]u8 = @splat(0),
-    /// The instrument's name, or a pattern's first notes.
+    /// The instrument's name, or a pattern's first notes, a table's first
+    /// rows, a chord's notes.
     name: [64]u8 = @splat(0),
     /// The song it came from.
     song: [64]u8 = @splat(0),
-    later: [24]u8 = @splat(0),
+    /// A table: the name of the instrument it is of.
+    ins: [8]u8 = @splat(0),
+    later: [16]u8 = @splat(0),
 
     /// null = a ring this DUET does not know (a newer one copied it).
     pub fn ringOf(self: *const Header) ?Ring {

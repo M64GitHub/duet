@@ -143,6 +143,7 @@ const version = duet.version;
 const fxpick = @import("ui/fxpick.zig");
 const insimport = @import("ui/insimport.zig");
 const insclip = @import("ui/insclip.zig"); // XXXII AN INSTRUMENT, COPIED
+const tabclip = @import("ui/tabclip.zig"); // ... and one table of it, or a chord (XXXIV.3c)
 const savereport = @import("ui/savereport.zig");
 const mixerview = @import("ui/mixerview.zig");
 const mixedit = @import("ui/mixedit.zig");
@@ -2010,6 +2011,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 .undo = undo.Store.init(allocator),
                 .ins_clip = insclip.Clip.init(allocator),
                 .block_mem = std.heap.ArenaAllocator.init(allocator),
+                .part_mem = std.heap.ArenaAllocator.init(allocator),
                 .clips = .{ .where = clipWhere() },
             };
             song_owned = false;
@@ -2028,6 +2030,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             // with the SESSION and not with the content: a ^O between ALT+C
             // and ALT+P frees nothing the paste reads
             defer sess.block_mem.deinit();
+            defer sess.part_mem.deinit();
             defer sess.ins_clip.deinit();
             // THE FIRST SCREEN (s60, m64): a launch that names NO file
             // lands on the COCKPIT, not the grid. A fresh untitled
@@ -6058,7 +6061,7 @@ fn runDumpScreen(
     // XXXIV.3b's: the list is the folder's own; without one there is none
     if (history_popup) if (clip_dir) |d| {
         const clips = clipfile.Clipboard{ .where = .{ .folder = d } };
-        histShow(&st, &clips, if (st.page() == .pattern) .pattern else switch (st.rackSec()) {
+        histShow(&st, &clips, if (st.page() == .pattern) .pattern else if (st.part()) |p| clipitem.partRing(p) else switch (st.rackSec()) {
             .iti => .instrument,
             .smp => .sample,
             .pool, .bank => .sw,
@@ -7501,10 +7504,11 @@ fn clipWatch(clips: *clipfile.Clipboard, st: *hud.State) void {
 /// within half of one.
 const CLIP_WATCH_FRAMES = 15;
 
-/// THE CURRENT ITEM into `sess.block` / `sess.ins_clip`, for a view that
-/// takes `want` (null = a page that takes none). False = there is nothing to
-/// paste here, and the status line says what is held and where it goes.
-fn clipBring(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, want: ?clipfile.Ring) bool {
+/// THE CURRENT ITEM into `sess.block` / `.ins_clip` / `.part`, for a view
+/// that takes `want` (null = a page that takes none), and its header. Null =
+/// there is nothing to paste here, and the status line says what is held and
+/// where it goes.
+fn clipBring(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, want: ?clipfile.Ring) ?clipfile.Header {
     var buf: [120]u8 = undefined;
     // the newest file may go between the look and the read: an identical
     // copy moved to the top. Then there is a newer one, so look again. NOT
@@ -7517,17 +7521,17 @@ fn clipBring(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, want:
                 st.setStatus(std.fmt.bufPrint(&buf, "the clipboard is empty{s}{s}{s}", .{
                     if (k.len > 0) @as([]const u8, " - ") else "", k, if (k.len > 0) @as([]const u8, " copies") else "",
                 }) catch "the clipboard is empty");
-                return false;
+                return null;
             },
             .lost => |h| {
                 clipFailed(st, error.Gone, &h);
-                return false;
+                return null;
             },
             .own => |h| h,
             .file, .picked => |r| sess.clips.header(r) catch |err| {
                 if (err == error.Gone) continue; // the next look says `.lost`
                 clipFailed(st, err, null);
-                return false;
+                return null;
             },
         };
         const ring = head.ringOf().?;
@@ -7549,29 +7553,28 @@ fn clipBring(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, want:
             const tail = more.len > 0 and more.len <= hud.statusRoom(st.win_w) and k.len > 0 and
                 want != null and sess.clips.any(want.?);
             st.setStatus(if (tail) more else said);
-            return false;
+            return null;
         }
         const r = switch (now) {
             .file, .picked => |r| r,
-            else => return true, // our own, in memory already
+            else => return head, // our own, in memory already
         };
         clipLoad(allocator, sess, r, ring) catch |err| {
             if (err == error.Gone) continue;
             clipFailed(st, err, &head);
-            return false;
+            return null;
         };
-        return true;
+        return head;
     }
     clipFailed(st, error.Gone, null);
-    return false;
+    return null;
 }
 
 fn clipFailed(st: *hud.State, err: clipfile.ReadError, head: ?*const clipfile.Header) void {
     var wb: [48]u8 = undefined;
     const what: []const u8 = if (head) |h| blk: {
         if (h.format == 0) break :blk "that copy"; // its header says nothing
-        const nm = clipfile.text(&h.name);
-        break :blk std.fmt.bufPrint(&wb, "{s} {s}", .{ clipfile.text(&h.at), nm[0..@min(nm.len, 20)] }) catch "the copy";
+        break :blk clipitem.called(h, &wb);
     } else "the last copy";
     var buf: [120]u8 = undefined;
     st.setStatusImportant(switch (err) {
@@ -7587,16 +7590,24 @@ fn clipFailed(st: *hud.State, err: clipfile.ReadError, head: ?*const clipfile.He
 fn clipLoad(allocator: std.mem.Allocator, sess: *Session, r: clipfile.Ref, ring: clipfile.Ring) clipfile.ReadError!void {
     const body = try sess.clips.load(allocator, r, clipitem.format(ring));
     defer allocator.free(body);
-    if (clipitem.familyOf(ring)) |fam| {
-        const fresh = try clipitem.unpackIns(allocator, fam, body);
-        sess.ins_clip.deinit();
-        sess.ins_clip = fresh;
-    } else {
-        var mem = std.heap.ArenaAllocator.init(allocator);
-        errdefer mem.deinit();
-        sess.block = try clipitem.unpackBlock(allocator, mem.allocator(), body);
-        sess.block_mem.deinit();
-        sess.block_mem = mem;
+    var mem = std.heap.ArenaAllocator.init(allocator);
+    errdefer mem.deinit();
+    switch (clipitem.whatOf(ring)) {
+        .ins => |fam| {
+            const fresh = try clipitem.unpackIns(allocator, fam, body);
+            sess.ins_clip.deinit();
+            sess.ins_clip = fresh;
+        },
+        .pattern => {
+            sess.block = try clipitem.unpackBlock(allocator, mem.allocator(), body);
+            sess.block_mem.deinit();
+            sess.block_mem = mem;
+        },
+        .part => |p| {
+            sess.part = try clipitem.unpackPart(allocator, mem.allocator(), p, body);
+            sess.part_mem.deinit();
+            sess.part_mem = mem;
+        },
     }
 }
 
@@ -7619,7 +7630,7 @@ fn histOpen(sess: *const Session, st: *hud.State) void {
                 st.setStatus("the history pastes onto the slot under the cursor - pick one on the list");
                 return;
             };
-            break :blk clipitem.ringOf(here.fam);
+            break :blk if (st.part()) |p| clipitem.partRing(p) else clipitem.ringOf(here.fam);
         },
         else => {
             st.setStatus("only the patterns and the instruments have a history");
@@ -7694,9 +7705,11 @@ fn histPaste(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, audio
         sess.clips.pick(&head);
         clipWatch(&sess.clips, st);
         st.hist_popup = false;
-        if (ring == .pattern) {
-            _ = blockPasteFrom(sess, st, .paste, sess.block);
-        } else if (insSlotHere(sess, st)) |here| insPasteHeld(allocator, sess, st, audio_ok, here);
+        switch (clipitem.whatOf(ring)) {
+            .pattern => _ = blockPasteFrom(sess, st, .paste, sess.block),
+            .ins => if (insSlotHere(sess, st)) |here| insPasteHeld(allocator, sess, st, audio_ok, here),
+            .part => |p| partPasteHeld(sess, st, p, &head),
+        }
         return;
     }
     clipFailed(st, error.Gone, &head);
@@ -8068,7 +8081,7 @@ fn chordFor(sess: *Session, doc_sw: bool, rep: *fxacross.Report, x: u8, y: u8) ?
 /// report popup is where those reasons go, because a status line cannot
 /// carry a thousand cells' worth of honesty.
 fn blockPaste(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, mode: PasteMode) bool {
-    if (!clipBring(allocator, sess, st, if (st.page() == .pattern) .pattern else null)) return true;
+    _ = clipBring(allocator, sess, st, if (st.page() == .pattern) .pattern else null) orelse return true;
     return blockPasteFrom(sess, st, mode, sess.block);
 }
 
@@ -8744,7 +8757,8 @@ fn blockNote(c: itf.Cell, doc: BlockDoc, delta: i16) ?itf.Cell {
 /// almost always means the same block.
 ///
 /// On the instruments page the scope is the SLOT under the cursor, on the
-/// list or inside its editor (XXXIV.2).
+/// list or inside its editor (XXXIV.2), and in a SID instrument's table or on
+/// a chord that one first (XXXIV.3c).
 fn opsOpen(sess: *const Session, st: *hud.State) void {
     switch (st.page()) {
         .pattern => {
@@ -8765,7 +8779,7 @@ fn opsOpen(sess: *const Session, st: *hud.State) void {
                 st.setStatus("CTRL+P: this session has no instrument list");
                 return;
             };
-            st.ops = .{ .on = here.kind };
+            st.ops = .{ .on = here.kind, .part = st.part() };
         },
         else => {
             st.setStatus("CTRL+P: only the patterns and the instruments have a list yet");
@@ -8824,6 +8838,8 @@ fn slotOpsRun(
     op: opspick.Slot,
 ) void {
     const verb: screens.SlotBtn = switch (op) {
+        .part_copy => return if (st.part()) |p| partCopy(allocator, sess, st, p),
+        .part_paste => return if (st.part()) |p| partPaste(allocator, sess, st, p),
         .copy => return insCopy(allocator, sess, st),
         .paste => return insPaste(allocator, sess, st, audio_ok),
         .history => return histOpen(sess, st),
@@ -13852,7 +13868,8 @@ fn insPaste(
         }) catch "pick a slot on the list to paste onto");
         return;
     };
-    if (clipBring(allocator, sess, st, clipitem.ringOf(here.fam))) insPasteHeld(allocator, sess, st, audio_ok, here);
+    _ = clipBring(allocator, sess, st, clipitem.ringOf(here.fam)) orelse return;
+    insPasteHeld(allocator, sess, st, audio_ok, here);
 }
 
 /// ... and what is in `sess.ins_clip` by now, of the family `here` takes.
@@ -14088,17 +14105,9 @@ fn insPasteSw(
     l.kind = here.kind; // the list the cursor is on, whatever else is loaded
 
     var out: [swmod.CHORDS_CAP]u8 = @splat(0);
-    var p = insclip.planChord(sw, activeChords(sess), &out);
     var hb: [48]u8 = undefined;
-    var chord: []const u8 = "";
-    if (p.full != null or (p.chords != null and !l.putChords(sess.song, p.chords.?))) {
-        p.inst = sw.inst; // as it was where it was copied
-        chord = " - ITS CHORD STAYED BEHIND, THE TABLE IS FULL";
-    } else if (p.chord_dst) |n|
-        chord = (if (p.reused)
-            std.fmt.bufPrint(&hb, ", its chord is {X:0>2} here", .{n})
-        else
-            std.fmt.bufPrint(&hb, " + its chord into {X:0>2}", .{n})) catch "";
+    const p = chordLanding(sess, sw, &out, &hb);
+    if (p.chords) |c| _ = l.putChords(sess.song, c);
 
     // a paste that changes nothing owes no record (GOTCHAS § Undo)
     const pool = here.kind == .swi;
@@ -14126,7 +14135,169 @@ fn insPasteSw(
     st.noteInsSelection();
     swiedit.refocus(&st.swi_ed, now);
     st.setStatus(std.fmt.bufPrint(&buf, "{s} <- {s}{s}{s} - ^Z takes it back", .{
-        slot, nm, was, chord,
+        slot, nm, was, p.said,
+    }) catch "pasted - ^Z takes it back");
+}
+
+/// Where the chord of a pasted SID instrument lands (`insclip.planChord`), or
+/// of its WF/ARP table alone: the instrument as it names it here, the chord
+/// table as it becomes (null = it stays), and what the receipt says of it.
+const ChordLanding = struct { inst: swinst.SwInstrument, chords: ?[]const u8 = null, said: []const u8 = "" };
+
+fn chordLanding(sess: *const Session, sw: *const insclip.Sw, out: *[swmod.CHORDS_CAP]u8, hb: *[48]u8) ChordLanding {
+    const p = insclip.planChord(sw, activeChords(sess), out);
+    if (p.full != null or (p.chords != null and !swland.chordsFit(sess.song, p.chords.?.len)))
+        return .{ .inst = sw.inst, .said = " - ITS CHORD STAYED BEHIND, THE TABLE IS FULL" }; // as it was where it was copied
+    const n = p.chord_dst orelse return .{ .inst = p.inst };
+    return .{ .inst = p.inst, .chords = p.chords, .said = (if (p.reused)
+        std.fmt.bufPrint(hb, ", its chord is {X:0>2} here", .{n})
+    else
+        std.fmt.bufPrint(hb, " + its chord into {X:0>2}", .{n})) catch "" };
+}
+
+// ------------------------------------------- XXXIV.3c ONE TABLE, OR A CHORD
+// With the cursor IN a table of a SID instrument, or on a chord (`st.part`),
+// ALT+C / ALT+P copy and paste that one. The pure half is ui/tabclip.zig; the
+// paste is an EDIT of the slot under the cursor, live, in its own history, and
+// the cursor stays where it is.
+
+fn partCopy(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, part: tabclip.Part) void {
+    var buf: [120]u8 = undefined;
+    var sb: [4]u8 = undefined;
+    const slot = (insSlotHere(sess, st) orelse return).text(&sb);
+    const inst = swiTarget(sess, st) orelse return;
+    const num = st.chord_ed.chord;
+    // the new copy whole before the old one goes
+    var mem = std.heap.ArenaAllocator.init(allocator);
+    const held = partTake(mem.allocator(), inst, part, num, activeChords(sess)) catch |err| {
+        mem.deinit();
+        st.setStatus(switch (err) {
+            error.OutOfMemory => "COPY: out of memory - nothing was copied",
+            error.Empty => (if (part == .chord)
+                std.fmt.bufPrint(&buf, "CHORD {X:0>2} is empty - nothing to copy", .{num})
+            else
+                std.fmt.bufPrint(&buf, "the {s} of {s} is empty - nothing to copy", .{ part.place(), slot })) catch "nothing to copy",
+        });
+        return;
+    };
+    sess.part_mem.deinit();
+    sess.part_mem = mem;
+    sess.part = held;
+    const head = switch (held) {
+        .table => |*x| clipitem.tableHead(x, part, inst, slot, clipSong(sess)),
+        .chord => |*c| clipitem.chordHead(c, num, clipSong(sess)),
+    };
+    const note = clipPublish(allocator, sess, st, head, clipitem.packPart(allocator, &sess.part));
+    const nm = inst.nameTrim();
+    st.setStatus(switch (held) {
+        .table => |*x| std.fmt.bufPrint(&buf, "COPIED {s} of {s} {s}{s}{s}", .{
+            part.word(),
+            slot,
+            if (nm.len > 0) nm else "(unnamed)",
+            if (insclip.bringsChord(x.chord)) @as([]const u8, " + its chord") else "",
+            note.text(),
+        }),
+        .chord => std.fmt.bufPrint(&buf, "COPIED CHORD {X:0>2}, {s}{s}", .{ num, clipfile.text(&head.size), note.text() }),
+    } catch "COPIED");
+}
+
+fn partTake(a: std.mem.Allocator, inst: *const swinst.SwInstrument, part: tabclip.Part, num: u8, chords: []const u8) tabclip.CopyError!tabclip.Held {
+    const pane = part.pane() orelse return .{ .chord = try tabclip.copyChord(a, chords, num) };
+    return .{ .table = try tabclip.copyTable(a, inst, pane, chords) };
+}
+
+fn partPaste(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, part: tabclip.Part) void {
+    const head = clipBring(allocator, sess, st, clipitem.partRing(part)) orelse return;
+    partPasteHeld(sess, st, part, &head);
+}
+
+/// ... and what is in `sess.part` by now, of the kind `part` takes. `head`
+/// says where it came from.
+fn partPasteHeld(sess: *Session, st: *hud.State, part: tabclip.Part, head: *const clipfile.Header) void {
+    const pane = part.pane() orelse return chordPaste(sess, st, head);
+    const tab = &sess.part.table;
+    var buf: [120]u8 = undefined;
+    var sb: [4]u8 = undefined;
+    const slot = (insSlotHere(sess, st) orelse return).text(&sb);
+    const inst = swiTarget(sess, st) orelse return;
+    const scope = undoScope(st) orelse return;
+
+    // DECIDE, THEN MOVE: does it fit, and where does its chord go
+    const sw = tabclip.landTable(inst, pane, tab) catch {
+        st.setStatusImportant(noRoom(&buf, slot, swiedit.sizeWith(inst, pane, tab.rows.len) -| swiedit.MAX_INST_SIZE));
+        return;
+    };
+    var out: [swmod.CHORDS_CAP]u8 = undefined;
+    var hb: [48]u8 = undefined;
+    const p = chordLanding(sess, &sw, &out, &hb);
+    // a paste that changes nothing owes no record (GOTCHAS § Undo)
+    if (p.chords == null and std.meta.eql(inst.*, p.inst)) {
+        st.setStatus(std.fmt.bufPrint(&buf, "the {s} of {s} is the same already - nothing to paste", .{ part.place(), slot }) catch
+            "it is the same already - nothing to paste");
+        return;
+    }
+    const was = swiedit.rowCount(inst, pane);
+    swland.putTable(sess.song, &sess.undo, scope, inst, &p.inst, p.chords, undoRun(st));
+    if (p.chords != null and sess.song.sw_module != null) sess.swm_dirty = true;
+    swiMarkDirty(sess, st);
+    swiedit.refocus(&st.swi_ed, inst); // the cursor stays, inside the new rows
+
+    var wb: [16]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&buf, "{s} {s} <- {s} {s}, {d} ROW{s} (was {s}){s} - ^Z takes it back", .{
+        slot,
+        part.word(),
+        clipfile.text(&head.at),
+        clipfile.text(&head.ins),
+        tab.rows.len,
+        if (tab.rows.len == 1) @as([]const u8, "") else "S",
+        if (was == 0) @as([]const u8, "empty") else std.fmt.bufPrint(&wb, "{d}", .{was}) catch "",
+        p.said,
+    }) catch "pasted - ^Z takes it back");
+}
+
+fn noRoom(buf: []u8, where: []const u8, missing: usize) []const u8 {
+    return std.fmt.bufPrint(buf, "NO ROOM in {s}, {d} byte{s} missing - nothing pasted", .{
+        where, missing, if (missing == 1) @as([]const u8, " is") else "s are",
+    }) catch "NO ROOM - nothing pasted";
+}
+
+/// A chord over the one under the cursor, for every instrument that calls it:
+/// an edit of the chord table like any other, and undone like one.
+fn chordPaste(sess: *Session, st: *hud.State, head: *const clipfile.Header) void {
+    var buf: [120]u8 = undefined;
+    const c = &sess.part.chord;
+    const num = st.chord_ed.chord;
+    const table = activeChords(sess);
+    const v = chordedit.view(table, num);
+    if (v.term == c.term and std.mem.eql(u8, v.entries, c.entries)) {
+        st.setStatus(std.fmt.bufPrint(&buf, "CHORD {X:0>2} is the same already - nothing to paste", .{num}) catch
+            "it is the same already - nothing to paste");
+        return;
+    }
+    var out: [swmod.CHORDS_CAP]u8 = undefined;
+    const bytes = chordedit.rebuild(table, num, c.entries, c.term, &out) orelse {
+        st.setStatusImportant(noRoom(&buf, "the chord table", chordedit.sizeWith(table, num, c.entries.len) -| swmod.CHORDS_CAP));
+        return;
+    };
+    const was = v.entries.len; // the view dies with the table under it
+    var before: [swmod.CHORDS_CAP]u8 = undefined;
+    const b = before[0..table.len];
+    @memcpy(b, table);
+    if (!setActiveChords(sess, bytes)) {
+        st.setStatusImportant("CHORDS: this module's table is read-only (foreign shape)");
+        return;
+    }
+    sess.undo.closeRun();
+    sess.undo.push(.swm_chords, .chords_all, .{ .blob = b }, .{ .blob = bytes }, undoRun(st));
+    sess.undo.closeRun();
+    st.dirty = true;
+    st.chord_ed.row = @min(st.chord_ed.row, c.entries.len + 1);
+    var wb: [16]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&buf, "CHORD {X:0>2} <- CHORD {s}, {s} (was {s}) - ^Z takes it back", .{
+        num,
+        clipfile.text(&head.at),
+        clipfile.text(&head.size),
+        if (was == 0) @as([]const u8, "empty") else std.fmt.bufPrint(&wb, "{d}", .{was}) catch "",
     }) catch "pasted - ^Z takes it back");
 }
 
@@ -15908,6 +16079,8 @@ fn applyUndoRecord(
                     @memcpy(std.mem.asBytes(slot), bytes);
                     swiedit.refocus(&st.swi_ed, slot);
                 },
+                // the chord a pasted WF/ARP table brought, in the same group
+                .chords_all => restoreChords(sess, st, v),
                 else => return,
             }
             swiMarkDirty(sess, st);
@@ -17704,6 +17877,9 @@ const Session = struct {
     /// purpose — copy in one tune, ^O another, paste there — so neither
     /// ever points into a Song (insclip.zig).
     ins_clip: insclip.Clip,
+    /// ... and the last table or chord of a SID instrument (tabclip.zig).
+    part: tabclip.Held = .{ .chord = .{} },
+    part_mem: std.heap.ArenaAllocator,
     sw_module: ?*swmod.SwModule = null,
     swi_pool: SwiPool = .{},
     /// THE PER-SLOT LOAD's destination (VIII.3b): the global rack index
@@ -24437,7 +24613,12 @@ fn runSession(
                             .block_copy => {
                                 // XXXII: the same keys, the page picks what
                                 // they copy — on the instruments page the
-                                // SLOT (m64, s175c)
+                                // SLOT (m64, s175c), in one of its tables or
+                                // on a chord that one (XXXIV.3c)
+                                if (st.part()) |p| {
+                                    partCopy(allocator, sess, &st, p);
+                                    continue;
+                                }
                                 if (st.page() == .instruments) {
                                     insCopy(allocator, sess, &st);
                                     continue;
@@ -24474,7 +24655,9 @@ fn runSession(
                             // ... and ALT+P pastes the INSTRUMENT there,
                             // a device-stopped rebuild: the loop's player
                             // mirrors follow it (the undo arm's rule)
-                            .block_paste => if (st.page() == .instruments) {
+                            .block_paste => if (st.part()) |p| {
+                                partPaste(allocator, sess, &st, p);
+                            } else if (st.page() == .instruments) {
                                 insPaste(allocator, sess, &st, &audio_ok);
                                 player_inst = sess.eng.player;
                                 sw_player = sess.eng.sw_player;

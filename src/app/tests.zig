@@ -46,6 +46,7 @@ test {
     _ = @import("ui/dustedit.zig"); // ... and DUST's patch faces (XIII.b)
     _ = @import("ui/insimport.zig"); // ... and THE IMPORT's picker + chord plan
     _ = @import("ui/insclip.zig"); // XXXII AN INSTRUMENT, COPIED — the copy it owns, where its samples and its chord land
+    _ = @import("ui/tabclip.zig"); // XXXIV.3c ONE TABLE OF IT, COPIED — or one chord, by where the cursor is
     _ = @import("clipfile.zig"); // XXXIV.3 ONE CLIPBOARD — the shared folder: names, rings, two writers at once
     _ = @import("clipitem.zig"); // ... and what an item holds, as bytes that stay readable
     _ = @import("config.zig"); // XXXIII THE RECENT LIST — newest first, twelve, the prune, the fixture

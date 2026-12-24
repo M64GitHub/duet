@@ -348,6 +348,8 @@ pub fn rowOffset(inst: *const Ins, p: Pane, row: usize) u8 {
 // the stock instruments carry to park forever.
 
 pub const JUMP: u8 = 0xFE;
+/// A target from here up is the player's "halt here" and not a place.
+pub const HALT: u8 = 0x80;
 
 pub fn isJumpRow(inst: *const Ins, p: Pane, row: usize) bool {
     if (p == .header or row >= rowCount(inst, p)) return false;
@@ -365,6 +367,14 @@ pub fn jumpRaw(inst: *const Ins, p: Pane, row: u8) u8 {
     return (row *% 3) +% tableBase(inst, p);
 }
 
+/// A table's cell as the editor prints it: its byte, and for a jump's
+/// target the row it stands for (SID-Wizard shows it the same way; m64's
+/// arp-major.swi catch).
+pub fn shown(inst: *const Ins, p: Pane, row: usize, col: usize) u8 {
+    const v = inst.data[rowOffset(inst, p, row) + col];
+    return if (col == 1 and isJumpRow(inst, p, row)) jumpRow(inst, p, v) else v;
+}
+
 /// The gate-off pointer byte that belongs to a table.
 fn gateoffField(p: Pane) u8 {
     return switch (p) {
@@ -374,12 +384,16 @@ fn gateoffField(p: Pane) u8 {
     };
 }
 
-/// Row a table's gate-off pointer selects, or null when unused/stale.
+/// Row a released note goes on from in a table, or null when its gate-off
+/// pointer is unused (0) or names no place in it. `rowCount` = THE TABLE'S
+/// END MARK, and that is a value of its own: the player goes there and
+/// stops, and in the WF table every pointer but 0 leaves the gate open
+/// (`swvoice.gateOff`), so the note rings on where 0 would release it.
 pub fn gateoffRow(inst: *const Ins, p: Pane) ?usize {
     if (p == .header) return null;
     const ptr = inst.data[gateoffField(p)];
     const base = tableBase(inst, p);
-    if (ptr == 0 or ptr < base or ptr >= tableEnd(inst, p)) return null;
+    if (ptr == 0 or ptr < base or ptr > tableEnd(inst, p)) return null;
     return (@as(usize, ptr) - base) / 3;
 }
 
@@ -745,10 +759,9 @@ pub fn command(ed: *Editor, inst: *const Ins, cmd: Cmd) Action {
         },
         .gate_off => {
             if (c.pane == .header) return .pass;
-            if (c.idx >= rowCount(inst, c.pane))
-                return .{ .refuse = "gate-off wants a real row" };
+            // the empty row below the last one is the END MARK, a place too
             const fld = gateoffField(c.pane);
-            const here = rowOffset(inst, c.pane, c.idx);
+            const here = rowOffset(inst, c.pane, @min(c.idx, rowCount(inst, c.pane)));
             // pressing it on the marked row clears the marker
             out.data[fld] = if (inst.data[fld] == here) 0 else here;
             return .{ .write = .{ .inst = out, .patch = .{ .byte = .{
@@ -902,8 +915,9 @@ fn ownBase(p: Pane) ?u8 {
 }
 
 /// Remove a row and relocate the same pointer set downwards. A gate-off
-/// pointer that named the removed row follows to what took its place;
-/// one that falls off the end of its table is cleared (0 = unused).
+/// pointer that named the removed row follows to what took its place; with
+/// no row after it, it is cleared (0 = unused). Every other one stays what it
+/// was, the END MARK (`gateoffRow`) of this table and of the others too.
 pub fn deleteRow(inst: *const Ins, p: Pane, row: usize) EditError!Ins {
     if (p == .header) return error.TableEmpty;
     const n = rowCount(inst, p);
@@ -920,14 +934,76 @@ pub fn deleteRow(inst: *const Ins, p: Pane, row: usize) EditError!Ins {
     // (a boundary that sat ON the removed row stays put by itself — the
     // clamp in `shift` already parks it there)
     relocate(&out, at, -3, null);
+    if (row == n - 1 and gateoffRow(inst, p) == row) out.data[gateoffField(p)] = 0;
+    return out;
+}
 
-    // a gate-off pointer may now sit on (or past) its terminator
-    for (TABLES) |tp| {
-        const fld = gateoffField(tp);
-        const ptr = out.data[fld];
-        if (ptr != 0 and (ptr < tableBase(&out, tp) or ptr >= tableEnd(&out, tp)))
-            out.data[fld] = 0;
+/// A table's row as it travels (XXXIV.3c): its three bytes, and for a jump
+/// inside its own table the ROW it goes to in the second one (the end mark is
+/// the row after the last) instead of an offset only its own instrument
+/// understands. Any other target is `jump = false` and stands as it is.
+pub const Row = struct { b: [3]u8 = @splat(0), jump: bool = false };
+
+pub fn rowOf(inst: *const Ins, p: Pane, row: usize) Row {
+    var r = Row{ .b = inst.data[rowOffset(inst, p, row)..][0..3].* };
+    const to = r.b[1];
+    const base = tableBase(inst, p);
+    if (r.b[0] != JUMP or to >= HALT or to < base or to > tableEnd(inst, p) or (to - base) % 3 != 0) return r;
+    r.b[1] = (to - base) / 3;
+    r.jump = true;
+    return r;
+}
+
+/// How many bytes the instrument would have with `n` rows in that table.
+pub fn sizeWith(inst: *const Ins, p: Pane, n: usize) usize {
+    return @as(usize, inst.size) - (tableEnd(inst, p) -| tableBase(inst, p)) + 3 * n;
+}
+
+/// The WHOLE table replaced, its gate-off with it (`gate`: null = unused, a
+/// row, or `rows.len` = the end mark). What stands behind it moves, and every
+/// pointer of the other two tables still means the row it meant.
+pub fn replaceTable(inst: *const Ins, p: Pane, rows: []const Row, gate: ?u8) EditError!Ins {
+    if (p == .header) return error.TableEmpty;
+    const size = sizeWith(inst, p, rows.len);
+    if (size > MAX_INST_SIZE) return error.InstrumentFull;
+    const base = tableBase(inst, p);
+    const old_end = tableEnd(inst, p);
+    const end: u8 = @intCast(base + 3 * rows.len);
+
+    var out = inst.*;
+    out.size = @intCast(size);
+    @memset(out.data[base..], 0xFF);
+    // the end mark and everything behind it
+    @memcpy(out.data[end .. size + 1], inst.data[old_end .. @as(usize, inst.size) + 1]);
+    for (rows, 0..) |r, i| {
+        const at = base + 3 * i;
+        out.data[at..][0..3].* = r.b;
+        if (r.jump) out.data[at + 1] = base + 3 * r.b[1];
     }
+
+    // a pointer to the old end mark or behind it moves along; one before the
+    // table stays, and so does what was never a place in this instrument
+    const Moved = struct {
+        from: u8,
+        to: u8,
+        last: u8,
+        fn at(self: @This(), ptr: u8) u8 {
+            return if (ptr < self.from or ptr > self.last) ptr else ptr - self.from + self.to;
+        }
+    };
+    const m = Moved{ .from = old_end, .to = end, .last = inst.size };
+    if (p == .wf) out.data[C.OFF_PW_PTR] = m.at(inst.data[C.OFF_PW_PTR]);
+    if (p != .flt) out.data[C.OFF_FLT_PTR] = m.at(inst.data[C.OFF_FLT_PTR]);
+    for (TABLES) |tp| {
+        if (tp == p) continue;
+        const f = gateoffField(tp);
+        if (inst.data[f] != 0) out.data[f] = m.at(inst.data[f]);
+        for (0..rowCount(&out, tp)) |r| {
+            const o = rowOffset(&out, tp, r);
+            if (out.data[o] == JUMP and out.data[o + 1] < HALT) out.data[o + 1] = m.at(out.data[o + 1]);
+        }
+    }
+    out.data[gateoffField(p)] = if (gate) |g| base + 3 * g else 0;
     return out;
 }
 
@@ -948,9 +1024,8 @@ fn relocate(inst: *Ins, at: u8, by: i8, keep: ?u8) void {
         var off: usize = base;
         while (off + 3 <= end and off + 2 < swinst.MAX_SIZE) : (off += 3) {
             if (inst.data[off] != 0xFE) continue;
-            // targets >= $80 are the player's "halt here" convention,
-            // not positions — leave them exactly as written
-            if (inst.data[off + 1] >= 0x80) continue;
+            // a halt is not a position — leave it exactly as written
+            if (inst.data[off + 1] >= HALT) continue;
             inst.data[off + 1] = shift(inst.data[off + 1], at, by);
         }
     }
@@ -989,8 +1064,14 @@ pub const WAVE_BITS = "NPST-RYG"; // noise pulse saw tri | test ring sync gate
 pub fn describe(inst: *const Ins, cur: Cursor, buf: []u8) []const u8 {
     if (cur.pane == .header) return describeHeader(inst, cur.idx, buf);
     const n = rowCount(inst, cur.pane);
-    if (cur.idx >= n)
+    if (cur.idx >= n) {
+        // the release row can be the end mark, and this is where it is drawn
+        if (gateoffRow(inst, cur.pane) == n) return if (cur.pane == .wf)
+            "END is the release row: a released note rings on - hex types a row, ENTER picks a special byte"
+        else
+            "END is the release row: a release stops the table - hex types a row, ENTER picks a special byte";
         return "empty slot - type a hex digit, or ENTER picks a special byte (JUMP, END ...)";
+    }
     const off = rowOffset(inst, cur.pane, cur.idx);
     const cmd = inst.data[off];
     const par = inst.data[off + 1];
@@ -1264,6 +1345,13 @@ fn loadCorpus(name: []const u8) !Ins {
     var buf: [4096]u8 = undefined;
     const bytes = try std.fs.cwd().readFile(name, &buf);
     return swinst.parseSwiFile(bytes);
+}
+
+/// A real tune, whatever its chips.
+pub fn loadTune(path: []const u8) !*swmod.SwModule {
+    const bytes = try std.fs.cwd().readFileAlloc(t.allocator, path, 1 << 20);
+    defer t.allocator.free(bytes);
+    return swmod.load(t.allocator, bytes);
 }
 
 test "blank(): SID-Wizard's own default instrument parses and re-reads" {
@@ -1609,10 +1697,85 @@ test "'g' marks and unmarks the gate-off row of its own table" {
     inst = command(&ed, &inst, .gate_off).write.inst;
     const cut = try deleteRow(&inst, .wf, 1);
     try t.expectEqual(@as(u8, 0), cut.data[C.OFF_GATEOFF_WF]);
+    // the empty row below the last one is the end mark, also of a table
+    // without any row
+    for ([_]Pane{ .wf, .pw }) |p| {
+        ed.cur = .{ .pane = p, .idx = rowCount(&inst, p), .col = 0 };
+        var x = command(&ed, &inst, .gate_off).write.inst;
+        try t.expectEqual(@as(?usize, rowCount(&inst, p)), gateoffRow(&x, p));
+        try t.expectEqual(tableEnd(&inst, p), x.data[gateoffField(p)]);
+        x = command(&ed, &x, .gate_off).write.inst; // again = clear
+        try t.expectEqual(@as(u8, 0), x.data[gateoffField(p)]);
+    }
     // refusals carry the reason
     ed.cur = .{ .pane = .pw, .idx = 0, .col = 0 };
-    try t.expect(std.meta.activeTag(command(&ed, &inst, .gate_off)) == .refuse);
     try t.expect(std.meta.activeTag(command(&ed, &inst, .delete_row)) == .refuse);
+}
+
+test "a gate-off on the END MARK is a value of its own, and every edit keeps it (XXXIV.3c)" {
+    const sm = try loadTune("gallery/swm/euphoria.swm");
+    defer sm.deinit();
+    const inst = &sm.instruments[7]; // W08 CUTE MEL
+    try t.expectEqualStrings("CUTE MEL", inst.nameTrim());
+    const rows = rowCount(inst, .wf);
+    try t.expectEqual(@as(u8, 0x13), inst.data[C.OFF_GATEOFF_WF]);
+    try t.expectEqual(tableEnd(inst, .wf), inst.data[C.OFF_GATEOFF_WF]);
+    try t.expectEqual(@as(?usize, rows), gateoffRow(inst, .wf));
+    var buf: [160]u8 = undefined;
+    try t.expect(std.mem.indexOf(u8, describe(inst, .{ .pane = .wf, .idx = rows }, &buf), "rings on") != null);
+
+    // any one row of any table deleted, or one put in anywhere: the end mark
+    // is still the end mark, in the byte and not only on the screen
+    for (TABLES) |p| for (0..rowCount(inst, p) + 1) |r| {
+        const in = try insertRow(inst, p, r);
+        try t.expectEqual(tableEnd(&in, .wf), in.data[C.OFF_GATEOFF_WF]);
+        const back = try deleteRow(&in, p, r);
+        try t.expectEqualDeep(inst.*, back);
+        if (r == rowCount(inst, p)) continue;
+        const cut = try deleteRow(inst, p, r);
+        try t.expectEqual(tableEnd(&cut, .wf), cut.data[C.OFF_GATEOFF_WF]);
+    };
+    // the first digit on the append slot, a value, a picked byte
+    var ed = Editor{ .cur = .{ .pane = .wf, .idx = rows, .col = 0 } };
+    const typed = key(&ed, inst, '4').write.inst;
+    try t.expectEqual(@as(?usize, rows + 1), gateoffRow(&typed, .wf));
+    const picked = pickSpecial(&ed, &typed, 0, JUMP).write.inst;
+    try t.expectEqual(@as(?usize, rows + 1), gateoffRow(&picked, .wf));
+
+    // a table emptied row by row keeps one on its end mark; one on its LAST
+    // row goes with that row, and one before it moves on to the next
+    var x = blank();
+    for (0..3) |_| x = try insertRow(&x, .flt, 0);
+    x.data[C.OFF_GATEOFF_FLT] = tableEnd(&x, .flt);
+    for (0..3) |_| x = try deleteRow(&x, .flt, 0);
+    try t.expectEqual(@as(?usize, 0), gateoffRow(&x, .flt)); // empty, and on the end mark
+    try t.expectEqual(x.size, x.data[C.OFF_GATEOFF_FLT]);
+    for (0..2) |_| x = try insertRow(&x, .flt, 0);
+    x.data[C.OFF_GATEOFF_FLT] = rowOffset(&x, .flt, 0);
+    x = try deleteRow(&x, .flt, 0);
+    try t.expectEqual(@as(?usize, 0), gateoffRow(&x, .flt)); // the row that followed
+    x = try deleteRow(&x, .flt, 0);
+    try t.expectEqual(@as(u8, 0), x.data[C.OFF_GATEOFF_FLT]);
+
+    // the whole gallery: 86 are used, 21 of them stand on the end mark
+    var dir = try std.fs.cwd().openDir("gallery/swm", .{ .iterate = true });
+    defer dir.close();
+    var used: usize = 0;
+    var ends: usize = 0;
+    var iter = dir.iterate();
+    while (try iter.next()) |e| {
+        if (e.kind != .file) continue;
+        var pb: [128]u8 = undefined;
+        const tune = try loadTune(try std.fmt.bufPrint(&pb, "gallery/swm/{s}", .{e.name}));
+        defer tune.deinit();
+        for (tune.instruments[0..tune.instrumentCount()]) |*i| for (TABLES) |p| {
+            if (i.data[gateoffField(p)] == 0) continue;
+            used += 1;
+            ends += @intFromBool(gateoffRow(i, p).? == rowCount(i, p));
+        };
+    }
+    try t.expectEqual(@as(usize, 86), used);
+    try t.expectEqual(@as(usize, 21), ends);
 }
 
 test "describe(): the hint line reads the bytes back as sentences" {

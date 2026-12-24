@@ -1,6 +1,7 @@
 //! ONE CLIPBOARD, THE ITEM (XXXIV.3) — what a copy holds, as the bytes of a
-//! file `clipfile.zig` keeps: a pattern block with its song's chord table, or
-//! an instrument with everything it brings (`ui/insclip.zig`).
+//! file `clipfile.zig` keeps: a pattern block with its song's chord table, an
+//! instrument with everything it brings (`ui/insclip.zig`), or one table or
+//! chord of a SID instrument (`ui/tabclip.zig`).
 //!
 //! AN ITEM STAYS READABLE WHEN DUET GROWS. Every value is written under its
 //! field's NAME, every enum as its tag's name, every array with its length.
@@ -25,12 +26,15 @@ const duet = @import("duet"); // THE LIBRARY (XXI.c) — every engine name comes
 const itf = duet.it.format;
 const dustm = duet.sid.dust;
 const duskm = duet.sid.dusk;
+const swinst = duet.sid.swinst;
 const swmod = duet.sid.swmod;
 const clipfile = @import("clipfile.zig");
 const insclip = @import("ui/insclip.zig");
+const tabclip = @import("ui/tabclip.zig");
 const patsel = @import("ui/patsel.zig");
 const patedit = @import("ui/patedit.zig");
 const fxacross = @import("ui/fxacross.zig");
+const chordedit = @import("ui/chordedit.zig");
 
 const Ring = clipfile.Ring;
 const Header = clipfile.Header;
@@ -53,6 +57,8 @@ fn Body(comptime ring: Ring) type {
         .sw => insclip.Sw,
         .dust => struct { patch: dustm.Patch },
         .dusk => struct { patch: duskm.Patch, carried: []const insclip.Carried },
+        .sw_wf, .sw_pulse, .sw_filter => tabclip.Table,
+        .sw_chord => tabclip.Chord,
     };
 }
 
@@ -65,6 +71,10 @@ const SHAPES = .{
     .sw = [_]u64{0x26b7fd37cb35ed92},
     .dust = [_]u64{0x7741383806c73d35},
     .dusk = [_]u64{0x040e75edc5b9dac7},
+    .sw_wf = [_]u64{0xc156d5eb1d275d59},
+    .sw_pulse = [_]u64{0xc156d5eb1d275d59},
+    .sw_filter = [_]u64{0xc156d5eb1d275d59},
+    .sw_chord = [_]u64{0x35a7dc742b5009de},
 };
 
 /// The format this DUET writes a ring in, and the newest it can read.
@@ -80,9 +90,31 @@ pub fn ringOf(f: insclip.Family) Ring {
     };
 }
 
-/// null = a pattern.
-pub fn familyOf(r: Ring) ?insclip.Family {
-    return std.meta.stringToEnum(insclip.Family, @tagName(r));
+pub fn partRing(p: tabclip.Part) Ring {
+    return switch (p) {
+        .wf => .sw_wf,
+        .pulse => .sw_pulse,
+        .filter => .sw_filter,
+        .chord => .sw_chord,
+    };
+}
+
+/// What kind of thing a ring keeps.
+pub const What = union(enum) { pattern, ins: insclip.Family, part: tabclip.Part };
+
+pub fn whatOf(r: Ring) What {
+    return switch (r) {
+        .pattern => .pattern,
+        .sample => .{ .ins = .sample },
+        .instrument => .{ .ins = .instrument },
+        .sw => .{ .ins = .sw },
+        .dust => .{ .ins = .dust },
+        .dusk => .{ .ins = .dusk },
+        .sw_wf => .{ .part = .wf },
+        .sw_pulse => .{ .part = .pulse },
+        .sw_filter => .{ .part = .filter },
+        .sw_chord => .{ .part = .chord },
+    };
 }
 
 // ------------------------------------------------------------- to bytes
@@ -101,6 +133,13 @@ pub fn packIns(gpa: Allocator, c: *const insclip.Clip) PackError![]u8 {
         .sw => |*s| pack(gpa, Body(.sw), s),
         .dust => |*p| pack(gpa, Body(.dust), &.{ .patch = p.* }),
         .dusk => |*p| pack(gpa, Body(.dusk), &.{ .patch = p.*, .carried = c.carried }),
+    };
+}
+
+/// One table or chord.
+pub fn packPart(gpa: Allocator, h: *const tabclip.Held) PackError![]u8 {
+    return switch (h.*) {
+        inline else => |*v| pack(gpa, @TypeOf(v.*), v),
     };
 }
 
@@ -243,6 +282,15 @@ pub fn unpackIns(gpa: Allocator, fam: insclip.Family, b: []const u8) UnpackError
     if (c.carried.len > insclip.MAX_CARRIED) return error.Damaged;
     for (c.carried) |*x| if (x.num == 0) return error.Damaged;
     return c;
+}
+
+/// The table or chord, its rows and notes in `arena`.
+pub fn unpackPart(gpa: Allocator, arena: Allocator, part: tabclip.Part, b: []const u8) UnpackError!tabclip.Held {
+    const h: tabclip.Held = switch (part) {
+        .wf, .pulse, .filter => .{ .table = try unpack(gpa, arena, tabclip.Table, b) },
+        .chord => .{ .chord = try unpack(gpa, arena, tabclip.Chord, b) },
+    };
+    return if (tabclip.sound(&h)) h else error.Damaged;
 }
 
 fn unpack(gpa: Allocator, arena: Allocator, comptime T: type, b: []const u8) UnpackError!T {
@@ -420,6 +468,52 @@ pub fn insHead(c: *const insclip.Clip, at: []const u8, song: []const u8) Header 
     return h;
 }
 
+/// A table's header: `slot` ("W03") and `inst` are where it was copied.
+pub fn tableHead(tab: *const tabclip.Table, part: tabclip.Part, inst: *const swinst.SwInstrument, slot: []const u8, song: []const u8) Header {
+    var h = head(partRing(part), slot, song);
+    const nm = inst.nameTrim();
+    clipfile.setText(&h.ins, if (nm.len > 0) nm else "unnamed");
+    var sb: [24]u8 = undefined;
+    clipfile.setText(&h.size, std.fmt.bufPrint(&sb, "{d} row{s}{s}", .{
+        tab.rows.len,
+        if (tab.rows.len == 1) @as([]const u8, "") else "s",
+        if (insclip.bringsChord(tab.chord)) @as([]const u8, " + chord") else "",
+    }) catch "");
+    var nb: [64]u8 = undefined;
+    clipfile.setText(&h.name, tabclip.rowsText(inst, part.pane().?, &nb));
+    return h;
+}
+
+/// A chord's: its number, and its notes.
+pub fn chordHead(c: *const tabclip.Chord, num: u8, song: []const u8) Header {
+    var ab: [4]u8 = undefined;
+    var h = head(.sw_chord, std.fmt.bufPrint(&ab, "{X:0>2}", .{num}) catch "", song);
+    var sb: [24]u8 = undefined;
+    clipfile.setText(&h.size, std.fmt.bufPrint(&sb, "{d} note{s}{s}", .{
+        c.entries.len,
+        if (c.entries.len == 1) @as([]const u8, "") else "s",
+        if (c.term == chordedit.LOOP) @as([]const u8, ", LOOP") else "",
+    }) catch "");
+    var nb: [64]u8 = undefined;
+    clipfile.setText(&h.name, tabclip.chordText(c, &nb));
+    return h;
+}
+
+/// What an item is called where there is room for one name: "W03 BASS",
+/// "W03 PULSE BASS", "CHORD 05", "P13 00-05 D-6 F-6".
+pub fn called(h: *const Header, buf: []u8) []const u8 {
+    const at = clipfile.text(&h.at);
+    if (h.ringOf()) |ring| switch (whatOf(ring)) {
+        .part => |p| return (if (p == .chord)
+            std.fmt.bufPrint(buf, "{s} {s}", .{ p.word(), at })
+        else
+            std.fmt.bufPrint(buf, "{s} {s} {s}", .{ at, p.word(), clipfile.text(&h.ins) })) catch at,
+        else => {},
+    };
+    const nm = clipfile.text(&h.name);
+    return std.fmt.bufPrint(buf, "{s} {s}", .{ at, nm[0..@min(nm.len, 20)] }) catch at;
+}
+
 fn head(ring: Ring, at: []const u8, song: []const u8) Header {
     var h = Header{ .format = format(ring) };
     clipfile.setText(&h.ring, @tagName(ring));
@@ -451,8 +545,11 @@ fn firstNotes(b: *const Block, buf: *[64]u8) []const u8 {
 
 /// A ring in the words of its history: "no P## history yet".
 pub fn word(ring: Ring) []const u8 {
-    const fam = familyOf(ring) orelse return "pattern";
-    return if (fam == .sw) "S## / W##" else fam.list();
+    return switch (whatOf(ring)) {
+        .pattern => "pattern",
+        .ins => |fam| if (fam == .sw) "S## / W##" else fam.list(),
+        .part => |p| p.place(),
+    };
 }
 
 /// Which page a paste was pressed on.
@@ -463,19 +560,20 @@ pub const Here = enum { pattern, instruments, elsewhere };
 /// and K## can be missing for a reason the user can fix here).
 pub fn refusal(h: *const Header, ring: Ring, here: Here, armed: bool, buf: []u8) []const u8 {
     const fallback = "the clipboard holds something this page does not take";
-    const at = clipfile.text(&h.at);
-    const fam = familyOf(ring) orelse
-        return std.fmt.bufPrint(buf, "the clipboard holds {s}, {s} - paste on pattern page", .{
-            at, clipfile.text(&h.size),
-        }) catch fallback;
-    const nm = clipfile.text(&h.name);
-    const name = nm[0..@min(nm.len, 20)];
-    if (!armed) return std.fmt.bufPrint(buf, "the clipboard holds {s} {s} - arm a {s} slot on the PROJECT page for its list", .{
-        at, name, if (fam == .dust) @as([]const u8, "DUST") else "DUSK",
-    }) catch fallback;
-    return switch (here) {
-        .instruments => std.fmt.bufPrint(buf, "the clipboard holds {s} {s} - paste on {s} list", .{ at, name, fam.list() }),
-        else => std.fmt.bufPrint(buf, "the clipboard holds {s} {s} - paste on instruments page, {s} list", .{ at, name, fam.list() }),
+    var nb: [48]u8 = undefined;
+    const name = called(h, &nb);
+    const page: []const u8 = if (here == .instruments) "" else "instruments page, ";
+    return switch (whatOf(ring)) {
+        .pattern => std.fmt.bufPrint(buf, "the clipboard holds {s}, {s} - paste on pattern page", .{
+            clipfile.text(&h.at), clipfile.text(&h.size),
+        }),
+        .ins => |fam| if (!armed)
+            std.fmt.bufPrint(buf, "the clipboard holds {s} - arm a {s} slot on the PROJECT page for its list", .{
+                name, if (fam == .dust) @as([]const u8, "DUST") else "DUSK",
+            })
+        else
+            std.fmt.bufPrint(buf, "the clipboard holds {s} - paste on {s}{s} list", .{ name, page, fam.list() }),
+        .part => |p| std.fmt.bufPrint(buf, "the clipboard holds {s} - paste on {s}{s}", .{ name, page, p.place() }),
     } catch fallback;
 }
 
@@ -553,13 +651,15 @@ test "XXXIV.3: a held struct that changes raises its ring's format, and every st
             defer t.allocator.free(item.body);
             try t.expectEqual(@as(u32, @intCast(n)), item.head.format);
             try t.expectEqual(ring, item.head.ringOf().?);
-            if (familyOf(ring)) |fam| {
-                var c = try unpackIns(t.allocator, fam, item.body);
-                c.deinit();
-            } else {
-                var arena = std.heap.ArenaAllocator.init(t.allocator);
-                defer arena.deinit();
-                _ = try unpackBlock(t.allocator, arena.allocator(), item.body);
+            var arena = std.heap.ArenaAllocator.init(t.allocator);
+            defer arena.deinit();
+            switch (whatOf(ring)) {
+                .pattern => _ = try unpackBlock(t.allocator, arena.allocator(), item.body),
+                .ins => |fam| {
+                    var c = try unpackIns(t.allocator, fam, item.body);
+                    c.deinit();
+                },
+                .part => |p| _ = try unpackPart(t.allocator, arena.allocator(), p, item.body),
             }
         }
     }
@@ -584,7 +684,7 @@ test "XXXIV.3: the items stored in format 1 still say and hold what they did" {
         try t.expectEqualStrings(want[2], clipfile.text(&item.head.size));
         try t.expectEqualStrings(want[3], clipfile.text(&item.head.name));
         try t.expectEqualStrings(want[4], clipfile.text(&item.head.song));
-        const fam = familyOf(want[0]) orelse {
+        if (want[0] == .pattern) {
             var arena = std.heap.ArenaAllocator.init(gpa);
             defer arena.deinit();
             const b = try unpackBlock(gpa, arena.allocator(), item.body);
@@ -592,8 +692,8 @@ test "XXXIV.3: the items stored in format 1 still say and hold what they did" {
             try t.expect(b.clip.sw and b.clip.kind == .sd);
             try t.expectEqual(@as(usize, 93), b.chords.len); // the tune's table, whole
             continue;
-        };
-        var c = try unpackIns(gpa, fam, item.body);
+        }
+        var c = try unpackIns(gpa, whatOf(want[0]).ins, item.body);
         defer c.deinit();
         try t.expectEqualStrings(want[3], c.name());
         switch (c.held.?) {
@@ -611,6 +711,63 @@ test "XXXIV.3: the items stored in format 1 still say and hold what they did" {
             .dusk => |*p| try t.expectEqual(p.sample, c.carried[0].num),
         }
     }
+}
+
+test "XXXIV.3c: the tables and the chord stored in format 1 still say and hold what they did" {
+    // copied by the app on 2026-12-24, with the cursor in them; --dump of the
+    // three tunes shows the same rows
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    var held: [4]tabclip.Held = undefined;
+    for ([_]struct { Ring, [5][]const u8 }{
+        .{ .sw_wf, .{ "W08", "CUTE MEL", "1 row + chord", "21 7F 00", "euphoria.swm" } },
+        .{ .sw_pulse, .{ "W08", "CUTE MEL", "6 rows", "86 45 00  1E 30 00  86 45 00  1E 30 00  88 45 00  1E 30 00", "euphoria.swm" } },
+        .{ .sw_filter, .{ "W09", "WIND   .", "4 rows", "9F 08 00  70 10 00  FE 02 00  70 F0 00", "samar20-out.swm" } },
+        .{ .sw_chord, .{ "05", "", "14 notes", "+0 +0 +2 +2 +5 +5 +7 +9 +12 +14 +18 +20 +22 +24", "clear-sky.swm" } },
+    }, &held) |want, *h| {
+        var pb: [64]u8 = undefined;
+        const item = try stored(try std.fmt.bufPrint(&pb, "tests/clipboard/{s}-1.clip", .{@tagName(want[0])}));
+        defer t.allocator.free(item.body);
+        for (want[1], [_][]const u8{ &item.head.at, &item.head.ins, &item.head.size, &item.head.name, &item.head.song }) |w, got|
+            try t.expectEqualStrings(w, clipfile.text(got));
+        h.* = try unpackPart(t.allocator, arena.allocator(), whatOf(want[0]).part, item.body);
+    }
+    // its release row is the END MARK, and it brings its chord
+    try t.expectEqual(@as(?u8, 1), held[0].table.gate);
+    try t.expectEqual(held[0].table.calls.?, held[0].table.chord.?.num);
+    try t.expect(insclip.bringsChord(held[0].table.chord));
+    try t.expectEqual(@as(?u8, 3), held[2].table.gate); // the 4th row
+    try t.expectEqual(@as(usize, 14), held[3].chord.entries.len);
+}
+
+test "XXXIV.3c: a folder from before the tables still lists, and is still current" {
+    // the six kinds there were, as that DUET wrote them
+    var tmp = t.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const old = [_]Ring{ .pattern, .sample, .instrument, .sw, .dust, .dusk };
+    var newest: u64 = 0;
+    for (old) |ring| {
+        var pb: [64]u8 = undefined;
+        const path = try std.fmt.bufPrint(&pb, "tests/clipboard/{s}-1.clip", .{@tagName(ring)});
+        var h: Header = undefined;
+        const f = try std.fs.cwd().openFile(path, .{});
+        defer f.close();
+        try t.expectEqual(@as(usize, clipfile.HEAD_LEN), try f.readAll(std.mem.asBytes(&h)));
+        newest = @max(newest, h.id);
+        var nb: [64]u8 = undefined;
+        try std.fs.cwd().copyFile(path, tmp.dir, try std.fmt.bufPrint(&nb, "{x:0>16}-{s}.clip", .{ h.id, @tagName(ring) }), .{});
+    }
+    var db: [std.fs.max_path_bytes]u8 = undefined;
+    var clips = clipfile.Clipboard{ .where = .{ .folder = try tmp.dir.realpath(".", &db) } };
+    for (std.enums.values(Ring)) |ring| {
+        const h = clipfile.History.open(&clips, ring);
+        const is_old = std.mem.indexOfScalar(Ring, &old, ring) != null;
+        try t.expectEqual(@as(usize, @intFromBool(is_old)), h.n);
+        if (!is_old) continue;
+        try t.expectEqual(@as(u32, 1), h.rows[0].format);
+        try t.expectEqualStrings("", clipfile.text(&h.rows[0].ins)); // nobody wrote there yet
+    }
+    try t.expectEqual(newest, clips.now().file.id);
 }
 
 const Item = struct { head: Header, body: []u8 };
@@ -833,6 +990,51 @@ test "XXXIV.3: an item over 64 MB is refused before its bytes are gathered" {
     defer c.deinit();
     c.held = .{ .sample = .{ .length = @intCast(n), .data = pcm } };
     try t.expectError(error.TooBig, packIns(fba.allocator(), &c));
+}
+
+test "XXXIV.3c: a table's and a chord's header, and where a paste of them goes" {
+    const swiedit = @import("ui/swiedit.zig");
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    var inst = try swiedit.replaceTable(&swiedit.blank(), .pw, &.{
+        .{ .b = .{ 0x88, 0x10, 0x00 } }, .{ .b = .{ 0xFE, 0, 0x00 }, .jump = true },
+    }, null);
+    inst.name = "BASS    ".*;
+    inst.data[swinst.WF_TABLE + 1] = 0x7F;
+    const chords = [_]u8{ 0x00, 0x04, 0xFB, 0x7F };
+    var buf: [120]u8 = undefined;
+    const p = tableHead(&(try tabclip.copyTable(arena.allocator(), &inst, .pw, &chords)), .pulse, &inst, "W03", "a.swm");
+    try t.expectEqual(Ring.sw_pulse, p.ringOf().?);
+    for ([_][2][]const u8{
+        .{ "W03", &p.at }, .{ "BASS", &p.ins }, .{ "2 rows", &p.size }, .{ "88 10 00  FE 00 00", &p.name }, .{ "a.swm", &p.song },
+    }) |w| try t.expectEqualStrings(w[0], clipfile.text(w[1]));
+    // m64's own words
+    try t.expectEqualStrings("the clipboard holds W03 PULSE BASS - paste on pulse table", refusal(&p, .sw_pulse, .instruments, true, &buf));
+    try t.expectEqualStrings("the clipboard holds W03 PULSE BASS - paste on instruments page, pulse table", refusal(&p, .sw_pulse, .pattern, true, &buf));
+    const w = tableHead(&(try tabclip.copyTable(arena.allocator(), &inst, .wf, &chords)), .wf, &inst, "S01", "");
+    try t.expectEqualStrings("1 row + chord", clipfile.text(&w.size));
+    try t.expectEqualStrings("the clipboard holds S01 WF/ARP BASS - paste on WF/ARP table", refusal(&w, .sw_wf, .instruments, true, &buf));
+    const c = chordHead(&(try tabclip.copyChord(arena.allocator(), &chords, 1)), 0x1F, "a.swm");
+    try t.expectEqualStrings("3 notes, LOOP", clipfile.text(&c.size));
+    try t.expectEqualStrings("+0 +4 -5", clipfile.text(&c.name));
+    try t.expectEqualStrings("the clipboard holds CHORD 1F - paste on chord table", refusal(&c, .sw_chord, .instruments, true, &buf));
+    inst.name = @splat(' ');
+    const u = tableHead(&(try tabclip.copyTable(arena.allocator(), &inst, .pw, &chords)), .pulse, &inst, "W24", "");
+    try t.expectEqualStrings("W24 PULSE unnamed", called(&u, &buf));
+
+    // there and back through the bytes, and one the paste could not walk
+    for ([_]tabclip.Part{ .wf, .pulse, .chord }) |part| {
+        const held: tabclip.Held = if (part.pane()) |pane|
+            .{ .table = try tabclip.copyTable(arena.allocator(), &inst, pane, &chords) }
+        else
+            .{ .chord = try tabclip.copyChord(arena.allocator(), &chords, 1) };
+        const b = try packPart(t.allocator, &held);
+        defer t.allocator.free(b);
+        try t.expectEqualDeep(held, try unpackPart(t.allocator, arena.allocator(), part, b));
+    }
+    const bad = try packPart(t.allocator, &.{ .table = .{ .rows = &.{.{}}, .gate = 9 } });
+    defer t.allocator.free(bad);
+    try t.expectError(error.Damaged, unpackPart(t.allocator, arena.allocator(), .pulse, bad));
 }
 
 test "XXXIV.3: the refusal says what is held and which page takes it" {

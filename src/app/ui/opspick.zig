@@ -9,7 +9,10 @@
 //! ONE BODY, TWO LISTS. `State.on` says where the cursor stood when it
 //! opened: null = the pattern grid (the BLOCK's verbs), else which of the
 //! six instrument lists (the SLOT's). The draw, the filter, the walk and
-//! the keys never ask which.
+//! the keys never ask which. Inside a SID instrument's table, or on a chord,
+//! `State.part` says which one (XXXIV.3c): COPY and PASTE are that one's
+//! there, with their keys, and the whole instrument's stand under them
+//! without one, because the keys would take the table.
 //!
 //! THREE RULES CARRY THE WHOLE DESIGN:
 //!
@@ -33,6 +36,7 @@
 const std = @import("std");
 const kb = @import("keymap.zig");
 const undo = @import("../undo.zig");
+const Part = @import("tabclip.zig").Part;
 
 /// Which instrument list the cursor stands on — the six the rack has, in
 /// the undo store's own words (`InsSlot.kind` in main.zig).
@@ -65,6 +69,9 @@ pub const Block = enum {
 
 /// ... and on an instrument
 pub const Slot = enum {
+    /// the table or chord the cursor is in, not the instrument around it
+    part_copy,
+    part_paste,
     copy,
     paste,
     history,
@@ -96,10 +103,30 @@ pub const Entry = struct {
     key: []const u8 = "",
     /// The instrument lists that offer it (the grid's rows ignore it).
     on: Lists = ALL,
+    /// Where on such a list or in its editor.
+    at: At = .any,
 
     /// The key as the row prints it; empty = it has none.
     pub fn keyLabel(self: *const Entry, km: *const kb.Keymap) []const u8 {
         return if (self.act) |a| km.label(a) else self.key;
+    }
+};
+
+/// A row is offered everywhere, on the slot as a whole, in any of its parts,
+/// or in one of them alone.
+const At = union(enum) {
+    any,
+    whole,
+    in_part,
+    part: Part,
+
+    fn holds(self: At, here: ?Part) bool {
+        return switch (self) {
+            .any => true,
+            .whole => here == null,
+            .in_part => here != null,
+            .part => |p| here == p,
+        };
     }
 };
 
@@ -146,9 +173,19 @@ pub const BLOCK_ROWS = [_]Entry{
 /// AN INSTRUMENT'S LIST. A verb two families spell differently is two rows
 /// with the same op, each on its own lists — no list ever shows both.
 pub const SLOT_ROWS = [_]Entry{
-    .{ .op = .{ .slot = .copy }, .name = "COPY", .act = .block_copy, .desc = "take it - for another slot, another song or another DUET" },
-    .{ .op = .{ .slot = .paste }, .name = "PASTE OVER", .act = .block_paste, .desc = "put the copied one in this slot, over what it holds" },
+    .{ .op = .{ .slot = .copy }, .at = .whole, .name = "COPY", .act = .block_copy, .desc = "take it - for another slot, another song or another DUET" },
+    .{ .op = .{ .slot = .paste }, .at = .whole, .name = "PASTE OVER", .act = .block_paste, .desc = "put the copied one in this slot, over what it holds" },
+    .{ .op = .{ .slot = .part_copy }, .at = .{ .part = .wf }, .name = "COPY WF/ARP TABLE", .act = .block_copy, .desc = "only this table, its release row and the chord it calls" },
+    .{ .op = .{ .slot = .part_paste }, .at = .{ .part = .wf }, .name = "PASTE OVER WF/ARP TABLE", .act = .block_paste, .desc = "the copied WF/ARP table in place of this one, all of it" },
+    .{ .op = .{ .slot = .part_copy }, .at = .{ .part = .pulse }, .name = "COPY PULSE TABLE", .act = .block_copy, .desc = "only this table, and its release row" },
+    .{ .op = .{ .slot = .part_paste }, .at = .{ .part = .pulse }, .name = "PASTE OVER PULSE TABLE", .act = .block_paste, .desc = "the copied pulse table in place of this one, all of it" },
+    .{ .op = .{ .slot = .part_copy }, .at = .{ .part = .filter }, .name = "COPY FILTER TABLE", .act = .block_copy, .desc = "only this table, and its release row" },
+    .{ .op = .{ .slot = .part_paste }, .at = .{ .part = .filter }, .name = "PASTE OVER FILTER TABLE", .act = .block_paste, .desc = "the copied filter table in place of this one, all of it" },
+    .{ .op = .{ .slot = .part_copy }, .at = .{ .part = .chord }, .name = "COPY CHORD", .act = .block_copy, .desc = "only this chord, its notes and its end mark" },
+    .{ .op = .{ .slot = .part_paste }, .at = .{ .part = .chord }, .name = "PASTE OVER CHORD", .act = .block_paste, .desc = "the copied chord here, for every instrument that calls it" },
     .{ .op = .{ .slot = .history }, .name = "PASTE FROM HISTORY...", .act = .clip_history, .desc = "pick one of the last 16 copies, from any DUET" },
+    .{ .op = .{ .slot = .copy }, .at = .in_part, .name = "COPY INSTRUMENT", .desc = "all of it - for another slot, another song or another DUET" },
+    .{ .op = .{ .slot = .paste }, .at = .in_part, .name = "PASTE OVER INSTRUMENT", .desc = "the copied instrument in this slot, over what it holds" },
     .{ .op = .{ .slot = .new_ins }, .on = Lists.initOne(.instrument), .name = "NEW FROM A SAMPLE...", .desc = "a new I## in the first empty slot - you pick its sample" },
     .{ .op = .{ .slot = .edit }, .on = Lists.initOne(.sample), .name = "EDIT THE SAMPLE...", .key = "A", .desc = "crop, reverse, normalize, fade - hear it before you keep it" },
     .{ .op = .{ .slot = .import }, .name = "IMPORT...", .desc = "pick parts out of another file, one at a time" },
@@ -180,8 +217,10 @@ pub fn matches(e: Entry, filter: []const u8) bool {
 }
 
 pub const State = struct {
-    /// Where it stands: null = the grid, else that instrument list.
+    /// Where it stands: null = the grid, else that instrument list ...
     on: ?List = null,
+    /// ... and the table or chord of a SID instrument it was opened in.
+    part: ?Part = null,
     sel: usize = 0,
     scroll: usize = 0,
     filter_buf: [16]u8 = @splat(0),
@@ -200,7 +239,7 @@ pub const State = struct {
     }
 
     fn shows(self: *const State, e: *const Entry) bool {
-        if (self.on) |l| if (!e.on.contains(l)) return false;
+        if (self.on) |l| if (!e.on.contains(l) or !e.at.holds(self.part)) return false;
         return matches(e.*, self.filter());
     }
 
@@ -344,8 +383,8 @@ test "XII: the picker teaches the keys it duplicates" {
 }
 
 /// The rows a list offers, in order.
-fn offered(on: List, out: *[SLOT_ROWS.len]Slot) []const Slot {
-    const st = State{ .on = on };
+fn offered(on: List, part: ?Part, out: *[SLOT_ROWS.len]Slot) []const Slot {
+    const st = State{ .on = on, .part = part };
     for (0..st.count()) |i| out[i] = st.nth(i).?.op.slot;
     return out[0..st.count()];
 }
@@ -353,13 +392,13 @@ fn offered(on: List, out: *[SLOT_ROWS.len]Slot) []const Slot {
 test "XXXIV.2: which rows each instrument list offers, in the trial's order" {
     var b: [SLOT_ROWS.len]Slot = undefined;
     const sw = [_]Slot{ .copy, .paste, .history, .import, .import_all, .duplicate, .load, .save, .clear, .clear_notes, .sheet, .osc };
-    try t.expectEqualSlices(Slot, &sw, offered(.swi, &b));
-    try t.expectEqualSlices(Slot, &sw, offered(.swm_inst, &b));
-    try t.expectEqualSlices(Slot, &.{ .copy, .paste, .history, .edit, .import, .duplicate, .load, .save, .clear, .clear_notes, .sheet, .osc }, offered(.sample, &b));
-    try t.expectEqualSlices(Slot, &.{ .copy, .paste, .history, .new_ins, .import, .duplicate, .clear, .clear_notes, .sheet, .osc }, offered(.instrument, &b));
+    try t.expectEqualSlices(Slot, &sw, offered(.swi, null, &b));
+    try t.expectEqualSlices(Slot, &sw, offered(.swm_inst, null, &b));
+    try t.expectEqualSlices(Slot, &.{ .copy, .paste, .history, .edit, .import, .duplicate, .load, .save, .clear, .clear_notes, .sheet, .osc }, offered(.sample, null, &b));
+    try t.expectEqualSlices(Slot, &.{ .copy, .paste, .history, .new_ins, .import, .duplicate, .clear, .clear_notes, .sheet, .osc }, offered(.instrument, null, &b));
     const synth = [_]Slot{ .copy, .paste, .history, .import, .duplicate, .clear, .clear_notes, .sheet, .osc };
-    try t.expectEqualSlices(Slot, &synth, offered(.dust, &b));
-    try t.expectEqualSlices(Slot, &synth, offered(.dusk, &b));
+    try t.expectEqualSlices(Slot, &synth, offered(.dust, null, &b));
+    try t.expectEqualSlices(Slot, &synth, offered(.dusk, null, &b));
 
     for (std.enums.values(List)) |l| {
         const st = State{ .on = l };
@@ -373,6 +412,37 @@ test "XXXIV.2: which rows each instrument list offers, in the trial's order" {
         // the whole list stands in an 80x24 window without scrolling
         try t.expect(st.count() + 5 <= 22);
     }
+}
+
+test "XXXIV.3c: in a table its own COPY and PASTE stand first, with the keys" {
+    const km = kb.default();
+    var b: [SLOT_ROWS.len]Slot = undefined;
+    for ([_]List{ .swi, .swm_inst }) |l| for (std.enums.values(Part)) |p| {
+        try t.expectEqualSlices(Slot, &.{
+            .part_copy, .part_paste, .history, .copy,        .paste, .import, .import_all, .duplicate,
+            .load,      .save,       .clear,   .clear_notes, .sheet, .osc,
+        }, offered(l, p, &b));
+        const st = State{ .on = l, .part = p };
+        try t.expect(st.count() + 5 <= 22); // whole in an 80x24 window
+        for (0..st.count()) |i| try t.expect(st.nth(i).?.desc.len <= SLOT_W - 6);
+        // the row says which table, and the key prints beside that one alone
+        const word = if (p == .chord) "CHORD" else p.word();
+        try t.expect(std.mem.endsWith(u8, st.nth(0).?.name, if (p == .chord) "CHORD" else "TABLE"));
+        for (0..2) |i| try t.expect(std.mem.indexOf(u8, st.nth(i).?.name, word) != null);
+        try t.expectEqualStrings(km.label(.block_copy), st.nth(0).?.keyLabel(&km));
+        try t.expectEqualStrings(km.label(.block_paste), st.nth(1).?.keyLabel(&km));
+        for (3..5) |i| {
+            try t.expect(std.mem.indexOf(u8, st.nth(i).?.name, "INSTRUMENT") != null);
+            try t.expectEqualStrings("", st.nth(i).?.keyLabel(&km));
+        }
+        // `copy` and `paste` + ENTER stay what the keys do
+        var f = st;
+        for ("copy") |ch| f.type_(ch);
+        try t.expectEqual(Slot.part_copy, f.selected().?.op.slot);
+        f = st;
+        for ("paste") |ch| f.type_(ch);
+        try t.expectEqual(Slot.part_paste, f.selected().?.op.slot);
+    };
 }
 
 test "XXXIV.2: the filter on each instrument list" {

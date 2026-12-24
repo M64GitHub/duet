@@ -457,6 +457,147 @@ def history_rows(home, open_):
         os.chmod(d, 0o755)
 
 
+# ------------------------------------ one table, or a chord (XXXIV.3c)
+
+IN = "right home down down down down down "  # from the list into the WF/ARP table, or the one it was in last
+PULSE, FILTER = IN + "right " * 3, IN + "right " * 6
+CHORD = IN + "right " * 9
+
+
+def tables(d):
+    """The three tables as they stand on the screen: rows, jumps, release row."""
+    rows = [r.replace("▄", " ") for r in d.text().split("\n")]
+    top = next(i for i, r in enumerate(rows) if "WF ARP DET" in r)
+    out = {}
+    for name in ("WF ARP DET", "PULSE", "FILTER"):
+        x, got = rows[top].index(name), []
+        for r in rows[top + 1:]:
+            if not re.match(r"[0-9A-F]{2} [0-9A-F·]", r[x:x + 5]):
+                break
+            got.append(r[x:x + 13].rstrip())
+        out[name.split()[0]] = got
+    return out
+
+
+@case
+def table(home, open_):
+    """A pulse table from A to B: the rows are A's, the other two tables B's
+    own, the cursor stays in the table, one ^Z from there."""
+    a = open_("--page", "ins", SWM + "clear-sky.swm")
+    b = open_("--page", "ins", SWM + "60minuteman.swm")
+    a.keys("down " * 4 + PULSE + "alt+c").see(r"COPIED PULSE of W05 GUITAR\.\. - 1 IN HISTORY")
+    b.see(r"CLIP W05 PULSE GUITAR\.\.  4 rows  \w\w \w\w \w\w  ", 1)
+    b.keys(PULSE)
+    src, was = tables(a), tables(b)
+    b.keys("alt+p").see(r"W01 PULSE <- W05 GUITAR\.\., 4 ROWS \(was 5\) - \^Z takes it back")
+    now = tables(b)
+    if now["PULSE"] != src["PULSE"] or [now[k] for k in ("WF", "FILTER")] != [was[k] for k in ("WF", "FILTER")]:
+        raise Fail(f"A has {src}\nB had {was}\nand now {now}")
+    b.keys("alt+p").see(r"the pulse table of W01 is the same already - nothing to paste")
+    b.keys("^p").see(r"╭── W01 BOGO\.\.\.\. - PULSE TABLE ─", None)
+    b.keys("esc ^z").see(r"undo .*TABLE EDIT\s+\(0 more\)")
+    if tables(b) != was:
+        raise Fail(f"^Z: B had {was}\nand now {tables(b)}")
+    # A digit typed at the same cursor is a step of its own
+    b.keys("4 alt+p").see(r"W01 PULSE <- W05 GUITAR\.\., 4 ROWS \(was 5\)")
+    b.keys("^z").see(r"undo .*TABLE EDIT\s+\(1 more\)")
+    # the filter's release row comes along
+    c = open_("--page", "ins", SWM + "samar20-out.swm")
+    c.keys("down " * 8 + FILTER + "alt+c").see(r"COPIED FILTER of W09 WIND ")
+    b.keys("right right right alt+p").see(r"W01 FILTER <- W09 WIND .*, 4 ROWS \(was 4\)")
+    got = tables(b)["FILTER"]
+    if got != tables(c)["FILTER"] or not got[3].endswith("«"):
+        raise Fail(f"the filter: {tables(c)['FILTER']} became {got}")
+
+
+@case
+def table_chord(home, open_):
+    """W08 of euphoria: it calls a chord, and its release row is the end mark."""
+    a = open_("--page", "ins", SWM + "euphoria.swm")
+    b = open_("--page", "ins", SWM + "60minuteman.swm")
+    a.keys("down " * 7 + IN)
+    if [r[-1] for r in tables(a)["WF"]] != ["0", "«"]:
+        raise Fail(f"the end mark is not shown: {tables(a)['WF']}")
+    # a row of the pulse table goes, and the note still rings on
+    a.keys("right right right bksp")
+    if [r[-1] for r in tables(a)["WF"]] != ["0", "«"]:
+        raise Fail(f"a deleted pulse row took it: {tables(a)['WF']}")
+    a.keys("^z left left left alt+c").see(r"COPIED WF/ARP of W08 CUTE MEL \+ its chord - 1 IN HISTORY")
+    b.keys("down down down " + IN)
+    was = tables(b)
+    for _ in range(2):  # the second time the chord is gone again: one ^Z took both
+        b.keys("alt+p").see(r"W04 WF/ARP <- W08 CUTE MEL, 1 ROW \(was 2\) \+ its chord into 01 - \^Z takes it back")
+        if tables(b)["WF"] != tables(a)["WF"] or tables(b)["PULSE"] != was["PULSE"]:
+            raise Fail(f"B: {tables(b)}")
+        b.keys("^z").see(r"undo .*TABLE EDIT\s+\(0 more\)")
+        if tables(b) != was:
+            raise Fail(f"^Z: {was}\nand now {tables(b)}")
+    b.keys("alt+p").see(r"\+ its chord into 01")
+    b.keys("esc down " + IN + "alt+p").see(r"W05 WF/ARP <- W08 CUTE MEL, 1 ROW \(was 1\), its chord is 01 here - \^Z")
+
+
+@case
+def chord_over(home, open_):
+    """A chord onto another number, from its selector and from its rows."""
+    a = open_("--page", "ins", SWM + "clear-sky.swm")
+    b = open_("--page", "ins", SWM + "euphoria.swm")
+    a.keys("down " * 9 + CHORD + "alt+c").see(r"COPIED CHORD 05, 14 notes - 1 IN HISTORY")
+    b.see(r"CLIP CHORD 05  14 notes  \+0 \+0 \+2 ", 1)
+    b.keys(CHORD + "alt+p").see(r"CHORD (\w\w) <- CHORD 05, 14 notes \(was \d+\) - \^Z takes it back")
+    b.keys("alt+p").see(r"CHORD \w\w is the same already - nothing to paste")
+    b.keys("^z").see(r"undo .*CHORDS\s+\(0 more\)")
+    b.keys("up up up up left right right right").see(r"CHORD \w\w/20: ")
+    b.keys("alt+p").see(r"CHORD \w\w <- CHORD 05, 14 notes \(was (\d+|empty)\)")
+    b.keys("^z").see(r"undo .*CHORDS\s+\(0 more\)")
+    b.keys("right " * 32 + "alt+c").see(r"CHORD 20 is empty - nothing to copy")
+    b.keys("esc " + IN + "alt+p").see(r"the clipboard holds CHORD 05 - paste on chord table$")
+
+
+@case
+def table_places(home, open_):
+    """What the keys take where, on the list, in the editor, on the buttons;
+    a paste in the wrong place says which is right."""
+    a = open_("--page", "ins", SWM + "60minuteman.swm")
+    a.keys("alt+c " + IN + "alt+p").see(r"the clipboard holds W01 BOGO\.\.\.\. - paste on S## or W## list$")
+    a.keys("alt+c").see(r"COPIED WF/ARP of W01 BOGO\.\.\.\. - 1 IN HISTORY")
+    a.keys("right right right alt+p").see(r"the clipboard holds W01 WF/ARP BOGO\.\.\.\. - paste on WF/ARP table$")
+    a.keys("alt+shift+p").see(r"no pulse table history yet - ALT\+C copies")
+    a.keys("alt+c").see(r"COPIED PULSE of W01 ")
+    a.keys("up alt+p").see(r"the clipboard holds W01 PULSE BOGO\.\.\.\. - paste on pulse table")
+    a.keys("up " * 9 + "alt+p").see(r"holds W01 PULSE .* - paste on pulse table - ALT\+SHIFT\+P: history$")
+    a.keys("alt+c").see(r"COPIED W01 BOGO")  # on the fields on top: the instrument
+    a.keys("esc right home " + "down " * 14 + "alt+c").see(r"COPIED W01 BOGO")  # and on [SHEET]
+    a.keys("alt+shift+p").see(r"S## / W## HISTORY - 1 OF 16", None)
+    # the history of a table, picked from inside another instrument
+    a.keys("esc esc down " + IN + "alt+shift+p").see(r"PULSE TABLE HISTORY - 1 OF 16", None)
+    wants(a, "W01  BOGO....  5 rows  ")
+    a.keys("enter").see(r"W02 PULSE <- W01 BOGO\.\.\.\., 5 ROWS \(was 2\) - \^Z")
+    # ^P names both, and the instrument's rows do what they say
+    a.keys("^p").see(r"COPY PULSE TABLE +ALT\+C", None)
+    a.keys("i n s t r enter").see(r"COPIED W02 SOLOVOC")
+    a.keys("^p c o p y enter").see(r"COPIED PULSE of W02 ")
+    a.keys("^p o v e r space i n s enter").see(r"the clipboard holds W02 PULSE SOLOVOC.* - paste on pulse table")
+    a.keys("f2 alt+p").see(r"the clipboard holds W02 PULSE SOLOVOC.* - paste on instruments page, pulse table")
+    a.keys("f4 esc home down down down down " + IN + "alt+c").see(r"the pulse table of W05 is empty - nothing to copy")
+
+
+@case
+def no_room(home, open_):
+    """29 rows of futuco's W04: one byte too many for clear-sky's W01, 25 for
+    W06. Nothing changes, and there is nothing to undo."""
+    a = open_("--page", "ins", SWM + "futuco.swm")
+    b = open_("--page", "ins", SWM + "clear-sky.swm")
+    a.keys("down down down " + PULSE + "alt+c").see(r"COPIED PULSE of W04 LEAD - 1 IN HISTORY")
+    b.keys(PULSE)
+    was = tables(b)
+    b.keys("alt+p").see(r"NO ROOM in W01, 1 byte is missing - nothing pasted")
+    if tables(b) != was:
+        raise Fail(f"it changed: {was}\n{tables(b)}")
+    b.keys("^z").see(r"nothing to undo")
+    b.keys("esc " + "down " * 5 + IN + "alt+p").see(r"NO ROOM in W06, 25 bytes are missing - nothing pasted")
+    b.keys("esc down down " + IN + "alt+p").see(r"W08 PULSE <- W04 LEAD, 29 ROWS \(was 4\)")
+
+
 # --------------------------------------------------------------- the runner
 
 def run(name):

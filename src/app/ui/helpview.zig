@@ -1012,6 +1012,16 @@ fn drawInstruments(
         y += 1;
         fixed(p, rx, y, "g", "gate-off marker");
         y += 1;
+        // XXXIV.3c: the two keys the left column gives the whole slot mean
+        // the table or the chord the cursor is in here
+        if (km.label(.block_copy).len > 0) {
+            fixed(p, rx, y, km.label(.block_copy), "copy THIS table / chord");
+            y += 1;
+        }
+        if (km.label(.block_paste).len > 0) {
+            fixed(p, rx, y, km.label(.block_paste), "one over THIS one");
+            y += 1;
+        }
         const save = km.labelAll(.project_save);
         // XVII — the instrument is IN the project, so the project's own
         // save is what stores it. Since s157 that is all the key does here

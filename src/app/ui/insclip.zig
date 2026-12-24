@@ -49,6 +49,7 @@ const dustm = duet.sid.dust;
 const duskm = duet.sid.dusk;
 const insimport = @import("insimport.zig");
 const chordedit = @import("chordedit.zig");
+const insclip = @This();
 
 /// The five lists a copy can come from and go to.
 pub const Family = enum {
@@ -91,10 +92,15 @@ pub const Sw = struct {
 
     /// It calls a chord, and that chord had notes where it was copied.
     pub fn bringsChord(self: *const Sw) bool {
-        const c = self.chord orelse return false;
-        return c.exists and c.entries.len > 0 and c.entries.len < swmod.CHORDS_CAP;
+        return insclip.bringsChord(self.chord);
     }
 };
+
+/// Is there anything to bring? An empty chord is not worth a number.
+pub fn bringsChord(chord: ?Chord) bool {
+    const c = chord orelse return false;
+    return c.exists and c.entries.len > 0 and c.entries.len < swmod.CHORDS_CAP;
+}
 
 pub const Held = union(Family) {
     sample: itf.Sample,
@@ -206,17 +212,11 @@ pub const Clip = struct {
         if (src.isBlank()) return error.Empty;
         const a = self.begin();
         errdefer self.drop();
-        var sw = Sw{ .inst = src.*, .label = try a.dupe(u8, label) };
-        if (insimport.chordOf(src)) |num| {
-            const v = chordedit.view(chords, num);
-            sw.chord = .{
-                .num = num,
-                .exists = v.exists,
-                .entries = try a.dupe(u8, v.entries),
-                .term = v.term,
-            };
-        }
-        self.held = .{ .sw = sw };
+        self.held = .{ .sw = .{
+            .inst = src.*,
+            .label = try a.dupe(u8, label),
+            .chord = try chordOf(a, src, chords),
+        } };
     }
 
     /// A D## references nothing — verbatim, the ENGINE byte included
@@ -251,6 +251,14 @@ pub const Clip = struct {
         self.held = .{ .dusk = src.* };
     }
 };
+
+/// The chord an instrument's WF/ARP table calls, out of the chord table it
+/// plays in and into `a`; null = it calls none.
+pub fn chordOf(a: std.mem.Allocator, src: *const swinst.SwInstrument, chords: []const u8) std.mem.Allocator.Error!?Chord {
+    const num = insimport.chordOf(src) orelse return null;
+    const v = chordedit.view(chords, num);
+    return .{ .num = num, .exists = v.exists, .entries = try a.dupe(u8, v.entries), .term = v.term };
+}
 
 /// The whole struct, and everything it points at in `a` (s46: a sample
 /// copy is the whole struct or it is a bug).

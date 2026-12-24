@@ -398,6 +398,16 @@ pub fn rebuild(
     return out[0..w];
 }
 
+/// The packed table's length with `n` notes in chord `num` — what `rebuild`
+/// would write, also where it has no room to.
+pub fn sizeWith(chords: []const u8, num: u8, n: usize) usize {
+    const have = count(chords);
+    const open: usize = @intFromBool(chords.len > 0 and chords[chords.len - 1] != RETURN and chords[chords.len - 1] != LOOP);
+    const v = view(chords, num);
+    if (v.exists) return chords.len + open - v.entries.len + n;
+    return chords.len + open + (num - have - 1) + n + 1;
+}
+
 const EntriesTerm = struct { e: []const u8, t: u8 };
 
 fn writeSeg(out: *[swmod.CHORDS_CAP]u8, w: usize, seg: EntriesTerm) ?usize {
@@ -465,6 +475,19 @@ const t = std.testing;
 
 // chord 1 = [0C 10] RET · chord 2 = [] LOOP · chord 3 = [30] RET
 const TABLE = [_]u8{ 0x0C, 0x10, RETURN, LOOP, 0x30, RETURN };
+
+test "sizeWith is the length rebuild writes, and the one it has no room for" {
+    var out: [swmod.CHORDS_CAP]u8 = undefined;
+    const notes: [250]u8 = @splat(3);
+    for ([_][]const u8{ &TABLE, &.{}, &.{ 0x0C, 0x10 }, &.{ 0x0C, RETURN, 0x10 } }) |table| for (1..MAX_CHORD + 1) |c| {
+        for ([_]usize{ 0, 1, 7 }) |n|
+            try t.expectEqual(rebuild(table, @intCast(c), notes[0..n], LOOP, &out).?.len, sizeWith(table, @intCast(c), n));
+    };
+    // chord 3 with one note is 6 bytes: 250 notes make it 255, the last size
+    try t.expectEqual(@as(usize, 255), rebuild(&TABLE, 3, &notes, LOOP, &out).?.len);
+    try t.expectEqual(@as(?[]const u8, null), rebuild(&TABLE, 4, &notes, LOOP, &out));
+    try t.expectEqual(@as(usize, 257), sizeWith(&TABLE, 4, 250));
+}
 
 test "view/count decode the packed table" {
     try t.expectEqual(@as(usize, 3), count(&TABLE));

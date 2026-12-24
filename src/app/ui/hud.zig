@@ -30,6 +30,7 @@ const opspick = @import("opspick.zig"); // ... and its ops picker (XII.3)
 const clippick = @import("clippick.zig"); // XXIV THE SYSTEM CLIPBOARD's picker (ALT+V)
 const clipfile = @import("../clipfile.zig"); // XXXIV.3 ONE CLIPBOARD: the header an item wears, its history
 const clipitem = @import("../clipitem.zig"); // ... and what a ring is called
+const tabclip = @import("tabclip.zig"); // XXXIV.3c: the one table of a SID instrument the cursor is in
 const seqpick = @import("seqpick.zig"); // the SWM orderlist's kind picker (s72)
 const kb_mod = @import("keymap.zig"); // the LIVE layout: the picker prints real keys
 const dustm = duet.sid.dust; // DUST (XIII) — the patch bank's shapes
@@ -1532,6 +1533,23 @@ pub const State = struct {
         return .iti;
     }
 
+    /// THE PART of a SID instrument the cursor is in (XXXIV.3c): one of its
+    /// three tables, or a chord. null = the slot as a whole: the list, the
+    /// fields on top, the buttons under the tables, and every other family.
+    /// ALT+C, ALT+P, ALT+SHIFT+P and ^P all ask here.
+    pub fn part(self: *const State) ?tabclip.Part {
+        if (self.page() != .instruments or self.ins_sel >= self.rackEnd()) return null;
+        switch (self.rackSec()) {
+            .pool, .bank => {},
+            else => return null,
+        }
+        return switch (self.ins_focus) {
+            .rack => null,
+            .chords => .chord,
+            .editor => if (self.swi_ed.on_rare) null else tabclip.Part.of(self.swi_ed.cur.pane),
+        };
+    }
+
     /// One past the last slot of the section on screen.
     pub fn rackEnd(self: *const State) usize {
         const sec = self.rackSec();
@@ -2577,10 +2595,30 @@ fn clipChip(st: *const State, room: usize, buf: []u8) []const u8 {
             std.fmt.bufPrint(room_buf, "  {s} CLIP {s}{s}", .{ d.word(), at, short }) catch
             std.fmt.bufPrint(room_buf, "  CLIP {s}", .{at}) catch "";
     }
+    if (h.ringOf()) |ring| switch (clipitem.whatOf(ring)) {
+        .part => |p| return partChip(h, p, room_buf),
+        else => {},
+    };
     const nm = clipfile.text(&h.name);
     return std.fmt.bufPrint(room_buf, "  CLIP {s} {s}", .{ at, nm[0..@min(nm.len, 26)] }) catch
         std.fmt.bufPrint(room_buf, "  CLIP {s}", .{at}) catch "";
 }
+
+/// ... and one table or chord: "CLIP W03 PULSE BASS  4 rows  88 00 00  10 40
+/// 00". Two tables of one instrument look alike without their rows.
+fn partChip(h: *const clipfile.Header, p: tabclip.Part, buf: []u8) []const u8 {
+    var nb: [48]u8 = undefined;
+    var n = (std.fmt.bufPrint(buf, "  CLIP {s}", .{clipitem.called(h, &nb)}) catch
+        return std.fmt.bufPrint(buf, "  CLIP {s}", .{clipfile.text(&h.at)}) catch "").len;
+    n += (std.fmt.bufPrint(buf[n..], "  {s}", .{clipfile.text(&h.size)}) catch return buf[0..n]).len;
+    const some = tabclip.whole(p, clipfile.text(&h.name), @min(CHIP_ROWS, buf.len - n -| 2));
+    if (some.len == 0) return buf[0..n];
+    n += (std.fmt.bufPrint(buf[n..], "  {s}", .{some}) catch return buf[0..n]).len;
+    return buf[0..n];
+}
+
+/// Three rows of a table: the header is the song's line too.
+const CHIP_ROWS = 28;
 
 fn defaultSpeed(st: *const State) usize {
     return if (st.module) |m| m.speed else 6;
@@ -4302,9 +4340,13 @@ fn slotScope(st: *const State, buf: []u8) []const u8 {
         .dust => if (at < st.dust_bank.len) st.dust_bank[at].nameTrim() else "",
         .dusk => if (at < st.dusk_bank.len) st.dusk_bank[at].nameTrim() else "",
     };
-    return std.fmt.bufPrint(buf, " {c}{X:0>2} {s} ", .{
-        secTag(sec)[0], at + 1, if (nm.len > 0) nm else "(empty)",
-    }) catch " INSTRUMENT ";
+    const name = if (nm.len > 0) nm else "(empty)";
+    // in a table the list is about that one first, so the frame says which
+    if (st.ops.part) |p| return (if (p == .chord)
+        std.fmt.bufPrint(buf, " {c}{X:0>2} {s} - CHORD {X:0>2} ", .{ secTag(sec)[0], at + 1, name, st.chord_ed.chord })
+    else
+        std.fmt.bufPrint(buf, " {c}{X:0>2} {s} - {s} TABLE ", .{ secTag(sec)[0], at + 1, name, p.word() })) catch " INSTRUMENT ";
+    return std.fmt.bufPrint(buf, " {c}{X:0>2} {s} ", .{ secTag(sec)[0], at + 1, name }) catch " INSTRUMENT ";
 }
 
 /// THE SYSTEM CLIPBOARD PICKER (XXIV, s139) — the ops popup's mold, five
@@ -4369,9 +4411,11 @@ pub fn drawHistPopup(c: *TextCanvas, st: *const State) void {
     const x0 = (c.w - w) / 2;
     const y0 = (c.h - ph) / 2;
     var tb: [48]u8 = undefined;
+    var wb: [16]u8 = undefined;
     widgets.frame(c, x0, y0, w, ph, std.fmt.bufPrint(&tb, " {s} HISTORY - {d} OF {d} ", .{
-        if (h.ring == .pattern) "PATTERN" else clipitem.word(h.ring), h.n, clipfile.KEEP,
+        std.ascii.upperString(&wb, clipitem.word(h.ring)), h.n, clipfile.KEEP,
     }) catch " HISTORY ");
+    const what = clipitem.whatOf(h.ring);
     const now = h.from orelse std.time.timestamp();
     const l = HistCols.of(h, w - 6, now);
     const undo_key = if (h.n_out > 0) st.key(.undo) else "";
@@ -4393,14 +4437,21 @@ pub fn drawHistPopup(c: *TextCanvas, st: *const State) void {
         var x = x0 + 3;
         c.putStr(x, y, clipfile.text(&r.at), fg, bg);
         x += l.at + HistCols.GAP;
+        if (l.ins > 0) { // a table: whose it is
+            c.putStr(x, y, clipfile.text(&r.ins), fg, bg);
+            x += l.ins + HistCols.GAP;
+        }
         const size = clipfile.text(&r.size);
         const name = clipfile.text(&r.name);
-        if (h.ring == .pattern) {
+        if (what != .ins) {
             c.putStr(x, y, size, fg, bg);
             x += l.size + HistCols.GAP;
-            // whole notes: "C-5 D-5", never "C-5 D"
-            const n = if (name.len <= l.name) name.len else (l.name + 1) / 4 * 4 -| 1;
-            c.putStr(x, y, name[0..n], fg, bg);
+            // whole notes and whole rows: "C-5 D-5", never "C-5 D"
+            const some = switch (what) {
+                .part => |p| tabclip.whole(p, name, l.name),
+                else => name[0..if (name.len <= l.name) name.len else (l.name + 1) / 4 * 4 -| 1],
+            };
+            c.putStr(x, y, some, fg, bg);
         } else {
             // the name beside its number, as its list and the chip have it
             c.putStr(x, y, name[0..@min(name.len, l.name)], fg, bg);
@@ -4425,6 +4476,7 @@ pub fn drawHistPopup(c: *TextCanvas, st: *const State) void {
 /// its age stand whole; the song's name gives way first, then the name.
 const HistCols = struct {
     at: usize = 0,
+    ins: usize = 0,
     size: usize = 0,
     name: usize = 0,
     song: usize = 0,
@@ -4432,7 +4484,7 @@ const HistCols = struct {
 
     const GAP = 2;
     /// What the name keeps while the song's still has something to give:
-    /// five notes.
+    /// five notes, or two rows of a table.
     const NAME = 19;
 
     fn of(h: *const clipfile.History, inner: usize, now: i64) HistCols {
@@ -4440,12 +4492,15 @@ const HistCols = struct {
         for (h.rows[0..h.n]) |*r| {
             var ab: [24]u8 = undefined;
             l.at = @max(l.at, clipfile.text(&r.at).len);
+            l.ins = @max(l.ins, clipfile.text(&r.ins).len);
             l.size = @max(l.size, clipfile.text(&r.size).len);
             l.name = @max(l.name, clipfile.text(&r.name).len);
             l.song = @max(l.song, clipfile.text(&r.song).len);
             l.age = @max(l.age, ago(&ab, now -| r.time).len);
         }
-        const fixed = l.at + l.size + @as(usize, if (l.size > 0) GAP else 0) + l.age + 3 * GAP;
+        var fixed = l.at + l.size + l.ins + l.age + 3 * GAP;
+        if (l.size > 0) fixed += GAP;
+        if (l.ins > 0) fixed += GAP;
         const rest = inner -| fixed;
         l.song = @min(l.song, rest -| @min(l.name, NAME));
         l.name = @min(l.name, rest - l.song);
@@ -5615,6 +5670,46 @@ test "XXXIV.3b: a history row at 80 and at 150 columns" {
     try std.testing.expect(std.mem.indexOf(u8, l[2], " 60minuteman.swm    3 h ") != null);
     try std.testing.expect(std.mem.indexOf(u8, l[3], "?    (damaged) ") != null);
     try std.testing.expect(std.mem.indexOf(u8, l[3], " 1 day ") != null);
+}
+
+test "XXXIV.3c: a table's row and chip show whose it is, how many rows, and the first of them" {
+    const rows = "88 00 00  10 40 00  38 F0 00  38 10 00  FE 02 00  00 00 00";
+    var st = State{ .hist_popup = true };
+    st.hist = histFixture(.sw_pulse, &.{
+        .{ "W03", "12 rows", rows, "clear-sky.swm", "" },
+        .{ "W08", "1 row", "88 10 00", "60minuteman.swm", "" },
+    }, &.{ 0, 5 * 60 });
+    clipfile.setText(&st.hist.rows[0].ins, "BASSLINE");
+    clipfile.setText(&st.hist.rows[1].ins, "CUTE MEL");
+    var b: [40][400]u8 = undefined;
+    // 80: two rows at least, whole ones
+    var l = try histText(&st, 80, 24, &b);
+    try std.testing.expect(std.mem.indexOf(u8, l[0], " PULSE TABLE HISTORY - 2 OF 16 ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, l[1], "W03  BASSLINE  12 rows  88 00 00  10 40 00  ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, l[1], " clear-sky.swm    0 s ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, l[2], "W08  CUTE MEL  1 row    88 10 00  ") != null);
+    l = try histText(&st, 150, 40, &b);
+    try std.testing.expect(std.mem.indexOf(u8, l[1], "88 00 00  10 40 00  38 F0 00  38 10 00  ") != null);
+
+    // the chip, on the instruments page and beside a grid
+    var buf: [160]u8 = undefined;
+    st.hist_popup = false;
+    st.clip = st.hist.rows[0];
+    st.setPage(.instruments);
+    try std.testing.expectEqualStrings("  CLIP W03 PULSE BASSLINE  12 rows  88 00 00  10 40 00  38 F0 00", clipChip(&st, 99, &buf));
+    try std.testing.expectEqualStrings("  CLIP W03 PULSE BASSLINE  12 rows  88 00 00", clipChip(&st, 50, &buf));
+    try std.testing.expectEqualStrings("  CLIP W03 PULSE BASSLINE  12 rows", clipChip(&st, 40, &buf));
+    try std.testing.expectEqualStrings("  CLIP W03 PULSE BASSLINE", clipChip(&st, 30, &buf));
+    try std.testing.expectEqualStrings("  CLIP W03", clipChip(&st, 20, &buf));
+    try std.testing.expectEqualStrings("", clipChip(&st, 5, &buf));
+
+    st.hist_popup = true;
+    st.hist = histFixture(.sw_chord, &.{.{ "05", "4 notes, LOOP", "+0 +4 +7 -5", "clear-sky.swm", "" }}, &.{0});
+    l = try histText(&st, 80, 24, &b);
+    try std.testing.expect(std.mem.indexOf(u8, l[0], " CHORD TABLE HISTORY - 1 OF 16 ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, l[1], "05  4 notes, LOOP  +0 +4 +7 -5 ") != null);
+    st.clip = st.hist.rows[0];
+    try std.testing.expectEqualStrings("  CLIP CHORD 05  4 notes, LOOP  +0 +4 +7 -5", clipChip(&st, 99, &buf));
 }
 
 test "XXXIV.3b: the fullest history fits 80x24 whole, and an empty one names the way back" {

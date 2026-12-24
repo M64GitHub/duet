@@ -5716,6 +5716,10 @@ fn drawTable(
         const y = TABLE_Y + i;
         const idx_s = std.fmt.bufPrint(buf[0..4], "{X:0>2}", .{row}) catch "??";
         c.putStr(x, y, idx_s, theme.rownum, theme.bg);
+        // where a released note goes on; on the append slot it is the end mark
+        if (gateoff) |g| {
+            if (g == row) c.put(x + 12, y, 0x00AB, theme.accent_hot, theme.bg); // «
+        }
         if (row == n) {
             // the APPEND slot: type a digit here and the table grows
             var col: usize = 0;
@@ -5733,16 +5737,9 @@ fn drawTable(
             continue;
         }
         const off = swiedit.rowOffset(inst, p, row);
-        const jump = inst.data[off] == swiedit.JUMP;
         var col: usize = 0;
         while (col < 3) : (col += 1) {
-            // a jump's operand READS as a row number — the offset it
-            // stores is the player's business (SID-Wizard shows it the
-            // same way; m64's arp-major.swi catch)
-            const v = if (jump and col == 1)
-                swiedit.jumpRow(inst, p, inst.data[off + 1])
-            else
-                inst.data[off + col];
+            const v = swiedit.shown(inst, p, row, col);
             const on = cur != null and cur.?.pane == p and cur.?.idx == row and cur.?.col == col;
             const s = std.fmt.bufPrint(buf[4..8], "{X:0>2}", .{v}) catch "??";
             c.putStr(
@@ -5752,9 +5749,6 @@ fn drawTable(
                 if (on) theme.bg else cellColor(p, col, inst.data[off], v),
                 if (on) theme.accent_pink else theme.bg,
             );
-        }
-        if (gateoff) |g| {
-            if (g == row) c.put(x + 12, y, 0x00AB, theme.accent_hot, theme.bg); // «
         }
     }
     if (scroll > 0) c.put(x + 12, TABLE_Y, '^', theme.text_dim, theme.bg);

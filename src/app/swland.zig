@@ -212,6 +212,33 @@ pub const Landing = struct {
     }
 };
 
+/// A TABLE LANDS (XXXIV.3c): `now` over the live instrument, with the chord
+/// table it needs (null = the one there is), as ONE GROUP in `scope` — the
+/// slot's own history, because that is what `^Z` reads with the cursor in its
+/// table. LIVE, as every edit of a table is: the chords first, then the
+/// instrument that names one of them. `chordsFit` was asked already.
+pub fn putTable(
+    s: *Song,
+    store: *undo.Store,
+    scope: undo.Scope,
+    slot: *Ins,
+    now: *const Ins,
+    chords: ?[]const u8,
+    run: u64,
+) void {
+    store.closeRun(); // never folded into a digit typed just before
+    store.beginGroup();
+    if (chords) |c| {
+        store.push(scope, .chords_all, .{ .blob = chordsOf(s) }, .{ .blob = c }, run);
+        _ = setChords(s, c);
+    }
+    const was = slot.*;
+    slot.* = now.*;
+    store.push(scope, .ins_whole, .{ .blob = std.mem.asBytes(&was) }, .{ .blob = std.mem.asBytes(slot) }, run);
+    store.endGroup();
+    store.closeRun();
+}
+
 /// What an IMPORT ALL came to, for its receipt.
 pub const All = struct {
     plan: insimport.AllPlan,
@@ -483,4 +510,81 @@ test "XXXIV.3: a pasted instrument and its chord, new, used and left behind - on
             try t.expectEqualDeep(bank, s.sw_module.?.instruments[4]);
         }
     }
+}
+
+test "XXXIV.3c: a WF/ARP table brings its chord: the one that is here, a free number, or none left; one ^Z" {
+    const tabclip = @import("ui/tabclip.zig");
+    const chordedit = @import("ui/chordedit.zig");
+    const loop = [_]u8{ 0x00, 0x04, 0x07, 0x7F };
+    const src = try tune(&.{0}, &.{1}, &CH); // calls chord 1, which is `loop`
+    defer src.deinit();
+    var mem = std.heap.ArenaAllocator.init(t.allocator);
+    defer mem.deinit();
+    const tab = try tabclip.copyTable(mem.allocator(), &src.instruments[0], .wf, src.chords);
+    try t.expectEqual(@as(?u8, 1), tab.calls);
+
+    var full: [32 * 2]u8 = undefined; // 32 numbers, every one of them taken
+    for (0..32) |i| full[i * 2 ..][0..2].* = .{ @intCast(i), 0x7E };
+    var long: [swmod.CHORDS_CAP]u8 = @splat(1); // one chord, and no byte left
+    long[long.len - 1] = 0x7E;
+    const Case = struct { here: []const u8, num: u8, after: []const u8 };
+    for ([_]Case{
+        .{ .here = &loop, .num = 1, .after = &loop }, // its own number
+        .{ .here = &([_]u8{ 0x05, 0x7E } ++ loop), .num = 2, .after = &([_]u8{ 0x05, 0x7E } ++ loop) },
+        .{ .here = &.{ 0x05, 0x7E, 0x7E, 0x06, 0x7E }, .num = 2, .after = &([_]u8{ 0x05, 0x7E } ++ loop ++ [_]u8{ 0x06, 0x7E }) }, // the lowest free one
+        .{ .here = &.{}, .num = 1, .after = &loop },
+        .{ .here = &full, .num = 1, .after = &full }, // it stays behind
+        .{ .here = &long, .num = 1, .after = &long },
+    }) |c| for ([_]bool{ true, false }) |swm| {
+        const s = try Song.create(t.allocator);
+        defer s.destroy();
+        if (swm) s.sw_module = try swmod.createTemplate(t.allocator, 1);
+        try t.expect(setChords(s, c.here));
+        const slot = @constCast(&bankOf(s)[3]);
+        slot.* = swinst.defaultInstrument();
+        slot.data[swinst.OFF_DEF_CHORD] = 9;
+        const was = slot.*;
+        const scope = undo.Scope{ .swi = .{ .bank = if (swm) .swm else .pool, .idx = 3 } };
+        var store = undo.Store.init(t.allocator);
+        defer store.deinit();
+        // a digit typed just before, at the same cursor
+        store.push(scope, .ins_whole, .{ .blob = std.mem.asBytes(&was) }, .{ .blob = std.mem.asBytes(&was) }, 7);
+
+        const sw = try tabclip.landTable(slot, .wf, &tab);
+        var out: [swmod.CHORDS_CAP]u8 = undefined;
+        const p = insclip.planChord(&sw, chordsOf(s), &out);
+        putTable(s, &store, scope, slot, &p.inst, p.chords, 7);
+        try t.expectEqual(c.num, slot.data[swinst.OFF_DEF_CHORD]);
+        try t.expectEqualSlices(u8, c.after, chordsOf(s));
+        try t.expectEqual(c.here.ptr == &full or c.here.ptr == &long, p.full != null);
+        if (p.full == null) try t.expectEqualSlices(u8, loop[0..3], chordedit.view(chordsOf(s), c.num).entries);
+        const now = slot.*;
+
+        // one press for the chord and the table, and the digit stays
+        try t.expectEqual(@as(usize, 2), store.steps(scope, .undo));
+        for ([_]undo.Dir{ .undo, .redo, .undo }) |dir| {
+            const recs = store.step(scope, dir).?;
+            try t.expectEqual(@as(usize, if (p.chords != null) 2 else 1), recs.len);
+            // main.zig's `.swi` arms, over the same two stores
+            for (0..recs.len) |i| {
+                const rec = recs[if (dir == .undo) recs.len - 1 - i else i];
+                const v = if (dir == .undo) rec.before else rec.after;
+                switch (rec.addr) {
+                    .chords_all => try t.expect(setChords(s, v.blob)),
+                    .ins_whole => @memcpy(std.mem.asBytes(slot), v.blob),
+                    else => return error.TestUnexpectedResult,
+                }
+            }
+            try t.expectEqualDeep(if (dir == .undo) was else now, slot.*);
+            try t.expectEqualSlices(u8, if (dir == .undo) c.here else c.after, chordsOf(s));
+        }
+        try t.expectEqual(@as(usize, 1), store.steps(scope, .undo));
+    };
+
+    // one that calls none leaves the number alone
+    const quiet = try tabclip.copyTable(mem.allocator(), &swinst.defaultInstrument(), .wf, &CH);
+    try t.expectEqual(@as(?u8, null), quiet.calls);
+    var x = swinst.defaultInstrument();
+    x.data[swinst.OFF_DEF_CHORD] = 9;
+    try t.expectEqual(@as(u8, 9), (try tabclip.landTable(&x, .wf, &quiet)).inst.data[swinst.OFF_DEF_CHORD]);
 }

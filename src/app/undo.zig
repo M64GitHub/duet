@@ -243,7 +243,8 @@ pub const Addr = union(enum) {
     /// thread's voices walk, so it rides the device-stopped cycle.
     smp_data,
     /// The WHOLE packed chord table (IV.4, `.swm_chords` scope — or
-    /// `.rack`, when an import brought chords with it), as a blob both
+    /// `.rack`, when an import brought chords with it, or `.swi`, when a
+    /// pasted WF/ARP table did), as a blob both
     /// ways — every structural chord edit moves the bases,
     /// so there is no patch smaller than the table, and at ≤ 255
     /// bytes the table is small. LIVE (setChords, no cycle).
