@@ -98,6 +98,10 @@ pub const FileDialog = struct {
     // ENTER on a listed file adopts its stem as the name.
     save_mode: bool = false,
     overwrite_armed: bool = false,
+    /// XXXIV.2 IMPORT ALL: the picked tune is taken whole, no picker
+    /// after it. It rides the dialog and dies with it — every way of
+    /// opening one starts it over.
+    whole: bool = false,
     /// Which of the SW family's four names a `.swm`-context save
     /// appends (X.7, s59). `openForSave` sets it; it is never guessed
     /// from the context, because a 4SID module saved as `.swm` is a
@@ -138,6 +142,13 @@ pub const FileDialog = struct {
         self.openAt(ctx, mode, arms, cfg.lastDir(ctx) orelse cwdOrRoot(&self.dir_buf));
     }
 
+    /// IMPORT ALL's: a SID-Wizard tune, whatever else this session could
+    /// take parts from.
+    pub fn openForWhole(self: *FileDialog, cfg: *const config.Config) void {
+        self.openFor(.import, .swm, .{}, cfg);
+        self.whole = true;
+    }
+
     /// Open pinned to a directory (dump-screen verification, tests).
     pub fn openAt(self: *FileDialog, ctx: Context, mode: hud.FileMode, arms: hud.Arms, dir_path: []const u8) void {
         self.ctx = ctx;
@@ -147,6 +158,7 @@ pub const FileDialog = struct {
         self.drop_open = false;
         self.save_mode = false;
         self.overwrite_armed = false;
+        self.whole = false;
         self.query_len = 0;
         self.setDir(dir_path);
         self.rescan(null);
@@ -740,7 +752,7 @@ pub const FileDialog = struct {
                     .swi => "INSTRUMENT",
                     // V.3: an .it is here to be read for SAMPLES, which
                     // is why the title says FROM and not the usual noun
-                    .import => "IMPORT FROM",
+                    .import => if (self.whole) "IMPORT ALL FROM" else "IMPORT FROM",
                     .wav => "WAV",
                 }),
                 self.extList(&ebuf),

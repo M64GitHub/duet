@@ -13,7 +13,7 @@ So this is a keypress battery. For every session shape DUET can be in,
 it opens the real dialogs with the real keys and reads the real receipt
 back off the screen:
 
-    python3 tools/ins-matrix.py      every case (50)
+    python3 tools/ins-matrix.py      every case (51)
     tools/ins-matrix.py --only swm   just the rows whose name matches
     tools/ins-matrix.py --jobs 1     serially, when a failure needs watching
     tools/ins-matrix.py -v           print the status line of every case
@@ -67,6 +67,7 @@ CORPUS = os.path.join(ROOT, "tests", "corpus")
 PICKS = {
     "agogo.swi": os.path.join(CORPUS, "swi", "agogo.swi"),
     "chord-demo.swm": os.path.join(CORPUS, "swm", "chord-demo.swm"),
+    "clear-sky.swm": os.path.join(CORPUS, "swm", "clear-sky.swm"),
     "autovib.it": os.path.join(CORPUS, "inst", "autovib.it"),
     # s107 THE PATCH IMPORT's pair — BOTH halves travel together,
     # because the .zon resolves its sibling .it relative to itself
@@ -170,13 +171,15 @@ LANDS = {
     "wav": {"SWM": None, "CO": "P", "DUET": "P", "IT": "P"},
 }
 
-# ^F4 is `open_instrument` — global, so it needs no cursor. `end` jumps
-# the rack to its button row, where [IMPORT] sits (the s55 ruling: the
-# verbs that act on the LIST live at the list's end).
+# ^F4 is `open_instrument` — global, so it needs no cursor. IMPORT... and
+# IMPORT ALL... are rows of the list's `^P` (XXXIV.2; the buttons under the
+# list are gone): the filter's first match is under the cursor, so typing
+# `import` stands on IMPORT... and `all` on IMPORT ALL....
 G_LOAD_SWI = ["cf4", "agogo", "enter"]
 G_LOAD_WAV = ["cf4", "kick", "enter"]
-G_IMP_SWM = ["end", "enter", "chord", "enter", "enter"]
-G_IMP_IT = ["end", "enter", "autovib", "enter", "enter"]
+IMPORT = ["^p", "import", "enter"]
+G_IMP_SWM = IMPORT + ["chord", "enter", "enter"]
+G_IMP_IT = IMPORT + ["autovib", "enter", "enter"]
 
 REFUSAL = re.compile(r"REFUSED|bank full|pool full|no more|holds an instrument")
 
@@ -198,7 +201,7 @@ def cases():
         add("dialog-ins", ["cf4"],
             re.compile(r"OPEN: INSTRUMENT \(" + re.escape(off["ins"]) + r"\)"),
             forbid_refusal=False)
-        add("dialog-import", ["end", "enter"],
+        add("dialog-import", IMPORT,
             re.compile(r"OPEN: IMPORT FROM \(" + re.escape(imp) + r"\)"),
             forbid_refusal=False)
 
@@ -216,6 +219,11 @@ def cases():
             # chord, so the clause is on this line too.
             add("import-swm", G_IMP_SWM,
                 re.compile(LANDS["swi"][m] + r"[0-9A-F]{2} IMPORTED saw-solo"))
+        # XXXIV.2 IMPORT ALL, where it is easiest to judge: an empty bank
+        # takes the whole tune on its own numbers
+        if s["name"] == "new-swm":
+            add("import-all", ["^p", "all", "enter", "clear-sky", "enter"],
+                re.compile(r"IMPORTED 17 - every number kept"))
         if LANDS["wav"][m]:
             add("load-wav", G_LOAD_WAV,
                 re.compile(r"IMPORTED kick\.wav -> P[0-9A-F]{2}"))
@@ -230,10 +238,10 @@ def cases():
         # WAVETABLE travelled into a P## slot beside the patch.
         if s.get("synth"):
             add("import-zon-d",
-                ["end", "enter", "patches.z", "enter", "enter"],
+                IMPORT + ["patches.z", "enter", "enter"],
                 re.compile(r"D[0-9A-F]{2} IMPORTED IMPBASS"))
             add("import-zon-k",
-                ["end", "enter", "patches.z", "enter", "down", "down", "enter"],
+                IMPORT + ["patches.z", "enter", "down", "down", "enter"],
                 re.compile(r"K[0-9A-F]{2} IMPORTED IMPWAVE"
                            r" \+ wavetable -> P[0-9A-F]{2}"))
 

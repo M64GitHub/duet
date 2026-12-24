@@ -80,6 +80,9 @@ const Pane = struct {
     /// a presentation: the test below asserts this stays false at the
     /// smallest terminal, so the clipping is a net, never a layout.
     overrun: bool = false,
+    /// Show every instrument kind on the INS page, not only the selected
+    /// list's: the documentation's reading of it (`dumpPages`).
+    every: bool = false,
 
     /// The canvas row for a logical one, or null when it is off-window.
     fn at(self: *Pane, y: usize) ?usize {
@@ -210,13 +213,13 @@ pub fn draw(c: *TextCanvas, st: *const hud.State, km: *const kb.Keymap) void {
 pub fn dumpPages(allocator: std.mem.Allocator, st: *const hud.State, km: *const kb.Keymap) ![]u8 {
     var out: std.ArrayList(u8) = .{};
     errdefer out.deinit(allocator);
-    const H: usize = 64;
+    const H: usize = 80;
     var c = try TextCanvas.init(allocator, BODY_W, H);
     defer c.deinit();
     for (0..N_PAGES) |i| {
         const page: u8 = @intCast(i);
         c.clear();
-        var pane = Pane{ .c = &c, .top = 0, .bot = H, .dy = 0 };
+        var pane = Pane{ .c = &c, .top = 0, .bot = H, .dy = 0, .every = true };
         drawBody(&pane, st, km, page, BODY_W, 0);
         std.debug.assert(!pane.overrun and pane.reach <= H);
         const text = try c.dumpAlloc(allocator);
@@ -267,7 +270,8 @@ fn drawBody(
         2 => drawSong(p, lx, rx, 0),
         3 => drawPattern(p, km, lx, lw, rx, 0),
         4 => drawBlock(p, km, lx, rx, 0),
-        5 => drawInstruments(p, km, lx, lw, rx, rw, 0),
+        // ... and the instruments page is the SELECTED LIST's (XXXIV.2)
+        5 => drawInstruments(p, km, if (p.every) null else st.rackSec(), lx, lw, rx, rw, 0),
         // the mixer page is literal keys but for the ZONE JUMP, which is
         // a real bindable action and renders off the live keymap (IX.7)
         6 => drawVolfx(p, km, lx, lw, rx, 0),
@@ -809,197 +813,15 @@ fn drawSong(p: *Pane, lx: usize, rx: usize, top: usize) void {
     p.str(rx, y, "a row at its own end.", theme.text_dim, theme.bg);
 }
 
-fn drawInstruments(
-    p: *Pane,
-    km: *const kb.Keymap,
-    lx: usize,
-    lw: usize,
-    rx: usize,
-    rw: usize,
-    top: usize,
-) void {
-    // s62, m64: *"it is arranged a bit strange. We could do better and
-    // use the width, rather than having this long part only on the left
-    // side!"* — and the numbers were stark: the LEFT column ran 57 rows
-    // while the RIGHT stopped at 16, so the page scrolled 39 rows with
-    // half its width blank. Nothing was wrong with the content; the
-    // SPLIT was, because every section had been appended to the left as
-    // it was written. The seam is now a MEANING: **left is the LIST and
-    // the verbs that act on a slot from it; right is what happens once
-    // you step INTO one.** That lands the two columns at 40 and 42.
+/// What a D## and a K## editor share: the faces, the tables, the MOD and
+/// MACRO vocabulary. Answers the row after it.
+fn drawSynthEditor(p: *Pane, rx: usize, top: usize, title: []const u8, tables: []const u8) usize {
     var y = top;
-    sec(p, lx, y, "THE INSTRUMENT LIST");
-    y += 1;
-    fixed(p, lx, y, "UP/DOWN", "pick a slot: I## .. K##");
-    y += 1;
-    fixed(p, lx, y, "ZSXDCV..", "jam it - lower octave");
-    y += 1;
-    fixed(p, lx, y, "Q2W3ER..", "... upper octave");
-    y += 1;
-    for ([_]kb.Action{ .octave_down, .octave_up }) |a| {
-        kv(p, lx, y, lw, km, a);
-        y += 1;
-    }
-    fixed(p, lx, y, "SH+SPACE", "all notes off");
-    y += 1;
-    // XXXII THE INSTRUMENT CLIPBOARD: the block keys again — the page
-    // picks the clipboard — and ^D is DUPLICATE beside them, so the two
-    // never read as one verb. The labels come off the LIVE keymap.
-    if (km.label(.block_copy).len > 0) {
-        fixed(p, lx, y, km.label(.block_copy), "COPY it (to any song)");
-        y += 1;
-    }
-    if (km.label(.block_paste).len > 0) {
-        fixed(p, lx, y, km.label(.block_paste), "PASTE over it, ^Z undoes");
-        y += 1;
-    }
-    fixed(p, lx, y, "^D", "DUPLICATE to a free slot");
-    y += 1;
-    // M27's two verbs, and VIII.3b's four buttons. CLEAR never
-    // renumbers — that is the whole block — so the help says so where
-    // the key is named rather than leaving "DELETE" to imply it does.
-    fixed(p, lx, y, "BKSP", "CLEAR it (nothing moves)");
-    y += 1;
-    fixed(p, lx, y, "DEL", "CLEAR + wipe its notes");
-    y += 1;
-    fixed(p, lx, y, "TAB", "next list (I P S W D K)");
-    y += 1;
-    // the same walk on IT's instrument-list key, and the difference is
-    // the whole reason both exist: TAB's cycle leaves for the pattern
-    // grid at the end, F4's comes back round to the first list
-    if (km.label(.page_rack).len > 0) {
-        fixed(p, lx, y, km.label(.page_rack), "... and it never leaves");
-        y += 1;
-    }
-    fixed(p, lx, y, "END", "the list's buttons, below");
-    y += 2;
-    // the VIII refinements emptied the button row of everything that
-    // acts on ONE slot, so the help says the split out loud: the LIST's
-    // buttons are down there, the SLOT's are one RIGHT away
-    sec(p, lx, y, "THE LIST'S BUTTONS  (below it)");
-    y += 1;
-    fixed(p, lx, y, "IMPORT", "parts -> next free slot");
-    y += 1;
-    fixed(p, lx, y, "", "S## W## keep their number");
-    y += 1;
-    fixed(p, lx, y, "+I##", "new I##: pick its sample");
-    y += 1;
-    // the step is ONE knob (hud.RACK_EXTENT_STEP) and this line used to
-    // hard-code the old $20; it also spent ten columns on a nine-column
-    // key slot, which ate the description's first letter
-    fixed(p, lx, y, "EXPAND", std.fmt.comptimePrint(
-        "show {X:0>2} more slots",
-        .{hud.RACK_EXTENT_STEP},
-    ));
-    y += 1;
-    fixed(p, lx, y, "SHRINK", "... only the ones in use");
-    y += 1;
-    p.str(lx, y, "a DIM button is at its limit", theme.text_dim, theme.bg);
-    y += 2;
-    sec(p, lx, y, "THE SLOT'S BUTTONS  (detail pane)");
-    y += 1;
-    fixed(p, lx, y, "CLEAR", "blank it, nothing moves");
-    y += 1;
-    fixed(p, lx, y, "CLR+NOTES", "... and wipe its cells");
-    y += 1;
-    fixed(p, lx, y, "LOAD", "a file INTO this slot");
-    y += 1;
-    fixed(p, lx, y, "SAVE", ".swi / .wav out of it");
-    y += 2;
-    sec(p, lx, y, "IMPORT  (.swm ins / .it sample)");
-    y += 1;
-    fixed(p, lx, y, "UP/DOWN", "walk that module's parts");
-    y += 1;
-    fixed(p, lx, y, "SPACE", "audition it where it lies");
-    y += 1;
-    // both roads to the audition octave: the tracker's brackets and
-    // the file dialog's shifted arrows (s46) — the popup's own chip
-    // has room for one of them, so the help names the pair
-    fixed(p, lx, y, "[ ]", "the audition octave");
-    y += 1;
-    fixed(p, lx, y, "SH+UP/DN", "(same, the dialog's)");
-    y += 1;
-    fixed(p, lx, y, "c", "+CHORDS: bring the chord");
-    y += 1;
-    fixed(p, lx, y, "ENTER", "take it (list stays up)");
-    y += 1;
-    p.str(lx, y, "only instruments that ARP a", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx, y, "chord ($7F) bring one along;", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx, y, "a SAMPLE brings all of itself", theme.text_dim, theme.bg);
-
-    // ---- right column: what happens once you step INTO a slot. Every
-    // editor lives here, and the keys they SHARE close the column.
-    y = top;
-    sec(p, rx, y, "THE SWI EDITOR  (S## W##)");
-    y += 1;
-    fixed(p, rx, y, "arrows", "params, then tables");
-    y += 1;
-    fixed(p, rx, y, "0-9 A-F", "type hex");
-    y += 1;
-    fixed(p, rx, y, "ENTER", "toggle / pick a special");
-    y += 1;
-    fixed(p, rx, y, "INS", "add a row above, and so");
-    y += 1;
-    fixed(p, rx, y, "SH+BKSP", "does SHIFT+BACKSPACE");
-    y += 1;
-    fixed(p, rx, y, "SH+arrow", "nudge the value");
-    y += 1;
-    fixed(p, rx, y, "BKSP DEL", "delete the row");
-    y += 1;
-    fixed(p, rx, y, "g", "gate-off marker");
-    y += 1;
-    const save = km.labelAll(.project_save);
-    // XVII — the instrument is IN the project, so the project's own
-    // save is what stores it. Since s157 that is all the key does here
-    // (SETTLED): a .swi COPY for elsewhere is the slot's [SAVE] button
-    fixed(p, rx, y, if (save.len > 0) save else "F10", "save the project");
-    y += 2;
-    sec(p, rx, y, "THE SAMPLE EDITOR  (P##)");
-    y += 1;
-    fixed(p, rx, y, "arrows", "name/tuning/loop/vib");
-    y += 1;
-    fixed(p, rx, y, "digits", "type; ENTER switches");
-    y += 1;
-    fixed(p, rx, y, "z", "snap a zero crossing");
-    y += 1;
-    fixed(p, rx, y, "SH+arrow", "nudge (C5: a semitone)");
-    y += 1;
-    kv(p, rx, y, rw, km, .export_sample);
-    y += 1;
-    p.str(rx, y, "a sample lives in the .it -", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(rx, y, "the PROJECT save writes it", theme.text_dim, theme.bg);
-    y += 2;
-    sec(p, rx, y, "THE I## EDITOR");
-    y += 1;
-    fixed(p, rx, y, "UP+strip", "GENERAL MAP VOL PAN PITCH");
-    y += 1;
-    fixed(p, rx, y, "MAP: a", "spread it to every key");
-    y += 2;
-    sec(p, rx, y, "ITS ENVELOPES (VOL/PAN/PITCH)");
-    y += 1;
-    fixed(p, rx, y, "UP/DOWN", "walk nodes  L/R: tick|val");
-    y += 1;
-    fixed(p, rx, y, "SH+arrow", "DRAG the node, 2D");
-    y += 1;
-    fixed(p, rx, y, "ENTER", "+node (midpoint)");
-    y += 1;
-    fixed(p, rx, y, "BKSP", "-node");
-    y += 1;
-    fixed(p, rx, y, "s S l L", "sustain/loop band on node");
-    y += 1;
-    fixed(p, rx, y, "e c f", "on/off carry filter");
-    y += 2;
-    // XIII.b — the fifth list and its faces. D## is shown only while a
-    // DUST slot is armed, which is why the line says so: a help page
-    // naming a section nobody can reach is worse than no line.
-    sec(p, rx, y, "THE D## EDITOR (DUST)");
+    sec(p, rx, y, title);
     y += 1;
     fixed(p, rx, y, "UP+strip", "VOICE TABLES MOD MACRO");
     y += 1;
-    fixed(p, rx, y, "arrows", "4 tables, one tab");
+    fixed(p, rx, y, "arrows", tables);
     y += 1;
     fixed(p, rx, y, "UP", "row 00 up: the CLOCK");
     y += 1;
@@ -1018,6 +840,218 @@ fn drawInstruments(
     y += 1;
     p.str(rx, y, "armed in SETUP (PROJECT)", theme.text_dim, theme.bg);
     y += 2;
+    return y;
+}
+
+/// The INS page, for the list the cursor is on: `only` = that list's kind,
+/// null = every kind (docs/keys.md). m64 (XXXIV.2): a SID-Wizard instrument
+/// has no ITS envelopes and no samples, so its help names neither.
+fn drawInstruments(
+    p: *Pane,
+    km: *const kb.Keymap,
+    only: ?hud.RackSec,
+    lx: usize,
+    lw: usize,
+    rx: usize,
+    rw: usize,
+    top: usize,
+) void {
+    const is = struct {
+        fn any(o: ?hud.RackSec, kinds: []const hud.RackSec) bool {
+            const k = o orelse return true;
+            return std.mem.indexOfScalar(hud.RackSec, kinds, k) != null;
+        }
+    };
+    const sw = is.any(only, &.{ .pool, .bank });
+    const smp = is.any(only, &.{.smp});
+    const iti = is.any(only, &.{.iti});
+
+    // s62, m64: *"it is arranged a bit strange. We could do better and
+    // use the width"* — the seam is a MEANING: **left is the LIST and
+    // the verbs that act on a slot from it; right is what happens once
+    // you step INTO one.**
+    var y = top;
+    sec(p, lx, y, "THE INSTRUMENT LIST");
+    y += 1;
+    fixed(p, lx, y, "UP/DOWN", "pick a slot");
+    y += 1;
+    fixed(p, lx, y, "END", "the last slot in use");
+    y += 1;
+    fixed(p, lx, y, "TAB", "next list (I P S W D K)");
+    y += 1;
+    // the same walk on IT's instrument-list key, and the difference is
+    // the whole reason both exist: TAB's cycle leaves for the pattern
+    // grid at the end, F4's comes back round to the first list
+    if (km.label(.page_rack).len > 0) {
+        fixed(p, lx, y, km.label(.page_rack), "... and it never leaves");
+        y += 1;
+    }
+    fixed(p, lx, y, "ZSXDCV..", "jam it - lower octave");
+    y += 1;
+    fixed(p, lx, y, "Q2W3ER..", "... upper octave");
+    y += 1;
+    for ([_]kb.Action{ .octave_down, .octave_up }) |a| {
+        kv(p, lx, y, lw, km, a);
+        y += 1;
+    }
+    fixed(p, lx, y, "SH+SPACE", "all notes off");
+    y += 2;
+    // XXXIV.2: `^P` first — it is the one key that names all the others.
+    // The labels come off the LIVE keymap.
+    sec(p, lx, y, "WHAT YOU CAN DO WITH A SLOT");
+    y += 1;
+    if (km.label(.pattern_ops).len > 0) {
+        fixed(p, lx, y, km.label(.pattern_ops), "ALL of it, as a list");
+        y += 1;
+    }
+    // XXXII THE INSTRUMENT CLIPBOARD: the block keys again — the page
+    // picks the clipboard — and ^D is DUPLICATE beside them, so the two
+    // never read as one verb.
+    if (km.label(.block_copy).len > 0) {
+        fixed(p, lx, y, km.label(.block_copy), "COPY it (to any song)");
+        y += 1;
+    }
+    if (km.label(.block_paste).len > 0) {
+        fixed(p, lx, y, km.label(.block_paste), "PASTE over it, ^Z undoes");
+        y += 1;
+    }
+    fixed(p, lx, y, "^D", "DUPLICATE to a free slot");
+    y += 1;
+    // M27's two verbs. CLEAR never renumbers — that is the whole block —
+    // so the help says so where the key is named rather than leaving
+    // "DELETE" to imply it does.
+    fixed(p, lx, y, "BKSP", "CLEAR it (nothing moves)");
+    y += 1;
+    fixed(p, lx, y, "DEL", "CLEAR + wipe its notes");
+    y += 2;
+    sec(p, lx, y, "ONLY IN THAT LIST");
+    y += 1;
+    fixed(p, lx, y, "IMPORT", "parts -> next free slot");
+    y += 1;
+    if (sw) {
+        fixed(p, lx, y, "", "S## W## keep their number");
+        y += 1;
+        fixed(p, lx, y, "... ALL", "a whole tune's, one ^Z");
+        y += 1;
+    }
+    if (iti) {
+        fixed(p, lx, y, "NEW", "an I## from a sample");
+        y += 1;
+    }
+    y += 1;
+    sec(p, lx, y, "THE SLOT'S BUTTONS  (detail pane)");
+    y += 1;
+    fixed(p, lx, y, "CLEAR", "blank it, nothing moves");
+    y += 1;
+    fixed(p, lx, y, "CLR+NOTES", "... and wipe its cells");
+    y += 1;
+    if (sw or smp) {
+        fixed(p, lx, y, "LOAD", "a file INTO this slot");
+        y += 1;
+        fixed(p, lx, y, "SAVE", if (only == null) ".swi / .wav out of it" else if (smp) "a .wav out of it" else "a .swi out of it");
+        y += 1;
+    }
+    y += 1;
+    sec(p, lx, y, "IMPORT  (.swm ins / .it sample)");
+    y += 1;
+    fixed(p, lx, y, "UP/DOWN", "walk that module's parts");
+    y += 1;
+    fixed(p, lx, y, "SPACE", "audition it where it lies");
+    y += 1;
+    // both roads to the audition octave: the tracker's brackets and
+    // the file dialog's shifted arrows (s46) — the popup's own chip
+    // has room for one of them, so the help names the pair
+    fixed(p, lx, y, "[ ]", "the audition octave");
+    y += 1;
+    fixed(p, lx, y, "SH+UP/DN", "(same, the dialog's)");
+    y += 1;
+    if (sw) {
+        fixed(p, lx, y, "c", "+CHORDS: bring the chord");
+        y += 1;
+    }
+    fixed(p, lx, y, "ENTER", "take it (list stays up)");
+    y += 1;
+    if (sw) {
+        p.str(lx, y, "only instruments that ARP a", theme.text_dim, theme.bg);
+        y += 1;
+        p.str(lx, y, "chord ($7F) bring one along;", theme.text_dim, theme.bg);
+        y += 1;
+    }
+    p.str(lx, y, "a SAMPLE brings all of itself", theme.text_dim, theme.bg);
+
+    // ---- right column: what happens once you step INTO a slot. Every
+    // editor lives here, and the keys they SHARE close the column.
+    y = top;
+    if (sw) {
+        sec(p, rx, y, "THE SWI EDITOR  (S## W##)");
+        y += 1;
+        fixed(p, rx, y, "arrows", "params, then tables");
+        y += 1;
+        fixed(p, rx, y, "0-9 A-F", "type hex");
+        y += 1;
+        fixed(p, rx, y, "ENTER", "toggle / pick a special");
+        y += 1;
+        fixed(p, rx, y, "INS", "add a row above, and so");
+        y += 1;
+        fixed(p, rx, y, "SH+BKSP", "does SHIFT+BACKSPACE");
+        y += 1;
+        fixed(p, rx, y, "SH+arrow", "nudge the value");
+        y += 1;
+        fixed(p, rx, y, "BKSP DEL", "delete the row");
+        y += 1;
+        fixed(p, rx, y, "g", "gate-off marker");
+        y += 1;
+        const save = km.labelAll(.project_save);
+        // XVII — the instrument is IN the project, so the project's own
+        // save is what stores it. Since s157 that is all the key does here
+        // (SETTLED): a .swi COPY for elsewhere is the slot's [SAVE] button
+        fixed(p, rx, y, if (save.len > 0) save else "F10", "save the project");
+        y += 2;
+    }
+    if (smp) {
+        sec(p, rx, y, "THE SAMPLE EDITOR  (P##)");
+        y += 1;
+        fixed(p, rx, y, "arrows", "name/tuning/loop/vib");
+        y += 1;
+        fixed(p, rx, y, "digits", "type; ENTER switches");
+        y += 1;
+        fixed(p, rx, y, "z", "snap a zero crossing");
+        y += 1;
+        fixed(p, rx, y, "SH+arrow", "nudge (C5: a semitone)");
+        y += 1;
+        kv(p, rx, y, rw, km, .export_sample);
+        y += 1;
+        p.str(rx, y, "a sample lives in the .it -", theme.text_dim, theme.bg);
+        y += 1;
+        p.str(rx, y, "the PROJECT save writes it", theme.text_dim, theme.bg);
+        y += 2;
+    }
+    if (iti) {
+        sec(p, rx, y, "THE I## EDITOR");
+        y += 1;
+        fixed(p, rx, y, "UP+strip", "GENERAL MAP VOL PAN PITCH");
+        y += 1;
+        fixed(p, rx, y, "MAP: a", "spread it to every key");
+        y += 2;
+        sec(p, rx, y, "ITS ENVELOPES (VOL/PAN/PITCH)");
+        y += 1;
+        fixed(p, rx, y, "UP/DOWN", "walk nodes  L/R: tick|val");
+        y += 1;
+        fixed(p, rx, y, "SH+arrow", "DRAG the node, 2D");
+        y += 1;
+        fixed(p, rx, y, "ENTER", "+node (midpoint)");
+        y += 1;
+        fixed(p, rx, y, "BKSP", "-node");
+        y += 1;
+        fixed(p, rx, y, "s S l L", "sustain/loop band on node");
+        y += 1;
+        fixed(p, rx, y, "e c f", "on/off carry filter");
+        y += 2;
+    }
+    // XIII.b / XIV — the two synths' faces, one body: their lists are
+    // shown only while a slot is armed, which is why the last line says so.
+    if (is.any(only, &.{.dust})) y = drawSynthEditor(p, rx, y, "THE D## EDITOR (DUST)", "4 tables, one tab");
+    if (is.any(only, &.{.dusk})) y = drawSynthEditor(p, rx, y, "THE K## EDITOR (DUSK)", "3 tables, one tab");
     // "BOTH EDITORS" was true when there were two; this column names
     // four, so the heading had to stop counting
     sec(p, rx, y, "IN EVERY EDITOR");
@@ -1461,4 +1495,49 @@ test "help: no page outgrows its own column" {
             return error.ColumnOverrun;
         }
     }
+}
+
+// XXXIV.2 (m64): on a SID-Wizard instrument the page had ITS envelopes and
+// samples on it. The popup shows the selected list's kind; the generated
+// docs/keys.md still shows all of them.
+test "help: the INS page names what applies to the selected list, the docs every kind" {
+    const km = kb.default();
+    var st = hud.State{};
+    const Row = struct { text: []const u8, on: []const hud.RackSec };
+    const rows = [_]Row{
+        .{ .text = "THE SWI EDITOR", .on = &.{ .pool, .bank } },
+        .{ .text = "THE SAMPLE EDITOR", .on = &.{.smp} },
+        .{ .text = "THE I## EDITOR", .on = &.{.iti} },
+        .{ .text = "ITS ENVELOPES", .on = &.{.iti} },
+        .{ .text = "THE D## EDITOR", .on = &.{.dust} },
+        .{ .text = "THE K## EDITOR", .on = &.{.dusk} },
+        .{ .text = "+CHORDS", .on = &.{ .pool, .bank } },
+        .{ .text = "a whole tune's", .on = &.{ .pool, .bank } },
+        .{ .text = "an I## from a sample", .on = &.{.iti} },
+        .{ .text = "a file INTO this slot", .on = &.{ .smp, .pool, .bank } },
+        // ... and what every kind keeps
+        .{ .text = "ALL of it, as a list", .on = &hud.RACK_SEC_ORDER },
+        .{ .text = "IN EVERY EDITOR", .on = &hud.RACK_SEC_ORDER },
+    };
+    for (hud.RACK_SEC_ORDER) |sec_| {
+        var c = try TextCanvas.init(tt.allocator, BODY_W, 80);
+        defer c.deinit();
+        var pane = Pane{ .c = &c, .bot = 80 };
+        pane.edge = BODY_W - 2;
+        pane.split = 38;
+        drawInstruments(&pane, &km, sec_, 3, 33, 38, BODY_W - 41, 0);
+        try tt.expect(!pane.overrun);
+        const text = try c.dumpAlloc(tt.allocator);
+        defer tt.allocator.free(text);
+        for (rows) |r| {
+            const want = std.mem.indexOfScalar(hud.RackSec, r.on, sec_) != null;
+            if ((std.mem.indexOf(u8, text, r.text) != null) != want) {
+                std.debug.print("help INS on {s}: \"{s}\" wanted {}\n", .{ hud.secTag(sec_), r.text, want });
+                return error.WrongKind;
+            }
+        }
+    }
+    const all = try dumpPages(tt.allocator, &st, &km);
+    defer tt.allocator.free(all);
+    for (rows) |r| try tt.expect(std.mem.indexOf(u8, all, r.text) != null);
 }

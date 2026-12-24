@@ -593,10 +593,50 @@ pub const Plan = struct {
 /// slots) is simply not free.
 pub fn slotFor(bank: []const Ins, num: usize) ?usize {
     if (num < bank.len and bank[num].isBlank()) return num;
+    return firstBlank(bank);
+}
+
+/// ... and where everything else lands: a copy, a loaded file.
+pub fn firstBlank(bank: []const Ins) ?usize {
     for (bank, 0..) |*ins, i| {
         if (ins.isBlank()) return i;
     }
     return null;
+}
+
+/// IMPORT ALL's landing (m64, s181b): first every instrument whose own
+/// slot is empty, then the rest into the free ones in order, so one
+/// number that is taken does not shift all the others. `out[i]` is where
+/// source slot `i` lands (null = it is blank, or there was no room).
+pub const AllPlan = struct { landed: usize = 0, moved: usize = 0, left: usize = 0 };
+
+pub fn planAll(bank: []const Ins, src: []const Ins, out: []?usize) AllPlan {
+    var r: AllPlan = .{};
+    var taken: [256]bool = @splat(true);
+    const nb = @min(bank.len, taken.len);
+    for (bank[0..nb], taken[0..nb]) |*b, *k| k.* = !b.isBlank();
+    @memset(out, null);
+    const n = @min(src.len, out.len);
+    for (src[0..n], 0..) |*s, i| {
+        if (s.isBlank() or i >= nb or taken[i]) continue;
+        taken[i] = true;
+        out[i] = i;
+        r.landed += 1;
+    }
+    var next: usize = 0;
+    for (src[0..n], 0..) |*s, i| {
+        if (s.isBlank() or out[i] != null) continue;
+        while (next < nb and taken[next]) next += 1;
+        if (next >= nb) {
+            r.left += 1;
+            continue;
+        }
+        taken[next] = true;
+        out[i] = next;
+        r.landed += 1;
+        r.moved += 1;
+    }
+    return r;
 }
 
 /// The one decision. `out` receives the rebuilt destination table when
@@ -700,6 +740,25 @@ test "an import keeps its source number when that slot is empty (m64, s181)" {
     for (&bank) |*b| b.* = swinst.defaultInstrument();
     try t.expectEqual(@as(?usize, null), slotFor(&bank, 2));
     try t.expectEqual(@as(?usize, null), slotFor(&.{}, 0));
+}
+
+test "IMPORT ALL: own numbers first, the rest into the free slots, then it stops" {
+    const b = swinst.blankInstrument();
+    const x = swinst.defaultInstrument();
+    var out: [6]?usize = undefined;
+    // an empty bank: the source as it is, its gap included
+    try t.expectEqual(AllPlan{ .landed = 3 }, planAll(&.{ b, b, b, b, b }, &.{ x, b, x, x }, out[0..4]));
+    try t.expectEqualSlices(?usize, &.{ 0, null, 2, 3 }, out[0..4]);
+    // m64's example: W01 taken, 01-05 come in - only 01 moves, to W06
+    try t.expectEqual(AllPlan{ .landed = 5, .moved = 1 }, planAll(&.{ x, b, b, b, b, b }, &.{ x, x, x, x, x }, out[0..5]));
+    try t.expectEqualSlices(?usize, &.{ 5, 1, 2, 3, 4 }, out[0..5]);
+    // no room: it stops, and says how many stayed behind
+    try t.expectEqual(AllPlan{ .landed = 2, .moved = 1, .left = 2 }, planAll(&.{ x, b, b }, &.{ x, x, b, x, x }, out[0..5]));
+    try t.expectEqualSlices(?usize, &.{ 2, 1, null, null, null }, out[0..5]);
+    // a source longer than this bank (a .swm into a .sws): past its end is
+    // simply not free, and the last ones take what is left
+    try t.expectEqual(AllPlan{ .landed = 2, .moved = 1, .left = 1 }, planAll(&.{ b, b }, &.{ b, x, x, x }, out[0..4]));
+    try t.expectEqualSlices(?usize, &.{ null, 1, 0, null }, out[0..4]);
 }
 
 test "the chord call is a $7F ARP, not the byte" {

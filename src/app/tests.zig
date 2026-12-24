@@ -7,6 +7,7 @@
 
 test {
     _ = @import("undo.zig"); // THE UNDO STORE — scopes, gestures, no branches
+    _ = @import("swland.zig"); // XXXIV.2 A SID INSTRUMENT LANDS — import, IMPORT ALL, ^D, LOAD: one group, one ^Z
     _ = @import("wavsheet.zig"); // XXXI THE WAV SHEET — addresses, names
     _ = @import("ui/keymap.zig");
     _ = @import("ui/vizmath.zig"); // visualizer FFT/ballistics/geometry
@@ -21,7 +22,7 @@ test {
     _ = @import("ui/patedit.zig"); // the pattern editor reducer
     _ = @import("ui/patsel.zig"); // THE MARK (XII) — the grid's selection
     _ = @import("ui/fxacross.zig"); // THE FX TRANSLATE (XII.7) — the five dialects' gestures
-    _ = @import("ui/opspick.zig"); // ... and its ops picker (XII.3)
+    _ = @import("ui/opspick.zig"); // ... and the ops picker, ^P on the grid and on an instrument (XII.3, XXXIV.2)
     _ = @import("ui/sysclip.zig"); // XXIV THE SYSTEM CLIPBOARD — OpenMPT's text, both ways
     _ = @import("ui/clippick.zig"); // ... and its picker (ALT+V)
     _ = @import("ui/fxpick.zig"); // ... and THE FX PICKER's lists + rules

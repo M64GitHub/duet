@@ -60,13 +60,10 @@ const EMPTY_ROW: []const u8 = "";
 const DETAIL_X: usize = LIST_W + 3;
 pub const LIST_TOP: usize = hud.BODY_TOP + 1; // first list row (below the header band + pane title)
 
-/// The button block's own rows come off the bottom of the list (s45:
-/// four buttons no longer fit one 22-column row, so the count is a
-/// function of the MODE, not a constant — [IT] draws two buttons and
-/// keeps its row).
-pub fn listHeight(h: usize, st: *const hud.State) usize {
-    const btn = st.rackBtnRows(LIST_W - 1);
-    const chrome = LIST_TOP + hud.FOOT_ROWS + btn;
+/// The list runs from its title to the footer: nothing stands under it
+/// since XXXIV.2 (`^P` has what the button row had).
+pub fn listHeight(h: usize) usize {
+    const chrome = LIST_TOP + hud.FOOT_ROWS;
     return if (h > chrome) h - chrome else 1;
 }
 
@@ -621,8 +618,8 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     const pool_used = st.poolUsed();
     const over = pool_used > cap;
     // THE SECTION'S OWN TITLE (M27): which kind, how many of its slots
-    // hold something, and how far the list is opened — `used/shown`,
-    // both hex like every other address on this screen.
+    // hold something, and how many it has — both hex like every other
+    // address on this screen.
     const sec_name: []const u8 = switch (sec) {
         .iti => "I## INSTRUMENTS",
         .smp => "P## SAMPLES",
@@ -635,12 +632,12 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         std.fmt.bufPrint(&buf, "{s} {X:0>2}>{X:0>2}", .{ sec_name, st.secUsed(sec), cap }) catch sec_name
     else
         std.fmt.bufPrint(&buf, "{s} {X:0>2}/{X:0>2}", .{
-            sec_name, st.secUsed(sec), st.secShown(sec),
+            sec_name, st.secUsed(sec), st.secSlots(sec),
         }) catch sec_name;
     c.putStr(1, LIST_TOP - 1, label[0..@min(label.len, LIST_W - 1)], if (over and sec == .pool) theme.accent_pink else theme.chan_hdr, theme.bg);
     c.putRepeat(1, LIST_TOP - 1, 0, ' ', theme.text, theme.bg);
 
-    const vis = listHeight(h, st);
+    const vis = listHeight(h);
     var i: usize = 0;
     while (i < vis) : (i += 1) {
         const idx = start + st.ins_scroll + i;
@@ -741,44 +738,6 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     // the help window's scrollbar, on the rack too (m64) — it no-ops
     // while everything fits
     widgets.scrollbar(c, LIST_W - 1, LIST_TOP, vis, total - start, vis, st.ins_scroll);
-
-    // the CONSTANT button row — the rack's virtual last slot (m64):
-    // Down past the last entry lands here, LEFT/RIGHT pick one, ENTER
-    // (or 'i': the piano only claims keys over a real instrument)
-    // fires it. COPY/DELETE are NOT here: they belong to the instrument
-    // under the cursor (walking down here could only ever copy the
-    // LAST one — m64's catch), so they live on ^D and BKSP. LOAD and
-    // SAVE left the row in the VIII refinements for the same reason,
-    // one step further: they belong to the SLOT, and the detail pane is
-    // where you are standing on one.
-    //
-    // A button at its RAIL is drawn dim — [EXPAND +20] on a section
-    // already showing every slot it has, [SHRINK] on one already the
-    // size of the song, [+I##] with no empty slot or no sample to seed
-    // from. So the lit chips are the ones that would do something, and
-    // a lit EXPAND is the only thing on this page that says "there are
-    // more slots down there".
-    const on_buttons = st.ins_sel >= total;
-    var bbtns: [hud.State.MAX_RACK_BTNS]hud.State.RackBtn = undefined;
-    var bchips: [hud.State.MAX_RACK_BTNS]screens.Chip = undefined;
-    // the block wraps in GROUPS (the extent pair keeps its own row) and
-    // sits on the separator, whatever height it came out at
-    const lay = st.rackBtnLayout(LIST_W - 1, &bchips);
-    const btop = h - hud.FOOT_ROWS - lay.rows;
-    for (st.rackButtons(&bbtns), 0..) |b, bi| {
-        const armed = on_buttons and st.rack_btn == bi;
-        const live = st.rackBtnLive(b);
-        const fg = if (armed)
-            theme.focus_fg
-        else if (live) theme.text_bright else theme.text_dim;
-        const bg = if (armed) theme.focus_bg else theme.button_bg;
-        const lbl = b.label();
-        const bx = 1 + lay.chips[bi].x;
-        const by = btop + lay.chips[bi].row;
-        c.put(bx, by, '[', bg, bg); // the chip's own ground: widgets.button
-        c.putStr(bx + 1, by, lbl, fg, bg);
-        c.put(bx + 1 + lbl.len, by, ']', bg, bg);
-    }
 
     // vertical separator
     var y: usize = DETAIL_TOP;
@@ -887,14 +846,14 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         std.fmt.bufPrint(&tbuf, "[jam oct {d}]", .{st.jam_octave}) catch "[jam oct]"
     else if (st.dustSelIdx() != null)
         // XIII.b: a D## row is PLAYABLE — the piano sounds it on the
-        // selected slot, so the tag must not read as the button row's
-        // "keys fall through" (which is what `>= insCount()` used to
-        // mean, before a section lived above that number)
+        // selected slot, so it must not read as the empty rack below
+        // (which is what `>= insCount()` used to mean on its own, before
+        // a section lived above that number)
         (if (st.rig.dustCount() > 0) "[jam: DUST]" else "[no DUST armed]")
     else if (st.duskSelIdx() != null)
         (if (st.rig.duskCount() > 0) "[jam: DUSK]" else "[no DUSK armed]")
     else if (st.ins_sel >= st.insCount())
-        "[load]" // the button slot: keys fall through to the keymap
+        "[load]" // an empty rack: keys fall through to the keymap
     else if (on_it_entry)
         "[jam: PCM]"
     else if (st.jam_ready)
@@ -926,121 +885,11 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
 // window that answer picked.
 fn drawDetail(c: *TextCanvas, st: *const hud.State) void {
     const w = c.w;
-    const sec = st.rackSec();
-    const total = st.rackEnd();
     const it_ins = st.itInsCount();
     const it_smp = st.itSmpCount();
-    const chips = @max(st.rig.activeCount(), 1);
-    const cap = swexport.instCap(chips);
-    const pool_used = st.poolUsed();
-    const over = pool_used > cap;
-    if (st.ins_sel >= total) {
-        const lead = if (total == 0) "this list is empty" else "buttons for the whole list";
-        c.putStr(DETAIL_X, 4, lead, theme.text_dim, theme.bg);
-        // THE FILE MODE writes the IMPORT line (s41/s42): each mode
-        // names what the source can BE, because the kind a file carries
-        // is the thing that decides where its parts land (V.3).
-        switch (st.fileMode()) {
-            .swm => c.putStr(DETAIL_X, 6, "IMPORT  an instrument out of another .swm/.sws/.swt/.swq", theme.text, theme.bg),
-            // [CO] and [DUET] have BOTH homes, so both source kinds land
-            // here — the whole of V.3's "the source file picks the kind",
-            // said on the card that offers the button
-            .co => c.putStr(DETAIL_X, 6, "IMPORT  a SID instrument (.swm) or a sample (.it)", theme.text, theme.bg),
-            // ... and a [DUET] with a synth slot armed has a third home
-            // (s107): the D##/K## banks of any project ever saved. The
-            // line names it only when it is TRUE — with nothing armed
-            // the dialog does not list a .zon either
-            .zon => c.putStr(DETAIL_X, 6, if (st.synthArms().any())
-                "IMPORT  a SID instrument (.swm), a sample (.it) or a patch (.zon)"
-            else
-                "IMPORT  a SID instrument (.swm) or a sample (.it)", theme.text, theme.bg),
-            // V.3 gave [IT] its first IMPORT: samples travel where SID
-            // instruments cannot
-            .it => c.putStr(DETAIL_X, 6, "IMPORT  a sample out of another .it song", theme.text, theme.bg),
-        }
-        // m64, s181: a SID instrument keeps its number (`insimport.slotFor`)
-        c.putStr(DETAIL_X, 7, switch (st.fileMode()) {
-            .swm => "        -> its own number if that slot is free, else the next free one",
-            .co, .zon => "        -> the next free slot; a SID instrument keeps its number if it is free",
-            .it => "        -> the next free slot, always",
-        }, theme.text_dim, theme.bg);
-        // +I## says which of its two rails is holding it, since a dim
-        // chip with no sentence beside it reads as a broken key
-        if (st.module) |m| {
-            if (!m.flags.instruments)
-                c.putStr(DETAIL_X, 8, "+I##  needs INSTRUMENT mode - the PROJECT page's SOUNDS switch turns it on", theme.text_dim, theme.bg)
-            else if (m.firstBlankInstrument() == null)
-                c.putStr(DETAIL_X, 8, "+I##  every I## slot holds an instrument - BKSP clears one", theme.text_dim, theme.bg)
-            else if (st.pcmSlotCount() == 0)
-                c.putStr(DETAIL_X, 8, "+I##  no samples yet - an instrument maps them, so load one first", theme.text_dim, theme.bg)
-            else
-                c.putStr(DETAIL_X, 8, "+I##  a new IT instrument in the first empty slot: pick the sample", theme.text, theme.bg);
-        }
-        // the extent pair, with THIS section's numbers in it
-        var eb: [96]u8 = undefined;
-        const ext_line = std.fmt.bufPrint(&eb, "EXPAND +{X:0>2} / SHRINK   show more of the {X:0>2} {s} slots, or just the {X:0>2} in use", .{
-            hud.RACK_EXTENT_STEP, st.secSlots(sec), hud.secTag(sec), st.secUsed(sec),
-        }) catch "";
-        c.putStr(DETAIL_X, 10, ext_line, theme.text, theme.bg);
-        c.putStr(DETAIL_X, 11, "LEFT/RIGHT pick, ENTER fires", theme.text_dim, theme.bg);
-        // where the verbs that are NOT here went (VIII.3b): onto the
-        // slot, which is the only place they are unambiguous
-        if (sec == .dust or sec == .dusk) {
-            // a patch slot is never EMPTY, so its CLEAR is "back to the
-            // default patch" (s123 gave the lists both verbs)
-            c.putStr(DETAIL_X, 12, "(a D##/K## is shaped on its faces - walk RIGHT into one;", theme.text_dim, theme.bg);
-            c.putStr(DETAIL_X, 13, " ^D duplicates it to a free slot, BKSP puts the default patch back;", theme.text_dim, theme.bg);
-            c.putStr(DETAIL_X, 14, " ALT+C copies it, ALT+P pastes over it - in this song or another)", theme.text_dim, theme.bg);
-        } else {
-            c.putStr(DETAIL_X, 12, "(CLEAR, LOAD and SAVE live INSIDE a slot - walk RIGHT into one;", theme.text_dim, theme.bg);
-            c.putStr(DETAIL_X, 13, " ^D duplicates and BKSP clears the slot the cursor is ON;", theme.text_dim, theme.bg);
-            c.putStr(DETAIL_X, 14, " ALT+C copies it, ALT+P pastes over it - in this song or another)", theme.text_dim, theme.bg);
-        }
-        // the ceiling, on the card you are standing on when you add
-        // one (HISTORY s20 — it used to bite only at export): the
-        // BANK's when an SWM is present, the export pool's in the
-        // duet, and — since V.3 gave [IT] an add road — IT's own 99
-        // there, which is a REFUSAL and not a warning
-        var cb: [96]u8 = undefined;
-        switch (st.fileMode()) {
-            .swm, .co => {
-                const wchips = st.swm.?.chips();
-                const wcap = st.swm.?.instruments.len; // the bank IS the cap now
-                const wn = st.swm.?.instrumentCount();
-                const full = st.swm.?.firstBlankInstrument() == null;
-                const bank_line = std.fmt.bufPrint(&cb, "bank {d} of {d} (a {d}SID SID-Wizard's instrument memory){s}", .{
-                    wn, wcap, wchips, @as([]const u8, if (full) " - FULL" else ""),
-                }) catch "";
-                c.putStr(DETAIL_X, 15, bank_line, if (full) theme.accent_pink else theme.text_dim, theme.bg);
-            },
-            .zon => {
-                const cap_line = if (over)
-                    std.fmt.bufPrint(&cb, "SID pool {d} of {d}: a {d}SID SID-Wizard selects {d} - EXPORT WILL REFUSE", .{
-                        pool_used, cap, chips, cap,
-                    }) catch ""
-                else
-                    std.fmt.bufPrint(&cb, "SID pool {d} of {d} ({d} chip{s}; a second chip costs seven slots)", .{
-                        pool_used, cap, chips, if (chips == 1) "" else "s",
-                    }) catch "";
-                c.putStr(DETAIL_X, 15, cap_line, if (over) theme.accent_pink else theme.text_dim, theme.bg);
-            },
-            .it => {
-                // THE `.len` TRIAGE, sixth instance (VIII.6 found the
-                // fifth): this line has said "samples 255 of 99" since
-                // VIII.3 gave the table its whole address space, because
-                // `itSmpCount` is the SPACE and the sentence wanted the
-                // CONTENT. Both numbers are here now, and the ceiling it
-                // names is the one the law actually enforces — the slot
-                // count — not s46's 99.
-                const im = st.module.?;
-                const used = im.sampleCount();
-                const full = im.firstBlankSample() == null;
-                const smp_line = std.fmt.bufPrint(&cb, "samples {d} of {d} slots{s}", .{
-                    used, it_smp, @as([]const u8, if (full) " - FULL" else ""),
-                }) catch "";
-                c.putStr(DETAIL_X, 15, smp_line, if (full) theme.accent_pink else theme.text_dim, theme.bg);
-            },
-        }
+    if (st.ins_sel >= st.rackEnd()) {
+        // a session with no list at all; every list that exists has slots
+        c.putStr(DETAIL_X, 4, "this list is empty", theme.text_dim, theme.bg);
     } else if (st.ins_sel < it_ins) {
         drawItDetail(c, st, st.ins_sel);
     } else if (st.ins_sel < it_ins + it_smp) {
@@ -1141,21 +990,28 @@ fn drawItDetail(c: *TextCanvas, st: *const hud.State, idx: usize) void {
 /// "duplicates" beside it — two keys that both said "copies" would read
 /// as one. Returns the column the pane's own dim tail starts at.
 ///
-/// On a row too narrow for all of it (80 columns), "RIGHT edits" goes
-/// first: stepping into the pane you are looking at is the one move the
-/// screen already says, and the four verbs on the SLOT are not.
+/// `^P` leads the slot's verbs (XXXIV.2): it is the one that names all the
+/// others, import among them. On a row too narrow for all of it (80
+/// columns), "RIGHT edits" goes first: stepping into the pane you are
+/// looking at is the one move the screen already says. Then the tail goes,
+/// which `^P` lists with its keys.
 fn drawRackVerbs(c: *TextCanvas, x: usize, y: usize, bksp: bool) usize {
-    const all = [_][]const u8{ "RIGHT edits", "ALT+C copy", "ALT+P paste", "^D duplicates", "BKSP clears" };
-    const verbs = if (bksp) all[0..] else all[0..4];
-    var need: usize = 0;
-    for (verbs) |v| need += v.len + 2;
-    const skip: usize = if (x + need - 2 > c.w) 1 else 0;
+    const all = [_][]const u8{ "RIGHT edits", "^P operations", "ALT+C copy", "ALT+P paste", "^D duplicates", "BKSP clears" };
+    var verbs: []const []const u8 = if (bksp) &all else all[0..5];
+    if (!verbsFit(c, x, verbs)) verbs = verbs[1..];
+    while (verbs.len > 1 and !verbsFit(c, x, verbs)) verbs = verbs[0 .. verbs.len - 1];
     var col = x;
-    for (verbs[skip..]) |v| {
+    for (verbs) |v| {
         c.putStr(col, y, v, theme.text, theme.bg);
         col += v.len + 2;
     }
     return col;
+}
+
+fn verbsFit(c: *const TextCanvas, x: usize, verbs: []const []const u8) bool {
+    var need: usize = 0;
+    for (verbs) |v| need += v.len + 2;
+    return x + need - 2 <= c.w;
 }
 
 /// The strip: GENERAL · MAP · VOL · PAN · PITCH. The active page reads
@@ -5622,8 +5478,7 @@ fn drawSwiDetail(
             c.put(w -| 2, 9, 0x25B6, theme.text_dim, theme.bg); // ▶
         }
     } else {
-        // what the keys reach while the RACK holds the cursor — the
-        // per-instrument verbs live here, not on a button row
+        // what the keys reach while the RACK holds the cursor
         const vx = drawRackVerbs(c, x, c.h - 2, true);
         c.putStr(vx, c.h - 2, "SH+SPACE all off", theme.text_dim, theme.bg);
     }

@@ -1,21 +1,30 @@
-//! THE OPS PICKER (XII phase 3) — m64's *"a special menu that can pop
-//! up, where we can with a picker execute an operation on the
-//! selection"*. One popup, in the `fxpick` mold: the list is DATA, the
-//! state is a cursor, and everything here is movy-free so it tests from
-//! the player root.
+//! THE OPS PICKER (XII phase 3; XXXIV.2 gave it the instruments page) —
+//! m64's *"a special menu that can pop up, where we can with a picker
+//! execute an operation on the selection"*, and then *"1 key to
+//! memorize"*: `^P` lists what can be done with the thing UNDER THE
+//! CURSOR. One popup, in the `fxpick` mold: the lists are DATA, the state
+//! is a cursor and a filter, and everything here is movy-free so it tests
+//! from the app's root.
 //!
-//! TWO RULES CARRY THE WHOLE DESIGN:
+//! ONE BODY, TWO LISTS. `State.on` says where the cursor stood when it
+//! opened: null = the pattern grid (the BLOCK's verbs), else which of the
+//! six instrument lists (the SLOT's). The draw, the filter, the walk and
+//! the keys never ask which.
+//!
+//! THREE RULES CARRY THE WHOLE DESIGN:
 //!
 //! 1. **It is SCOPE-AWARE, and the title says which scope.** With a
 //!    block up it runs on the block; without one, opening the picker
 //!    MARKS the side the cursor is on, so the scope is never invisible
-//!    — you see exactly what the verb will hit before you pick it. That
-//!    halves the list too: there is no "copy channel" beside "copy
-//!    block", because the scope is shown rather than spelled.
+//!    — you see exactly what the verb will hit before you pick it. On
+//!    the instruments page the title is the slot's number and name.
 //! 2. **Every row prints its own key.** The picker is the discovery
 //!    road and the keys are the fast road, so the picker has to teach
 //!    the keys rather than hide them — a menu whose entries have no
 //!    shortcuts trains people to keep using the menu.
+//! 3. **Nothing for the whole program** (m64: *"No whole program actions
+//!    in the CTRL-P menu please"*). Open, save and export keep their own
+//!    keys and the PROJECT page.
 //!
 //! Ops that need a NUMBER are not here yet (scale volume, humanize):
 //! they want the form kit, and the form kit is where m64's LSDJ law
@@ -23,10 +32,18 @@
 
 const std = @import("std");
 const kb = @import("keymap.zig");
+const undo = @import("../undo.zig");
 
-/// What the picker can run. The ones with a keymap action beside them
-/// are the same verb the chord runs — one implementation, two roads.
-pub const Op = enum {
+/// Which instrument list the cursor stands on — the six the rack has, in
+/// the undo store's own words (`InsSlot.kind` in main.zig).
+pub const List = undo.RackKind;
+
+/// What the picker can run. The ones with a key beside them are the same
+/// verb the key runs — one implementation, two roads.
+pub const Op = union(enum) { block: Block, slot: Slot };
+
+/// ... on the grid
+pub const Block = enum {
     copy,
     cut,
     paste,
@@ -45,6 +62,23 @@ pub const Op = enum {
     bounce,
 };
 
+/// ... and on an instrument
+pub const Slot = enum {
+    copy,
+    paste,
+    new_ins,
+    edit,
+    import,
+    import_all,
+    duplicate,
+    load,
+    save,
+    clear,
+    clear_notes,
+    sheet,
+    osc,
+};
+
 pub const Entry = struct {
     op: Op,
     name: []const u8,
@@ -55,25 +89,47 @@ pub const Entry = struct {
     /// this one lives only here (which is a reason to give it a key
     /// later, not a reason to hide it).
     act: ?kb.Action = null,
+    /// A key its page spells itself, outside the keymap (`insNav`'s ^D,
+    /// BKSP, DEL; the sample's A) — so nothing can print it but the row.
+    key: []const u8 = "",
+    /// The instrument lists that offer it (the grid's rows ignore it).
+    on: Lists = ALL,
+
+    /// The key as the row prints it; empty = it has none.
+    pub fn keyLabel(self: *const Entry, km: *const kb.Keymap) []const u8 {
+        return if (self.act) |a| km.label(a) else self.key;
+    }
 };
 
-pub const ENTRIES = [_]Entry{
-    .{ .op = .copy, .name = "COPY", .act = .block_copy, .desc = "take the block to the clipboard" },
-    .{ .op = .cut, .name = "CUT", .act = .block_cut, .desc = "copy it, then empty it" },
-    .{ .op = .paste, .name = "PASTE", .act = .block_paste, .desc = "the clipboard at the cursor, on the fields it was cut from" },
-    .{ .op = .mix, .name = "MIX PASTE", .act = .block_mix, .desc = "paste into the GAPS only - what is already playing stays" },
-    .{ .op = .translate, .name = "TRANSLATE PASTE", .act = .block_translate, .desc = "paste across a seam with the EFFECTS translated - a report says what crossed" },
-    .{ .op = .clear, .name = "CLEAR", .desc = "empty every field the block covers (DEL does it too)" },
-    .{ .op = .semi_up, .name = "TRANSPOSE +1", .act = .block_semi_up, .desc = "every note up a semitone" },
-    .{ .op = .semi_down, .name = "TRANSPOSE -1", .act = .block_semi_down, .desc = "every note down a semitone" },
-    .{ .op = .oct_up, .name = "OCTAVE +1", .act = .block_oct_up, .desc = "every note up twelve semitones" },
-    .{ .op = .oct_down, .name = "OCTAVE -1", .act = .block_oct_down, .desc = "every note down twelve semitones" },
-    .{ .op = .set_ins, .name = "SET INSTRUMENT", .act = .block_set_ins, .desc = "re-voice every note to the selected instrument" },
-    .{ .op = .interpolate, .name = "INTERPOLATE", .desc = "ramp each column from its first value to its last - the gap fills itself" },
-    .{ .op = .reverse, .name = "REVERSE ROWS", .desc = "last row first, first row last" },
-    .{ .op = .roll_up, .name = "ROLL UP", .desc = "rotate the rows up inside the block; the top wraps to the bottom" },
-    .{ .op = .roll_down, .name = "ROLL DOWN", .desc = "rotate the rows down; the bottom wraps to the top" },
-    .{ .op = .bounce, .name = "BOUNCE TO AUDIO", .act = .export_sample, .desc = "render the block - listen, save a wav, or fill a P## sample" },
+const Lists = std.EnumSet(List);
+const ALL = Lists.initFull();
+const SW = Lists.initMany(&.{ .swi, .swm_inst });
+const SYNTH = Lists.initMany(&.{ .dust, .dusk });
+const NOT_SYNTH = SYNTH.complement();
+
+/// The popup's width on each — the grid's own, and the one an instrument's
+/// longest sentence needs.
+pub const BLOCK_W: usize = 62;
+pub const SLOT_W: usize = 66;
+
+/// THE GRID'S LIST.
+pub const BLOCK_ROWS = [_]Entry{
+    .{ .op = .{ .block = .copy }, .name = "COPY", .act = .block_copy, .desc = "take the block to the clipboard" },
+    .{ .op = .{ .block = .cut }, .name = "CUT", .act = .block_cut, .desc = "copy it, then empty it" },
+    .{ .op = .{ .block = .paste }, .name = "PASTE", .act = .block_paste, .desc = "the clipboard at the cursor, on the fields it was cut from" },
+    .{ .op = .{ .block = .mix }, .name = "MIX PASTE", .act = .block_mix, .desc = "paste into the GAPS only - what is already playing stays" },
+    .{ .op = .{ .block = .translate }, .name = "TRANSLATE PASTE", .act = .block_translate, .desc = "paste across a seam with the EFFECTS translated - a report says what crossed" },
+    .{ .op = .{ .block = .clear }, .name = "CLEAR", .desc = "empty every field the block covers (DEL does it too)" },
+    .{ .op = .{ .block = .semi_up }, .name = "TRANSPOSE +1", .act = .block_semi_up, .desc = "every note up a semitone" },
+    .{ .op = .{ .block = .semi_down }, .name = "TRANSPOSE -1", .act = .block_semi_down, .desc = "every note down a semitone" },
+    .{ .op = .{ .block = .oct_up }, .name = "OCTAVE +1", .act = .block_oct_up, .desc = "every note up twelve semitones" },
+    .{ .op = .{ .block = .oct_down }, .name = "OCTAVE -1", .act = .block_oct_down, .desc = "every note down twelve semitones" },
+    .{ .op = .{ .block = .set_ins }, .name = "SET INSTRUMENT", .act = .block_set_ins, .desc = "re-voice every note to the selected instrument" },
+    .{ .op = .{ .block = .interpolate }, .name = "INTERPOLATE", .desc = "ramp each column from its first value to its last - the gap fills itself" },
+    .{ .op = .{ .block = .reverse }, .name = "REVERSE ROWS", .desc = "last row first, first row last" },
+    .{ .op = .{ .block = .roll_up }, .name = "ROLL UP", .desc = "rotate the rows up inside the block; the top wraps to the bottom" },
+    .{ .op = .{ .block = .roll_down }, .name = "ROLL DOWN", .desc = "rotate the rows down; the bottom wraps to the top" },
+    .{ .op = .{ .block = .bounce }, .name = "BOUNCE TO AUDIO", .act = .export_sample, .desc = "render the block - listen, save a wav, or fill a P## sample" },
     // NO DOUBLE/HALVE LENGTH. They shipped in s68 and came straight
     // back out: our "stretch inside the block's own rows" dropped every
     // second note off the block's end, which is a delete wearing a
@@ -82,6 +138,28 @@ pub const ENTRIES = [_]Entry{
     // is that IT semantics come from ITTECH.TXT and the corpus, never
     // from a guess. They come back when there is something to check
     // them against. (m64, s68)
+};
+
+/// AN INSTRUMENT'S LIST. A verb two families spell differently is two rows
+/// with the same op, each on its own lists — no list ever shows both.
+pub const SLOT_ROWS = [_]Entry{
+    .{ .op = .{ .slot = .copy }, .name = "COPY", .act = .block_copy, .desc = "take it - for another slot, or for another song" },
+    .{ .op = .{ .slot = .paste }, .name = "PASTE OVER", .act = .block_paste, .desc = "put the copied one in this slot, over what it holds" },
+    .{ .op = .{ .slot = .new_ins }, .on = Lists.initOne(.instrument), .name = "NEW FROM A SAMPLE...", .desc = "a new I## in the first empty slot - you pick its sample" },
+    .{ .op = .{ .slot = .edit }, .on = Lists.initOne(.sample), .name = "EDIT THE SAMPLE...", .key = "A", .desc = "crop, reverse, normalize, fade - hear it before you keep it" },
+    .{ .op = .{ .slot = .import }, .name = "IMPORT...", .desc = "pick parts out of another file, one at a time" },
+    .{ .op = .{ .slot = .import_all }, .on = SW, .name = "IMPORT ALL...", .desc = "every instrument of another tune, on its own number if free" },
+    .{ .op = .{ .slot = .duplicate }, .name = "DUPLICATE", .key = "^D", .desc = "a second one of it in an empty slot" },
+    .{ .op = .{ .slot = .load }, .on = Lists.initOne(.sample), .name = "LOAD .WAV...", .desc = "a sound file into THIS slot" },
+    .{ .op = .{ .slot = .load }, .on = SW, .name = "LOAD .SWI...", .desc = "an instrument file into THIS slot" },
+    .{ .op = .{ .slot = .save }, .on = Lists.initOne(.sample), .name = "SAVE AS .WAV", .act = .export_sample, .desc = "this sample as a file, beside the song" },
+    .{ .op = .{ .slot = .save }, .on = SW, .name = "SAVE AS .SWI...", .desc = "this instrument as a file of its own" },
+    .{ .op = .{ .slot = .clear }, .on = NOT_SYNTH, .name = "CLEAR", .key = "BKSP", .desc = "empty this slot - no other number moves" },
+    .{ .op = .{ .slot = .clear }, .on = SYNTH, .name = "CLEAR", .key = "BKSP", .desc = "the default patch back - no other number moves" },
+    .{ .op = .{ .slot = .clear_notes }, .on = NOT_SYNTH, .name = "CLEAR + NOTES", .key = "DEL", .desc = "empty it, and wipe every note that plays it" },
+    .{ .op = .{ .slot = .clear_notes }, .on = SYNTH, .name = "CLEAR + NOTES", .key = "DEL", .desc = "the default patch back, and wipe every note that plays it" },
+    .{ .op = .{ .slot = .sheet }, .name = "WAV SHEET...", .desc = "16 or 32 notes of it in one .wav, for a sampler" },
+    .{ .op = .{ .slot = .osc }, .name = "OSCILLOSCOPE", .act = .osc_toggle, .desc = "look at the sound while you play it" },
 };
 
 /// Does this entry match what has been typed? Case-insensitive
@@ -97,27 +175,9 @@ pub fn matches(e: Entry, filter: []const u8) bool {
     return false;
 }
 
-pub fn count(filter: []const u8) usize {
-    var n: usize = 0;
-    for (ENTRIES) |e| {
-        if (matches(e, filter)) n += 1;
-    }
-    return n;
-}
-
-/// The `i`th entry that survives the filter — the ONE place the list
-/// and the cursor agree on what "row 3" means.
-pub fn nth(filter: []const u8, i: usize) ?Entry {
-    var n: usize = 0;
-    for (ENTRIES) |e| {
-        if (!matches(e, filter)) continue;
-        if (n == i) return e;
-        n += 1;
-    }
-    return null;
-}
-
 pub const State = struct {
+    /// Where it stands: null = the grid, else that instrument list.
+    on: ?List = null,
     sel: usize = 0,
     scroll: usize = 0,
     filter_buf: [16]u8 = @splat(0),
@@ -131,8 +191,35 @@ pub const State = struct {
         return self.filter_buf[0..self.filter_len];
     }
 
+    fn rows(self: *const State) []const Entry {
+        return if (self.on == null) &BLOCK_ROWS else &SLOT_ROWS;
+    }
+
+    fn shows(self: *const State, e: *const Entry) bool {
+        if (self.on) |l| if (!e.on.contains(l)) return false;
+        return matches(e.*, self.filter());
+    }
+
+    pub fn count(self: *const State) usize {
+        var n: usize = 0;
+        for (self.rows()) |*e| n += @intFromBool(self.shows(e));
+        return n;
+    }
+
+    /// The `i`th row that is offered here and survives the filter — the
+    /// ONE place the list and the cursor agree on what "row 3" means.
+    pub fn nth(self: *const State, i: usize) ?Entry {
+        var n: usize = 0;
+        for (self.rows()) |*e| {
+            if (!self.shows(e)) continue;
+            if (n == i) return e.*;
+            n += 1;
+        }
+        return null;
+    }
+
     pub fn selected(self: *const State) ?Entry {
-        return nth(self.filter(), self.sel);
+        return self.nth(self.sel);
     }
 
     /// Typing narrows the list, so the cursor has to come back inside
@@ -154,7 +241,7 @@ pub const State = struct {
     }
 
     pub fn move(self: *State, vis: usize, delta: isize) void {
-        const n = count(self.filter());
+        const n = self.count();
         if (n == 0) return;
         const cur: isize = @intCast(self.sel);
         const last: isize = @intCast(n - 1);
@@ -169,29 +256,27 @@ pub const State = struct {
 const t = std.testing;
 
 test "XII: every op the picker lists is reachable and described" {
-    try t.expect(ENTRIES.len > 0);
-    for (ENTRIES) |e| {
-        try t.expect(e.name.len > 0);
-        // the UI-explains-itself rule, as a test: a row with no
-        // description teaches nothing, which is the whole point of
-        // having a picker rather than a key
-        try t.expect(e.desc.len > 8);
-    }
-    // ... and every Op has exactly one row (a missing one would be an
-    // op with no discovery road at all)
-    inline for (@typeInfo(Op).@"enum".fields) |f| {
-        const op: Op = @enumFromInt(f.value);
-        var seen: usize = 0;
-        for (ENTRIES) |e| {
-            if (e.op == op) seen += 1;
+    for ([_][]const Entry{ &BLOCK_ROWS, &SLOT_ROWS }) |rows| {
+        for (rows) |e| {
+            try t.expect(e.name.len > 0);
+            // the UI-explains-itself rule, as a test: a row with no
+            // description teaches nothing, which is the whole point of
+            // having a picker rather than a key
+            try t.expect(e.desc.len > 8);
         }
+    }
+    // ... and every grid op has exactly one row (a missing one would be
+    // an op with no discovery road at all)
+    for (std.enums.values(Block)) |op| {
+        var seen: usize = 0;
+        for (BLOCK_ROWS) |e| seen += @intFromBool(e.op.block == op);
         try t.expectEqual(@as(usize, 1), seen);
     }
 }
 
 test "XII: the filter narrows, and the cursor stays inside the list" {
     var st = State{};
-    try t.expectEqual(ENTRIES.len, count(st.filter()));
+    try t.expectEqual(BLOCK_ROWS.len, st.count());
 
     // typing narrows and resets the cursor to the top
     st.sel = 5;
@@ -199,15 +284,15 @@ test "XII: the filter narrows, and the cursor stays inside the list" {
     st.type_('o');
     st.type_('l');
     try t.expectEqualStrings("rol", st.filter());
-    try t.expectEqual(@as(usize, 2), count(st.filter())); // ROLL UP / ROLL DOWN
+    try t.expectEqual(@as(usize, 2), st.count()); // ROLL UP / ROLL DOWN
     try t.expectEqual(@as(usize, 0), st.sel);
-    try t.expectEqual(Op.roll_up, st.selected().?.op);
+    try t.expectEqual(Block.roll_up, st.selected().?.op.block);
 
     // ... and the cursor cannot walk off the narrowed list
     st.move(8, 5);
-    try t.expectEqual(Op.roll_down, st.selected().?.op);
+    try t.expectEqual(Block.roll_down, st.selected().?.op.block);
     st.move(8, -5);
-    try t.expectEqual(Op.roll_up, st.selected().?.op);
+    try t.expectEqual(Block.roll_up, st.selected().?.op.block);
 
     // case does not matter, and the match is a SUBSTRING. Since XII.7
     // there are THREE `tra` rows — TRANSLATE PASTE joined the two
@@ -217,24 +302,24 @@ test "XII: the filter narrows, and the cursor stays inside the list" {
     up.type_('T');
     up.type_('r');
     up.type_('A');
-    try t.expectEqual(@as(usize, 3), count(up.filter()));
-    try t.expectEqual(Op.translate, up.selected().?.op);
+    try t.expectEqual(@as(usize, 3), up.count());
+    try t.expectEqual(Block.translate, up.selected().?.op.block);
     // ... and one more letter still isolates the pair
     up.type_('n');
     up.type_('s');
     up.type_('p');
-    try t.expectEqual(@as(usize, 2), count(up.filter()));
-    try t.expectEqual(Op.semi_up, up.selected().?.op);
+    try t.expectEqual(@as(usize, 2), up.count());
+    try t.expectEqual(Block.semi_up, up.selected().?.op.block);
 
     // backspace widens it again
     for (0..6) |_| up.backspace();
-    try t.expectEqual(ENTRIES.len, count(up.filter()));
+    try t.expectEqual(BLOCK_ROWS.len, up.count());
 
     // a filter nothing matches leaves the picker with no selection —
     // and no way to run a verb, which is the correct answer
     var none = State{};
     for ("zzz") |ch| none.type_(ch);
-    try t.expectEqual(@as(usize, 0), count(none.filter()));
+    try t.expectEqual(@as(usize, 0), none.count());
     try t.expectEqual(@as(?Entry, null), none.selected());
 }
 
@@ -244,10 +329,73 @@ test "XII: the picker teaches the keys it duplicates" {
     // exist would be worse than a row naming none
     const km = kb.default();
     var with_keys: usize = 0;
-    for (ENTRIES) |e| {
-        const a = e.act orelse continue;
-        with_keys += 1;
-        try t.expect(km.label(a).len > 0);
+    for ([_][]const Entry{ &BLOCK_ROWS, &SLOT_ROWS }) |rows| {
+        for (rows) |*e| {
+            if (e.act == null) continue;
+            with_keys += 1;
+            try t.expect(e.keyLabel(&km).len > 0);
+        }
     }
-    try t.expect(with_keys >= 9);
+    try t.expect(with_keys >= 13);
+}
+
+/// The rows a list offers, in order.
+fn offered(on: List, out: *[SLOT_ROWS.len]Slot) []const Slot {
+    const st = State{ .on = on };
+    for (0..st.count()) |i| out[i] = st.nth(i).?.op.slot;
+    return out[0..st.count()];
+}
+
+test "XXXIV.2: which rows each instrument list offers, in the trial's order" {
+    var b: [SLOT_ROWS.len]Slot = undefined;
+    const sw = [_]Slot{ .copy, .paste, .import, .import_all, .duplicate, .load, .save, .clear, .clear_notes, .sheet, .osc };
+    try t.expectEqualSlices(Slot, &sw, offered(.swi, &b));
+    try t.expectEqualSlices(Slot, &sw, offered(.swm_inst, &b));
+    try t.expectEqualSlices(Slot, &.{ .copy, .paste, .edit, .import, .duplicate, .load, .save, .clear, .clear_notes, .sheet, .osc }, offered(.sample, &b));
+    try t.expectEqualSlices(Slot, &.{ .copy, .paste, .new_ins, .import, .duplicate, .clear, .clear_notes, .sheet, .osc }, offered(.instrument, &b));
+    const synth = [_]Slot{ .copy, .paste, .import, .duplicate, .clear, .clear_notes, .sheet, .osc };
+    try t.expectEqualSlices(Slot, &synth, offered(.dust, &b));
+    try t.expectEqualSlices(Slot, &synth, offered(.dusk, &b));
+
+    for (std.enums.values(List)) |l| {
+        const st = State{ .on = l };
+        // no list offers one verb twice (the split rows are disjoint) ...
+        for (0..st.count()) |i| {
+            for (i + 1..st.count()) |j|
+                try t.expect(st.nth(i).?.op.slot != st.nth(j).?.op.slot);
+            // ... and every sentence fits the popup whole
+            try t.expect(st.nth(i).?.desc.len <= SLOT_W - 6);
+        }
+        // the whole list stands in an 80x24 window without scrolling
+        try t.expect(st.count() + 5 <= 22);
+    }
+}
+
+test "XXXIV.2: the filter on each instrument list" {
+    for (std.enums.values(List)) |l| {
+        const sw = l == .swi or l == .swm_inst;
+        // `import` + ENTER is IMPORT... everywhere, IMPORT ALL under it on
+        // the SID-Wizard lists alone; `all` names that one directly
+        var imp = State{ .on = l };
+        for ("import") |ch| imp.type_(ch);
+        try t.expectEqual(@as(usize, if (sw) 2 else 1), imp.count());
+        try t.expectEqual(Slot.import, imp.selected().?.op.slot);
+        var all = State{ .on = l };
+        for ("all") |ch| all.type_(ch);
+        try t.expectEqual(@as(usize, if (sw) 1 else 0), all.count());
+        if (sw) try t.expectEqual(Slot.import_all, all.selected().?.op.slot);
+        // CLEAR first, CLEAR + NOTES one DOWN — never the other way round
+        var clr = State{ .on = l };
+        for ("clear") |ch| clr.type_(ch);
+        try t.expectEqual(@as(usize, 2), clr.count());
+        try t.expectEqual(Slot.clear, clr.selected().?.op.slot);
+        clr.move(12, 1);
+        try t.expectEqual(Slot.clear_notes, clr.selected().?.op.slot);
+        // nothing of the grid's leaks in, and nothing for the program
+        for ([_][]const u8{ "transpose", "bounce", "project", "export" }) |word| {
+            var no = State{ .on = l };
+            for (word) |ch| no.type_(ch);
+            try t.expectEqual(@as(usize, 0), no.count());
+        }
+    }
 }

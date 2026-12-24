@@ -188,7 +188,8 @@ const widgets = @import("ui/widgets.zig");
 const patedit = @import("ui/patedit.zig");
 const patsel = @import("ui/patsel.zig");
 const fxacross = @import("ui/fxacross.zig"); // ... and THE FX TRANSLATE (XII.7)
-const opspick = @import("ui/opspick.zig"); // ... and its ops picker (XII.3)
+const opspick = @import("ui/opspick.zig"); // ... and the ops picker, ^P on the grid and on an instrument (XII.3, XXXIV.2)
+const swland = @import("swland.zig"); // a SID instrument lands: import, IMPORT ALL, ^D, LOAD (XXXIV.2)
 const clippick = @import("ui/clippick.zig"); // XXIV THE SYSTEM CLIPBOARD's picker (ALT+V)
 const sysclip = @import("ui/sysclip.zig"); // ... and its text, OpenMPT's, both ways
 const clipboard_mod = @import("clipboard.zig"); // ... and the terminal's road to the OS clipboard
@@ -6013,7 +6014,7 @@ fn runDumpScreen(
     // the page that drew nothing at all was invisible to every dump
     // test, because the dump left `ins_scroll` at 0 and got lucky)
     const dump_pane_h = st.oscPaneH(canvas.w, canvas.h);
-    st.clampRackScroll(insview.listHeight(dump_pane_h, &st));
+    st.clampRackScroll(insview.listHeight(dump_pane_h));
     // XVIII.h — and the detail side's own. TWICE: the pass reads the
     // cursor's row off a measuring draw, and an inner viewport can
     // move under it, so the second pass is the fixed point a live
@@ -8375,14 +8376,35 @@ fn blockNote(c: itf.Cell, doc: BlockDoc, delta: i16) ?itf.Cell {
 /// away again (a menu that leaves a selection behind has edited your
 /// screen), while running something keeps it, because the next verb
 /// almost always means the same block.
-fn opsOpen(st: *hud.State) void {
-    if (st.page() != .pattern) return;
-    st.ops = .{};
-    if (!st.sel.on) {
-        st.sel.markColumn(st.selGrid(), st.selCursor()); // the channel...
-        st.sel.markColumn(st.selGrid(), st.selCursor()); // ... then the side
-        st.sel.pat = st.pattern_idx;
-        st.ops.marked = true;
+///
+/// On the instruments page the scope is the SLOT under the cursor, on the
+/// list or inside its editor (XXXIV.2).
+fn opsOpen(sess: *const Session, st: *hud.State) void {
+    switch (st.page()) {
+        .pattern => {
+            st.ops = .{};
+            if (!st.sel.on) {
+                st.sel.markColumn(st.selGrid(), st.selCursor()); // the channel...
+                st.sel.markColumn(st.selGrid(), st.selCursor()); // ... then the side
+                st.sel.pat = st.pattern_idx;
+                st.ops.marked = true;
+            }
+        },
+        .instruments => {
+            if (st.text_edit) {
+                st.setStatus("CTRL+P: finish the name first - ENTER keeps it, ESC takes it back");
+                return;
+            }
+            const here = insSlotHere(sess, st) orelse {
+                st.setStatus("CTRL+P: this session has no instrument list");
+                return;
+            };
+            st.ops = .{ .on = here.kind };
+        },
+        else => {
+            st.setStatus("CTRL+P: only the patterns and the instruments have a list yet");
+            return;
+        },
     }
     st.ops_popup = true;
 }
@@ -8400,7 +8422,7 @@ fn opsRun(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
-    op: opspick.Op,
+    op: opspick.Block,
 ) void {
     switch (op) {
         .copy => {
@@ -8431,6 +8453,36 @@ fn opsRun(
     }
 }
 
+/// ... and one picked on an INSTRUMENT, the same rule: every arm is the
+/// verb the slot's key or its [BUTTON] runs. Only the imports and NEW
+/// FROM A SAMPLE have no other road (their buttons stood under the list).
+fn slotOpsRun(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    audio_ok: *bool,
+    dlg: *filedialog.FileDialog,
+    cfg: *configm.Config,
+    op: opspick.Slot,
+) void {
+    const verb: screens.SlotBtn = switch (op) {
+        .copy => return insCopy(sess, st),
+        .paste => return insPaste(allocator, sess, st, audio_ok),
+        .new_ins => return itiSeedOpen(st),
+        .import => return dlg.openFor(.import, st.fileMode(), st.synthArms(), cfg),
+        .import_all => return dlg.openForWhole(cfg),
+        .duplicate => return slotDuplicate(allocator, sess, st, audio_ok),
+        .edit => .edit,
+        .load => .load,
+        .save => .save,
+        .clear => .clear,
+        .clear_notes => .clear_notes,
+        .sheet => .sheet,
+        .osc => .osc,
+    };
+    slotVerb(allocator, sess, st, audio_ok, dlg, cfg, verb);
+}
+
 /// The picker's own keys, while it is up. It owns the keyboard: a menu
 /// that let the grid keep typing underneath would be a mode nobody
 /// could see the edge of.
@@ -8438,6 +8490,9 @@ fn opsKey(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
+    audio_ok: *bool,
+    dlg: *filedialog.FileDialog,
+    cfg: *configm.Config,
     k: anytype,
 ) bool {
     if (!st.ops_popup) return false;
@@ -8454,7 +8509,10 @@ fn opsKey(
         .Enter => {
             const sel = st.ops.selected() orelse return true;
             opsClose(st, false);
-            opsRun(allocator, sess, st, sel.op);
+            switch (sel.op) {
+                .block => |op| opsRun(allocator, sess, st, op),
+                .slot => |op| slotOpsRun(allocator, sess, st, audio_ok, dlg, cfg, op),
+            }
         },
         .Char => if (k.sequence.len == 1) st.ops.type_(k.sequence[0]),
         else => {},
@@ -10800,67 +10858,22 @@ fn applySeqEdit(sess: *Session, st: *hud.State, act: seqedit.Action, ek: seqedit
 
 /// Instrument-screen list cursor (jam keys are handled before dispatch —
 /// but only while the rack has entries; an empty rack lets every key
-/// through, so 'i'/'o' work and ENTER hits the LOAD button here).
+/// through, so 'i'/'o' work).
 fn insNav(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
     audio_ok: *bool,
     k: anytype,
-    dlg: *filedialog.FileDialog,
-    cfg: *configm.Config,
 ) bool {
-    // the rack has a VIRTUAL LAST SLOT (index == total): the button
-    // row — LEFT/RIGHT pick LOAD or NEW, ENTER fires it, and the jam
-    // piano yields all keys there so 'i'/'o' work too
-    // M27: "the end" is the END OF THE SECTION on screen, not of the
-    // whole concatenated index space.
-    const total = st.rackEnd();
-    if (st.ins_sel >= total) {
-        switch (k.type) {
-            .Left => {
-                st.rack_btn -|= 1;
-                return true;
-            },
-            .Right => {
-                st.rack_btn = @min(st.rack_btn + 1, @as(u8, @intCast(st.rackBtnCount() - 1)));
-                return true;
-            },
-            .Enter => {
-                // the SAME list the draw uses (s42): which buttons
-                // exist is the file mode's business, and an index
-                // switch here would drift the moment it changes
-                var bbuf: [hud.State.MAX_RACK_BTNS]hud.State.RackBtn = undefined;
-                const btns = st.rackButtons(&bbuf);
-                switch (btns[@min(st.rack_btn, btns.len - 1)]) {
-                    .import => dlg.openFor(.import, st.fileMode(), st.synthArms(), cfg),
-                    .iti => itiSeedOpen(st),
-                    .expand => rackExpandVerb(st),
-                    .shrink => rackShrinkVerb(st),
-                }
-                return true;
-            },
-            else => {},
-        }
-    }
-    // COPY and DELETE act on the HIGHLIGHTED instrument (m64: walking
-    // down to a button row could only ever copy the LAST one) — two
-    // keys the rack's piano does not want
+    // DUPLICATE and CLEAR act on the HIGHLIGHTED instrument — keys the
+    // rack's piano does not want, and `^P` prints them beside the verbs
+    // that have none
     if (k.type == .CtrlChar and k.sequence.len == 1 and k.sequence[0] == 'd') {
-        if (st.itiSelIdx() != null)
-            itiDuplicate(sess, st, audio_ok)
-        else if (st.smpSelIdx() != null)
-            smpDuplicate(sess, st, audio_ok)
-        else if (st.dustSelIdx()) |i|
-            patchDuplicate(allocator, sess, st, audio_ok, .dust, i)
-        else if (st.duskSelIdx()) |i|
-            patchDuplicate(allocator, sess, st, audio_ok, .dusk, i)
-        else
-            swiAddInstrument(allocator, sess, st, audio_ok, .{ .clone = st.ins_sel });
+        slotDuplicate(allocator, sess, st, audio_ok);
         return true;
     }
     if (k.type == .Backspace or k.type == .Delete) {
-        if (st.ins_sel >= total) return true; // the button row owns no instrument
         // M27, m64's two verbs. **BKSP = CLEAR**: the slot goes back to
         // blank and stays exactly where it is, so no other number moves
         // and nothing in the song is touched. **DEL = CLEAR+NOTES**,
@@ -10913,81 +10926,40 @@ fn insNav(
         }
     }
     // M27: every walk is INSIDE the section on screen — its first slot
-    // to its virtual button row.
+    // to its last. END is where the SONG ends: the last slot in use, so
+    // the first free one is a DOWN away (m64, XXXIV.2).
     const start = st.rackStart();
+    const last = st.rackLast();
     switch (k.type) {
         .Up => st.ins_sel = if (st.ins_sel > start) st.ins_sel - 1 else start,
-        .Down => {
-            if (st.ins_sel < total) st.ins_sel += 1; // total = the button
-        },
+        .Down => st.ins_sel = @min(st.ins_sel + 1, last),
         .PageUp => st.ins_sel = if (st.ins_sel >= start + 16) st.ins_sel - 16 else start,
-        .PageDown => st.ins_sel = @min(st.ins_sel + 16, total),
+        .PageDown => st.ins_sel = @min(st.ins_sel + 16, last),
         .Home => st.ins_sel = start,
-        .End => st.ins_sel = total,
+        .End => st.ins_sel = @min(start + st.secLastUsed(st.rackSec()), last),
         else => return false,
     }
     return true;
 }
 
-/// M27's [EXPAND]/[SHRINK], as the VIII refinements left them (m64):
-/// *"usually one starts with 0 instruments and then adds a few ... the
-/// only button below the list is an EXPAND +20 button. It will grow the
-/// visible list by 32 at a time. So we never show 255 entries and have a
-/// HUGE list."*
-///
-/// The step ROUNDS UP to the next multiple of `RACK_EXTENT_STEP` rather
-/// than adding one to wherever the content had pushed the extent, so the
-/// list always ends on a round address — after a SHRINK to `0B`, one
-/// press gives `1F` and not `2B`, and the hex column reads like a ruler.
-fn rackExpandVerb(st: *hud.State) void {
-    const sec = st.rackSec();
-    const slots = st.secSlots(sec);
-    var buf: [120]u8 = undefined;
-    if (!st.canExpand(sec)) {
-        // a chip at its rail still answers, with the number that says
-        // why there is nothing left to do
-        st.setStatus(std.fmt.bufPrint(&buf, "EXPAND: {s} already shows all {X:0>2} slots it has", .{
-            hud.secTag(sec), slots,
-        }) catch "");
-        return;
-    }
-    // WAS the cursor on the button? Asked BEFORE the extent moves: the
-    // list is about to grow past where it is standing, and afterwards
-    // the same test would answer no (s53's lesson in miniature — an
-    // offset measured against a base that just moved)
-    const on_button = st.ins_sel >= st.rackEnd();
-    st.rack_extent[@intFromEnum(sec)] = st.expandedExtent(sec);
-    rackExtentReceipt(st, sec, "EXPANDED", on_button);
-}
-
-/// ... and back to the size of the song. SHRINK cannot hide anything —
-/// `secShown` floors the extent at the content plus one ready slot — so
-/// the verb is safe by construction and the receipt names both numbers.
-fn rackShrinkVerb(st: *hud.State) void {
-    const sec = st.rackSec();
-    if (!st.canShrink(sec)) {
-        var buf: [120]u8 = undefined;
-        st.setStatus(std.fmt.bufPrint(&buf, "SHRINK: {s} is already the size of the song - {X:0>2} in use plus one ready slot", .{
-            hud.secTag(sec), st.secUsed(sec),
-        }) catch "");
-        return;
-    }
-    const on_button = st.ins_sel >= st.rackEnd();
-    st.rack_extent[@intFromEnum(sec)] = 0; // the floor does the rest
-    rackExtentReceipt(st, sec, "SHRUNK", on_button);
-}
-
-/// Both verbs say the same three numbers, and both leave the cursor ON
-/// the button: the list growing out from under you would swallow the
-/// next press, and pressing this one twice is the whole point. A SHRINK
-/// that pulled the list out from under a cursor standing past the new
-/// end brings it back to the button too.
-fn rackExtentReceipt(st: *hud.State, sec: hud.RackSec, verb: []const u8, on_button: bool) void {
-    if (on_button or st.ins_sel > st.rackEnd()) st.ins_sel = st.rackEnd();
-    var buf: [120]u8 = undefined;
-    st.setStatus(std.fmt.bufPrint(&buf, "{s}: {s} shows {X:0>2} of {X:0>2} slots ({X:0>2} in use)", .{
-        verb, hud.secTag(sec), st.secShown(sec), st.secSlots(sec), st.secUsed(sec),
-    }) catch "");
+/// DUPLICATE whatever slot the cursor is on: `^D` on the list, and `^P`'s
+/// row from anywhere on the page.
+fn slotDuplicate(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    audio_ok: *bool,
+) void {
+    if (st.itiSelIdx() != null)
+        itiDuplicate(sess, st, audio_ok)
+    else if (st.smpSelIdx() != null)
+        smpDuplicate(sess, st, audio_ok)
+    else if (st.dustSelIdx()) |i|
+        patchDuplicate(allocator, sess, st, audio_ok, .dust, i)
+    else if (st.duskSelIdx()) |i|
+        patchDuplicate(allocator, sess, st, audio_ok, .dusk, i)
+    else
+        _ = swiAddInstrument(allocator, sess, st, audio_ok, .{ .clone = st.ins_sel });
 }
 
 /// WHICH PAGE THE RACK JUST TURNED TO, and how full it is. Every arrival
@@ -11006,7 +10978,7 @@ fn rackSecReceipt(st: *hud.State, sec: hud.RackSec) void {
             .dusk => "K## DUSK PATCHES",
         },
         st.secUsed(sec),
-        st.secShown(sec),
+        st.secSlots(sec),
     }) catch "");
 }
 
@@ -11033,7 +11005,7 @@ fn rackSectionStep(st: *hud.State, dir: i8) bool {
         st.rack_sec = nxt;
         st.ins_focus = .rack;
         st.ins_scroll = 0;
-        st.ins_sel = @min(st.secBase(nxt) + st.sec_sel[@intCast(i)], st.rackEnd());
+        st.ins_sel = @min(st.secBase(nxt) + st.sec_sel[@intCast(i)], st.rackLast());
         rackSecReceipt(st, nxt);
         return true;
     }
@@ -11222,13 +11194,14 @@ const AddSrc = union(enum) {
     /// `from` is the source file's basename — the S## road shows it as
     /// the instrument's origin, the way a loaded .swi shows its file.
     /// `num` is its number there (0-based): it keeps it when that slot
-    /// is empty here (`insimport.slotFor`).
-    import: struct { inst: swinst.SwInstrument, from: []const u8, num: usize },
+    /// is empty here (`insimport.slotFor`). `chords` is this song's table
+    /// with the chord it brings in it; null = the table stays as it is.
+    import: struct { inst: swinst.SwInstrument, from: []const u8, num: usize, chords: ?[]const u8 = null },
 
     /// Where it lands in `bank`; null = no empty slot.
     fn slot(self: AddSrc, bank: []const swinst.SwInstrument) ?usize {
         return switch (self) {
-            .clone => insimport.slotFor(bank, bank.len), // the first empty one
+            .clone => insimport.firstBlank(bank),
             .import => |im| insimport.slotFor(bank, im.num),
         };
     }
@@ -11241,191 +11214,133 @@ const AddSrc = union(enum) {
     }
 };
 
+/// Answers the slot it landed in (in its own bank), or null when it did
+/// not — the reason is on the status line then.
 fn swiAddInstrument(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
     audio_ok: *bool,
     src: AddSrc,
-) void {
-    const rig: *swrig.SidRig = &sess.eng.sw_rig;
-    const sid_ok = sess.eng.sid_ok;
-    // (XXI.d: the Engine's, reached through the session — the parameter is gone)
+) ?usize {
     var buf: [96]u8 = undefined;
-    var inst = swiedit.blank();
-    switch (src) {
-        .import => |im| inst = im.inst,
-        .clone => |idx| {
+    const pool_n = sess.song.swi_pool.insts.len;
+    const inst: swinst.SwInstrument = switch (src) {
+        .import => |im| im.inst,
+        .clone => |idx| blk: {
             const base = st.sidBase();
             if (idx < base or idx >= st.insCount()) {
                 st.setStatus("COPY: select a SID instrument first");
-                return;
+                return null;
             }
             const i = idx - base;
-            inst = if (i < sess.song.swi_pool.insts.len)
-                sess.song.swi_pool.insts[i]
+            const from = if (i < pool_n)
+                &sess.song.swi_pool.insts[i]
             else
-                (sess.song.sw_module orelse return).instruments[i - sess.song.swi_pool.insts.len];
+                &(sess.song.sw_module orelse return null).instruments[i - pool_n];
+            // a copy of nothing changes nothing, so it owes no record
+            // and may not cost the device a stop (GOTCHAS § Undo)
+            if (from.isBlank()) {
+                st.setStatus("COPY: this slot is empty - nothing to duplicate");
+                return null;
+            }
+            break :blk from.*;
         },
-    }
+    };
     if (sessFileMode(sess) == .it) {
-        // defensive: the rack hides NEW in [IT] mode, but the rule
-        // holds on every road in
+        // defensive: an [IT] session shows no S## or W## list, but the
+        // rule holds on every road in
         st.setStatus("no SID instruments in [IT] - a SID chip on the PROJECT page makes this a duet (.zon)");
-        return;
+        return null;
     }
-    const to_bank = sess.song.sw_module != null;
-    if (to_bank) {
-        // decide, then move (GOTCHAS): the cap is SID-Wizard's own
-        // per-chip instrument memory, and since VIII.3b it IS the
-        // address space — "no blank slot left" is the same sentence
-        const sm = sess.song.sw_module.?;
-        if (sm.firstBlankInstrument() == null) {
-            st.setStatus(std.fmt.bufPrint(&buf, "bank full: {d} of {d} - a {d}SID SID-Wizard holds no more", .{
+    // decide, then move (GOTCHAS): WHERE IT LANDS is an import's own
+    // number when that is empty, anything else's the FIRST BLANK slot
+    // (VIII.3b), in either home. The cap is SID-Wizard's per-chip
+    // instrument memory and since VIII.3b it IS the address space, so "no
+    // blank slot left" is the same sentence.
+    const at = src.slot(swland.bankOf(sess.song)) orelse {
+        st.setStatus(if (sess.song.sw_module) |sm|
+            std.fmt.bufPrint(&buf, "bank full: {d} of {d} - a {d}SID SID-Wizard holds no more", .{
                 sm.instrumentCount(), sm.instruments.len, sm.chips(),
-            }) catch "bank full");
-            return;
-        }
-    } else if (sess.song.swi_pool.firstBlank() == null) {
-        st.setStatus(std.fmt.bufPrint(&buf, "SID pool full: all {d} S## slots hold an instrument", .{
-            sess.song.swi_pool.insts.len,
-        }) catch "SID pool full");
-        return;
+            }) catch "bank full"
+        else
+            std.fmt.bufPrint(&buf, "SID pool full: all {d} S## slots hold an instrument", .{pool_n}) catch "SID pool full");
+        return null;
+    };
+    var l = swland.Landing.init(allocator, sess.song);
+    defer l.deinit();
+    // the pool's ORIGIN LABEL: copied here = blank (nothing outside this
+    // session made it), imported = the module it came out of. The detail
+    // pane reads it; nothing resolves it (XVII).
+    const label: []const u8 = switch (src) {
+        .import => |im| im.from,
+        .clone => "",
+    };
+    l.add(sess.song, at, inst, label) catch {
+        st.setStatusImportant("COPY / IMPORT: out of memory - nothing landed");
+        return null;
+    };
+    switch (src) {
+        .import => |im| if (im.chords) |c| {
+            _ = l.putChords(sess.song, c); // the caller asked `chordsFit`
+        },
+        .clone => {},
     }
-    var name: []u8 = &.{};
-    if (!to_bank) {
-        // the pool's ORIGIN LABEL: copied here = blank (nothing outside
-        // this session made it), imported = the module it came out of.
-        // The detail pane reads it; nothing resolves it (XVII).
-        name = allocator.dupe(u8, switch (src) {
-            .import => |im| im.from,
-            else => "",
-        }) catch return;
-    }
+    landSw(sess, st, audio_ok, &l, switch (src) {
+        .import => .rack_import,
+        .clone => .rack_dup,
+    });
 
+    const to_bank = sess.song.sw_module != null;
+    st.landOnSlot(st.sidBase() + (if (to_bank) pool_n else 0) + at);
+    st.noteInsSelection(); // the next typed note stamps the newcomer
+    st.ins_focus = .editor;
+    st.swi_ed = .{};
+    swiedit.refocus(&st.swi_ed, &swland.bankOf(sess.song)[at]);
+    if (to_bank) {
+        st.setStatus(std.fmt.bufPrint(&buf, "W{X:0>2} {s} - this tune's own bank, saved with the .swm", .{
+            at + 1, src.verb(),
+        }) catch "new instrument");
+    } else {
+        insTextBegin(sess, st);
+        st.setStatus(std.fmt.bufPrint(&buf, "S{X:0>2} {s} - name it; it is saved with the project", .{
+            at + 1, src.verb(),
+        }) catch "new instrument");
+    }
+    return at;
+}
+
+/// A decided LANDING (swland.zig), into the song: the device-stopped
+/// cycle every rack verb runs, then its record — the slots, and the
+/// chords that came with them, as one `^Z`.
+fn landSw(sess: *Session, st: *hud.State, audio_ok: *bool, l: *swland.Landing, what: undo.Addr) void {
     sess.eng.stop();
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
-    // WHERE IT LANDED: an import on its source number when that is empty,
-    // anything else in the FIRST BLANK slot (VIII.3b), in either home
-    var landed: ?usize = null;
-    // XVII — the S## arrival is RECORDED (the same package the LOAD
-    // road pushes): the slot it lands in is blank, so one ^Z takes it
-    // back to blank. Packaged before the add, like every other `before`.
-    var before: ?[]u8 = null;
-    defer if (before) |b| allocator.free(b);
-    if (to_bank) {
-        const sm = sess.song.sw_module.?;
-        landed = src.slot(sm.instruments);
-        if (landed) |d| sm.instruments[d] = inst;
-    } else {
-        defer allocator.free(name); // `set` keeps its own copy
-        if (src.slot(sess.song.swi_pool.insts)) |d| {
-            before = packPoolSlot(allocator, sess, d);
-            if (sess.song.swi_pool.set(allocator, d, inst, name)) |_| {
-                landed = d;
-            } else |_| {}
-        }
-    }
+    l.commit(sess.song);
     graphBuild(sess);
     if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
         audio_ok.* = false;
     };
     st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
-    st.sid_pool = sess.song.swi_pool.insts;
-    st.sid_files = sess.song.swi_pool.names;
-    // THE MIXER's mirrors (M17) — the meters ride the frame loop
-    mixMirror(st, sess);
-    syncGlanceMirrors(sess, st);
-    publishFxGlances(sess, st); // the return strips' glances (XI.2)
-    for (0..sidrig.MAX_SIDS) |mci| st.mix_chip_pan[mci] = sess.song.rig.chips[mci].pan;
-    st.jam_ready = sid_ok and rig.jam.count() > 0;
+    syncRackMirrors(sess, st);
+    landedSw(sess, st, l, what);
+}
 
-    const at = landed orelse {
-        st.setStatus("NEW: out of memory");
-        return;
-    };
-    if (to_bank) {
-        const sm = sess.song.sw_module.?;
-        sess.swm_dirty = true;
-        sess.dirty = true; // creates are STICKY (the II.4 list)
-        st.dirty = true;
-        st.selectSlot(st.sidBase() + sess.song.swi_pool.insts.len + at);
-        st.noteInsSelection(); // the next typed note stamps the newcomer
-        st.ins_focus = .editor;
-        st.swi_ed = .{};
-        swiedit.refocus(&st.swi_ed, &sm.instruments[at]);
-        st.setStatus(std.fmt.bufPrint(&buf, "W{X:0>2} {s} - this tune's own bank, saved with the .swm", .{
-            at + 1, src.verb(),
-        }) catch "new instrument");
-        return;
-    }
-    pushPoolSet(allocator, sess, st, at, before);
-    sess.dirty = true; // creates are STICKY (the II.4 list)
+/// ... and its tail alone, for `applyOpen`, which runs a cycle of its own.
+/// No sticky `sess.dirty`: the record's counter carries the `*` (II.4).
+fn landedSw(sess: *Session, st: *hud.State, l: *const swland.Landing, what: undo.Addr) void {
+    if (sess.song.sw_module != null) sess.swm_dirty = true; // a W## lives in the .swm the save writes
+    st.chords_view = activeChords(sess);
+    l.record(&sess.undo, what, undoRun(st));
     st.dirty = true;
-    st.selectSlot(st.sidBase() + at);
-    st.noteInsSelection();
-    st.ins_focus = .editor;
-    st.swi_ed = .{};
-    swiedit.refocus(&st.swi_ed, &sess.song.swi_pool.insts[at]);
-    insTextBegin(sess, st);
-    st.setStatus(std.fmt.bufPrint(&buf, "S{X:0>2} {s} - name it; it is saved with the project", .{
-        at + 1, src.verb(),
-    }) catch "new instrument");
-}
-
-/// THE SLOT LAW's pool clear (M27): the slot goes back to a blank SW
-/// instrument and STAYS WHERE IT IS. No array surgery, so no S## below
-/// it changes number and every SD column's typed byte still means what
-/// it meant — which is the whole reason m64 asked for the block.
-///
-/// The ORIGIN LABEL goes with the body (VIII.3b): a cleared slot that
-/// kept its `.swi` name would advertise an instrument it no longer
-/// holds, on every screen that shows where a slot came from.
-/// XVII.A1 — ONE S## SLOT, PACKAGED FOR THE HISTORY: what it holds
-/// right now, in `rackDelRevert`'s own argument. A BLANK slot packages
-/// as a blank instrument and an empty label, which is exactly what
-/// restoring it has to produce — so "there was nothing here" needs no
-/// second shape.
-///
-/// No cell coordinates ride along: a LOAD does not touch the song, it
-/// changes what a number already typed into it SOUNDS like.
-fn packPoolSlot(allocator: std.mem.Allocator, sess: *const Session, idx: usize) ?[]u8 {
-    if (idx >= sess.song.swi_pool.insts.len) return null;
-    const inst = &sess.song.swi_pool.insts[idx];
-    const d = undo.RackDel{
-        .kind = .swi,
-        .at = @intCast(idx),
-        .cells_on = true,
-        .name = inst.nameTrim(),
-        .file = sess.song.swi_pool.names[idx],
-        .obj = std.mem.asBytes(inst),
-    };
-    return d.pack(allocator) catch null;
-}
-
-/// ... and the record itself, once the slot has been written. `before`
-/// is what `packPoolSlot` saw beforehand; the caller owns it.
-fn pushPoolSet(
-    allocator: std.mem.Allocator,
-    sess: *Session,
-    st: *hud.State,
-    idx: usize,
-    before: ?[]const u8,
-) void {
-    const b = before orelse return;
-    const after = packPoolSlot(allocator, sess, idx) orelse return;
-    defer allocator.free(after);
-    sess.undo.closeRun();
-    sess.undo.push(.rack, .rack_set, .{ .blob = b }, .{ .blob = after }, undoRun(st));
-    sess.undo.closeRun();
 }
 
 /// Open the .swi save dialog TARGETING SID slot `i` (offset past
 /// sidBase — pool or bank), name prefilled with the instrument's own.
-/// The target rides `st.swi_save_idx`: the SAVE button lives on the
-/// rack's button row, where ins_sel cannot carry it (s37). That button
-/// is the ONLY road here since s157 — F10/^S always save the song.
+/// The target rides `st.swi_save_idx` (s37). The slot's own [SAVE] and
+/// `^P`'s row are the only roads here since s157 — F10/^S always save the
+/// song.
 fn openSwiSaveDialog(
     sess: *Session,
     st: *hud.State,
@@ -11535,34 +11450,30 @@ fn swiEditChar(sess: *Session, st: *hud.State, ch: u8) bool {
     return false;
 }
 
-/// The ACTIVE chord table (s37): the module's when an .swm is present
-/// (its file is the truth), else the SESSION's own — the duet table
-/// m64's "NEW instrument shows no chord editor" catch commissioned.
+/// The ACTIVE chord table (s37), the module's or the session's own — the
+/// duet table m64's "NEW instrument shows no chord editor" catch
+/// commissioned. `swland` answers which.
 fn activeChords(sess: *const Session) []const u8 {
-    if (sess.song.sw_module) |sm| return sm.chords;
-    return sess.song.chords;
+    return swland.chordsOf(sess.song);
 }
 
-/// Publish an edited chord table into the active home. The module goes
-/// through setChords (the capacity contract); the session's inline
-/// buffer speaks the same publish discipline — the jam/hybrid chips
-/// re-read the slice every frame, so both are LIVE.
+/// Publish an edited chord table into the active home, LIVE.
 fn setActiveChords(sess: *Session, bytes: []const u8) bool {
-    if (sess.song.sw_module) |sm| {
-        if (!sm.setChords(bytes)) return false;
-        sess.swm_dirty = true;
-        return true;
-    }
-    if (bytes.len > swmod.CHORDS_CAP) return false;
-    if (bytes.len >= sess.song.chords.len) {
-        @memcpy(sess.song.chords_buf[0..bytes.len], bytes);
-        sess.song.chords = sess.song.chords_buf[0..bytes.len];
-    } else {
-        sess.song.chords = sess.song.chords_buf[0..bytes.len];
-        @memcpy(sess.song.chords_buf[0..bytes.len], bytes);
-    }
-    swmod.computeChordBases(sess.song.chords, &sess.song.chord_bases);
+    if (!swland.setChords(sess.song, bytes)) return false;
+    if (sess.song.sw_module != null) sess.swm_dirty = true;
     return true;
+}
+
+/// ... and an undo record's: the table goes back whole, and the cursor
+/// comes back inside it.
+fn restoreChords(sess: *Session, st: *hud.State, v: undo.Value) void {
+    const bytes = switch (v) {
+        .blob => |b| b,
+        else => return,
+    };
+    if (!setActiveChords(sess, bytes)) return;
+    const cv = chordedit.view(activeChords(sess), st.chord_ed.chord);
+    st.chord_ed.row = @min(st.chord_ed.row, cv.entries.len);
 }
 
 /// Does the CHORD FACE exist here? Since s37 every SID instrument
@@ -13095,16 +13006,11 @@ fn duskSlotSet(sess: *Session, st: *hud.State, slot: usize) void {
     }) catch "the DUSK slot");
 }
 
-/// The rack's `[+I##]` button, first half: OPEN THE PICKER (m64, the
-/// VIII refinements). *"It shall pick the FIRST EMPTY instrument. And
-/// when the button is pressed, a picker for all loaded samples is
-/// presented ... when there is NO empty instrument, or there is NO
-/// sample, then the button can be deactivated."*
-///
-/// The button IS drawn dim in both those cases; this is the other half
-/// of that rule — a dim chip still answers ENTER, with the reason. The
-/// alternative (a chip that does nothing at all) is the shape VIII.6
-/// found in the status bar: silence reads as a broken key.
+/// NEW FROM A SAMPLE, first half: OPEN THE PICKER (m64, the VIII
+/// refinements: *"It shall pick the FIRST EMPTY instrument ... a picker
+/// for all loaded samples is presented"*). `^P` on the I## list is its
+/// road since XXXIV.2; where it cannot run it answers with the reason —
+/// silence reads as a broken key.
 fn itiSeedOpen(st: *hud.State) void {
     const m = st.module orelse {
         st.setStatus("+I##: no IT module in this session");
@@ -13472,9 +13378,8 @@ const InsSlot = struct {
     }
 };
 
-/// ^D's own resolution order (insNav), so the two verbs can never
-/// disagree about which slot the cursor is on. The button row under a
-/// list names no slot (BKSP's rule there).
+/// ^D's own resolution order (`slotDuplicate`), so the two verbs can
+/// never disagree about which slot the cursor is on.
 fn insSlotHere(sess: *const Session, st: *const hud.State) ?InsSlot {
     if (st.ins_sel >= st.rackEnd()) return null;
     if (st.itiSelIdx()) |i| return .{ .fam = .instrument, .kind = .instrument, .idx = i };
@@ -14134,18 +14039,13 @@ fn rackDelRevert(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, d
             st.selectSlot(d.at);
         },
         .swi => {
-            if (d.obj.len != @sizeOf(swinst.SwInstrument)) return;
-            const inst = std.mem.bytesToValue(swinst.SwInstrument, d.obj[0..@sizeOf(swinst.SwInstrument)]);
-            sess.song.swi_pool.set(allocator, d.at, inst, d.file) catch return;
+            if (!swland.restore(allocator, sess.song, d)) return;
             if (sess.song.module) |m| restoreCoordCells(m, d);
             st.selectSlot(st.sidBase() + d.at);
         },
         .swm_inst => {
-            const sm = sess.song.sw_module orelse return;
-            if (d.obj.len != @sizeOf(swinst.SwInstrument)) return;
-            if (d.at >= sm.instruments.len) return;
-            sm.instruments[d.at] = std.mem.bytesToValue(swinst.SwInstrument, d.obj[0..@sizeOf(swinst.SwInstrument)]);
-            restoreSwmCoordRows(sm, d);
+            if (!swland.restore(allocator, sess.song, d)) return;
+            restoreSwmCoordRows(sess.song.sw_module.?, d);
             sess.swm_dirty = true;
             st.selectSlot(st.sidBase() + sess.song.swi_pool.insts.len + d.at);
         },
@@ -14264,7 +14164,7 @@ fn rackClearVerb(
         rackDeleteVerb(allocator, sess, st, audio_ok, .dusk, i, with_notes);
         return;
     }
-    if (st.ins_sel >= st.insCount()) return; // the button row owns no slot
+    if (st.ins_sel >= st.insCount()) return; // an empty rack
     if (st.itiSelIdx()) |i| {
         rackDeleteVerb(allocator, sess, st, audio_ok, .instrument, i, with_notes);
         return;
@@ -15118,17 +15018,17 @@ fn undoScope(st: *const hud.State) ?undo.Scope {
             // scope, however the cursor got there
             if (st.ins_focus == .chords) return .swm_chords;
             // XIII.b — a DUST PATCH is its own target, and it has to be
-            // asked BEFORE the button-row rule below: the D## section
+            // asked BEFORE the empty-rack rule below: the D## section
             // lives ABOVE `insCount()` in the rack's index space, so
-            // every one of its slots would otherwise read as the rack's
-            // own virtual button row.
+            // every one of its slots would otherwise read as no slot.
             if (st.dustSelIdx()) |i| return .{ .dust = @intCast(i) };
             // XIV — a DUSK patch, the same rule one bank over
             if (st.duskSelIdx()) |i| return .{ .dusk = @intCast(i) };
             // what the rack cursor NAMES decides, exactly as it decides
-            // which of the three editors the keys reach. The BUTTON ROW
-            // (and an empty rack) is the LIST's own stop, so it names
-            // THE RACK — the delete history's home (II.3).
+            // which of the three editors the keys reach. An empty rack
+            // names THE RACK — the delete history's home (II.3), which a
+            // slot with no history of its own reaches too
+            // (`undoScopeFor`).
             if (st.ins_sel >= st.insCount()) return .rack;
             if (st.itiSelIdx()) |i| return .{ .it_instrument = @intCast(i) };
             if (st.smpSelIdx()) |i| return .{ .sample = @intCast(i) };
@@ -15460,8 +15360,9 @@ fn applyUndoRecord(
                     else
                         _ = rackDelApply(allocator, sess, st, &d);
                 },
-                // XXXII: a PASTE is an overwrite too — the same restore
-                .rack_set, .rack_paste => {
+                // XXXII: a PASTE is an overwrite too, and since XXXIV.2 so
+                // are an IMPORT and a DUPLICATE — the same restore
+                .rack_set, .rack_paste, .rack_import, .rack_dup => {
                     const bytes = switch (v) {
                         .blob => |b| b,
                         else => return,
@@ -15469,6 +15370,8 @@ fn applyUndoRecord(
                     const d = undo.RackDel.unpack(bytes) orelse return;
                     rackDelRevert(allocator, sess, st, &d);
                 },
+                // the chords an import brought, in the same group (XXXIV.2)
+                .chords_all => restoreChords(sess, st, v),
                 else => return,
             }
         },
@@ -16226,13 +16129,7 @@ fn applyUndoRecord(
         // follows: clamp the chord row into the restored table.
         .swm_chords => {
             if (rec.addr != .chords_all) return;
-            const bytes = switch (v) {
-                .blob => |b| b,
-                else => return,
-            };
-            if (!setActiveChords(sess, bytes)) return;
-            const cv = chordedit.view(activeChords(sess), st.chord_ed.chord);
-            st.chord_ed.row = @min(st.chord_ed.row, cv.entries.len);
+            restoreChords(sess, st, v);
         },
         // THE TEMPO TABLE (s80): the chords' shape one table over —
         // whole blobs for the programs, the 2-byte pair per subtune —
@@ -16403,6 +16300,7 @@ fn groupNeedsCycle(recs: []const undo.Record) bool {
         if (r.addr == .pat_len or r.addr == .rack_del) return true;
         if (r.addr == .rack_set) return true; // XVII, rack_del's argument
         if (r.addr == .rack_paste) return true; // XXXII, the same restore
+        if (r.addr == .rack_import or r.addr == .rack_dup) return true; // XXXIV.2, and again
         if (r.addr == .pat_clear) return true; // VIII.5, the same swap
         if (r.addr == .pat_block) return true; // XII, the same swap again
         if (r.addr == .smp_data) return true; // M40, the PCM pointer swap
@@ -16669,7 +16567,6 @@ fn insJump(sess: *Session, st: *hud.State) bool {
                 st.dust_slot = @intCast(slot);
                 st.selectSlot(st.secBase(.dust) + byte - 1);
                 st.ins_focus = .rack;
-                st.rack_btn = 0;
                 st.toggleWork(.instruments);
                 const nm = sess.song.dust_bank[byte - 1].nameTrim();
                 st.setStatus(std.fmt.bufPrint(&sb, "D{X:0>2}{s}{s} on DUST{d} - TAB back to the pattern", .{
@@ -16699,7 +16596,6 @@ fn insJump(sess: *Session, st: *hud.State) bool {
                 st.dusk_slot = @intCast(slot);
                 st.selectSlot(st.secBase(.dusk) + byte - 1);
                 st.ins_focus = .rack;
-                st.rack_btn = 0;
                 st.toggleWork(.instruments);
                 const nm = sess.song.dusk_bank[byte - 1].nameTrim();
                 st.setStatus(std.fmt.bufPrint(&sb, "K{X:0>2}{s}{s} on DUSK{d} - TAB back to the pattern", .{
@@ -16760,7 +16656,6 @@ fn insJump(sess: *Session, st: *hud.State) bool {
             // doc names this jump as a caller; it just never was one.
             st.selectSlot(idx);
             st.ins_focus = .rack; // the piano, not the field grid
-            st.rack_btn = 0;
             st.toggleWork(.instruments);
             // the receipt says WHERE you are and how to get back — the
             // jump is one-way by design, so the way back is on screen
@@ -18383,12 +18278,10 @@ fn importAudition(
 /// ENTER in the picker: the instrument lands here, and the chord it
 /// arps over comes with it when +CHORDS says so.
 ///
-/// ORDER MATTERS. The chord is published FIRST — it is a live publish
-/// (setActiveChords, no device cycle), and the instrument's rewritten
-/// byte $08 must have something to name by the time it can be played.
-/// Which is also why the BANK's ceiling is checked before either
-/// moves: a refused instrument that had already grown the chord table
-/// would leave a chord nothing plays behind.
+/// THE TWO ARE ONE LANDING (XXXIV.2): the chord goes in with the
+/// instrument that names it, or neither does — a refused instrument that
+/// had already grown the chord table would leave a chord nothing plays
+/// behind — and one `^Z` takes back both.
 fn applyImport(
     allocator: std.mem.Allocator,
     sess: *Session,
@@ -18443,15 +18336,18 @@ fn applyImport(
     var nbuf: [96]u8 = undefined;
     var note: []const u8 = "";
     var loud = false;
+    var inst = plan.inst;
+    var chords: ?[]const u8 = null;
     if (plan.chords) |bytes| {
-        if (setActiveChords(sess, bytes)) {
-            sess.dirty = true;
-            st.chords_view = activeChords(sess);
+        if (swland.chordsFit(sess.song, bytes.len)) {
+            chords = bytes;
             note = std.fmt.bufPrint(&nbuf, " + chord {X:0>2} -> {X:0>2}", .{
                 plan.chord_src.?, plan.chord_dst.?,
             }) catch "";
         } else {
-            // a foreign table the capacity contract cannot vouch for
+            // a foreign table the capacity contract cannot vouch for: the
+            // instrument lands as authored, naming the source's number
+            inst = from.*;
             note = std.fmt.bufPrint(&nbuf, " - chord {X:0>2} STAYED BEHIND (this table is read-only)", .{
                 plan.chord_src.?,
             }) catch "";
@@ -18479,39 +18375,86 @@ fn applyImport(
         }
     }
 
-    // WHERE IT WILL LAND, asked before the add — the same `.len` rot
-    // one floor down: this read the two arrays' LENGTHS either side of
-    // the call and named the newcomer by the length afterwards, which
-    // was the append law. Neither array has grown since VIII.3b, so the
-    // tag was never built and the chord clause below it never reached
-    // the screen. The destination is `insimport.slotFor`'s, the same
-    // answer `swiAddInstrument` lands on.
-    const num = st.import.sel;
-    const bank_dest = if (sess.song.sw_module) |sm| insimport.slotFor(sm.instruments, num) else null;
-    const pool_dest = insimport.slotFor(sess.song.swi_pool.insts, num);
-    swiAddInstrument(allocator, sess, st, audio_ok, .{
-        .import = .{ .inst = plan.inst, .from = sess.importName(), .num = num },
-    });
+    const at = swiAddInstrument(allocator, sess, st, audio_ok, .{
+        .import = .{ .inst = inst, .from = sess.importName(), .num = st.import.sel, .chords = chords },
+    }) orelse return; // it did not land: the reason is on the line
     if (note.len == 0) return; // swiAddInstrument's own receipt stands
 
-    // it landed (or it did not — then the failure receipt stands too,
-    // which is why the slot is READ BACK instead of assumed)
-    var tag: []const u8 = "";
     var tbuf: [8]u8 = undefined;
-    if (sess.song.sw_module) |sm| {
-        if (bank_dest) |d| {
-            if (!sm.instruments[d].isBlank())
-                tag = std.fmt.bufPrint(&tbuf, "W{X:0>2}", .{d + 1}) catch "";
-        }
-    } else if (pool_dest) |d| {
-        if (!sess.song.swi_pool.insts[d].isBlank())
-            tag = std.fmt.bufPrint(&tbuf, "S{X:0>2}", .{d + 1}) catch "";
-    }
-    if (tag.len == 0) return;
+    const tag = std.fmt.bufPrint(&tbuf, "{c}{X:0>2}", .{
+        @as(u8, if (sess.song.sw_module != null) 'W' else 'S'), at + 1,
+    }) catch "";
     const line = std.fmt.bufPrint(&buf, "{s} IMPORTED {s}{s}", .{
         tag, from.nameTrim(), note,
     }) catch "IMPORTED";
     if (loud) st.setStatusImportant(line) else st.setStatus(line);
+}
+
+/// IMPORT ALL (m64, s181b): the picked tune's instruments, all of them, in
+/// one landing and under one `^Z` — which slots, and what happens to the
+/// chords, is `swland.importAll`'s. No picker: the receipt says what kept
+/// its number and what found no room.
+fn applyImportAll(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    audio_ok: *bool,
+    path: []const u8,
+) void {
+    var buf: [160]u8 = undefined;
+    const base = std.fs.path.basename(path);
+    if (insimport.refusal(.swm, sessFileMode(sess), sessArms(sess))) |why| {
+        st.setStatusImportant(why);
+        return;
+    }
+    const src = loadSwmFile(allocator, path) catch |err| {
+        st.setStatusImportant(std.fmt.bufPrint(&buf, "IMPORT ALL FAILED: {s} ({})", .{ base, err }) catch "IMPORT ALL FAILED");
+        return;
+    };
+    defer src.deinit();
+    var l = swland.Landing.init(allocator, sess.song);
+    defer l.deinit();
+    const r = swland.importAll(&l, sess.song, src, base) catch {
+        st.setStatusImportant("IMPORT ALL: out of memory - nothing landed");
+        return;
+    };
+    if (r.plan.landed == 0) {
+        st.setStatusImportant(if (r.plan.left == 0)
+            std.fmt.bufPrint(&buf, "IMPORT ALL: {s} has no instruments", .{base}) catch "IMPORT ALL: nothing to take"
+        else
+            "IMPORT ALL REFUSED: every slot holds an instrument - BKSP clears one");
+        return;
+    }
+    landSw(sess, st, audio_ok, &l, .rack_import);
+
+    // the LIST keeps the cursor, on the first of them: one ^Z from there
+    // takes the import back
+    st.text_edit = false;
+    st.ins_focus = .rack;
+    const pool_n = sess.song.swi_pool.insts.len;
+    st.landOnSlot(st.sidBase() + (if (sess.song.sw_module != null) pool_n else 0) + r.first);
+    st.noteInsSelection();
+    swiedit.refocus(&st.swi_ed, &swland.bankOf(sess.song)[r.first]);
+
+    var mb: [48]u8 = undefined;
+    const moved: []const u8 = if (r.plan.moved == 0)
+        " - every number kept"
+    else
+        std.fmt.bufPrint(&mb, " - {d} got a new number", .{r.plan.moved}) catch "";
+    var nb: [48]u8 = undefined;
+    const left: []const u8 = if (r.plan.left == 0)
+        ""
+    else
+        std.fmt.bufPrint(&nb, " - {d} STAYED BEHIND, no free slot", .{r.plan.left}) catch "";
+    var cb: [48]u8 = undefined;
+    const stuck: []const u8 = if (r.stuck == 0)
+        ""
+    else
+        std.fmt.bufPrint(&cb, " - {d} chords had no room", .{r.stuck}) catch "";
+    const line = std.fmt.bufPrint(&buf, "IMPORTED {d}{s}{s}{s} - ^Z takes it back", .{
+        r.plan.landed, moved, left, stuck,
+    }) catch "IMPORTED ALL - ^Z takes it back";
+    if (r.plan.left > 0 or r.stuck > 0) st.setStatusImportant(line) else st.setStatus(line);
 }
 
 /// ENTER on a SAMPLE in the picker (V.3): the PCM lands in this song's
@@ -18578,7 +18521,7 @@ fn applyImportSample(
 
     sess.dirty = true; // imports are STICKY (the II.4 list)
     st.dirty = true;
-    st.selectSlot(st.itInsCount() + n - 1);
+    st.landOnSlot(st.itInsCount() + n - 1);
     st.noteInsSelection(); // the next typed note stamps the newcomer
     st.ins_focus = .editor;
     st.smp_ed = .{};
@@ -18734,7 +18677,7 @@ fn applyImportPatch(
     // road's own tail, one bank over. The gate above is what makes
     // this safe: the family is armed, so the rack section exists and
     // `secBase` addresses a row that is really there.
-    st.selectSlot(switch (ref.fam) {
+    st.landOnSlot(switch (ref.fam) {
         .dust => st.secBase(.dust) + dest,
         .dusk => st.secBase(.dusk) + dest,
     });
@@ -19055,40 +18998,22 @@ fn applyOpen(
             sess.song.adoptSwmChips(); // X.2: the module names its chips
         },
         .swi => append: {
-            if (sess.song.sw_module != null) {
-                // THE BANK RULE (s41; [CO] included since s42): into
-                // the FIRST BLANK slot, so no ins byte already typed
-                // moves — m64's no-renumbering rule. The per-slot LOAD
-                // names its own destination (VIII.3b).
-                const sm = sess.song.sw_module.?;
-                const at = if (slotDest(sess, st, .bank)) |d| blk: {
-                    if (d >= sm.instruments.len) break :append;
-                    sm.instruments[d] = new_swi.?;
-                    break :blk d;
-                } else sm.addInstrument(new_swi.?) orelse break :append;
-                imported_w = @intCast(at + 1);
-                sess.swm_dirty = true;
-                sess.dirty = true; // creates are STICKY (the II.4 list)
-                break :append;
-            }
+            defer if (new_swi_name) |n| allocator.free(n);
+            const to_bank = sess.song.sw_module != null;
             // THE PER-SLOT LOAD names its own destination (VIII.3b);
-            // without one the newcomer takes the first blank slot.
-            defer allocator.free(new_swi_name.?);
-            const dest = slotDest(sess, st, .pool) orelse
-                sess.song.swi_pool.firstBlank() orelse break :append;
-            // XVII — AND IT IS UNDOABLE. Loading onto an occupied S##
-            // used to destroy what stood there with no record at all;
-            // the old slot is the `before` side now, and one ^Z brings
-            // the instrument back with its origin label.
-            const before = packPoolSlot(allocator, sess, dest);
-            defer if (before) |b| allocator.free(b);
-            sess.song.swi_pool.set(allocator, dest, new_swi.?, new_swi_name.?) catch break :append;
-            pushPoolSet(allocator, sess, st, dest, before);
-            // the instrument lives in the project now, so the project
-            // has changed (before XVII the `.zon` only gained a path,
-            // and only when the pool grew)
-            sess.dirty = true;
-            imported_s = dest;
+            // without one the newcomer takes the FIRST BLANK slot, in the
+            // module's bank when there is one (THE BANK RULE, s41; [CO]
+            // included since s42), so no ins byte already typed moves.
+            const dest = slotDest(sess, st, if (to_bank) .bank else .pool) orelse
+                insimport.firstBlank(swland.bankOf(sess.song)) orelse break :append;
+            // ... AND IT IS UNDOABLE, over an occupied slot too: XVII's
+            // rule for the S## pool, the W## bank's since XXXIV.2
+            var l = swland.Landing.init(allocator, sess.song);
+            defer l.deinit();
+            l.add(sess.song, dest, new_swi.?, new_swi_name orelse "") catch break :append;
+            l.commit(sess.song);
+            landedSw(sess, st, &l, .rack_set);
+            if (to_bank) imported_w = @intCast(dest + 1) else imported_s = dest;
         },
         .wav => {
             var pcm = new_wav.?;
@@ -21968,7 +21893,7 @@ fn projNav(
                         st.confirm_seed_until = st.frame_no + hud.CONFIRM_FRAMES;
                         st.setStatusImportant(std.fmt.bufPrint(&sbuf, "INSTRUMENT MODE, no I## yet - ENTER again seeds I01-I{X:0>2}, one per sample", .{m.sampleCount()}) catch "INSTRUMENT MODE - ENTER again seeds I## 1:1");
                     } else if (m.instrumentCount() == 0) {
-                        st.setStatus("INSTRUMENT MODE - no I## yet: [+I##] on the instruments page makes one");
+                        st.setStatus("INSTRUMENT MODE - no I## yet: CTRL+P on the I## list makes one from a sample");
                     } else {
                         st.setStatus(std.fmt.bufPrint(&sbuf, "INSTRUMENT MODE - the ins column names I## ({d} back in play)", .{m.instrumentCount()}) catch "INSTRUMENT MODE");
                     }
@@ -21976,10 +21901,6 @@ fn projNav(
                     m.flags.instruments = false;
                     sess.dirty = true;
                     st.dirty = true;
-                    // the rack's button row just lost [+I##]: a focus may
-                    // be standing on the slot that stopped being drawn
-                    if (st.rack_btn >= st.rackBtnCount())
-                        st.rack_btn = @intCast(st.rackBtnCount() - 1);
                     if (m.instrumentCount() > 0) {
                         st.setStatus(std.fmt.bufPrint(&sbuf, "SAMPLE MODE - {d} I## parked, not deleted (saved with the file; switch back anytime)", .{m.instrumentCount()}) catch "SAMPLE MODE - I## parked, not deleted");
                     } else {
@@ -22696,8 +22617,13 @@ fn runSession(
                             } else if (dlg.ctx == .import) {
                                 // THE IMPORT (s45): this file is read for
                                 // parts, not opened — nothing about the
-                                // session changes until ENTER in the picker
-                                openImportPicker(allocator, sess, &st, dlg.pickedPath());
+                                // session changes until ENTER in the picker,
+                                // and IMPORT ALL (XXXIV.2) has none
+                                if (dlg.whole) {
+                                    applyImportAll(allocator, sess, &st, &audio_ok, dlg.pickedPath());
+                                    player_inst = sess.eng.player;
+                                    sw_player = sess.eng.sw_player;
+                                } else openImportPicker(allocator, sess, &st, dlg.pickedPath());
                             } else {
                                 applyOpen(allocator, sess, &st, &audio_ok, dlg.pickedPath());
                                 player_inst = sess.eng.player;
@@ -23142,7 +23068,13 @@ fn runSession(
                     // it takes the WHOLE keyboard, which is what lets it
                     // spend bare letters on a filter while the grid
                     // underneath keeps every letter it owns
-                    if (opsKey(allocator, sess, &st, k)) continue;
+                    if (opsKey(allocator, sess, &st, &audio_ok, &dlg, &cfg, k)) {
+                        // an instrument's verbs rebuild the graph (the
+                        // undo arm's rule): the loop's mirrors follow
+                        player_inst = sess.eng.player;
+                        sw_player = sess.eng.sw_player;
+                        continue;
+                    }
                     // ... and XXIV's SYSTEM CLIPBOARD picker, the same mold
                     if (clipKey(FE, fe, allocator, sess, &st, &km, k)) continue;
                     // ... and its twin on the SWM song face (s72)
@@ -23519,9 +23451,8 @@ fn runSession(
                     // 'i'/'o' reach the dialogs from EVERY row, because
                     // the piano no longer shadows them. The old
                     // always-on rack piano and the strip/syn jam
-                    // islands (s28, XIII.b) died into this one law; the
-                    // LOAD button row and the empty rack still let
-                    // every key through, exactly as before
+                    // islands (s28, XIII.b) died into this one law; an
+                    // empty rack still lets every key through
                     // (`jamSelPlayable` keeps them out). A printable
                     // that is no piano key falls through to the keymap
                     // — SPACE toggles back, ;/' walk the rack, [ ]
@@ -23736,7 +23667,7 @@ fn runSession(
                                 duskEditNav(sess, &st, &audio_ok, k))) or
                             (st.ins_focus == .chords and chordNav(sess, &st, k)) or
                             (st.ins_focus == .rack and
-                                insNav(allocator, sess, &st, &audio_ok, k, &dlg, &cfg)),
+                                insNav(allocator, sess, &st, &audio_ok, k)),
                         .visualizer => vizNav(&st, k),
                         .project => projNav(allocator, &st, sess, &dlg, &cfg, &audio_ok, model, k),
                         .mixer => mixerNav(sess, &st, player_inst, k),
@@ -24103,14 +24034,15 @@ fn runSession(
                             },
                             // ONE ACTION, THE PAGE PICKS THE TARGET (the
                             // s65 rule `chan_mute` already follows): on
-                            // the grid it is the BLOCK's ops, on the SWM
+                            // the grid it is the BLOCK's ops, on the
+                            // instruments page the SLOT's, on the SWM
                             // song face the list of what a sequence row
-                            // may be. Both are "the command list for
+                            // may be. All are "the command list for
                             // what is under the cursor".
                             .pattern_ops => if (st.page() == .song_swm)
                                 seqPickHere(&st)
                             else
-                                opsOpen(&st),
+                                opsOpen(sess, &st),
                             // XXIV THE SYSTEM CLIPBOARD: the same verbs
                             // through the OS — ALT+V lists them, and each
                             // has its chord. The internal clip is untouched.
@@ -24460,7 +24392,7 @@ fn runSession(
                             .octave_up => st.jam_octave = @min(st.jam_octave + 1, 7),
                             // IT's ;/' — move the jam/entry instrument
                             // without leaving the page (clamped to the
-                            // real rack, never the LOAD button slot)
+                            // real rack)
                             .ins_prev, .ins_next => {
                                 const total = st.insCount();
                                 if (total > 0) {
@@ -25049,14 +24981,11 @@ fn runSession(
         // `clampRackScroll`, which counts in the rows the list actually
         // draws; the dump path runs the same call)
         {
-            // ins_sel may sit ONE past the SECTION: its button row.
-            // THE RACK'S END, not the instrument space's (XIII.b): D##
-            // lives above `insCount()`, so clamping to that number
-            // dragged every DUST selection onto the button slot on the
-            // very next frame — the cursor moved, the pane fell back to
-            // a card, and the key that had just worked read as broken.
-            const rack_total = st.rackEnd();
-            if (st.ins_sel > rack_total) st.ins_sel = rack_total;
+            // THE RACK'S LAST SLOT, not the instrument space's (XIII.b):
+            // D## lives above `insCount()`, so clamping to that number
+            // dragged every DUST selection off its list on the very next
+            // frame, and the key that had just worked read as broken.
+            st.ins_sel = @min(st.ins_sel, st.rackLast());
             // XVIII: in the rows the pane REALLY has. The scope's band
             // takes them off the BOTTOM, so a clamp counting the whole
             // terminal let the selection walk under the beam — the
@@ -25064,7 +24993,7 @@ fn runSession(
             // (m64: *"the list view is not aware that the screen
             // height has changed for it"*).
             const pane_h = st.oscPaneH(cols, rows);
-            st.clampRackScroll(insview.listHeight(pane_h, &st));
+            st.clampRackScroll(insview.listHeight(pane_h));
             // XVIII.h — and every viewport on the DETAIL side counts in
             // the pane's OWN rows too. Not the scrolled ones: a face
             // that fits is exactly a face the pane never scrolls, and

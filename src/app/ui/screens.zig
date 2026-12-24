@@ -492,16 +492,12 @@ pub fn zoneJump(
     return .{ .idx = first, .zone = z };
 }
 
-// --------------------------------------------------- the wrapped button row
-
 // --------------------------------------------------- THE SLOT'S VERBS
 //
 // VIII.3b, m64's ask: *"the user chooses a sample by number and THERE
 // can do: CLEAR, LOAD SAMPLE, SAVE."* Under THE SLOT LAW a slot is a
 // permanent address, so the verbs that act on ONE of them belong on the
-// detail pane beside s39's `[SAVE]` — not on the rack's bottom button
-// row, where you are standing on no slot at all (which is exactly why
-// COPY and DELETE were kept off it in s45).
+// detail pane beside s39's `[SAVE]`, where you are standing on one.
 //
 // The VOCABULARY lives here, once, because three editors wear it: the
 // SWI header grid, the sample grid and the I## grid. Each of those owns
@@ -520,9 +516,7 @@ pub const SlotBtn = enum {
     /// XVIII.h: show or hide THE SCOPE. The odd one out — it acts on
     /// the PAGE and not on the slot — and it is here because that is
     /// where the hand already is: the band shows what the keyboard
-    /// plays, which is the slot this pane is standing on. m64 moved it
-    /// off the rack's button row for exactly the reason LOAD and SAVE
-    /// left it in VIII.3b: down there you are standing on no slot.
+    /// plays, which is the slot this pane is standing on.
     osc,
     /// XXXI THE WAV SHEET: this instrument rendered as a multisample
     /// wav (16/32 keys in equal slices, for the M8 or a DAW). The first
@@ -580,68 +574,6 @@ pub fn slotBtnWidth(btns: []const SlotBtn) usize {
     var w: usize = 0;
     for (btns) |b| w += b.width();
     return w -| 1; // the last chip's trailing space is not needed (V.2b)
-}
-
-/// Where one chip in a wrapped row of them lands.
-pub const Chip = struct { row: u8 = 0, x: u16 = 0 };
-
-/// Lay fixed-width chips left to right into `w` columns, wrapping when
-/// the next one would not fit; returns how many ROWS that took and
-/// fills `out` with each chip's place.
-///
-/// The rack's button row got a fourth button in s45 and stopped fitting
-/// its 22-column pane. Both the DRAW and `insview.listHeight` need this
-/// answer, and a hint drawn on a row a list also ends on is a bug this
-/// repo has already shipped once (GOTCHAS, s25) — so the geometry is one
-/// function, tested here, rather than two walks that agree today.
-///
-/// V.2b, landed in the VIII refinements: a chip's width carries the
-/// SPACE that follows it, and that space belongs BETWEEN chips — the one
-/// that ENDS a row does not need it. Counting it cost a whole row
-/// whenever the block came out one column over, which is exactly what
-/// `[EXPAND +20] [SHRINK]` does at the rack's 21.
-pub fn wrapChips(widths: []const usize, w: usize, out: []Chip) usize {
-    var rows: usize = 1;
-    var x: usize = 0;
-    for (widths, 0..) |cw, i| {
-        if (x > 0 and x + (cw -| 1) > w) {
-            rows += 1;
-            x = 0;
-        }
-        if (i < out.len) out[i] = .{ .row = @intCast(rows - 1), .x = @intCast(x) };
-        x += cw;
-    }
-    return rows;
-}
-
-/// The same, in GROUPS: every group starts on a fresh row and wraps
-/// inside itself.
-///
-/// The rack's row has two of them since the VIII refinements — the verbs
-/// that FILL slots, and the pair that decides how far the list is
-/// OPENED. `[EXPAND +20]` and `[SHRINK]` are one question with two
-/// answers, so a wrap that put them on different rows (which the packing
-/// alone will do the moment the first group is one chip shorter) would
-/// read as two unrelated buttons.
-pub fn wrapChipGroups(
-    widths: []const usize,
-    group_lens: []const usize,
-    w: usize,
-    out: []Chip,
-) usize {
-    var rows: usize = 0;
-    var at: usize = 0;
-    for (group_lens) |n| {
-        if (n == 0) continue;
-        const end = @min(at + n, widths.len);
-        if (at >= end) break;
-        const took = wrapChips(widths[at..end], w, if (at < out.len) out[at..] else out[0..0]);
-        var i = at;
-        while (i < @min(end, out.len)) : (i += 1) out[i].row += @intCast(rows);
-        rows += took;
-        at = end;
-    }
-    return @max(rows, 1);
 }
 
 test "THE ZONES: two halves on the grid, three on the console, and it wraps" {
@@ -705,52 +637,6 @@ test "THE SLOT'S VERBS: the two sets, and what they cost in columns" {
     }
     try t.expectEqual(SlotBtn.sheet, RARE_BTNS[0]);
     try t.expect(SHEET_HINT.len <= 53);
-}
-
-test "wrapChips: the rack's own button row" {
-    var out: [4]Chip = @splat(.{});
-    // [LOAD] [NEW] [+I##] = 7 + 6 + 7, the row s42 shipped: it fits 21
-    try t.expectEqual(@as(usize, 1), wrapChips(&.{ 7, 6, 7 }, 21, &out));
-    try t.expectEqual(@as(u16, 13), out[2].x);
-    // V.2b: with [IMPORT] (9) it still takes two rows, but THREE of the
-    // four now share the first one — the third chip ends the row, so its
-    // trailing space is not spent (7+6+9-1 = 21 exactly)
-    try t.expectEqual(@as(usize, 2), wrapChips(&.{ 7, 6, 9, 7 }, 21, &out));
-    try t.expectEqual(Chip{ .row = 0, .x = 0 }, out[0]);
-    try t.expectEqual(Chip{ .row = 0, .x = 7 }, out[1]);
-    try t.expectEqual(Chip{ .row = 0, .x = 13 }, out[2]);
-    try t.expectEqual(Chip{ .row = 1, .x = 0 }, out[3]);
-    // [IT] keeps its single row: LOAD + I##
-    try t.expectEqual(@as(usize, 1), wrapChips(&.{ 7, 7 }, 21, &out));
-    // a chip wider than the pane still gets a row of its own, never a
-    // division by zero or an infinite wrap
-    try t.expectEqual(@as(usize, 2), wrapChips(&.{ 7, 40 }, 21, &out));
-    try t.expectEqual(@as(usize, 1), wrapChips(&.{}, 21, &out));
-}
-
-test "wrapChipGroups: the extent pair keeps its own row" {
-    var out: [4]Chip = @splat(.{});
-    // the instrument-mode row: [IMPORT] [+I##] / [EXPAND +20] [SHRINK].
-    // Both groups fit their own line, and the pair lands together
-    try t.expectEqual(@as(usize, 2), wrapChipGroups(&.{ 9, 7, 13, 9 }, &.{ 2, 2 }, 21, &out));
-    try t.expectEqual(Chip{ .row = 0, .x = 0 }, out[0]);
-    try t.expectEqual(Chip{ .row = 0, .x = 9 }, out[1]);
-    try t.expectEqual(Chip{ .row = 1, .x = 0 }, out[2]);
-    try t.expectEqual(Chip{ .row = 1, .x = 13 }, out[3]);
-    // [EXPAND +20] [SHRINK] is 21 columns to the character — the whole
-    // reason the trailing space stopped counting
-    try t.expectEqual(@as(usize, 1), wrapChips(&.{ 13, 9 }, 21, &out));
-    // the sample page has one chip in the first group; ungrouped packing
-    // costs the same two rows but pulls EXPAND up beside IMPORT and
-    // strands SHRINK alone, which is the reading the grouping prevents
-    try t.expectEqual(@as(usize, 2), wrapChipGroups(&.{ 9, 13, 9 }, &.{ 1, 2 }, 21, &out));
-    try t.expectEqual(Chip{ .row = 1, .x = 0 }, out[1]);
-    try t.expectEqual(Chip{ .row = 1, .x = 13 }, out[2]);
-    try t.expectEqual(@as(usize, 2), wrapChips(&.{ 9, 13, 9 }, 21, &out));
-    try t.expectEqual(Chip{ .row = 0, .x = 9 }, out[1]); // ... EXPAND, pulled up
-    try t.expectEqual(Chip{ .row = 1, .x = 0 }, out[2]); // ... SHRINK, stranded
-    // an empty group is skipped, not a row of nothing
-    try t.expectEqual(@as(usize, 1), wrapChipGroups(&.{ 13, 9 }, &.{ 0, 2 }, 21, &out));
 }
 
 // Closing the .swm while standing on its face must not leave the cursor

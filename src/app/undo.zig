@@ -66,9 +66,9 @@ pub const Scope = union(enum) {
     /// for every rack delete, ON PURPOSE: strict LIFO means each
     /// delete package unwinds in exactly the world it was made in
     /// (no package ever needs renumbering by a later delete). The
-    /// cursor reaches it from the rack's button row / an empty rack —
-    /// and ^Z on a rack slot with no history of its own falls through
-    /// to here (main.zig's rule).
+    /// cursor reaches it from any slot on the list with no history of
+    /// its own (main.zig's rule), and from an empty rack. An import, a
+    /// duplicate and a loaded `.swi` record here too.
     rack,
     project, // the cockpit
     /// THE MIXER (M17) — one scope for the whole console, exactly as
@@ -228,6 +228,13 @@ pub const Addr = union(enum) {
     /// of these: the target slot first, then every P## it filled — so
     /// `^Z`, which walks a group in reverse, ends on the target.
     rack_paste,
+    /// XXXIV.2 — an IMPORT and a DUPLICATE of a SID-Wizard instrument:
+    /// `rack_set`'s package and apply again, under the names of what they
+    /// were. An import that brings chords, and IMPORT ALL with every slot
+    /// it fills, is ONE GROUP led by a `chords_all` in this same scope —
+    /// the table is part of the gesture, and one `^Z` takes both.
+    rack_import,
+    rack_dup,
     /// THE SAMPLE SURGERY's save (M40, `.sample` scope): the whole
     /// `itf.Sample` struct verbatim as a blob BOTH ways — the arena
     /// never frees, so the old PCM pointer inside stays valid and a
@@ -235,8 +242,9 @@ pub const Addr = union(enum) {
     /// edit road). STRUCTURAL: the apply swaps the pointer the audio
     /// thread's voices walk, so it rides the device-stopped cycle.
     smp_data,
-    /// The WHOLE packed chord table (IV.4, `.swm_chords` scope), as a
-    /// blob both ways — every structural chord edit moves the bases,
+    /// The WHOLE packed chord table (IV.4, `.swm_chords` scope — or
+    /// `.rack`, when an import brought chords with it), as a blob both
+    /// ways — every structural chord edit moves the bases,
     /// so there is no patch smaller than the table, and at ≤ 255
     /// bytes the table is small. LIVE (setChords, no cycle).
     chords_all,
@@ -1292,6 +1300,8 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
         .rack_del => "DELETE",
         .rack_set => "LOAD",
         .rack_paste => "PASTE",
+        .rack_import => "IMPORT",
+        .rack_dup => "DUPLICATE",
         .chords_all => "CHORDS",
         .tempo_all => "PROGRAMS",
         .tempo_pair => |s| std.fmt.bufPrint(buf, "SUBT {d}", .{s + 1}) catch "SUBTUNE",
@@ -1608,7 +1618,7 @@ pub fn describeIn(scope: ?Scope, rec: Record, buf: []u8) []const u8 {
         },
         // ... and an overwrite's names BOTH sounds, because what makes
         // it worth a record is the one that was standing there
-        .rack_set, .rack_paste => blk: {
+        .rack_set, .rack_paste, .rack_import, .rack_dup => blk: {
             const to = RackDel.unpack(valText(rec.after)) orelse
                 break :blk std.fmt.bufPrint(buf, "{s}", .{where}) catch where;
             var sb: [4]u8 = undefined;
