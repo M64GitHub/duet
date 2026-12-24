@@ -2665,6 +2665,23 @@ pub fn drawFooterTag(
     return x;
 }
 
+/// ... and on the pages `^P` has a list for (XXXIV.2b), with that key in
+/// front of it. The longest that clears the hint: both, both short, the page's
+/// own words, the key alone.
+pub fn drawCommandsTag(c: *TextCanvas, tag: []const u8, left_len: usize, tw: usize) void {
+    const ALL = "^P ALL commands";
+    const SHORT = "^P ALL";
+    var buf: [80]u8 = undefined;
+    if (tag.len > 0) {
+        for ([_][]const u8{ ALL, SHORT }) |key| {
+            const both = std.fmt.bufPrint(&buf, "{s}  {s}", .{ key, tag }) catch continue;
+            if (drawFooterTag(c, both, left_len, tw) != null) return;
+        }
+    }
+    for ([_][]const u8{ tag, ALL, SHORT }) |one|
+        if (drawFooterTag(c, one, left_len, tw) != null) return;
+}
+
 pub fn drawText(c: *TextCanvas, st: *const State) void {
     const w = c.w;
     const h = c.h;
@@ -4252,7 +4269,9 @@ pub fn drawNewSwPopup(c: *TextCanvas, st: *const State) void {
 /// itself unnecessary.
 pub fn drawOpsPopup(c: *TextCanvas, st: *const State, km: *const kb_mod.Keymap) void {
     if (!st.ops_popup) return;
-    const w: usize = if (st.ops.on == null) opspick.BLOCK_W else opspick.SLOT_W;
+    const w: usize = if (st.ops.place != null)
+        opspick.PLACE_W
+    else if (st.ops.on == null) opspick.BLOCK_W else opspick.SLOT_W;
     const filter = st.ops.filter();
     const n = st.ops.count();
     const max_vis = c.h -| 9;
@@ -4263,7 +4282,9 @@ pub fn drawOpsPopup(c: *TextCanvas, st: *const State, km: *const kb_mod.Keymap) 
     const y0 = (c.h - h) / 2;
 
     var tbuf: [64]u8 = undefined;
-    const title = if (st.ops.on == null) blockScope(st, &tbuf) else slotScope(st, &tbuf);
+    const title = if (st.ops.place != null)
+        st.ops.title()
+    else if (st.ops.on == null) blockScope(st, &tbuf) else slotScope(st, &tbuf);
     widgets.frame(c, x0, y0, w, h, title);
 
     const scroll = @min(st.ops.scroll, n -| vis);

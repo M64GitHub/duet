@@ -626,35 +626,33 @@ pub fn hint(cur: Cursor, ctx: Ctx, w: usize, buf: []u8) []const u8 {
         // and the line was RE-CUT to fit — at 120 columns the old one ran
         // three characters off the right edge and lost "…from here"
         return if (wide)
-            (std.fmt.bufPrint(rest, "ORDER: 0-F sets the pattern \x01 '+' skip \x01 '-' end \x01 " ++
-                "'n' repeats \x01 {s} \x01 DEL drops \x01 F7 plays from here", .{n_does}) catch
-                "ORDER: 0-F sets the pattern")
+            (std.fmt.bufPrint(rest, "0-F pattern \x01 '+' skip \x01 '-' end \x01 n repeat \x01 {s} \x01 " ++
+                "DEL delete \x01 F7 from here \x01 ^P ALL", .{n_does}) catch
+                "0-F pattern \x01 ^P ALL")
         else
-            (std.fmt.bufPrint(rest, "ORDER: 0-F=pattern  '+' skip  '-' end  " ++
-                "n repeat  {s}  DEL drop", .{n_does}) catch
-                "ORDER: 0-F=pattern  '+' skip  '-' end");
+            (std.fmt.bufPrint(rest, "0-F pattern  '+' skip  '-' end  n repeat  {s}  DEL  ^P ALL", .{n_does}) catch
+                "0-F pattern  ^P ALL");
     }
     // a CHIP row has one field and its own units — say the gesture, and
     // say the one thing this row still cannot do, in plain words
     if (onChip(cur, ctx))
         return if (wide)
-            "SID CHIP: Shift+left/right moves it 5 \x01 Shift+up/down a whole step \x01 " ++
-                "L / M / R put it hard left, centre, right"
+            "SID CHIP PAN: SHIFT+arrows 5 / a step \x01 L M R left centre right \x01 ENTER next stop \x01 ^P ALL"
         else
-            "SID CHIP: Shift+arrows move it \x01 L/M/R hard left, centre, right";
+            "SID CHIP PAN: SHIFT+arrows \x01 L M R \x01 ENTER next stop \x01 ^P ALL";
     return switch (cur.field) {
         .vol => if (wide)
-            "CHANNEL VOL: 0-64, the level this column sits at in the mix  -  digits type, Shift+arrows nudge"
+            "CHANNEL VOL 0-64: the song's own level \x01 digits, SHIFT+arrows \x01 ^M mute \x01 ^P ALL"
         else
-            "CHANNEL VOL 0-64: digits type, Shift+arrows nudge",
+            "CHANNEL VOL 0-64: digits, SHIFT+arrows \x01 ^M mute \x01 ^P ALL",
         .pan => if (wide)
-            "CHANNEL PAN: 0-64 across the field  -  L / M / R put it hard left, centre, right  -  S surround"
+            "CHANNEL PAN 0-64: digits, SHIFT+arrows \x01 L M R left centre right \x01 S surround \x01 ^M mute \x01 ^P ALL"
         else
-            "CHANNEL PAN 0-64: L/M/R hard left, centre, right  -  S surround",
+            "CHANNEL PAN 0-64: L M R left centre right \x01 S surround \x01 ^P ALL",
         .mute => if (wide)
-            "MUTE: ENTER silences this column and gives it back  -  the notes are untouched either way"
+            "CHANNEL MUTE: ENTER, or ^M from any field \x01 the notes stay as they are \x01 ^P ALL"
         else
-            "MUTE: ENTER silences this column and gives it back",
+            "CHANNEL MUTE: ENTER, or ^M from any field \x01 ^P ALL",
     };
 }
 
@@ -987,4 +985,26 @@ test "s169: UP past ORD 00 lands on the strip's ruler, which scrolls and gives t
     clamp(&c, CTX);
     try t.expect(!c.on_ruler);
     try t.expectEqual(@as(usize, 0), c.strip_off);
+}
+
+test "XXXIV.2b: every hint of the page names ^P and fits the row it is drawn on" {
+    var buf: [192]u8 = undefined;
+    for ([_]usize{ 80, 100, 120 }) |w| {
+        // the page hands over the room it has: the window less 4
+        for ([_]?u8{ 0x03, null }) |nu| {
+            const ctx = Ctx{ .n_orders = 6, .n_pcm = 4, .n_chips = 1, .next_unused = nu };
+            var c = Cursor{};
+            const o = hint(c, ctx, w - 4, &buf);
+            try t.expect(o.len <= w - 4 and std.mem.endsWith(u8, o, "^P ALL"));
+            c.panel = .channels;
+            for ([_]ChanField{ .vol, .pan, .mute }) |f| {
+                c.field = f;
+                const h = hint(c, ctx, w - 4, &buf);
+                try t.expect(h.len <= w - 4 and std.mem.endsWith(u8, h, "^P ALL"));
+            }
+            c.col = 4; // the chip
+            const h = hint(c, ctx, w - 4, &buf);
+            try t.expect(h.len <= w - 4 and std.mem.endsWith(u8, h, "^P ALL"));
+        }
+    }
 }

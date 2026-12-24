@@ -6,13 +6,20 @@
 //! is a cursor and a filter, and everything here is movy-free so it tests
 //! from the app's root.
 //!
-//! ONE BODY, TWO LISTS. `State.on` says where the cursor stood when it
+//! ONE BODY, THREE LISTS. `State.on` says where the cursor stood when it
 //! opened: null = the pattern grid (the BLOCK's verbs), else which of the
 //! six instrument lists (the SLOT's). The draw, the filter, the walk and
 //! the keys never ask which. Inside a SID instrument's table, or on a chord,
 //! `State.part` says which one (XXXIV.3c): COPY and PASTE are that one's
 //! there, with their keys, and the whole instrument's stand under them
 //! without one, because the keys would take the table.
+//!
+//! On SONG, SWM SONG, MIXER and MIXER FX (XXXIV.2b) `State.place` says what
+//! is under the cursor, and there **a row IS a key of its page**: picking it
+//! presses that key (`Press`), so no row can print one key and do another.
+//! Which rows a place shows is asked of the page's own reducer when the list
+//! opens (`ui/pageops.zig`): a row whose key would only refuse is not there,
+//! because a picker row that refuses teaches nothing.
 //!
 //! THREE RULES CARRY THE WHOLE DESIGN:
 //!
@@ -36,6 +43,8 @@
 const std = @import("std");
 const kb = @import("keymap.zig");
 const undo = @import("../undo.zig");
+const seqpick = @import("seqpick.zig");
+const seqedit = @import("seqedit.zig");
 const Part = @import("tabclip.zig").Part;
 
 /// Which instrument list the cursor stands on — the six the rack has, in
@@ -44,7 +53,7 @@ pub const List = undo.RackKind;
 
 /// What the picker can run. The ones with a key beside them are the same
 /// verb the key runs — one implementation, two roads.
-pub const Op = union(enum) { block: Block, slot: Slot };
+pub const Op = union(enum) { block: Block, slot: Slot, press: Press };
 
 /// ... on the grid
 pub const Block = enum {
@@ -88,6 +97,79 @@ pub const Slot = enum {
     osc,
 };
 
+/// ... and on the pages whose rows are keys: the key to press there.
+pub const Press = union(enum) {
+    enter,
+    shift_enter,
+    insert,
+    delete,
+    char: u8,
+    /// ALT+INS, SWM SONG's whole row
+    row_again,
+    /// the keymap's own two: `play_resume` and `chan_mute`
+    play_here,
+    mute,
+
+    /// The keymap action behind it, where a key layout may move the key ...
+    fn act(self: Press) ?kb.Action {
+        return switch (self) {
+            .play_here => .play_resume,
+            .mute => .chan_mute,
+            else => null,
+        };
+    }
+
+    /// ... and the page's own key as a row prints it.
+    fn name(comptime self: Press) []const u8 {
+        return switch (self) {
+            .enter => "ENTER",
+            .shift_enter => "SHIFT+ENTER",
+            .insert => "INS",
+            .delete => "DEL",
+            .char => |c| &[1]u8{c},
+            .row_again => "ALT+INS",
+            .play_here, .mute => "",
+        };
+    }
+};
+
+/// What stands under the cursor on those pages.
+pub const Place = enum {
+    // SONG
+    order,
+    chan,
+    chip,
+    // SWM SONG: a phrase, a jump, any other row; the row that ends the
+    // track, as an END or as a jump (and every cell below it, where the
+    // track's keys mean that row); the SUBTUNE line's two halves; the TEMPO
+    // pane
+    sw_phrase,
+    sw_jump,
+    sw_fx,
+    sw_end,
+    sw_end_jump,
+    sw_subtune,
+    sw_tempo,
+    sw_prog,
+    // MIXER: a strip, by what the row is
+    mx_level, // a channel's VOL, any PAN
+    mx_sw, // MUTE, SOLO
+    mx_fader,
+    mx_eq,
+    mx_out_fader, // MASTER's two: it has no mute
+    mx_out_eq,
+    mx_comp,
+    mx_lim,
+    // MIXER FX
+    fx_send,
+    fx_unit,
+    fx_ret, // LEVEL
+    fx_ret_meter,
+    fx_ret_sw, // MUTE, SOLO
+    fx_ret_eq,
+};
+const Places = std.EnumSet(Place);
+
 pub const Entry = struct {
     op: Op,
     name: []const u8,
@@ -105,10 +187,15 @@ pub const Entry = struct {
     on: Lists = ALL,
     /// Where on such a list or in its editor.
     at: At = .any,
+    /// The places that may offer it (the pages whose rows are keys).
+    in: Places = .{},
 
     /// The key as the row prints it; empty = it has none.
     pub fn keyLabel(self: *const Entry, km: *const kb.Keymap) []const u8 {
-        return if (self.act) |a| km.label(a) else self.key;
+        const a = self.act orelse return self.key;
+        // MUTE's first key is ENTER on a terminal without the kitty
+        // protocol, so its row names the other one too
+        return if (a == .chan_mute) km.labelAll(a) else km.label(a);
     }
 };
 
@@ -140,6 +227,7 @@ const NOT_SYNTH = SYNTH.complement();
 /// longest sentence needs.
 pub const BLOCK_W: usize = 62;
 pub const SLOT_W: usize = 66;
+pub const PLACE_W: usize = 62;
 
 /// THE GRID'S LIST.
 pub const BLOCK_ROWS = [_]Entry{
@@ -203,6 +291,97 @@ pub const SLOT_ROWS = [_]Entry{
     .{ .op = .{ .slot = .osc }, .name = "OSCILLOSCOPE", .act = .osc_toggle, .desc = "look at the sound while you play it" },
 };
 
+fn set(comptime l: []const Place) Places {
+    return Places.initMany(l);
+}
+const SW_BODY = set(&.{ .sw_phrase, .sw_jump, .sw_fx });
+const SW_LAST = set(&.{ .sw_end, .sw_end_jump });
+const SW_ROW = SW_BODY.unionWith(SW_LAST);
+const MX_MUTE = set(&.{ .mx_level, .mx_sw, .mx_fader, .mx_eq });
+const FX_RET = set(&.{ .fx_ret, .fx_ret_meter, .fx_ret_sw, .fx_ret_eq });
+
+fn row(comptime in: Places, comptime p: Press, name: []const u8, desc: []const u8) Entry {
+    return .{ .op = .{ .press = p }, .in = in, .name = name, .act = p.act(), .key = comptime p.name(), .desc = desc };
+}
+
+/// THE PAGES' LIST (XXXIV.2b), m64's trial: the row itself first, then what
+/// it may become. The keys are printed by `row`, never typed here.
+pub const PLACE_ROWS = [_]Entry{
+    // ---- SONG, the order list
+    row(set(&.{.order}), .enter, "OPEN PATTERN", "edit the pattern this position plays"),
+    row(set(&.{.order}), .play_here, "PLAY FROM HERE", "start the song at this position"),
+    row(set(&.{.order}), .{ .char = 'n' }, "REPEAT", "insert the same pattern once more"),
+    row(set(&.{.order}), .{ .char = 'N' }, "INSERT UNUSED PATTERN", "the first one no position plays, after this one"),
+    row(set(&.{.order}), .delete, "DELETE", "remove this position, the rest moves up"),
+    row(set(&.{.order}), .{ .char = '+' }, "SKIP MARK  +++", "this position plays nothing, the song goes on"),
+    row(set(&.{.order}), .{ .char = '-' }, "END MARK  ---", "the song ends here"),
+    // ---- SONG, CHANNELS
+    row(set(&.{.chan}), .mute, "MUTE / UNMUTE", "saved in the song (ENTER on the MUTE field)"),
+    row(set(&.{ .chan, .chip }), .{ .char = 'l' }, "PAN LEFT", "hard left"),
+    row(set(&.{ .chan, .chip }), .{ .char = 'm' }, "PAN CENTER", "the middle"),
+    row(set(&.{ .chan, .chip }), .{ .char = 'r' }, "PAN RIGHT", "hard right"),
+    row(set(&.{.chan}), .{ .char = 's' }, "SURROUND", "IT's surround: the right side inverted"),
+    row(set(&.{.chip}), .enter, "NEXT PAN STOP", "step through the chip's stereo places"),
+    // ---- SWM SONG
+    row(set(&.{.sw_phrase}), .enter, "OPEN PHRASE", "edit the phrase under the cursor"),
+    row(set(&.{ .sw_jump, .sw_end_jump }), .enter, "FOLLOW JUMP", "go to the row or subtune it names"),
+    row(SW_ROW, .shift_enter, "OPEN WHOLE ROW", "every track's phrase of this row, on the grid"),
+    row(SW_ROW, .play_here, "PLAY FROM HERE", "start all tracks at this row"),
+    row(SW_BODY, .{ .char = 'n' }, "REPEAT", "insert this entry once more"),
+    row(SW_LAST, .{ .char = 'n' }, "INSERT PHRASE 01", "above the track's last row"),
+    row(SW_ROW, .row_again, "REPEAT WHOLE ROW", "every track's entry of this row once more, under it"),
+    row(SW_BODY, .{ .char = 'N' }, "INSERT UNUSED PHRASE", "the first one this subtune does not play"),
+    row(SW_LAST, .{ .char = 'N' }, "INSERT UNUSED PHRASE", "above the end: the first one this subtune does not play"),
+    row(SW_BODY, .delete, "DELETE", "remove this entry, the rest moves up"),
+} ++ KIND_ROWS ++ [_]Entry{
+    row(set(&.{.sw_tempo}), .enter, "FUNKTEMPO ON / OFF", "two tempos that alternate, row by row"),
+    row(set(&.{ .sw_subtune, .sw_tempo }), .{ .char = 'n' }, "NEW SUBTUNE", "one more set of order lists"),
+    row(set(&.{.sw_prog}), .enter, "INSERT ROW BELOW", "one more tempo after this one"),
+    row(set(&.{.sw_prog}), .insert, "INSERT ROW ABOVE", "one more tempo before this one"),
+    row(set(&.{.sw_prog}), .delete, "DELETE ROW", "remove this tempo, the rest moves up"),
+    // ---- MIXER
+    row(set(&.{ .mx_fader, .mx_out_fader }), .{ .char = 'b' }, "FADER ON / OFF", "off: the strip passes at 0 dB"),
+    row(set(&.{ .mx_eq, .mx_out_eq }), .{ .char = 'b' }, "EQ ON / OFF", "all three bands of this strip"),
+    row(set(&.{.mx_comp}), .{ .char = 'b' }, "COMPRESSOR ON / OFF", "on the whole mix"),
+    row(set(&.{.mx_lim}), .{ .char = 'b' }, "LIMITER ON / OFF", "on the whole mix"),
+    row(MX_MUTE, .{ .char = 'm' }, "MUTE / UNMUTE", "this strip"),
+    row(MX_MUTE, .{ .char = 's' }, "SOLO ON / OFF", "this strip alone (more than one can be on)"),
+    row(set(&.{ .mx_level, .mx_fader, .mx_eq, .mx_out_fader, .mx_out_eq, .mx_comp, .mx_lim }), .{ .char = '0' }, "RESET VALUE", "this row back to its neutral value"),
+    // ---- MIXER FX
+    row(set(&.{.fx_send}), .enter, "SEND ON / OFF", "0, and back to the amount it had"),
+    row(set(&.{.fx_send}), .{ .char = 'a' }, "SAME AMOUNT ON ALL STRIPS", "copy this send's amount to every strip"),
+    row(set(&.{ .fx_unit, .fx_ret }), .{ .char = 'b' }, "UNIT ON / OFF", "off: the effect stops and costs nothing"),
+    row(set(&.{.fx_ret_meter}), .enter, "METER IN / OUT", "what goes into the unit, or what comes back"),
+    row(set(&.{.fx_ret_eq}), .{ .char = 'b' }, "EQ ON / OFF", "all three bands of this return"),
+    row(set(&.{.fx_send}).unionWith(FX_RET), .{ .char = 'm' }, "MUTE / UNMUTE", "this strip"),
+    row(set(&.{.fx_send}).unionWith(FX_RET), .{ .char = 's' }, "SOLO ON / OFF", "this strip alone (more than one can be on)"),
+    row(set(&.{.fx_unit}), .{ .char = 's' }, "ALL RETURNS ALONE", "only what the four units give back"),
+    row(set(&.{ .fx_unit, .fx_ret, .fx_ret_eq }), .{ .char = '0' }, "RESET VALUE", "this row back to its default"),
+};
+
+/// What an orderlist row may become, out of `seqpick`'s one table: a kind
+/// that ends a track on the row that does, any other kind on every row, with
+/// its other sentence where it lands above the end.
+const KIND_ROWS = blk: {
+    var out: [2 * seqpick.ENTRIES.len]Entry = undefined;
+    var n: usize = 0;
+    for (seqpick.ENTRIES) |e| {
+        const o = e.ops orelse continue;
+        const p = Press{ .char = e.key[0] };
+        if (!seqedit.kindIsTerminal(e.kind)) {
+            out[n] = row(SW_BODY, p, o.name, o.desc);
+            n += 1;
+        }
+        out[n] = row(SW_LAST, p, o.name, if (seqedit.kindIsTerminal(e.kind)) o.desc else o.above);
+        n += 1;
+    }
+    const done = out[0..n].*;
+    break :blk done;
+};
+
+/// Which of `PLACE_ROWS` a place shows right now.
+pub const Live = std.StaticBitSet(PLACE_ROWS.len);
+
 /// Does this entry match what has been typed? Case-insensitive
 /// substring on the NAME, because that is what people type at a filter
 /// box, and an empty filter matches everything.
@@ -221,6 +400,12 @@ pub const State = struct {
     on: ?List = null,
     /// ... and the table or chord of a SID instrument it was opened in.
     part: ?Part = null,
+    /// A page whose rows are keys: what the cursor stood on, the rows that
+    /// would do something there, and the title that names it.
+    place: ?Place = null,
+    live: Live = Live.initEmpty(),
+    title_buf: [64]u8 = undefined,
+    title_len: usize = 0,
     sel: usize = 0,
     scroll: usize = 0,
     filter_buf: [16]u8 = @splat(0),
@@ -234,18 +419,24 @@ pub const State = struct {
         return self.filter_buf[0..self.filter_len];
     }
 
+    pub fn title(self: *const State) []const u8 {
+        return self.title_buf[0..self.title_len];
+    }
+
     fn rows(self: *const State) []const Entry {
+        if (self.place != null) return &PLACE_ROWS;
         return if (self.on == null) &BLOCK_ROWS else &SLOT_ROWS;
     }
 
-    fn shows(self: *const State, e: *const Entry) bool {
+    fn shows(self: *const State, e: *const Entry, i: usize) bool {
+        if (self.place != null and !self.live.isSet(i)) return false;
         if (self.on) |l| if (!e.on.contains(l) or !e.at.holds(self.part)) return false;
         return matches(e.*, self.filter());
     }
 
     pub fn count(self: *const State) usize {
         var n: usize = 0;
-        for (self.rows()) |*e| n += @intFromBool(self.shows(e));
+        for (self.rows(), 0..) |*e, i| n += @intFromBool(self.shows(e, i));
         return n;
     }
 
@@ -253,8 +444,8 @@ pub const State = struct {
     /// ONE place the list and the cursor agree on what "row 3" means.
     pub fn nth(self: *const State, i: usize) ?Entry {
         var n: usize = 0;
-        for (self.rows()) |*e| {
-            if (!self.shows(e)) continue;
+        for (self.rows(), 0..) |*e, k| {
+            if (!self.shows(e, k)) continue;
             if (n == i) return e.*;
             n += 1;
         }
@@ -299,7 +490,7 @@ pub const State = struct {
 const t = std.testing;
 
 test "XII: every op the picker lists is reachable and described" {
-    for ([_][]const Entry{ &BLOCK_ROWS, &SLOT_ROWS }) |rows| {
+    for ([_][]const Entry{ &BLOCK_ROWS, &SLOT_ROWS, &PLACE_ROWS }) |rows| {
         for (rows) |e| {
             try t.expect(e.name.len > 0);
             // the UI-explains-itself rule, as a test: a row with no
@@ -479,5 +670,56 @@ test "XXXIV.2: the filter on each instrument list" {
             for (word) |ch| no.type_(ch);
             try t.expectEqual(@as(usize, 0), no.count());
         }
+    }
+}
+
+test "XXXIV.2b: every row of a page prints the key it presses, and its sentence fits" {
+    const km = kb.default();
+    for (&PLACE_ROWS) |*e| {
+        try t.expect(e.in.count() > 0);
+        try t.expect(e.desc.len <= PLACE_W - 6);
+        const lab = e.keyLabel(&km);
+        try t.expect(e.name.len + lab.len + 8 <= PLACE_W);
+        switch (e.op.press) {
+            .char => |c| try t.expectEqualStrings(&.{c}, lab),
+            .play_here => try t.expectEqualStrings(km.label(.play_resume), lab),
+            .mute => try t.expectEqualStrings("^M ALT+F9", lab),
+            .row_again => try t.expectEqualStrings("ALT+INS", lab),
+            else => try t.expect(lab.len >= 3),
+        }
+    }
+    // no place offers one key twice, or two rows of one name
+    for (std.enums.values(Place)) |p| {
+        var any = false;
+        for (&PLACE_ROWS, 0..) |*a, i| {
+            if (!a.in.contains(p)) continue;
+            any = true;
+            for (PLACE_ROWS[i + 1 ..]) |b| {
+                if (!b.in.contains(p)) continue;
+                try t.expect(!std.meta.eql(a.op.press, b.op.press));
+                try t.expect(!std.mem.eql(u8, a.name, b.name));
+            }
+        }
+        try t.expect(any);
+    }
+}
+
+test "XXXIV.2b: the kinds stand in one table, and say so where they land above the end" {
+    for (seqpick.ENTRIES) |e| {
+        const ends = seqedit.kindIsTerminal(e.kind);
+        var body: usize = 0;
+        var last: usize = 0;
+        for (&PLACE_ROWS) |r| {
+            if (r.op.press != .char or r.op.press.char != e.key[0]) continue;
+            if (r.in.contains(.sw_phrase)) body += 1;
+            if (r.in.contains(.sw_end)) {
+                last += 1;
+                try t.expectEqual(!ends, std.mem.startsWith(u8, r.desc, "above the end: "));
+            }
+        }
+        // a phrase is typed, so it has no row; an END, a JUMP and a SUBTUNE
+        // JUMP only ever go on the row that ends the track
+        try t.expectEqual(@as(usize, @intFromBool(e.kind != .pattern and !ends)), body);
+        try t.expectEqual(@as(usize, @intFromBool(e.kind != .pattern)), last);
     }
 }

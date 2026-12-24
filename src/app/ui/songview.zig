@@ -813,12 +813,12 @@ fn footer(c: *TextCanvas, st: *const hud.State, ctx: ?ordedit.Ctx) void {
         (if (x.has_channels)
             // the \u{25b8} line under the list already ends with "F7 plays
             // from here", so this one names the crossing and stops
-            "LEFT/RIGHT cross to the channels"
+            "LEFT/RIGHT to the channels"
         else
             "widen the window for the channel table")
     else
         "the order list";
-    _ = hud.drawFooterTag(c, tag, 1 + st.keyHint().len, tw);
+    hud.drawCommandsTag(c, tag, 1 + st.keyHint().len, tw);
 }
 
 // ------------------------------------------------------------------ tests

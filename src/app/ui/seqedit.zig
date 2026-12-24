@@ -533,15 +533,12 @@ pub fn hint(seq: []const u8, pos: usize, ctx: Ctx, w: usize, buf: []u8) []const 
         ) catch "this track has ended - ENTER lists what to add";
     };
     return switch (step.entry) {
-        // `^P`, NOT ENTER (m64, s75). On a cell that already names a
-        // phrase ENTER keeps its own verb — it opens that phrase on the
-        // grid — so `seqPickerWanted` says no here and the picker is
-        // `^P`'s alone. The line had been promising a key that does
-        // something else on the very row it is drawn under.
+        // the keys that edit it; the line above says what opens it and
+        // names `^P`, which lists all of them (XXXIV.2b)
         .pattern => if (wide)
-            "0-F set the phrase  -  t/v/s seq-FX, '+' section mark  -  n repeat, N new, DEL drop"
+            "0-F phrase  t v s seq-FX  '+' separator  n repeat  ALT+INS repeat ROW  N unused  DEL delete"
         else
-            "0-F=phrase  t/v/s FX  '+' mark  n/N/DEL  ^P lists special",
+            "0-F phrase  t v s FX  '+' line  n repeat  ALT+INS repeat ROW  N  DEL",
         .transpose => if (wide)
             "TRANSPOSE: digits set the amount, 't' flips the sign, Shift+arrows count through zero"
         else
@@ -861,6 +858,10 @@ test "hint: one line per kind, and the ragged-end signpost names the row" {
     try t.expect(std.mem.startsWith(u8, hint(&SEQ, 6, CTX, 80, &buf), "JUMP"));
     const past = hint(&SEQ, 20, CTX, 80, &buf);
     try t.expect(std.mem.indexOf(u8, past, "006") != null);
-    // the narrow pattern line fits an 80-column window beside the frame
-    try t.expect(hint(&SEQ, 0, CTX, 80, &buf).len <= 76);
+    // the pattern line fits its window beside the frame, at both widths
+    for ([_]usize{ 80, 100 }) |w| {
+        const h = hint(&SEQ, 0, CTX, w, &buf);
+        try t.expect(h.len <= w - 4);
+        try t.expect(std.mem.indexOf(u8, h, "ALT+INS repeat ROW") != null);
+    }
 }

@@ -36,17 +36,56 @@ pub const Entry = struct {
     /// row says.
     key: []const u8,
     desc: []const u8,
+    /// The same kind as a row of `^P`'s list (XXXIV.2b), which has a page of
+    /// other rows beside it and so a shorter name and sentence. null = not
+    /// there: a phrase is typed.
+    ops: ?Ops = null,
 };
 
+pub const Ops = struct {
+    name: []const u8,
+    desc: []const u8,
+    /// ... and on the row that ENDS a track, where it lands above that row.
+    /// A kind that ends a track replaces the end and has no such sentence.
+    above: []const u8 = "",
+};
+
+/// THE ONE TABLE of what an orderlist row may be: ENTER's own list below,
+/// and the kinds in `^P`'s (`opspick.PLACE_ROWS`).
 pub const ENTRIES = [_]Entry{
     .{ .kind = .pattern, .name = "PHRASE", .key = "0-F", .desc = "a phrase plays here, then the list moves on" },
-    .{ .kind = .transpose, .name = "TRANSPOSE", .key = "t", .desc = "semitones, from the next phrase on ('t' again flips the sign)" },
-    .{ .kind = .volume, .name = "MAIN VOLUME", .key = "v", .desc = "this chip's level 0-15, from the next row on" },
-    .{ .kind = .tempo, .name = "TRACK TEMPO", .key = "s", .desc = "frames per row for THIS track, from the next row on" },
-    .{ .kind = .jump, .name = "JUMP", .key = "j", .desc = "the track loops back to a row - one of the two ways to end one" },
-    .{ .kind = .subtune, .name = "SUBTUNE JUMP", .key = "u", .desc = "hand the track over to another subtune" },
-    .{ .kind = .separator, .name = "SEPARATOR RULE", .key = "+", .desc = "a line across the matrix - it does nothing to the sound" },
-    .{ .kind = .end, .name = "END", .key = "-", .desc = "the track halts here and the others play on" },
+    .{ .kind = .transpose, .name = "TRANSPOSE", .key = "t", .desc = "semitones, from the next phrase on ('t' again flips the sign)", .ops = .{
+        .name = "TRANSPOSE",
+        .desc = "semitones, from the next phrase on (again: other sign)",
+        .above = "above the end: semitones, from the next phrase on",
+    } },
+    .{ .kind = .volume, .name = "MAIN VOLUME", .key = "v", .desc = "this chip's level 0-15, from the next row on", .ops = .{
+        .name = "MAIN VOLUME",
+        .desc = "this chip's level 0-15, from the next row on",
+        .above = "above the end: this chip's level 0-15, from there on",
+    } },
+    .{ .kind = .tempo, .name = "TRACK TEMPO", .key = "s", .desc = "frames per row for THIS track, from the next row on", .ops = .{
+        .name = "TRACK TEMPO",
+        .desc = "frames per row for this track, from the next row on",
+        .above = "above the end: this track's frames per row, from there",
+    } },
+    .{ .kind = .separator, .name = "SEPARATOR RULE", .key = "+", .desc = "a line across the matrix - it does nothing to the sound", .ops = .{
+        .name = "SEPARATOR",
+        .desc = "a line across the matrix, no sound",
+        .above = "above the end: a line across the matrix, no sound",
+    } },
+    .{ .kind = .jump, .name = "JUMP", .key = "j", .desc = "the track loops back to a row - one of the two ways to end one", .ops = .{
+        .name = "JUMP",
+        .desc = "the track loops back to a row",
+    } },
+    .{ .kind = .subtune, .name = "SUBTUNE JUMP", .key = "u", .desc = "hand the track over to another subtune", .ops = .{
+        .name = "SUBTUNE JUMP",
+        .desc = "the track goes on in another subtune",
+    } },
+    .{ .kind = .end, .name = "END", .key = "-", .desc = "the track halts here and the others play on", .ops = .{
+        .name = "END",
+        .desc = "the track stops here, the others play on",
+    } },
 };
 
 /// What may be placed on THIS row — and the two halves do not overlap.

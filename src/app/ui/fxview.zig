@@ -113,7 +113,7 @@ pub fn clampScroll(st: *hud.State, w: usize) void {
     if (st.fx_scroll + vis > n) st.fx_scroll = n -| vis;
 }
 
-fn stripName(ref: fxedit.Ref, buf: *[12]u8) []const u8 {
+pub fn stripName(ref: fxedit.Ref, buf: *[12]u8) []const u8 {
     return switch (ref) {
         .chan => |c| std.fmt.bufPrint(buf, "CH{d:0>2}", .{c + 1}) catch "CH",
         .chip => |c| std.fmt.bufPrint(buf, "SID{d}", .{c + 1}) catch "SID",
@@ -523,7 +523,7 @@ fn footer(c: *TextCanvas, st: *const hud.State, list: []const fxedit.Ref) void {
         "THE SENDS  TAB: the FX and their returns"
     else
         "FX + RETURNS  TAB: back to the mixer";
-    _ = hud.drawFooterTag(c, tag, 1 + hint.len, tw);
+    hud.drawCommandsTag(c, tag, 1 + hint.len, tw);
 }
 
 /// Every slot's own sentence: what it does, which key moves it. A

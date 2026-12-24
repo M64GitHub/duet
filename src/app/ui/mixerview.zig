@@ -546,7 +546,7 @@ fn footer(
         const sl = mixedit.slotsOf(ref);
         const slot = sl[@min(st.mix_cur.slot, sl.len - 1)];
         break :blk switch (slot) {
-            .vol => "VOL 0-64: the channel's own volume  +/- nudge  SH+UP/DN coarse  m/s mute/solo",
+            .vol => "VOL 0-64: the channel's own volume  +/- 1  SH+UP/DN 8  m/s mute/solo",
             .pan => switch (ref) {
                 .chan => "PAN 0-64: the channel's own pan  +/- nudge  SH+UP/DN coarse  0 centres",
                 .syn => "this synth's PAN L100..R100  +/- 5  SH+UP/DN 20  0 centres",
@@ -574,7 +574,7 @@ fn footer(
     const tw = hud.drawTimeChip(c, st);
     const tag = "ALT+L/R jumps sections";
     // the mixer's left text is the SLOT hint, not the key hint
-    _ = hud.drawFooterTag(c, tag, 1 + hint.len, tw);
+    hud.drawCommandsTag(c, tag, 1 + hint.len, tw);
 }
 
 // -------------------------------------------------------------- pixels

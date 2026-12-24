@@ -106,6 +106,26 @@ pub fn rowCount(sm: *const swmod.SwModule, sub: usize) usize {
     return @max(n, 1);
 }
 
+/// A track's name on the page and in a receipt: `SW02`, and on two or more
+/// SIDs the matrix's own `2:1`, chip and voice.
+pub fn colLabel(sm: *const swmod.SwModule, trk: usize, buf: []u8) []const u8 {
+    if (sm.chips() <= 1)
+        return std.fmt.bufPrint(buf, "SW{d:0>2}", .{trk + 1}) catch "SW??";
+    return std.fmt.bufPrint(buf, "{d}:{d}", .{
+        trk / swmod.VOICES + 1, trk % swmod.VOICES + 1,
+    }) catch "?:?";
+}
+
+/// How many tracks play a phrase on this row: what SHIFT+ENTER can open.
+pub fn rowPhrases(sm: *const swmod.SwModule, sub: usize, row: usize) usize {
+    var n: usize = 0;
+    for (0..sm.tracks()) |t| {
+        const s = stepAt(seqOf(sm, sub, t) orelse continue, row) orelse continue;
+        if (s.entry == .pattern and @max(s.entry.pattern, 1) <= sm.patterns.len) n += 1;
+    }
+    return n;
+}
+
 /// How many track columns fit; the rest scroll (`st.seq_scroll`).
 pub fn visibleTracks(sm: *const swmod.SwModule, w: usize) usize {
     const room = if (w > POS_W + 4) (w - POS_W - 3) / CELL_W else 1;
@@ -406,10 +426,9 @@ pub fn cellHint(e: swmod.SeqEntry) []const u8 {
         // WHAT A PHRASE CELL IS was the one line here that taught
         // nothing (m64, s75: *"not helpful"*) — every cell in the column
         // plays and then the list advances, so the sentence described
-        // the ORDERLIST, not the cell. It names the two keys that are
-        // actually reachable from here instead, and `^P` is the one
-        // that puts a seq-FX on a row that already holds a phrase.
-        .pattern => "PHRASE - SHIFT+ENTER opens the whole ROW; ^P lists TRANSPOSE, VOLUME, TEMPO",
+        // the ORDERLIST, not the cell. It names what the cell opens, and
+        // the key that lists the rest.
+        .pattern => "PHRASE  ENTER opens it  SHIFT+ENTER the whole ROW  ^P ALL commands",
         .transpose => "TRANSPOSE - semitones applied from the next pattern on ($90 = original)",
         .volume => "MAIN VOLUME - this chip's level, from the next row",
         .tempo => "TRACK TEMPO - frames per row for this track, from the next row",
@@ -422,9 +441,10 @@ pub fn cellHint(e: swmod.SeqEntry) []const u8 {
 fn footer(c: *TextCanvas, st: *const hud.State) void {
     c.fillRow(c.h - 1, theme.text, theme.header_bg);
     c.putStr(1, c.h - 1, st.keyHint(), theme.text, theme.header_bg);
-    // NO FOOTER TAG (m64, s77: *"one orderlist per track — that is
+    // NO CAPTION (m64, s77: *"one orderlist per track — that is
     // confusing, not helpful. we need not explain such things."*). The
     // matrix says it by being a matrix; a caption that describes the
-    // shape of a screen you are already looking at is furniture.
-    _ = hud.drawTimeChip(c, st);
+    // shape of a screen you are already looking at is furniture. The one
+    // key that lists the page's others is not (XXXIV.2b).
+    hud.drawCommandsTag(c, "", 1 + st.keyHint().len, hud.drawTimeChip(c, st));
 }

@@ -8,6 +8,7 @@
 test {
     _ = @import("undo.zig"); // THE UNDO STORE — scopes, gestures, no branches
     _ = @import("swland.zig"); // XXXIV.2 A SID INSTRUMENT LANDS — import, IMPORT ALL, ^D, LOAD: one group, one ^Z
+    _ = @import("seqland.zig"); // XXXIV.2b AN ORDERLIST EDIT LANDS — one track's or a whole row, and which history ^Z takes
     _ = @import("wavsheet.zig"); // XXXI THE WAV SHEET — addresses, names
     _ = @import("ui/keymap.zig");
     _ = @import("ui/vizmath.zig"); // visualizer FFT/ballistics/geometry
@@ -23,6 +24,7 @@ test {
     _ = @import("ui/patsel.zig"); // THE MARK (XII) — the grid's selection
     _ = @import("ui/fxacross.zig"); // THE FX TRANSLATE (XII.7) — the five dialects' gestures
     _ = @import("ui/opspick.zig"); // ... and the ops picker, ^P on the grid and on an instrument (XII.3, XXXIV.2)
+    _ = @import("ui/pageops.zig"); // ... and what it offers on SONG, SWM SONG and the mixers (XXXIV.2b)
     _ = @import("ui/fxpick.zig"); // ... and THE FX PICKER's lists + rules
     _ = @import("ui/ordedit.zig"); // the song screen: orders + channels
     _ = @import("ui/seqedit.zig"); // ... and the SWM face: the sequence keys

@@ -190,9 +190,11 @@ const patedit = @import("ui/patedit.zig");
 const patsel = @import("ui/patsel.zig");
 const fxacross = @import("ui/fxacross.zig"); // ... and THE FX TRANSLATE (XII.7)
 const opspick = @import("ui/opspick.zig"); // ... and the ops picker, ^P on the grid and on an instrument (XII.3, XXXIV.2)
+const pageops = @import("ui/pageops.zig"); // ... and on SONG, SWM SONG and the mixers (XXXIV.2b)
 const clipfile = @import("clipfile.zig"); // XXXIV.3 ONE CLIPBOARD: the folder every DUET shares
 const clipitem = @import("clipitem.zig"); // ... and what an item holds, as bytes
 const swland = @import("swland.zig"); // a SID instrument lands: import, IMPORT ALL, ^D, LOAD (XXXIV.2)
+const seqland = @import("seqland.zig"); // XXXIV.2b an orderlist edit lands, one track's or a whole row
 const swiedit = @import("ui/swiedit.zig");
 const smpedit = @import("ui/smpedit.zig");
 const insedit = @import("ui/insedit.zig");
@@ -8554,8 +8556,10 @@ fn blockNote(c: itf.Cell, doc: BlockDoc, delta: i16) ?itf.Cell {
 ///
 /// On the instruments page the scope is the SLOT under the cursor, on the
 /// list or inside its editor (XXXIV.2), and in a SID instrument's table or on
-/// a chord that one first (XXXIV.3c).
-fn opsOpen(sess: *const Session, st: *hud.State) void {
+/// a chord that one first (XXXIV.3c). On SONG, SWM SONG and the two mixers it
+/// is what the cursor stands on, and each row is a key of that page
+/// (XXXIV.2b, `ui/pageops.zig`).
+fn opsOpen(sess: *const Session, st: *hud.State, cols: usize) void {
     switch (st.page()) {
         .pattern => {
             st.ops = .{};
@@ -8577,12 +8581,35 @@ fn opsOpen(sess: *const Session, st: *hud.State) void {
             };
             st.ops = .{ .on = here.kind, .part = st.part() };
         },
-        else => {
-            st.setStatus("CTRL+P: only the patterns and the instruments have a list yet");
-            return;
+        else => switch (pageops.open(st, .{
+            .mix = mixVals(sess),
+            .fx = fxVals(sess),
+            .plays = playsHere(sess, st),
+            .cols = cols,
+        })) {
+            .list => |o| st.ops = o,
+            .say => |s| return st.setStatus(s),
         },
     }
     st.ops_popup = true;
+}
+
+/// Run a page's picked row: press its key there, on the page's own handler.
+fn placeRun(sess: *Session, st: *hud.State, cols: usize, p: opspick.Press) void {
+    const player_inst = sess.eng.player;
+    if (p == .mute) {
+        _ = songMute(sess, st, player_inst);
+        return;
+    }
+    var ch: [1]u8 = undefined;
+    const k = pageops.keyOf(p, &ch) orelse return;
+    _ = switch (st.page()) {
+        .song => songNav(sess, st, player_inst, sess.eng.sw_player, k, cols),
+        .song_swm => swmSongNav(sess, st, k),
+        .mixer => mixerNav(sess, st, player_inst, k),
+        .mixer_fx => fxNav(sess, st, player_inst, k),
+        else => false,
+    };
 }
 
 fn opsClose(st: *hud.State, cancelled: bool) void {
@@ -8654,6 +8681,10 @@ fn slotOpsRun(
     slotVerb(allocator, sess, st, audio_ok, dlg, cfg, verb);
 }
 
+/// What the loop owes a key the picker took: nothing, or F7 (PLAY FROM HERE
+/// starts the loop's own clock).
+const OpsTook = enum { no, yes, play };
+
 /// The picker's own keys, while it is up. It owns the keyboard: a menu
 /// that let the grid keep typing underneath would be a mode nobody
 /// could see the edge of.
@@ -8664,10 +8695,11 @@ fn opsKey(
     audio_ok: *bool,
     dlg: *filedialog.FileDialog,
     cfg: *configm.Config,
+    cols: usize,
     k: anytype,
-) bool {
-    if (!st.ops_popup) return false;
-    if (k.event != .Press and k.event != .Repeat) return true;
+) OpsTook {
+    if (!st.ops_popup) return .no;
+    if (k.event != .Press and k.event != .Repeat) return .yes;
     switch (k.type) {
         .Escape => opsClose(st, true),
         .Up => st.ops.move(12, -1),
@@ -8678,19 +8710,20 @@ fn opsKey(
         .End => st.ops.move(12, 999),
         .Backspace => st.ops.backspace(),
         .Enter => {
-            const sel = st.ops.selected() orelse return true;
+            const sel = st.ops.selected() orelse return .yes;
             // the history has no use for a side marked only to name a scope:
             // it would hide the header's chip, and stay behind after ESC
             opsClose(st, std.meta.eql(sel.op, .{ .block = .history }));
             switch (sel.op) {
                 .block => |op| opsRun(allocator, sess, st, op),
                 .slot => |op| slotOpsRun(allocator, sess, st, audio_ok, dlg, cfg, op),
+                .press => |p| if (p == .play_here) return .play else placeRun(sess, st, cols, p),
             }
         },
         .Char => if (k.sequence.len == 1) st.ops.type_(k.sequence[0]),
         else => {},
     }
-    return true;
+    return .yes;
 }
 
 /// THE ROW VERBS (XII, m64's ask) — IT's `Ins`/`Del` pair, scoped to
@@ -8933,13 +8966,7 @@ fn swPatternBrowse(st: *hud.State, delta: i32, hop: bool) bool {
 
 /// The column's own name for a receipt: "SW02" on a 1SID module,
 /// CHIP:VOICE past that — the same rule the headers wear.
-fn swColLabel(sm: *const swmod.SwModule, trk: usize, buf: []u8) []const u8 {
-    if (sm.chips() <= 1)
-        return std.fmt.bufPrint(buf, "SW{d:0>2}", .{trk + 1}) catch "SW??";
-    return std.fmt.bufPrint(buf, "{d}:{d}", .{
-        trk / swmod.VOICES + 1, trk % swmod.VOICES + 1,
-    }) catch "?:?";
-}
+const swColLabel = swmsongview.colLabel;
 
 /// "F6: looping 01 05 03" — the combination, in the matrix's numbers.
 fn swComboText(st: *const hud.State, prefix: []const u8, buf: []u8) []const u8 {
@@ -8978,6 +9005,45 @@ fn swPatternLoopRequest(sess: *Session, st: *const hud.State) void {
     sess.eng.playSwPatterns(&ptns);
 }
 
+/// Would F7 start the row under the cursor (SONG, a lone .swm's SONG face)?
+/// `^P` lists PLAY FROM HERE where it does.
+fn playsHere(sess: *const Session, st: *const hud.State) bool {
+    return switch (st.page()) {
+        .song => sess.eng.player != null and !(sess.eng.sw_player == null and itPlacesNothing(sess)),
+        .song_swm => sess.eng.player == null and sess.eng.sw_player != null,
+        else => false,
+    };
+}
+
+/// F7, and `^P`'s PLAY FROM HERE. IT's F7 = play from mark: on the SONG
+/// screen the mark is the selected order — the arranging gesture, since what
+/// you want to hear is the transition INTO the section you are looking at.
+/// s179 (m64): the SWM SONG face of a lone .swm speaks it too — the cursor's
+/// ROW is the mark, for every track at once. Everywhere else it keeps meaning
+/// "carry on". True = it started somewhere, so the clock starts at 0:00.
+fn playHere(sess: *Session, st: *hud.State) bool {
+    if (sess.eng.sw_player == null and itPlacesNothing(sess)) {
+        st.setStatusImportant(EMPTY_ORDERS_MSG);
+        return false;
+    }
+    st.follow = true;
+    if (st.page() == .song and sess.eng.player != null) {
+        // the verb resets a co-play's SW half with it — the duet stays
+        // deterministic
+        sess.eng.playFrom(@intCast(st.song.order), 0);
+        return true;
+    }
+    if (st.page() == .song_swm and sess.eng.playSwFrom(@intCast(@min(st.seq_pos, 0xFF)))) {
+        var fb: [48]u8 = undefined;
+        st.setStatus(std.fmt.bufPrint(&fb, "F7: playing from POS {X:0>2}", .{
+            @min(st.seq_pos, 0xFF),
+        }) catch "F7: playing from the cursor's row");
+        return true;
+    }
+    sess.eng.playOn();
+    return false;
+}
+
 /// SONG SCREEN keys. The reducer (ordedit.zig) owns the walk and hands
 /// back effects as values; this applies them, records them, and tells
 /// the transport when a write changed something it is already playing.
@@ -8997,46 +9063,7 @@ fn songNav(
     const ctx = songview.ctxFor(st, m, cols);
     ordedit.clamp(&st.song, ctx);
 
-    const ek: ordedit.Key = switch (k.type) {
-        .Up => .up,
-        .Down => .down,
-        .Left => .left,
-        .Right => .right,
-        .PageUp => .page_up,
-        .PageDown => .page_down,
-        .Home => .home,
-        .End => .end,
-        .Enter => .enter,
-        // 'n' another one of these, 'N' the next pattern nothing places
-        // — IT's own letters, and the pair this list has always had.
-        // **INS and SHIFT+BKSP say the same thing** (s71, m64): they are
-        // the insert half of DEL/BKSP everywhere else in DUET, and the
-        // hand that just learned them on the grid arrives here with
-        // them. `n`'s meaning, because the grid's insert makes a row
-        // like the one you stand on. (movy grew a real Insert key in
-        // XII.0; before that this list only had the letters.)
-        .Insert => .insert,
-        .Backspace => if (k.shift) .insert else .delete,
-        .Delete => .delete,
-        // Shift+arrows NUDGE, the form kit's own convention: +-1
-        // sideways, +-10 vertically, on whatever number is under the
-        // cursor. (IT keeps '+'/'-' for the two MARKS, so the counting
-        // had to go somewhere else — and this is where it already is.)
-        .ShiftLeft => .{ .adjust = -1 },
-        .ShiftRight => .{ .adjust = 1 },
-        .ShiftUp => .{ .adjust = 10 },
-        .ShiftDown => .{ .adjust = -10 },
-        .Char => blk: {
-            if (k.sequence.len != 1) return false;
-            const ch = k.sequence[0];
-            // legacy terminals send the capital, kitty the base key plus
-            // a shift flag — take both
-            if (st.song.panel == .orders and (ch == 'n' or ch == 'N'))
-                break :blk if (ch == 'N' or k.shift) .insert_new else .insert;
-            break :blk .{ .char = ch };
-        },
-        else => return false,
-    };
+    const ek = pageops.ordKey(k, st.song.panel == .orders) orelse return false;
 
     const act = ordedit.key(&st.song, ctx, ek, m.orders, &m.chan_vol, &m.chan_pan);
     switch (act) {
@@ -9421,6 +9448,17 @@ fn consoleMuteSolo(
     return true;
 }
 
+/// `^M` / ALT+F9 on the SONG page (XXXIV.2b): the CHANNELS table's row under
+/// the cursor, whichever field of it. A chip's row has no mute there, nor has
+/// an order: false, and the caller says where the key works.
+fn songMute(sess: *Session, st: *hud.State, player_inst: ?*pl.Player) bool {
+    if (st.page() != .song or st.song.panel != .channels) return false;
+    if (st.song.col >= st.rig.it_channels) return false;
+    muteChanStrip(sess, st, player_inst, @intCast(st.rig.colChan(st.song.col) orelse return false));
+    syncGlanceMirrors(sess, st);
+    return true;
+}
+
 /// One CH strip's mute — the SONG's own bit (pan bit 7), through the
 /// same `.channels` road the song page and the console share.
 fn muteChanStrip(
@@ -9571,43 +9609,35 @@ fn mixTabStep(st: *hud.State, fwd: bool) bool {
     return true;
 }
 
+/// The live values the two console reducers read, for a page's keys and for
+/// the rows `^P` offers there. A session without an IT song has no channels.
+const NO_CHANS: [64]u8 = @splat(0);
+
+fn mixVals(sess: *const Session) mixedit.Vals {
+    var pans: [4]i8 = @splat(0);
+    for (0..sidrig.MAX_SIDS) |ci| pans[ci] = sess.song.rig.chips[ci].pan;
+    return .{
+        .chan_vol = if (sess.song.module) |m| &m.chan_vol else &NO_CHANS,
+        .chan_pan = if (sess.song.module) |m| &m.chan_pan else &NO_CHANS,
+        .room = &sess.song.room,
+        .chip_pan = pans,
+    };
+}
+
+fn fxVals(sess: *const Session) fxedit.Vals {
+    return .{
+        .room = &sess.song.room,
+        .chan_pan = if (sess.song.module) |m| &m.chan_pan else &NO_CHANS,
+    };
+}
+
 /// THE SEND FX page's keys (M32): movy -> fxedit.Key, then the values
 /// through the same `.mixer` scope every console knob uses. Returns
 /// true when consumed.
 fn fxNav(sess: *Session, st: *hud.State, player_inst: ?*pl.Player, k: anytype) bool {
-    const ek: fxedit.Key = switch (k.type) {
-        .Left => .left,
-        .Right => .right,
-        .Up => .up,
-        .Down => .down,
-        .CtrlLeft => .hop_left,
-        .CtrlRight => .hop_right,
-        .ShiftUp => .inc_coarse,
-        .ShiftDown => .dec_coarse,
-        .ShiftRight => .inc,
-        .ShiftLeft => .dec,
-        .Enter => .enter,
-        .Char => blk: {
-            if (k.sequence.len == 0) return false;
-            break :blk switch (k.sequence[0]) {
-                '+', '=' => .inc,
-                '-', '_' => .dec,
-                'b' => .bypass,
-                'm' => .mute,
-                's' => .solo,
-                'a' => .all,
-                '0' => .zero,
-                else => return false,
-            };
-        },
-        else => return false,
-    };
-    const zero64: [64]u8 = @splat(0);
+    const ek = pageops.fxKey(k) orelse return false;
     const ctx = fxview.ctxOf(st);
-    const vals = fxedit.Vals{
-        .room = &sess.song.room,
-        .chan_pan = if (sess.song.module) |m| &m.chan_pan else &zero64,
-    };
+    const vals = fxVals(sess);
     const cur = fxview.cursorOf(st);
     const act = fxedit.key(cur, ctx, vals, ek) orelse return false;
     var msg: [96]u8 = undefined;
@@ -9779,47 +9809,9 @@ fn mixerNav(
     player_inst: ?*pl.Player,
     k: anytype,
 ) bool {
-    const zero64: [64]u8 = @splat(0);
-    const ek: mixedit.Key = switch (k.type) {
-        .Left => .left,
-        .Right => .right,
-        .Up => .up,
-        .Down => .down,
-        // the CH-HOP, the pattern grid's own stride — a 60-channel
-        // console is unreachable one step at a time
-        .CtrlLeft => .hop_left,
-        .CtrlRight => .hop_right,
-        .ShiftUp => .inc_coarse,
-        .ShiftDown => .dec_coarse,
-        // SH+LEFT/RIGHT = the FINE nudge (m64, s33) — the house
-        // adjust gesture (swiedit/smpedit/the song screen all speak
-        // it), so hands stay on the arrows: walk plain, dial shifted
-        .ShiftRight => .inc,
-        .ShiftLeft => .dec,
-        .Enter => .enter,
-        .Char => blk: {
-            if (k.sequence.len == 0) return false;
-            break :blk switch (k.sequence[0]) {
-                '+', '=' => .inc,
-                '-', '_' => .dec,
-                'b' => .bypass,
-                'm' => .mute,
-                's' => .solo,
-                '0' => .zero,
-                else => return false,
-            };
-        },
-        else => return false,
-    };
+    const ek = pageops.mixKey(k) orelse return false;
     const ctx = mixerview.ctxOf(st);
-    var pans: [4]i8 = @splat(0);
-    for (0..sidrig.MAX_SIDS) |ci| pans[ci] = sess.song.rig.chips[ci].pan;
-    const vals = mixedit.Vals{
-        .chan_vol = if (sess.song.module) |m| &m.chan_vol else &zero64,
-        .chan_pan = if (sess.song.module) |m| &m.chan_pan else &zero64,
-        .room = &sess.song.room,
-        .chip_pan = pans,
-    };
+    const vals = mixVals(sess);
     const act = mixedit.key(&st.mix_cur, ctx, vals, ek) orelse return false;
     var lb: [5]u8 = undefined;
     var msg: [72]u8 = undefined;
@@ -10389,31 +10381,14 @@ fn swmSongNav(sess: *Session, st: *hud.State, k: anytype) bool {
     if (k.type == .Enter and k.shift and (k.event == .Press or k.event == .Repeat))
         return seqShowRow(st, sm);
 
+    // ALT WIDENS THE INSERT TO THE WHOLE ROW, as it does on the grid
+    if (pageops.isRowAgain(k)) {
+        seqRowAgain(sess, st);
+        return true;
+    }
+
     // ---- the edit keys -------------------------------------------------
-    const ek: seqedit.Key = switch (k.type) {
-        .Enter => .enter,
-        // the IT face's own pair, one screen over (s71): INS and
-        // SHIFT+BKSP are `n` — another one of this entry
-        .Insert => .insert,
-        .Backspace => if (k.shift) .insert else .delete,
-        .Delete => .delete,
-        // Shift+arrows NUDGE, the form kit's convention: +-1 sideways,
-        // +-10 vertically, on whatever number the entry carries
-        .ShiftLeft => .{ .adjust = -1 },
-        .ShiftRight => .{ .adjust = 1 },
-        .ShiftUp => .{ .adjust = 10 },
-        .ShiftDown => .{ .adjust = -10 },
-        .Char => blk: {
-            if (k.sequence.len != 1) return false;
-            const ch = k.sequence[0];
-            // legacy terminals send the capital, kitty the base key
-            // plus a shift flag — take both (the IT face's own pair)
-            if (ch == 'n' or ch == 'N')
-                break :blk if (ch == 'N' or k.shift) .insert_new else .insert;
-            break :blk .{ .char = ch };
-        },
-        else => return false,
-    };
+    const ek = pageops.seqKey(k) orelse return false;
 
     const sub = @min(st.sub_view, subs -| 1);
     const seq = swmsongview.seqOf(sm, sub, st.seq_track) orelse return false;
@@ -10752,6 +10727,47 @@ fn seqShowRow(st: *hud.State, sm: *const swmod.SwModule) bool {
     return true;
 }
 
+/// ALT+INS / ALT+SHIFT+BKSP on the SWM matrix (XXXIV.2b), the IT list's
+/// "repeat" for all tracks at once (m64: *"whatever the 3 individual tracks
+/// show under the cursor, to repeat these entries as a new row"*): every
+/// track that has not ended plays its entry of this row twice. The copy goes
+/// in under the row and the cursor stays; all of it or none of it.
+fn seqRowAgain(sess: *Session, st: *hud.State) void {
+    const sm = sess.song.sw_module orelse return;
+    const sub = @min(st.sub_view, sm.subtuneCount() -| 1);
+    var row = seqland.Row{};
+    seqland.planRow(sm, sub, st.seq_pos, &row);
+    var buf: [120]u8 = undefined;
+    var lb: [8]u8 = undefined;
+    if (row.full) |trk| {
+        st.setStatus(std.fmt.bufPrint(&buf, "{s} is full (126 bytes, SID-Wizard's limit) - nothing repeated", .{
+            swColLabel(sm, trk, &lb),
+        }) catch "a track is full - nothing repeated");
+        return;
+    }
+    if (!seqland.repeatRow(sm, &sess.undo, sub, &row, undoRun(st))) {
+        st.setStatus(std.fmt.bufPrint(&buf, "ROW {X:0>2}: every track has ended here - nothing to repeat", .{
+            st.seq_pos,
+        }) catch "every track has ended here");
+        return;
+    }
+    sess.swm_dirty = true;
+    st.dirty = true;
+    const n: usize = @popCount(row.trks);
+    const out: usize = @popCount(row.ended);
+    var w = std.Io.Writer.fixed(&buf);
+    w.print("ROW {X:0>2} repeated on {d} track{s}", .{ row.row, n, @as([]const u8, if (n == 1) "" else "s") }) catch {};
+    if (out > 3) {
+        w.print(" - {d} have ended", .{out}) catch {};
+    } else if (out > 0) {
+        w.writeAll(" -") catch {};
+        for (0..sm.tracks()) |t| if (row.ended >> @intCast(t) & 1 == 1)
+            w.print(" {s}", .{swColLabel(sm, t, &lb)}) catch {};
+        w.writeAll(if (out == 1) " has ended" else " have ended") catch {};
+    }
+    st.setStatus(w.buffered());
+}
+
 /// **One orderlist ROW onto the columns** — one phrase per track,
 /// whatever that row names. Returns how many columns moved; a track
 /// whose row holds a seq-FX, a section mark or a terminator keeps the
@@ -10843,24 +10859,6 @@ fn seqPickOpen(st: *hud.State, seq: []const u8) void {
     st.seq_popup = true;
 }
 
-/// `^P` on the SWM song face — the picker from ANY cell, including the
-/// phrases and jumps where ENTER keeps its own verb. Snaps a cursor
-/// standing past this track's end onto the end first, exactly as an
-/// edit key does, so the list it opens is a list about a real row.
-fn seqPickHere(st: *hud.State) void {
-    if (st.seq_on_subtune) {
-        st.setStatus("the SUBTUNE selector - DOWN into the matrix, then ^P lists the row's kinds");
-        return;
-    }
-    const sm = st.swm orelse return;
-    const sub = @min(st.sub_view, sm.subtuneCount() -| 1);
-    const seq = swmsongview.seqOf(sm, sub, st.seq_track) orelse return;
-    const n = swmod.seqLen(seq);
-    if (n == 0) return;
-    if (st.seq_pos >= n) st.seq_pos = n - 1;
-    seqPickOpen(st, seq);
-}
-
 /// The picker's own keys while it is up. Modal, like every picker in
 /// DUET: it takes the whole keyboard, which is what lets it spend bare
 /// letters on a filter while the matrix underneath keeps its own.
@@ -10914,92 +10912,27 @@ fn clampSwmPtns(st: *hud.State, sm: *const swmod.SwModule) void {
     }
 }
 
-/// Land one sequence edit: encode the entry, run the surgery (ONE op —
-/// insert is "replace nothing", delete is "replace with nothing"),
-/// publish through setSeq, and record the WHOLE list both ways in the
-/// `.swm_seq{sub,trk}` scope. The blob is the patch because an entry is
-/// one OR two bytes and every structural edit relocates jump operands —
-/// there is no smaller record that could restore what an insert moved.
-/// No device stop anywhere: the sequence buffer never moves, and the
-/// transport re-reads and bounds-checks every byte it walks.
+/// Land one sequence edit: `seqland` runs the surgery, publishes it through
+/// setSeq and records the WHOLE list both ways in the `.swm_seq{sub,trk}`
+/// scope. The blob is the patch because an entry is one OR two bytes and
+/// every structural edit relocates jump operands — there is no smaller
+/// record that could restore what an insert moved. No device stop anywhere:
+/// the sequence buffer never moves, and the transport re-reads and
+/// bounds-checks every byte it walks.
 fn applySeqEdit(sess: *Session, st: *hud.State, act: seqedit.Action, ek: seqedit.Key) void {
     const sm = sess.song.sw_module orelse return;
     const sub = @min(st.sub_view, sm.subtuneCount() -| 1);
-    const seq_idx = sub * sm.tracks() + st.seq_track;
-    if (seq_idx >= sm.sequences.len) return;
-    const seq = sm.sequences[seq_idx];
-
-    // WHICH ROW THE EDIT LANDS ON. Normally the cursor's — but past
-    // this track's end the cursor stands on nothing (the matrix is
-    // ragged), and the reducer has already decided the verb belongs to
-    // the row that ENDS the track. Resolve there and take the cursor
-    // with it: an edit you cannot see is an edit you cannot trust.
-    const n_entries = swmod.seqLen(seq);
-    // ... and whether that row is the one that ENDS the track, captured
-    // BEFORE the edit because the receipt has to say which of the three
-    // inserts this was
-    var row = st.seq_pos;
-    var cursor_to: ?usize = null;
-    if (row >= n_entries and n_entries > 0) {
-        row = n_entries - 1;
-        cursor_to = row;
-    }
-    const was_end = seqedit.atEnd(seq, row);
-
-    var enc: [2]u8 = undefined;
-    var at: usize = undefined;
-    var old_len: usize = 0;
-    var new_bytes: []const u8 = &.{};
-    switch (act) {
-        .set => |e| {
-            const s = seqedit.entryAt(seq, row) orelse return;
-            at = s.at;
-            old_len = s.len;
-            new_bytes = swmod.encodeEntry(e, &enc);
-        },
-        .insert => |e| {
-            const s = seqedit.entryAt(seq, row) orelse return;
-            at = s.at;
-            new_bytes = swmod.encodeEntry(e, &enc);
-        },
-        .insert_after => |e| {
-            const s = seqedit.entryAt(seq, row) orelse return;
-            at = s.at + @min(s.len, seq.len - s.at);
-            new_bytes = swmod.encodeEntry(e, &enc);
-            cursor_to = row + 1;
-        },
-        .delete => {
-            const s = seqedit.entryAt(seq, row) orelse return;
-            at = s.at;
-            old_len = s.len;
-        },
-        else => return,
-    }
-    // a write that changes nothing records nothing (the IT face's rule)
-    if (old_len == new_bytes.len and at + old_len <= seq.len and
-        std.mem.eql(u8, seq[at..][0..old_len], new_bytes)) return;
-
-    var before_buf: [swmod.SEQ_CAP]u8 = undefined;
-    @memcpy(before_buf[0..seq.len], seq);
-    const before = before_buf[0..seq.len];
-
+    const seq = seqland.listOf(sm, sub, st.seq_track) orelse return;
     var out: [swmod.SEQ_CAP]u8 = undefined;
-    const edited = swmod.seqReplace(seq, at, old_len, new_bytes, &out) orelse {
-        st.setStatus("sequence full (126 bytes - SID-Wizard's own limit)");
-        return;
+    const ed = switch (seqland.decide(seq, st.seq_pos, act, &out)) {
+        .nothing => return,
+        .full => return st.setStatus("sequence full (126 bytes - SID-Wizard's own limit)"),
+        .edit => |e| e,
     };
-    if (!sm.setSeq(seq_idx, edited)) return;
-
-    sess.undo.push(
-        .{ .swm_seq = .{ .sub = @intCast(sub), .trk = @intCast(st.seq_track) } },
-        .seq_all,
-        .{ .blob = before },
-        .{ .blob = edited },
-        undoRun(st),
-    );
+    if (!seqland.land(sm, &sess.undo, sub, st.seq_track, ed, undoRun(st))) return;
     sess.swm_dirty = true;
     st.dirty = true;
-    if (cursor_to) |p| st.seq_pos = p;
+    if (ed.cursor_to) |p| st.seq_pos = p;
 
     // EVERY INSERT REPORTS WHAT IT DID, and they are three different
     // things: 'n' repeats this entry, 'N' places the phrase nothing
@@ -11012,7 +10945,7 @@ fn applySeqEdit(sess: *Session, st: *hud.State, act: seqedit.Action, ek: seqedit
             var g: [4]u8 = undefined;
             var buf: [80]u8 = undefined;
             const why: []const u8 = switch (ek) {
-                .insert => if (was_end) " added above the track's end" else " again",
+                .insert => if (ed.was_end) " added above the track's end" else " again",
                 .insert_new => " placed (it was unused)",
                 else => " added above the track's end",
             };
@@ -11021,7 +10954,7 @@ fn applySeqEdit(sess: *Session, st: *hud.State, act: seqedit.Action, ek: seqedit
             // "row 060" named the row the screen calls 3C
             st.setStatus(std.fmt.bufPrint(&buf, "row {X:0>2}: {s}{s}", .{
                 st.seq_pos,
-                swmod.entryText(swmod.displayEntry(edited, e), &g),
+                swmod.entryText(swmod.displayEntry(ed.bytes, e), &g),
                 why,
             }) catch "");
         },
@@ -15468,6 +15401,15 @@ fn undoScope(st: *const hud.State) ?undo.Scope {
 /// the whole stack.
 fn undoScopeFor(sess: *const Session, st: *const hud.State, dir: ?undo.Dir) ?undo.Scope {
     const scope = undoScope(st) orelse return null;
+    // XXXIV.2b: a whole orderlist row repeated is the ROWS' history, one
+    // step for all its tracks, and `seqland` keeps the two apart
+    if (scope == .swm_seq) {
+        const sm = sess.song.sw_module orelse return scope;
+        const at = scope.swm_seq;
+        const d = dir orelse return seqland.shown(&sess.undo, sm, at.sub, at.trk);
+        const p = seqland.pick(&sess.undo, sm, at.sub, at.trk, d);
+        return if (p == .step) p.step else scope;
+    }
     if (scope == .rack or scope == .patterns) return scope;
     // VIII.5, the rack fallthrough's twin one namespace over: CLEAR ALL
     // empties patterns from a popup, so its record lives in the TABLE's
@@ -16146,6 +16088,19 @@ fn applyUndoRecord(
             st.seq_pos = @min(st.seq_pos, swmod.seqLen(sm.sequences[idx]) -| 1);
             sess.swm_dirty = true;
         },
+        // A WHOLE ROW, every track's list in one record (XXXIV.2b). The
+        // cursor stays on its track: the step belongs to all of them.
+        .swm_rows => |sub| {
+            const sm = sess.song.sw_module orelse return;
+            if (rec.addr != .seq_row) return;
+            seqland.putRow(sm, sub, switch (v) {
+                .blob => |b| b,
+                else => return,
+            });
+            st.sub_view = sub;
+            st.seq_pos = @min(st.seq_pos, swmsongview.rowCount(sm, sub) -| 1);
+            sess.swm_dirty = true;
+        },
         // THE I## EDITOR (I.2b): scalars through insedit.store — the
         // same single stores the editor makes — the name through the
         // arena, the map row-wise or whole. The map records walk the
@@ -16624,6 +16579,7 @@ fn undoStep(
         st.setStatus(std.fmt.bufPrint(&buf, "nothing to {s} here", .{verb}) catch "nothing to undo");
         return;
     };
+    if (seqHeld(sess, st, dir, &buf)) |why| return st.setStatus(why);
     sess.undo.closeRun(); // undo is itself "another verb"
     const recs = sess.undo.step(scope, dir) orelse {
         var ebuf: [32]u8 = undefined;
@@ -16641,16 +16597,57 @@ fn undoStep(
     // very undo that walks back to the save
     applyUndoGroupCycled(allocator, sess, st, audio_ok, scope, recs, dir);
     var abuf: [24]u8 = undefined;
-    const left = sess.undo.steps(scope, dir); // PRESSES left, not records
+    const last = recs[recs.len - 1];
+    if (last.addr == .seq_row) {
+        const n = @popCount(last.addr.seq_row.trks);
+        st.setStatus(std.fmt.bufPrint(&buf, "{s} ROW {X:0>2} repeated on {d} track{s}  ({d} more)", .{
+            verb, last.addr.seq_row.row, n, @as([]const u8, if (n == 1) "" else "s"), seqSteps(sess, st, dir),
+        }) catch verb);
+        return;
+    }
+    // PRESSES left, not records
+    const left = if (scope == .swm_seq) seqSteps(sess, st, dir) else sess.undo.steps(scope, dir);
     st.setStatus(std.fmt.bufPrint(&buf, "{s} {s} {s}  ({d} more)", .{
         verb,
         undo.scopeName(scope, &nbuf),
         // a GROUP is named by its LAST store — smpedit lands the loop
         // window first and the switch that arms it last, and the switch
         // is what the user thinks they did
-        hud.undoWhereIn(scope, recs[recs.len - 1].addr, &abuf),
+        hud.undoWhereIn(scope, last.addr, &abuf),
         left,
     }) catch verb);
+}
+
+/// How many presses are left on the matrix's track: its own steps and the
+/// rows', because `^Z` there takes from both.
+fn seqSteps(sess: *const Session, st: *const hud.State, dir: undo.Dir) usize {
+    const scope = undoScope(st) orelse return 0;
+    if (scope != .swm_seq) return 0;
+    return sess.undo.steps(scope, dir) + sess.undo.steps(seqland.rowScope(scope.swm_seq.sub), dir);
+}
+
+/// On the SWM matrix, why no step of either history may go now: another
+/// track's edit stands on the row that is next, or the history is cut off.
+/// null = one may (or there is none, which the caller says its own way).
+fn seqHeld(sess: *const Session, st: *const hud.State, dir: undo.Dir, buf: []u8) ?[]const u8 {
+    const scope = undoScope(st) orelse return null;
+    if (scope != .swm_seq) return null;
+    const sm = sess.song.sw_module orelse return null;
+    var lb: [8]u8 = undefined;
+    return switch (seqland.pick(&sess.undo, sm, scope.swm_seq.sub, scope.swm_seq.trk, dir)) {
+        .step, .none => null,
+        .first => |f| (if (dir == .undo)
+            std.fmt.bufPrint(buf, "undo on {s} first - it was changed after ROW {X:0>2} was repeated", .{
+                swColLabel(sm, f.trk, &lb), f.row,
+            })
+        else
+            std.fmt.bufPrint(buf, "redo on {s} first - it was changed before ROW {X:0>2} was repeated", .{
+                swColLabel(sm, f.trk, &lb), f.row,
+            })) catch "another track goes first",
+        .gone => std.fmt.bufPrint(buf, "nothing more to {s} here - the older steps are out of reach", .{
+            if (dir == .undo) "undo" else "redo",
+        }) catch "nothing more here",
+    };
 }
 
 /// One GROUP through applyUndoRecord — a group goes back the way it
@@ -16762,6 +16759,7 @@ fn undoTravel(
     const dir: undo.Dir = if (idx < v0.cursor) .undo else .redo;
     var moved: usize = 0; // records travelled (the popup counts records)
     var steps: usize = 0; // presses it would have been
+    var held = false;
     while (true) {
         const cursor = sess.undo.view(scope).cursor;
         const done = switch (dir) {
@@ -16769,6 +16767,14 @@ fn undoTravel(
             .redo => cursor > idx, // the target joined it
         };
         if (done) break;
+        // XXXIV.2b: the travel takes no step ^Z would not take, so it ends
+        // where the matrix's other history is next
+        if (undoScope(st)) |sc| if (sc == .swm_seq and
+            !std.meta.eql(undoScopeFor(sess, st, dir), @as(?undo.Scope, scope)))
+        {
+            held = true;
+            break;
+        };
         const recs = sess.undo.step(scope, dir) orelse break;
         applyUndoGroupCycled(allocator, sess, st, audio_ok, scope, recs, dir);
         moved += recs.len;
@@ -16776,6 +16782,14 @@ fn undoTravel(
     }
     var buf: [96]u8 = undefined;
     var nbuf: [32]u8 = undefined;
+    if (held) {
+        // it says what goes first: another track, or the other history
+        st.setStatus(seqHeld(sess, st, dir, &buf) orelse
+            (std.fmt.bufPrint(&buf, "travel: {d} step(s) - the next one is in {s}", .{
+                steps, undo.scopeName(undoScopeFor(sess, st, dir) orelse scope, &nbuf),
+            }) catch "travelled"));
+        return;
+    }
     st.setStatus((if (moved == 0)
         std.fmt.bufPrint(&buf, "already there", .{})
     else
@@ -23456,11 +23470,16 @@ fn runSession(
                     // it takes the WHOLE keyboard, which is what lets it
                     // spend bare letters on a filter while the grid
                     // underneath keeps every letter it owns
-                    if (opsKey(allocator, sess, &st, &audio_ok, &dlg, &cfg, k)) {
+                    const took = opsKey(allocator, sess, &st, &audio_ok, &dlg, &cfg, cols, k);
+                    if (took != .no) {
                         // an instrument's verbs rebuild the graph (the
                         // undo arm's rule): the loop's mirrors follow
                         player_inst = sess.eng.player;
                         sw_player = sess.eng.sw_player;
+                        if (took == .play and playHere(sess, &st)) {
+                            play_t_carry = 0;
+                            play_t_anchor = audio.state.frames.load(.monotonic);
+                        }
                         continue;
                     }
                     // XXXIV.3b THE CLIPBOARD'S HISTORY: its ENTER pastes,
@@ -24117,37 +24136,9 @@ fn runSession(
                                 play_t_anchor = audio.state.frames.load(.monotonic);
                                 sess.eng.play();
                             },
-                            // IT's F7 = play from mark. On the SONG
-                            // screen the mark is the selected order —
-                            // the arranging gesture, since what you
-                            // want to hear is the transition INTO the
-                            // section you are looking at. Everywhere
-                            // else it keeps meaning "carry on".
-                            // s179 (m64): the SWM SONG face of a lone
-                            // .swm speaks it too — the cursor's ROW is
-                            // the mark, for every track at once.
-                            .play_resume => {
-                                if (sw_player == null and itPlacesNothing(sess)) {
-                                    st.setStatusImportant(EMPTY_ORDERS_MSG);
-                                    continue;
-                                }
-                                st.follow = true;
-                                if (st.page() == .song and player_inst != null) {
-                                    play_t_carry = 0;
-                                    play_t_anchor = audio.state.frames.load(.monotonic);
-                                    // the verb resets a co-play's SW half
-                                    // with it — the duet stays deterministic
-                                    sess.eng.playFrom(@intCast(st.song.order), 0);
-                                } else if (st.page() == .song_swm and player_inst == null and
-                                    sess.eng.playSwFrom(@intCast(@min(st.seq_pos, 0xFF))))
-                                {
-                                    play_t_carry = 0;
-                                    play_t_anchor = audio.state.frames.load(.monotonic);
-                                    var fb: [48]u8 = undefined;
-                                    st.setStatus(std.fmt.bufPrint(&fb, "F7: playing from POS {X:0>2}", .{
-                                        @min(st.seq_pos, 0xFF),
-                                    }) catch "F7: playing from the cursor's row");
-                                } else sess.eng.playOn();
+                            .play_resume => if (playHere(sess, &st)) {
+                                play_t_carry = 0;
+                                play_t_anchor = audio.state.frames.load(.monotonic);
                             },
                             .play_pattern => {
                                 st.follow = true;
@@ -24427,14 +24418,10 @@ fn runSession(
                             // ONE ACTION, THE PAGE PICKS THE TARGET (the
                             // s65 rule `chan_mute` already follows): on
                             // the grid it is the BLOCK's ops, on the
-                            // instruments page the SLOT's, on the SWM
-                            // song face the list of what a sequence row
-                            // may be. All are "the command list for
-                            // what is under the cursor".
-                            .pattern_ops => if (st.page() == .song_swm)
-                                seqPickHere(&st)
-                            else
-                                opsOpen(sess, &st),
+                            // instruments page the SLOT's, on the SONG
+                            // pages and the mixers the row's. All are "the
+                            // command list for what is under the cursor".
+                            .pattern_ops => opsOpen(sess, &st, cols),
                             // ... and ALT+P pastes the INSTRUMENT there,
                             // a device-stopped rebuild: the loop's player
                             // mirrors follow it (the undo arm's rule)
@@ -24473,8 +24460,9 @@ fn runSession(
                             // KIND (patternMuteSolo) — an SW track is a
                             // voice, not a channel.
                             .chan_mute => if (!patternMuteSolo(sess, &st, player_inst, false) and
-                                !consoleMuteSolo(sess, &st, player_inst, false))
-                                st.setStatus("MUTE: the cursor's column on the pattern page, or a console strip"),
+                                !consoleMuteSolo(sess, &st, player_inst, false) and
+                                !songMute(sess, &st, player_inst))
+                                st.setStatus("MUTE: a pattern column, a channel on SONG, or a mixer strip"),
                             // ... and IT's numbered row (s63). The KEY
                             // names the channel, so there is no cursor
                             // to be on the right page for: these work

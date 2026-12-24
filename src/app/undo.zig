@@ -62,6 +62,11 @@ pub const Scope = union(enum) {
     /// subtune IS another set of orderlists and undoing across that
     /// border would edit a list you cannot see.
     swm_seq: struct { sub: u8, trk: u8 },
+    /// THE ROW HISTORY of a subtune's orderlists (XXXIV.2b): a whole row
+    /// repeated writes several of the lists above in ONE gesture, so its
+    /// record stands in none of them. `seqland.pick` says which of the two
+    /// histories `^Z` takes a step from.
+    swm_rows: u8,
     /// THE RACK as a LIST (II.3) — the delete verbs' home. One stack
     /// for every rack delete, ON PURPOSE: strict LIFO means each
     /// delete package unwinds in exactly the world it was made in
@@ -135,6 +140,10 @@ pub const Addr = union(enum) {
     /// ≤ 126 bytes the list is smaller than the IT one. `describe`
     /// diffs the two blobs back into a readable line.
     seq_all,
+    /// A whole orderlist ROW repeated (`.swm_rows` scope): the row, and a bit
+    /// for every track it wrote. The values are `seqland`'s pack of those
+    /// lists, each one whole.
+    seq_row: struct { row: u8, trks: u16 },
     chan_field: struct { chan: u8, field: u8 }, // @intFromEnum(ordedit.ChanField)
     proj_field: u8,
     // ---- the I## editor (I.2b) --------------------------------------
@@ -722,11 +731,18 @@ pub const Store = struct {
     /// is not a step forward). The same rule a new edit applies: below
     /// the save point the redo path back to it is gone.
     pub fn dropRedo(self: *Store, scope: Scope) void {
+        self.dropRedoFrom(scope, 0);
+    }
+
+    /// ... or only from record `at` on: what was done after a step in
+    /// ANOTHER scope that is gone (XXXIV.2b). Never touches what is done.
+    pub fn dropRedoFrom(self: *Store, scope: Scope, at: usize) void {
         const st = self.find(scope) orelse return;
-        if (st.cursor >= st.len) return;
+        const from = @max(at, st.cursor);
+        if (from >= st.len) return;
         if (self.unsaved < 0) self.tainted = true;
-        self.freeRange(st, st.cursor, st.len);
-        st.len = st.cursor;
+        self.freeRange(st, from, st.len);
+        st.len = from;
     }
 
     // ------------------------------------------------------------ walk
@@ -1020,6 +1036,10 @@ pub fn scopeName(scope: Scope, buf: []u8) []const u8 {
             (std.fmt.bufPrint(buf, "SWM SEQ {d}:{d} ST{d}", .{
                 sq.trk / swmod.VOICES + 1, sq.trk % swmod.VOICES + 1, sq.sub + 1,
             }) catch "SWM SEQ"),
+        .swm_rows => |sub| if (sub == 0)
+            "SWM ROWS"
+        else
+            (std.fmt.bufPrint(buf, "SWM ROWS ST{d}", .{sub + 1}) catch "SWM ROWS"),
         .project => "PROJECT",
         .rack => "INSTRUMENT LIST",
         .mixer => "MIXER",
@@ -1251,6 +1271,7 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
         .order => |o| std.fmt.bufPrint(buf, "ORDER {X:0>2}", .{o}) catch "order",
         .orders_all => "STRUCTURE", // insert, delete, a new section
         .seq_all => "SEQUENCE", // describe() diffs the blobs into a row
+        .seq_row => |r| std.fmt.bufPrint(buf, "ROW {X:0>2}", .{r.row}) catch "ROW",
         // the FIELD name is the editor's vocabulary, not this module's —
         // hud.undoWhere finishes the label (same split as .smp_field)
         .chan_field => |c| std.fmt.bufPrint(buf, "CH{d:0>2}", .{c.chan + 1}) catch "channel",
@@ -1549,6 +1570,9 @@ pub fn describeIn(scope: ?Scope, rec: Record, buf: []u8) []const u8 {
         // in the matrix's own glyphs, jump operands as row numbers
         .seq_all => describeSeqDiff(valText(rec.before), valText(rec.after), buf) orelse
             std.fmt.bufPrint(buf, "{s}", .{where}) catch where,
+        .seq_row => |r| std.fmt.bufPrint(buf, "{s}  repeated on {d} track{s}", .{
+            where, @popCount(r.trks), if (@popCount(r.trks) == 1) "" else @as([]const u8, "s"),
+        }) catch where,
         // an envelope record is the whole envelope twice over: same
         // move — say the one thing that changed
         .ii_env => blk: {

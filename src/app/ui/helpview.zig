@@ -267,7 +267,7 @@ fn drawBody(
     switch (page) {
         0 => drawGlobal(p, st, km, lx, rx, lw, rw, 0),
         1 => drawProject(p, km, lx, lw, 0),
-        2 => drawSong(p, lx, rx, 0),
+        2 => drawSong(p, km, lx, rx, 0),
         3 => drawPattern(p, km, lx, lw, rx, 0),
         4 => drawBlock(p, km, lx, rx, 0),
         // ... and the instruments page is the SELECTED LIST's (XXXIV.2)
@@ -295,6 +295,16 @@ fn sec(p: *Pane, x: usize, y: usize, t: []const u8) void {
 fn fixed(p: *Pane, x: usize, y: usize, keys: []const u8, what: []const u8) void {
     p.str(x, y, keys, theme.accent_hot, theme.bg);
     p.str(x + @max(@as(usize, 9), keys.len + 1), y, what, theme.text, theme.bg);
+}
+
+/// The one key that lists all the others of a page (m64: *"more like a
+/// technical quick reference, easy to digest"*). Off the live keymap; answers
+/// the row after it.
+fn allCommands(p: *Pane, x: usize, y: usize, km: *const kb.Keymap) usize {
+    const lab = km.label(.pattern_ops);
+    if (lab.len == 0) return y;
+    fixed(p, x, y, lab, "ALL commands, popup");
+    return y + 1;
 }
 
 fn drawGlobal(
@@ -668,10 +678,10 @@ fn drawBlock(p: *Pane, km: *const kb.Keymap, lx: usize, rx: usize, top: usize) v
     y += 2;
 }
 
-fn drawSong(p: *Pane, lx: usize, rx: usize, top: usize) void {
+fn drawSong(p: *Pane, km: *const kb.Keymap, lx: usize, rx: usize, top: usize) void {
     var y = top;
     sec(p, lx, y, "ORDER LIST");
-    y += 1;
+    y = allCommands(p, lx, y + 1, km);
     fixed(p, lx, y, "UP/DN", "walk the list");
     y += 1;
     fixed(p, lx, y, "LT/RT", "cross to the CHANNELS");
@@ -707,7 +717,7 @@ fn drawSong(p: *Pane, lx: usize, rx: usize, top: usize) void {
 
     y = top;
     sec(p, rx, y, "CHANNELS");
-    y += 1;
+    y = allCommands(p, rx, y + 1, km);
     fixed(p, rx, y, "0-9", "VOL or PAN, 0-64");
     y += 1;
     fixed(p, rx, y, "L M R", "hard left/centre/right");
@@ -715,6 +725,8 @@ fn drawSong(p: *Pane, lx: usize, rx: usize, top: usize) void {
     fixed(p, rx, y, "S", "surround");
     y += 1;
     fixed(p, rx, y, "ENTER", "on MUTE: silence it");
+    y += 1;
+    fixed(p, rx, y, "^M", "mute, any field (ALT+F9)");
     y += 2;
     p.str(rx, y, "the table shows the columns", theme.text_dim, theme.bg);
     y += 1;
@@ -731,7 +743,7 @@ fn drawSong(p: *Pane, lx: usize, rx: usize, top: usize) void {
     p.str(rx, y, "type is on the PROJECT page.", theme.text_dim, theme.bg);
     y += 2;
     sec(p, rx, y, "SWM SONG (TAB)");
-    y += 1;
+    y = allCommands(p, rx, y + 1, km);
     fixed(p, rx, y, "0-9", "edit the entry's number");
     y += 1;
     fixed(p, rx, y, "t v s", "transpose / vol / tempo");
@@ -744,6 +756,8 @@ fn drawSong(p: *Pane, lx: usize, rx: usize, top: usize) void {
     y += 1;
     fixed(p, rx, y, "INS", "repeat too (SH+BKSP)");
     y += 1;
+    fixed(p, rx, y, "ALT+INS", "repeat the WHOLE ROW");
+    y += 1;
     fixed(p, rx, y, "ENTER", "open ptn / follow jump");
     y += 1;
     fixed(p, rx, y, "", "... or LIST the kinds");
@@ -752,8 +766,6 @@ fn drawSong(p: *Pane, lx: usize, rx: usize, top: usize) void {
     y += 1;
     // s179: the IT list's "F7 play the song FROM HERE", one face over
     fixed(p, rx, y, "F7", "play from THIS row");
-    y += 1;
-    fixed(p, rx, y, "^P", "that list, from any cell");
     y += 1;
     fixed(p, rx, y, "SH+ARR", "count up/down (1 / 10)");
     y += 1;
@@ -1191,7 +1203,7 @@ const SCHEME_WALK = blk: {
 fn drawVolfx(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, top: usize) void {
     var y = top;
     sec(p, lx, y, "THE MIXER (a studio console)");
-    y += 1;
+    y = allCommands(p, lx, y + 1, km);
     // the three sideways moves in order of stride: one strip, CH-HOP
     // strips, a whole section
     fixed(p, lx, y, "LT/RT", "walk strips, any zone");
@@ -1243,7 +1255,7 @@ fn drawVolfx(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, to
     // happens once you send them somewhere
     var ry = top;
     sec(p, rx, ry, "SEND FX (TAB from the mixer)");
-    ry += 1;
+    ry = allCommands(p, rx, ry + 1, km);
     fixed(p, rx, ry, "TAB", "strips, sends, the units");
     ry += 1;
     fixed(p, rx, ry, "A B C D", "one send per unit, 0-100");
