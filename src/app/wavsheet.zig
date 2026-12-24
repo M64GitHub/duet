@@ -8,6 +8,7 @@
 const std = @import("std");
 const duet = @import("duet");
 const wavfile = @import("wavfile.zig");
+const savefile = @import("savefile.zig");
 
 const sheet = duet.sheet;
 const graph = duet.graph;
@@ -166,8 +167,10 @@ pub const Finish = struct {
 /// f32; a whole second copy of it was the old road), with the M8's `cue `
 /// points after `data` when asked. The arithmetic is the whole-buffer
 /// road's, sample for sample: each sample times the gain, then L+R / 2.
-/// Returns the gain it used.
-pub fn writeData(gpa: std.mem.Allocator, data: []const f32, rate: u32, fin: Finish, path: []const u8) !f32 {
+/// Returns the gain it used. A file of that name stands until the new one is
+/// complete (savefile.zig); `save` says what went wrong with which.
+pub fn writeData(save: *savefile.Save, data: []const f32, rate: u32, fin: Finish, path: []const u8) !f32 {
+    const gpa = save.mem();
     var gain: f32 = 1;
     if (fin.normalize) gain = sheet.normalizeGain(data, NORM_TARGET);
     var tail: []u8 = &.{};
@@ -179,8 +182,9 @@ pub fn writeData(gpa: std.mem.Allocator, data: []const f32, rate: u32, fin: Fini
         tail = try gpa.alloc(u8, duet.audio.wav.cueChunkLen(pts.len));
         _ = duet.audio.wav.cueChunk(tail, pts);
     }
-    var w = try wavfile.streamBegin(path, rate, .pcm16, if (fin.mono) 1 else 2);
-    errdefer w.discard();
+    var w = try wavfile.streamInto(try save.stream(path), rate, .pcm16, if (fin.mono) 1 else 2);
+    var open = true;
+    errdefer if (open) w.discard();
     var piece: [4096]f32 = undefined;
     const frames = data.len / 2;
     var f: usize = 0;
@@ -202,6 +206,8 @@ pub fn writeData(gpa: std.mem.Allocator, data: []const f32, rate: u32, fin: Fini
         f += n;
     }
     try w.finishTail(tail);
+    open = false;
+    try save.commit();
     return gain;
 }
 
@@ -229,7 +235,9 @@ pub fn write(gpa: std.mem.Allocator, song: *const Song, opts: Opts, path: []cons
     });
     defer job.destroy();
     const st = try job.runToEnd();
-    const gain = try writeData(gpa, mem.items(), opts.rate, .{
+    var save = savefile.Save.init(gpa);
+    defer save.deinit();
+    const gain = try writeData(&save, mem.items(), opts.rate, .{
         .normalize = opts.normalize,
         .mono = opts.mono,
         .markers = opts.markers,
@@ -296,7 +304,9 @@ test "wavsheet: the one write - normalize, mono, and the M8's cue at every slice
     }
     const keep = data;
     // no markers: the plain file, the reader's own frames
-    const g0 = try writeData(gpa, &data, 44100, .{ .slices = 3, .slice_frames = 4 }, pa);
+    var s0 = savefile.Save.init(gpa);
+    defer s0.deinit();
+    const g0 = try writeData(&s0, &data, 44100, .{ .slices = 3, .slice_frames = 4 }, pa);
     try t.expectEqual(@as(f32, 1), g0);
     try t.expectEqualSlices(f32, &keep, &data); // the rendered sheet is not touched
     const plain = try std.fs.cwd().readFileAlloc(gpa, pa, 1 << 20);
@@ -306,7 +316,9 @@ test "wavsheet: the one write - normalize, mono, and the M8's cue at every slice
     try t.expectEqual(@as(usize, 0), duet.audio.wav.cuePoints(plain, &pts));
     // normalize + mono + markers: one gain to −1 dBFS on the peak, the
     // fold, and a `cue ` point at 0, 4, 8 past the data
-    const g1 = try writeData(gpa, &data, 44100, .{
+    var s1 = savefile.Save.init(gpa);
+    defer s1.deinit();
+    const g1 = try writeData(&s1, &data, 44100, .{
         .normalize = true, .mono = true, .markers = true, .slices = 3, .slice_frames = 4,
     }, pm);
     try t.expectApproxEqAbs(NORM_TARGET / 0.5, g1, 1e-6);

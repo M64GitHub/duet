@@ -10,6 +10,8 @@
 //!   try save.add("song.zon", more);
 //!   try save.commit();
 //!
+//! What is too big to hold as bytes writes into `stream`'s file instead.
+//!
 //! Written straight, as ever: what is no plain file (a pipe, `/dev/stdout`,
 //! which the command line's writers are handed), and a file in a folder that
 //! takes no new one.
@@ -39,7 +41,8 @@ pub const Save = struct {
         to: []const u8,
         /// where the new bytes wait; null = written straight by `commit`
         tmp: ?[]const u8,
-        bytes: []const u8,
+        /// null = they are in the file already (`stream`)
+        bytes: ?[]const u8,
     };
 
     pub fn init(gpa: std.mem.Allocator) Save {
@@ -71,11 +74,40 @@ pub const Save = struct {
         self.n += 1;
     }
 
+    /// ... or the file to write them into, for what is too big to hold: the
+    /// caller fills and closes it before `commit`. An error on the way there is
+    /// about this file.
+    pub fn stream(self: *Save, path: []const u8) !std.fs.File {
+        self.failed = try self.mem().dupe(u8, std.fs.path.basename(path));
+        const to = try self.follow(path);
+        const new: ?New = if (to) |file| try self.open(file) else null;
+        if (new) |x| if (x.old) |old| {
+            keep(old, x.file, x.was.?);
+            old.close();
+        };
+        const file = if (new) |x| x.file else try std.fs.cwd().createFile(path, .{});
+        if (new == null) self.touched = true;
+        self.files[self.n] = .{
+            .name = self.failed,
+            .to = to orelse "",
+            .tmp = if (new) |x| x.tmp else null,
+            .bytes = null,
+        };
+        self.n += 1;
+        return file;
+    }
+
     /// Every file takes its place. The straight ones go first: they can still
     /// fail, a rename in one folder hardly can.
     pub fn commit(self: *Save) !void {
-        for (self.files[0..self.n]) |*f| if (f.tmp == null) try self.straight(f);
+        for (self.files[0..self.n]) |*f| if (f.tmp == null and f.bytes != null) try self.straight(f);
         for (self.files[0..self.n]) |*f| if (f.tmp) |tmp| {
+            if (f.bytes == null) {
+                errdefer self.failed = f.name;
+                const file = try std.fs.cwd().openFile(tmp, .{ .mode = .write_only });
+                defer file.close();
+                try onDisk(file);
+            }
             std.fs.cwd().rename(tmp, f.to) catch {
                 try self.straight(f); // somebody else's file in a sticky folder
                 continue;
@@ -88,7 +120,17 @@ pub const Save = struct {
     fn straight(self: *Save, f: *const File) !void {
         errdefer self.failed = f.name;
         self.touched = true;
-        try std.fs.cwd().writeFile(.{ .sub_path = f.to, .data = f.bytes });
+        if (f.bytes) |bytes| return std.fs.cwd().writeFile(.{ .sub_path = f.to, .data = bytes });
+        const from = try std.fs.cwd().openFile(f.tmp.?, .{});
+        defer from.close();
+        const out = try std.fs.cwd().createFile(f.to, .{});
+        defer out.close();
+        var buf: [1 << 16]u8 = undefined;
+        while (true) {
+            const n = try from.read(&buf);
+            if (n == 0) return;
+            try out.writeAll(buf[0..n]);
+        }
     }
 
     /// The file behind `path`, so that a link stays a link. null = a way
@@ -110,6 +152,20 @@ pub const Save = struct {
     /// Write `bytes` into a new file in `to`'s folder and say where it is.
     /// null = `to` has to be written straight.
     fn beside(self: *Save, to: []const u8, bytes: []const u8) !?[]const u8 {
+        const new = try self.open(to) orelse return null;
+        defer if (new.old) |f| f.close();
+        errdefer std.fs.cwd().deleteFile(new.tmp) catch {};
+        defer new.file.close();
+        try new.file.writeAll(bytes);
+        if (new.old) |f| keep(f, new.file, new.was.?);
+        try onDisk(new.file);
+        return new.tmp;
+    }
+
+    const New = struct { tmp: []const u8, file: std.fs.File, old: ?std.fs.File, was: ?std.fs.File.Stat };
+
+    /// The new file, empty, beside `to`; both open.
+    fn open(self: *Save, to: []const u8) !?New {
         const cwd = std.fs.cwd();
         const was: ?std.fs.File.Stat = cwd.statFile(to) catch |err| switch (err) {
             error.FileNotFound => null,
@@ -118,23 +174,16 @@ pub const Save = struct {
         if (was) |s| if (s.kind != .file) return null;
         // A file nobody may write is refused, as ever: a rename would not ask.
         const old: ?std.fs.File = if (was != null) try cwd.openFile(to, .{ .mode = .write_only }) else null;
-        defer if (old) |f| f.close();
-
+        errdefer if (old) |f| f.close();
         const tmp, const new = self.create(to, was) catch |err| switch (err) {
-            error.AccessDenied, error.PermissionDenied => if (old != null) return null else return err,
+            error.AccessDenied, error.PermissionDenied => {
+                const f = old orelse return err;
+                f.close();
+                return null;
+            },
             else => return err,
         };
-        errdefer cwd.deleteFile(tmp) catch {};
-        defer new.close();
-        try new.writeAll(bytes);
-        if (old) |f| keep(f, new, was.?);
-        // on the disk before it takes the old one's place, or a power cut could
-        // leave the name with nothing behind it
-        new.sync() catch |err| switch (err) {
-            error.InputOutput, error.NoSpaceLeft, error.DiskQuota => return err,
-            else => {}, // a file system without it
-        };
-        return tmp;
+        return .{ .tmp = tmp, .file = new, .old = old, .was = was };
     }
 
     fn create(self: *Save, to: []const u8, was: ?std.fs.File.Stat) !struct { []const u8, std.fs.File } {
@@ -162,6 +211,15 @@ pub const Save = struct {
         return error.PathAlreadyExists;
     }
 };
+
+/// On the disk before it takes the old one's place, or a power cut could leave
+/// the name with nothing behind it.
+fn onDisk(new: std.fs.File) !void {
+    new.sync() catch |err| switch (err) {
+        error.InputOutput, error.NoSpaceLeft, error.DiskQuota => return err,
+        else => {}, // a file system without it
+    };
+}
 
 fn modeOf(s: std.fs.File.Stat) std.fs.File.Mode {
     return if (std.fs.has_executable_bit) s.mode & 0o7777 else s.mode;
@@ -327,6 +385,46 @@ test "what is no plain file is written straight" {
     try t.expectEqualStrings("/dev/null", try b.tmp.dir.readLink("null.it", &lb));
     try t.expectError(error.IsDir, one(t.allocator, b.root, "x"));
     try b.count(1);
+}
+
+test "a streamed file is as good: the old one stands until it is complete, or for good" {
+    if (!std.fs.has_executable_bit) return error.SkipZigTest;
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    try b.put("a.wav", "old", 0o640);
+    try b.tmp.dir.symLink("a.wav", "l.wav", .{});
+    for ([_]bool{ false, true }) |whole| {
+        var save = Save.init(t.allocator);
+        defer save.deinit();
+        const f = try save.stream(try b.path("l.wav"));
+        try f.writeAll("new and ");
+        try f.writeAll("longer");
+        f.close();
+        try b.holds("a.wav", "old");
+        try t.expect(!save.touched);
+        if (whole) try save.commit();
+    }
+    try b.holds("a.wav", "new and longer");
+    try t.expectEqual(0o640, modeOf(try b.tmp.dir.statFile("a.wav")));
+    try b.count(2);
+
+    // read-only: refused; a folder that takes no new file, /dev: straight
+    try b.put("r.wav", "old", 0o444);
+    var save = Save.init(t.allocator);
+    defer save.deinit();
+    try t.expectError(error.AccessDenied, save.stream(try b.path("r.wav")));
+    try t.expectEqualStrings("r.wav", save.failed);
+    try b.tmp.dir.chmod(0o555);
+    defer b.tmp.dir.chmod(0o755) catch {};
+    for ([_][]const u8{ try b.path("a.wav"), "/dev/null" }) |path| {
+        const f = try save.stream(path);
+        try f.writeAll("straight");
+        f.close();
+    }
+    try save.commit();
+    try b.holds("a.wav", "straight");
+    try b.count(3);
 }
 
 test "what a dead DUET left beside a song goes with the next save, another one's file does not" {

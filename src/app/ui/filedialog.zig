@@ -92,12 +92,15 @@ pub const FileDialog = struct {
     drop_sel: usize = 0,
 
     // SAVE MODE (M9): the query line becomes the FILENAME input —
-    // ENTER saves dir/<name>.zon (+ the .it sibling implied), an
-    // existing target arms a second-ENTER overwrite confirm. Digit
+    // ENTER saves dir/<name>.zon (+ what goes beside it: `files`), an
+    // existing one arms a second-ENTER overwrite confirm. Digit
     // favorite-jumps are disabled (names may start with digits);
     // ENTER on a listed file adopts its stem as the name.
     save_mode: bool = false,
     overwrite_armed: bool = false,
+    /// What that ENTER will write over, by name.
+    warn_buf: [96]u8 = undefined,
+    warn_len: usize = 0,
     /// XXXIV.2 IMPORT ALL: the picked tune is taken whole, no picker
     /// after it. It rides the dialog and dies with it — every way of
     /// opening one starts it over.
@@ -107,6 +110,8 @@ pub const FileDialog = struct {
     /// from the context, because a 4SID module saved as `.swm` is a
     /// file whose NAME lies about what is inside it.
     swm_ext: []const u8 = ".swm",
+    /// ... and a project save of a co-play writes that module as well.
+    with_module: bool = false,
 
     picked_buf: [std.fs.max_path_bytes]u8 = undefined,
     picked_len: usize = 0,
@@ -170,7 +175,8 @@ pub const FileDialog = struct {
     /// save means "a SID-Wizard module", and WHICH of the four it is
     /// comes from the module (or from the rig that will export it) —
     /// never from the context enum, which cannot tell a `.sws` from a
-    /// `.swm`. Every other context passes null and keeps its own.
+    /// `.swm`. A `.project` save passes the module that goes beside the
+    /// `.zon`; whoever writes none passes null.
     pub fn openForSave(
         self: *FileDialog,
         ctx: Context,
@@ -183,6 +189,7 @@ pub const FileDialog = struct {
         // so the arms are nothing this road has to know
         self.openFor(ctx, mode, .{}, cfg);
         self.swm_ext = swm_ext orelse ".swm";
+        self.with_module = ctx == .project and swm_ext != null;
         self.save_mode = true;
         // openAt listed with save_mode still false, and the mode
         // narrowing (s46) applies only to LOADS — so the listing has to
@@ -206,6 +213,7 @@ pub const FileDialog = struct {
     ) void {
         self.openAt(ctx, mode, .{}, dir_path);
         self.swm_ext = ".swm";
+        self.with_module = false;
         self.save_mode = true;
         self.rescan(null); // openAt listed as a LOAD (see openForSave)
         const n = @min(default_name.len, QUERY_MAX);
@@ -226,6 +234,13 @@ pub const FileDialog = struct {
             .wav => ".wav", // XXXI THE WAV SHEET
             else => ".zon",
         };
+    }
+
+    /// Every file a save in this context writes, by extension: a project is
+    /// its `.zon`, its `.it` and a co-play's module.
+    fn files(self: *const FileDialog, buf: *[3][]const u8) []const []const u8 {
+        buf.* = .{ self.saveExt(), ".it", self.swm_ext };
+        return buf[0..if (self.ctx != .project) 1 else if (self.with_module) 3 else 2];
     }
 
     pub fn close(self: *FileDialog) void {
@@ -599,9 +614,8 @@ pub const FileDialog = struct {
 
     /// ENTER in save mode: navigate dirs, adopt a selected file's stem
     /// into the empty name, or save dir/<name>.<ext> — the extension
-    /// follows the context (.zon for projects with an .it-sibling
-    /// overwrite check, .swm for the SID export) — arming a
-    /// second-ENTER confirm when the target (or sibling) exists.
+    /// follows the context (.zon for projects, .swm for the SID export) —
+    /// arming a second-ENTER confirm when a file it would write exists.
     fn saveEnter(self: *FileDialog, cfg: *config.Config, was_armed: bool) Action {
         if (self.selected()) |e| {
             if (e.is_dir) {
@@ -627,14 +641,19 @@ pub const FileDialog = struct {
             self.dir(), name, ext,
         }) catch return .none;
         if (!was_armed) {
-            const target_exists = if (std.fs.cwd().access(joined, .{})) true else |_| false;
-            var sibling_exists = false;
-            if (self.ctx == .project) { // a .zon save implies its .it sibling
-                var sib: [std.fs.max_path_bytes]u8 = undefined;
-                const it_path = std.fmt.bufPrint(&sib, "{s}.it", .{joined[0 .. joined.len - 4]}) catch joined;
-                sibling_exists = if (std.fs.cwd().access(it_path, .{})) true else |_| false;
+            const stem = joined[0 .. joined.len - want_ext.len];
+            var there: [3][]const u8 = undefined;
+            var n: usize = 0;
+            var fbuf: [3][]const u8 = undefined;
+            for (self.files(&fbuf)) |x| {
+                var pb: [std.fs.max_path_bytes]u8 = undefined;
+                const path = std.fmt.bufPrint(&pb, "{s}{s}", .{ stem, x }) catch continue;
+                std.fs.cwd().access(path, .{}) catch continue;
+                there[n] = x;
+                n += 1;
             }
-            if (target_exists or sibling_exists) {
+            if (n > 0) {
+                self.warn_len = overwrites(&self.warn_buf, std.fs.path.basename(stem), there[0..n]).len;
                 self.overwrite_armed = true;
                 return .none;
             }
@@ -735,7 +754,10 @@ pub const FileDialog = struct {
                 .swi => " SAVE INSTRUMENT: name.swi ",
                 .module => " SAVE IT: name.it ", // [IT] mode's bare save (s42)
                 .wav => " WRITE THE WAV SHEET: name.wav ", // XXXI
-                else => " SAVE PROJECT: name.zon + name.it ",
+                else => if (self.with_module)
+                    std.fmt.bufPrint(&tbuf, " SAVE PROJECT: name.zon + name.it + name{s} ", .{self.swm_ext}) catch " SAVE PROJECT "
+                else
+                    " SAVE PROJECT: name.zon + name.it ",
             })
         else blk: {
             // the noun is the context's; the EXTENSIONS come from the
@@ -760,7 +782,7 @@ pub const FileDialog = struct {
         };
         widgets.frame(c, x0, y0, r.w, r.h, title);
         if (self.save_mode and self.overwrite_armed) {
-            const warn = " EXISTS - ENTER overwrites ";
+            const warn = self.warn_buf[0..self.warn_len];
             if (warn.len + 4 < r.w)
                 c.putStr(x0 + r.w - warn.len - 2, y0 + r.h - 1, warn, theme.cursor_fg, theme.cursor_bg);
         } else {
@@ -909,6 +931,20 @@ pub const FileDialog = struct {
 };
 
 // ------------------------------------------------------------- helpers
+
+/// ` tune.zon + .it EXIST - ENTER overwrites `: the files that are there. The
+/// name goes when the box (64 cells) has no room for it; it stands in the
+/// line above anyway.
+fn overwrites(buf: *[96]u8, stem: []const u8, there: []const []const u8) []const u8 {
+    var xb: [32]u8 = undefined;
+    var n: usize = 0;
+    for (there, 0..) |x, i| {
+        n += (std.fmt.bufPrint(xb[n..], "{s}{s}", .{ @as([]const u8, if (i > 0) " + " else ""), x }) catch break).len;
+    }
+    const verb: []const u8 = if (there.len == 1) "EXISTS" else "EXIST";
+    const name = if (stem.len + n + verb.len + " - ENTER overwrites  ".len + 1 < 60) stem else "";
+    return std.fmt.bufPrint(buf, " {s}{s} {s} - ENTER overwrites ", .{ name, xb[0..n], verb }) catch " EXISTS - ENTER overwrites ";
+}
 
 fn cwdOrRoot(buf: *[std.fs.max_path_bytes]u8) []const u8 {
     return std.process.getCwd(buf) catch "/";

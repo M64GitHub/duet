@@ -42,6 +42,9 @@ pub const FeEvent = union(enum) {
     /// size stepped, fullscreen toggled). The loop rebuilds the shared
     /// canvas+frame, then calls the frontend's applyResize.
     resize: Size,
-    /// The frontend wants the session to end (window close button).
+    /// Somebody wants to leave (the window's close button, Cmd+Q). The loop
+    /// asks first (XXXIV.2d2).
     quit,
+    /// The session ends, unasked: a scripted run has its picture.
+    end,
 };

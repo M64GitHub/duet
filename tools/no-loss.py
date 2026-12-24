@@ -107,13 +107,20 @@ class Box:
                 raise Fail(f"{f} is {'gone' if f not in now else 'new' if f not in was else 'another file now'}")
 
 
+def go_on(d, said):
+    """The open is done at once, or it asks about unsaved work: DON'T SAVE."""
+    up = lambda: "UNSAVED CHANGES" in "\n".join(d.rows())  # noqa: E731
+    if settle(lambda: up() or re.search(said, d.rows()[0])) and up():
+        d.keys("left enter")
+    d.see(said)
+
+
 def open_(d, name):
     d.keys("^o")
     time.sleep(0.05)
     os.write(d.fd, name.encode())
     d.pump(0.2)
-    d.keys("enter")
-    d.see(r"OPENED " + re.escape(name))
+    go_on(d.keys("enter"), r"OPENED " + re.escape(name))
 
 
 def body(d, hand=True):
@@ -127,6 +134,14 @@ def body(d, hand=True):
         if i > 0:
             out.append(r if hand else re.sub(r"\S+ \S+(?=  GRID )", "", r))
     return out
+
+
+def asked(d):
+    """The question about unsaved work is up; ESC, and it is not."""
+    d.see(r"UNSAVED CHANGES", None)
+    d.keys("esc")
+    if not settle(lambda: "UNSAVED CHANGES" not in "\n".join(d.rows())):
+        raise Fail("ESC does not cancel the question")
 
 
 def settle(ask, timeout=3.0):
@@ -185,7 +200,7 @@ def opened(home, old, new):
             raise Fail(f"{f}: other bytes than `duet {name}` saves")
     if new == "it":  # an .it holds little: a chip makes it a project, which holds all
         for b in a, b:
-            b.keys("esc f12 " + "up " * 9 + "down " * 7 + "sright").see(r"SID 1 ON")
+            b.keys("f12 " + "up " * 9 + "down " * 7 + "sright").see(r"SID 1 ON")
             b.keys("^s")
             b.pump(0.2)
             b.keys("enter enter").see(r"SAVED new\.zon")
@@ -222,7 +237,7 @@ def broken(home, ext):
     a.keys("^o")
     os.write(a.fd, ("bad" + ext).encode())
     a.pump(0.2)
-    a.keys("enter").see(r"OPEN FAILED: bad")
+    go_on(a.keys("enter"), r"OPEN FAILED: bad")
     if not settle(lambda: body(a) == screen):
         raise Fail("another screen than before")
     a.keys("^z").see(r"undo PATTERN")
@@ -239,8 +254,8 @@ def recent(home):
         f.write(os.path.realpath(x.path("new.it")) + "\n")
     was = tree(x.dir)
     a = x.duet("--recent-list", os.path.join(x.home, "list"), "old.zon")
-    a.keys("f2 right 0 2 f12 " + "up " * 9 + "down " * 4 + "enter down enter").see(r"OPEN new\.it: unsaved changes")
-    a.keys("enter").see(r"OPENED new\.it")
+    a.keys("f2 right 0 2 f12 " + "up " * 9 + "down " * 4 + "enter down enter").see(r"then OPEN new\.it", None)
+    a.keys("left enter").see(r"OPENED new\.it")
     for page in PAGES:
         a.keys(page + " ^z").see(r"(?i)nothing to undo")
     a.keys("^s").see(r"SAVED new\.it")
@@ -275,10 +290,11 @@ def dropped(home, first, second, label):
     a.pump(0.2)
     a.keys("enter").see(r"CO-PLAY: old\S+ added")
     a.keys("f2 right 0 2 f11 down ains f12").see(rf"\[ {label} \]", None)
-    a.keys("up " * 8 + "down " * 3 + "right " * 4 + "enter").see(r"DROPPED")
+    a.keys("up " * 8 + "down " * 3 + "right " * 4 + "enter").see(rf"{label[:4]} old{second.replace('.', chr(92) + '.')}\?", None)
+    a.keys("y").see(r"DROPPED")
     for page in PAGES:
         a.keys(page + " ^z").see(r"(?i)nothing to undo")
-    a.keys("^n").see(r"unsaved changes")
+    asked(a.keys("^n"))
     return "no history, unsaved"
 
 
@@ -301,8 +317,8 @@ def edited(home, keys):
     a = x.duet("old.swm")
     a.keys(keys)
     a.pump(0.2)
-    a.keys("^n").see(r"NEW: unsaved changes")
-    a.keys("esc f2 ^s").see(r"SAVED old\.swm")
+    asked(a.keys("^n"))
+    a.keys("f2 ^s").see(r"SAVED old\.swm")
     a.pump(0.1)
     if tree(x.dir) == was:
         raise Fail("the file is the same: that was no edit")
@@ -337,8 +353,40 @@ def limited(home, files, said):
     resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
     edit_and_fail(a, said)
     x.same(was)
-    a.keys("^n").see(r"unsaved changes")
+    asked(a.keys("^n"))
     return "every old file stands"
+
+
+def sheet(home):
+    """The wav sheet over an old .wav: the old one stands until the new is whole."""
+    x = Box(home)
+    put(x.dir, "old", OLD["it"])
+    with open(x.path("old.wav"), "wb") as f:
+        f.write(b"an old sheet")
+    was = tree(x.dir)
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    for limit in 8192, soft:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (limit, hard))
+        a = x.duet("old.it")
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+        a.keys("f4 ^p s h e e t enter").see(r"WRITE WAV", None, 30)
+        a.keys("down " * 4 + "enter").see(r"WRITE THE WAV SHEET", None)
+        a.pump(0.1)
+        name = a.see(r"❯ ([^█│]*)", None)[0].group(1).strip()
+        a.keys("bksp " * len(name))
+        a.keys("o l d enter").see(r"old\.wav EXISTS - ENTER overwrites", None)
+        x.same(was)
+        if limit == 8192:
+            a.keys("enter").see(r"SHEET FAILED: old\.wav: too big for this disk - nothing changed")
+            x.same(was)
+        else:
+            a.keys("enter").see(r"WROTE old\.wav")
+        a.quit()
+    x.same(was, ["old.wav"])
+    now = tree(x.dir)["old.wav"]
+    if now[:4] != b"RIFF" or int.from_bytes(now[4:8], "little") != len(now) - 8:
+        raise Fail("old.wav is no whole wav")
+    return "the old one stood, then the new one"
 
 
 def read_only(home):
@@ -349,7 +397,7 @@ def read_only(home):
     a = x.duet("old.zon")
     edit_and_fail(a, r"SAVE FAILED: old\.zon: no write permission - nothing changed")
     x.same(was)
-    a.keys("^n").see(r"unsaved changes")
+    asked(a.keys("^n"))
     os.chmod(x.path("old.zon"), 0o644)
     a.keys("^s").see(r"SAVED old\.zon \+ old\.it \+ old\.swm")
     return "three files stood, then three are written"
@@ -467,6 +515,7 @@ CASES |= {
     "save limit it": (limited, OLD["it"], r"IT SAVE FAILED: old\.it: too big for this disk - nothing changed"),
     "save limit zon": (limited, OLD["zon"], r"SAVE FAILED: old\.it: too big for this disk - nothing changed"),
     "save limit duo": (limited, OLD["duo"], r"SAVE FAILED: old\.\w+: too big for this disk - nothing changed"),
+    "save sheet": (sheet,),
     "save read-only": (read_only,),
     "save closed folder": (closed_folder,),
     "save link": (linked,),

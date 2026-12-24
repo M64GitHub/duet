@@ -184,7 +184,7 @@ def chip_latency(home, open_):
     b = open_(SWM + "60minuteman.swm")
     worst = 0.0
     for i in range(5):  # this tune's first pattern has six rows
-        a.keys("home esc alt+b" + " down" * (i + 1))
+        a.keys("home " + ("esc " if i else "") + "alt+b" + " down" * (i + 1))  # ESC with no mark asks to quit
         t0 = time.time()
         os.write(a.fd, pd.keybytes("alt+c"))
         b.see(rf"CLIP P\w\w 00-0{i + 1} 1 CH x {i + 2} ", 1)
@@ -578,7 +578,7 @@ def table_places(home, open_):
     a.keys("^p c o p y enter").see(r"COPIED PULSE of W02 ")
     a.keys("^p o v e r space i n s enter").see(r"the clipboard holds W02 PULSE SOLOVOC.* - paste on pulse table")
     a.keys("f2 alt+p").see(r"the clipboard holds W02 PULSE SOLOVOC.* - paste on instruments page, pulse table")
-    a.keys("f4 esc home down down down down " + IN + "alt+c").see(r"the pulse table of W05 is empty - nothing to copy")
+    a.keys("f4 home down down down down " + IN + "alt+c").see(r"the pulse table of W05 is empty - nothing to copy")
 
 
 @case

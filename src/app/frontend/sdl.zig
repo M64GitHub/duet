@@ -207,6 +207,7 @@ const PushSpec = struct {
     key: u32 = 0, // SDL keycode for printables
     mod: c.SDL_Keymod = 0,
     repeat: bool = false,
+    close: bool = false, // no key: the window's close button
 };
 
 pub const GuiFrontend = struct {
@@ -222,7 +223,7 @@ pub const GuiFrontend = struct {
     off_y: i32 = 0,
     fullscreen: bool = false,
     seq_buf: [8]u8 = undefined, // .Char/.CtrlChar sequences point in here
-    // internal event queue (font-step resizes, harness quit)
+    // internal event queue (font-step resizes, the harness's end)
     q: [4]fe.FeEvent = undefined,
     q_len: usize = 0,
     // scripted harness state
@@ -242,6 +243,10 @@ pub const GuiFrontend = struct {
 
     pub fn init(allocator: std.mem.Allocator, opts: Opts) !GuiFrontend {
         const headless = opts.shot_frames > 0;
+        // SDL turns SIGINT and SIGTERM into the close button's own event, and
+        // that one asks since XXXIV.2d2: `kill` has to end DUET, as it does in
+        // a terminal
+        _ = c.SDL_SetHint(c.SDL_HINT_NO_SIGNAL_HANDLERS, "1");
         if (!c.SDL_Init(c.SDL_INIT_VIDEO)) {
             std.debug.print("gui: SDL_Init failed: {s}\n", .{c.SDL_GetError()});
             return error.SdlInit;
@@ -718,7 +723,7 @@ pub const GuiFrontend = struct {
             self.shots_taken += 1;
             if (self.shots_taken >= self.opts.shot_count) {
                 self.shot_done = true;
-                self.queue(.quit);
+                self.queue(.end);
             }
         }
 
@@ -770,6 +775,11 @@ pub const GuiFrontend = struct {
 
     fn pushKey(ps: PushSpec, down: bool) void {
         var ev = std.mem.zeroes(c.SDL_Event);
+        if (ps.close) {
+            ev.type = c.SDL_EVENT_QUIT;
+            if (down) _ = c.SDL_PushEvent(&ev);
+            return;
+        }
         ev.type = if (down) c.SDL_EVENT_KEY_DOWN else c.SDL_EVENT_KEY_UP;
         ev.key.scancode = ps.scan;
         ev.key.key = ps.key;
@@ -839,6 +849,8 @@ pub const GuiFrontend = struct {
             .{ "zin", PushSpec{ .key = '=', .mod = c.SDL_KMOD_LCTRL | c.SDL_KMOD_LSHIFT } },
             .{ "zout", PushSpec{ .key = '-', .mod = c.SDL_KMOD_LCTRL | c.SDL_KMOD_LSHIFT } },
             .{ "zdef", PushSpec{ .key = '0', .mod = c.SDL_KMOD_LCTRL | c.SDL_KMOD_LSHIFT } },
+            // ... and the window's close button, which asks (XXXIV.2d2)
+            .{ "close", PushSpec{ .close = true } },
         };
         inline for (named) |entry| {
             if (std.mem.eql(u8, tok, entry[0])) return entry[1];

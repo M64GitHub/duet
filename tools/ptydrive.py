@@ -112,6 +112,9 @@ for _p, _m in _FMOD.items():
     for _n, _t in _FTAIL.items():
         KEYS[f"{_p}f{_n}"] = E + "[" + _t.format(_m)
 
+# one byte each, so a HELD one is spelled the kitty way: CSI code;1:2 u
+PLAIN = {"esc": 27, "enter": 13, "tab": 9, "bksp": 127, "space": 32}
+
 def repeatform(seq):
     """The REPEAT spelling of a kitty key sequence: `mods:event` with
     event 2, which is what movy's parseKittyKey reads (input.zig). All
@@ -155,6 +158,8 @@ def keybytes(k):
         base = k[3:]
         if len(base) == 1 and not base.isalnum():
             return f"{E}[{ord(base)};1:2u".encode()
+        if base in PLAIN:
+            return f"{E}[{PLAIN[base]};1:2u".encode()
         if base in KEYS:
             rep = repeatform(KEYS[base])
             if rep is None:
@@ -254,7 +259,7 @@ def run(args, keys, settle=1.5, per=0.35, cwd=None, env=None, kitty=False):
         pump(per)
     pump(0.4)
     data = "".join(buf)
-    try:  # 'q' twice: the quit gate wants a confirm when the song is dirty
+    try:  # DUET asks before it quits (XXXIV.2d2): what ends it is the closed pty
         os.write(fd, b"q"); time.sleep(0.15)
         os.write(fd, b"q"); time.sleep(0.3)
         os.close(fd)

@@ -41,6 +41,7 @@ test {
     _ = @import("ui/exportedit.zig"); // ... and THE BOUNCE's popup (M18, I.4b)
     _ = @import("ui/bounceedit.zig"); // ... and THE BLOCK BOUNCE's (M39)
     _ = @import("ui/sheetedit.zig"); // ... and THE WAV SHEET's (XXXI)
+    _ = @import("ui/question.zig"); // XXXIV.2d2 THE QUESTION BEFORE A SONG GOES AWAY — its answers, a paste, 80x24
     _ = @import("ui/pcmedit.zig"); // ... and THE SAMPLE SURGERY's op engine (M40)
     _ = @import("ui/chordedit.zig"); // ... and the SWM chord table (IV.4)
     _ = @import("ui/tempoedit.zig"); // ... and the SWM tempo programs (s80)

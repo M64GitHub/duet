@@ -9,6 +9,7 @@ const exportedit = @import("exportedit.zig");
 const bounceedit = @import("bounceedit.zig");
 const sheetedit = @import("sheetedit.zig");
 const pcmedit = @import("pcmedit.zig");
+const question = @import("question.zig");
 const movy = @import("movy");
 const theme = @import("theme.zig");
 const motion = @import("motion.zig");
@@ -493,16 +494,20 @@ pub const State = struct {
     proj_form: widgets.Form = .{ .widgets = &.{} }, // main.zig sets the table
     author: []const u8 = "", // points at the Session's author buffer
     dirty: bool = false, // unsaved changes ('*' markers)
-    // two-press confirm gates: armed while frame_no < *_until — the SAME
-    // deadline their pink message carries, so the arm can never outlive
+    /// THE QUESTION BEFORE A SONG GOES AWAY (XXXIV.2d2): it stands in front
+    /// of everything, and every key is its own while it does.
+    ask: ?question.Question = null,
+    /// ... and what waits for a SAVE that was its answer: it goes on when the
+    /// song IS saved (a save dialog may stand in between), or not at all.
+    then: ?question.Next = null,
+    /// The key that answered is still held down: its repeats are not meant
+    /// for what stood behind.
+    ask_hold: bool = false,
+    /// The session ends after this frame.
+    quit: bool = false,
+    // a two-press confirm is armed while frame_no < *_until — the SAME
+    // deadline its pink message carries, so the arm can never outlive
     // what the user sees (m64's ESC ambush: message gone, arm alive)
-    confirm_new_until: u64 = 0,
-    /// WHICH of the cockpit's NEW-family buttons armed the gate (a
-    /// projview.Wid as u8) — arming NEW then pressing NEW SWM must
-    /// warn again, not discard on the strength of the other button's
-    /// confirm (IV.3, the three-NEW row).
-    confirm_new_wid: u8 = 0,
-    confirm_quit_until: u64 = 0,
     /// The cockpit's 1:1 SEED OFFER (I.2d): armed when the SOUNDS
     /// switch lands on INSTRUMENTS with zero I## and samples to seed
     /// from; ENTER inside the window makes one I## per P##. An INTENT
@@ -627,9 +632,9 @@ pub const State = struct {
     save_scroll: usize = 0,
     save_cleared: usize = 0,
     save_bytes: usize = 0, // what CLEAR ALL took out of the next save
-    /// The two-press arm for CLEAR ALL. It rides `frame_no` like the
-    /// NEW gates (CONFIRM_FRAMES), because the popup opens under the
-    /// hand that just pressed ^S and ENTER is a very close key.
+    /// The two-press arm for CLEAR ALL, on `frame_no` (CONFIRM_FRAMES),
+    /// because the popup opens under the hand that just pressed ^S and
+    /// ENTER is a very close key.
     save_confirm_until: u64 = 0,
     save_name_buf: [40]u8 = @splat(' '),
     save_name_len: usize = 0,
@@ -1060,7 +1065,7 @@ pub const State = struct {
         return if (self.km) |km| km.label(a) else "";
     }
 
-    /// The pink class: safety confirms (NEW over dirty, quit gate).
+    /// The pink class: a second press is armed, or a save went wrong.
     /// Displays for exactly CONFIRM_FRAMES — arm deadlines must use the
     /// same constant so message and window die together.
     pub fn setStatusImportant(self: *State, msg: []const u8) void {

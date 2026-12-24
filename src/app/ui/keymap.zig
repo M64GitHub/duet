@@ -99,7 +99,7 @@ pub const Action = enum {
     open_file, // file dialog (.zon/.it/.swm/.swi/.wav)
     open_instrument, // instrument picker (.swi/.wav into the rack)
     project_save, // write <name>.zon + <name>.it (save-as on first save)
-    project_new, // fresh untitled duet (press-twice confirm when dirty)
+    project_new, // fresh untitled duet (asks when something is unsaved)
     pattern_length, // the rows popup on the pattern page
     undo, // step back in THIS target's history (session 23)
     redo, // ... and forward again
@@ -816,7 +816,7 @@ pub fn describe(a: Action) []const u8 {
         .open_file => "open file dialog",
         .open_instrument => "load instrument",
         .project_save => "save project (.zon+.it)",
-        .project_new => "new project (asks twice)",
+        .project_new => "new project (asks first)",
         .pattern_hop_next => "next, PATTERN HOP",
         .pattern_hop_prev => "prev, PATTERN HOP",
         .goto_pattern => "GO TO pattern (type it)",

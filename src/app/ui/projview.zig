@@ -168,8 +168,8 @@ pub const Wid = enum(u8) {
     /// scroll) to the first entry of the list under FILES.
     recent,
     /// ... and the list's own rows, newest first: ENTER opens the file
-    /// (the NEW buttons' press-twice gate over unsaved changes), DEL
-    /// takes it off the list. A row past the list's length is hidden.
+    /// (over unsaved changes it asks, like every open), DEL takes it off
+    /// the list. A row past the list's length is hidden.
     rec0,
     rec1,
     rec2,
@@ -1534,9 +1534,9 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
         // co-play — and the line says which way it goes right now
         .coplay => if (st.module != null and st.swm != null)
             (if (st.coplay_guest_it)
-                "DROP IT: release the PCM half - the module plays alone again"
+                "DROP IT: asks, then releases the PCM half - the module plays alone again"
             else
-                "DROP SWM: release the SID module - a plain IT song again")
+                "DROP SWM: asks, then releases the SID module - a plain IT song again")
         else if (st.swm != null)
             "+ CO-PLAY: add an IT song beside this module - the IT song sets the tempo"
             // THE EITHER/OR LAW, SAID BEFORE THE PRESS (s62). A duet's

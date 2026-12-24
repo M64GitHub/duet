@@ -345,7 +345,7 @@ fn drawGlobal(
     kv(p, lx, y, lw, km, .reload_keys);
     y += 1;
     kv(p, lx, y, lw, km, .quit);
-    p.str(lx + 9, y + 1, "(and ESC: press twice)", theme.text_dim, theme.bg);
+    p.str(lx + 9, y + 1, "(and ESC, ^C: it asks)", theme.text_dim, theme.bg);
 
     // right column: the SCREEN LIST, drawn as the column it is — you
     // are looking at the same shape your fingers walk (session 20)

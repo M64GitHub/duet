@@ -94,6 +94,7 @@ const bounceview = @import("ui/bounceview.zig");
 const sheetview = @import("ui/sheetview.zig"); // XXXI THE WAV SHEET
 const sheetedit = @import("ui/sheetedit.zig");
 const pcmedit = @import("ui/pcmedit.zig");
+const question = @import("ui/question.zig");
 const pcmview = @import("ui/pcmview.zig");
 
 comptime {
@@ -4408,18 +4409,17 @@ fn sheetWriteDialog(sess: *Session, st: *hud.State, dlg: *filedialog.FileDialog,
 fn applySheetWrite(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, path: []const u8) void {
     const ss = &st.sht;
     if (sess.sheet_f32.len == 0) return;
-    _ = wavsheet.writeData(allocator, sess.sheet_f32, ss.k.rate, .{
+    var save = savefile.Save.init(allocator);
+    defer save.deinit();
+    _ = wavsheet.writeData(&save, sess.sheet_f32, ss.k.rate, .{
         .normalize = ss.k.normalize,
         .mono = ss.k.mono,
         .markers = ss.k.markers,
         .slices = ss.slices,
         .slice_frames = ss.slice_frames,
     }, path) catch |e| {
-        std.fs.cwd().deleteFile(path) catch {};
-        var eb: [96]u8 = undefined;
-        const line = std.fmt.bufPrint(&eb, "SHEET: the write failed ({s}) - nothing was written", .{@errorName(e)}) catch "SHEET: the write failed";
-        ss.setMessage(line);
-        st.setStatus(line);
+        _ = saveFailed(st, "SHEET", &save, e);
+        ss.setMessage(st.status() orelse "SHEET FAILED");
         return;
     };
     var n0: [3]u8 = undefined;
@@ -5249,7 +5249,8 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --gui-keys "<tokens>"
         \\                       keys to feed first, through the real SDL translate
         \\                       (tools/ptydrive.py's names: down cdown tab f5 ...;
-        \\                       zin/zout/zdef are the font-zoom chords)
+        \\                       zin/zout/zdef are the font-zoom chords,
+        \\                       close is the window's close button)
         \\  --gui-log            print every translated key
         \\
         \\exit status:
@@ -18172,8 +18173,6 @@ fn syncStateContent(st: *hud.State, sess: *Session) void {
     st.author = sess.song.author_buf[0..sess.song.author_len];
     st.dirty = sessionDirty(sess);
     st.proj_form.editing = false;
-    st.confirm_new_until = 0;
-    st.confirm_quit_until = 0;
     st.ins_focus = .rack; // a content swap always hands the rack back
     st.swi_ed = .{};
     st.ins_sel = st.sidBase();
@@ -19214,6 +19213,20 @@ fn dropCoplayGuest(
         "DROPPED the SID module - a plain IT song again (its chips went with it)");
 }
 
+/// `+ CO-PLAY` is what this open is for: a pairing brings the half the session
+/// LACKS, and nothing else.
+fn pairs(sess: *const Session, path: []const u8) bool {
+    if (!sess.add_coplay) return false;
+    if (std.ascii.endsWithIgnoreCase(path, ".it")) return sess.song.module == null;
+    return swmod.isModuleName(path) and sess.song.sw_module == null;
+}
+
+/// ... and does this one take the song away? A `.swi` or a `.wav` lands IN it.
+fn replacesSong(sess: *const Session, path: []const u8) bool {
+    return !pairs(sess, path) and (swmod.isModuleName(path) or
+        std.ascii.endsWithIgnoreCase(path, ".it") or std.ascii.endsWithIgnoreCase(path, ".zon"));
+}
+
 fn openFailed(st: *hud.State, base: []const u8, err: anyerror) void {
     var buf: [96]u8 = undefined;
     st.setStatus(std.fmt.bufPrint(&buf, "OPEN FAILED: {s} ({})", .{ base, err }) catch "OPEN FAILED");
@@ -19275,12 +19288,7 @@ fn applyOpen(
     // project's path stayed (`^S` wrote the new song over the old project),
     // its undo (`^Z` into freed memory), its mixer, banks and chords.
     //
-    // A pairing brings the half the session LACKS, and nothing else.
-    const adding = sess.add_coplay and switch (kind) {
-        .it => sess.song.module == null,
-        .swm => sess.song.sw_module == null,
-        else => false,
-    };
+    const adding = pairs(sess, path);
     defer sess.add_coplay = false; // spent by THIS open, like load_into
     if (adding and kind == .swm and sess.song.rig.activeCount() > 0) {
         // the duet's own SID half is its SD columns — either/or, said
@@ -21007,6 +21015,8 @@ fn saveAction(
     cfg: *configm.Config,
 ) void {
     if (sess.proj_path) |pp| {
+        var fbuf: [std.fs.max_path_bytes]u8 = undefined;
+        if (strangers(&fbuf, sess, pp)) |names| return ask(allocator, sess, st, .save, names);
         applySave(allocator, sess, st, pp);
         return;
     }
@@ -21052,7 +21062,49 @@ fn saveAction(
         std.fs.path.stem(mp)
     else
         "untitled";
-    dlg.openForSave(.project, sessFileMode(sess), cfg, def, null);
+    dlg.openForSave(.project, sessFileMode(sess), cfg, def, moduleExt(sess));
+}
+
+/// The module a project save writes beside the `.zon` and the `.it`, by its
+/// extension; null = this session has none.
+fn moduleExt(sess: *const Session) ?[]const u8 {
+    return if (sess.song.sw_module != null) sessSwmExt(sess) else null;
+}
+
+/// The files a save of `zon_path` would write over that are not this song's: it
+/// did not come from them and did not write them (a project may play an `.it`
+/// of another name, and the save writes `<project>.it`). null = none.
+fn strangers(buf: []u8, sess: *const Session, zon_path: []const u8) ?[]const u8 {
+    var n: usize = 0;
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    if (sess.song.module != null) {
+        const it = std.fmt.bufPrint(&pb, "{s}.it", .{stripZonExt(zon_path)}) catch return null;
+        if (!ours(it, sess.module_path)) n += (std.fmt.bufPrint(buf[n..], "{s}", .{std.fs.path.basename(it)}) catch return null).len;
+    }
+    if (sess.song.sw_module) |sm| {
+        const swm = swmBeside(&pb, zon_path, sm) orelse return null;
+        if (!ours(swm, sess.swm_path)) n += (std.fmt.bufPrint(buf[n..], "{s}{s}", .{
+            @as([]const u8, if (n > 0) " + " else ""), std.fs.path.basename(swm),
+        }) catch return null).len;
+    }
+    return if (n > 0) buf[0..n] else null;
+}
+
+/// May a save write over `path` unasked: nothing is there, or it is `own`, the
+/// file this half of the song lives in?
+fn ours(path: []const u8, own: ?[]const u8) bool {
+    std.fs.cwd().access(path, .{}) catch return true;
+    const o = own orelse return false;
+    if (std.mem.eql(u8, path, o)) return true;
+    var ab: [std.fs.max_path_bytes]u8 = undefined;
+    var bb: [std.fs.max_path_bytes]u8 = undefined;
+    const a = std.fs.cwd().realpath(path, &ab) catch return false;
+    const b = std.fs.cwd().realpath(o, &bb) catch return false;
+    return std.mem.eql(u8, a, b);
+}
+
+fn stripZonExt(path: []const u8) []const u8 {
+    return if (std.ascii.endsWithIgnoreCase(path, ".zon")) path[0 .. path.len - 4] else path;
 }
 
 /// What the cockpit's SWM button MEANS in this session shape. One
@@ -21130,11 +21182,12 @@ fn writeSessionIt(
     sess.dirty = false;
     sess.undo.markSaved(); // II.4: this document is the reference now
     st.dirty = false;
-    if (!sess.song.room.virgin() or sess.song.sid_mute != 0)
+    if (!sess.song.room.virgin() or sess.song.sid_mute != 0) {
         st.setStatusImportant(std.fmt.bufPrint(&buf, "SAVED {s} - MIXER and FX settings are .zon-only, NOT written (a SID chip on the PROJECT page makes a project)", .{
             std.fs.path.basename(path),
-        }) catch "SAVED (mixer settings not written)")
-    else
+        }) catch "SAVED (mixer settings not written)");
+        stay(allocator, st); // that is work no file has: read this first
+    } else
         st.setStatus(std.fmt.bufPrint(&buf, "SAVED {s}", .{
             std.fs.path.basename(path),
         }) catch "SAVED");
@@ -21218,11 +21271,7 @@ fn adoptSessionSwm(
 /// EXTENSION the chip count's, never the CLI's (X.7) — a 2SID module beside a
 /// project is a `.sws`, the same rule the export and the save dialog follow.
 fn swmBeside(buf: []u8, zon_path: []const u8, sm: *const swmod.SwModule) ?[]const u8 {
-    const stem = if (std.ascii.endsWithIgnoreCase(zon_path, ".zon"))
-        zon_path[0 .. zon_path.len - 4]
-    else
-        zon_path;
-    return std.fmt.bufPrint(buf, "{s}{s}", .{ stem, swmod.extForChips(sm.chips()) }) catch null;
+    return std.fmt.bufPrint(buf, "{s}{s}", .{ stripZonExt(zon_path), swmod.extForChips(sm.chips()) }) catch null;
 }
 
 /// The NEW button: reset the session to the fresh duet template —
@@ -21405,6 +21454,7 @@ fn openSaveReport(
     st: *hud.State,
     name: []const u8,
 ) void {
+    if (st.then != null) return; // a save on the way out has nobody to read it
     st.save_report = savereport.build(allocator, sess.song.module, sess.song.sw_module);
     st.save_scroll = 0;
     st.save_cleared = 0;
@@ -21566,26 +21616,147 @@ fn setPatHop(sess: *Session, st: *hud.State, n: u8) void {
     }) catch "P-HOP");
 }
 
-/// The NEW-family two-press gate (IV.3): armed PER BUTTON, so the
-/// confirm one NEW earned never discards on another's behalf. Session
-/// dirtiness is the II.4 derivation (sticky OR unsaved records) — the
-/// same truth the `^N` key gate reads.
-fn newGateOk(
-    sess: *const Session,
+/// THE DOOR (XXXIV.2d2): everything that takes the song away comes through
+/// here - a quit, the NEWs, an open, a DROP. Nothing to ask, and it is done;
+/// else the question stands, and its answer does it.
+fn leave(
+    allocator: std.mem.Allocator,
+    sess: *Session,
     st: *hud.State,
-    was_confirm: bool,
-    wid: projview.Wid,
-    msg: []const u8,
-) bool {
-    if (sessionDirty(sess) and
-        !(was_confirm and st.confirm_new_wid == @intFromEnum(wid)))
-    {
-        st.confirm_new_until = st.frame_no + hud.CONFIRM_FRAMES;
-        st.confirm_new_wid = @intFromEnum(wid);
-        st.setStatusImportant(msg);
-        return false;
+    dlg: *filedialog.FileDialog,
+    audio_ok: *bool,
+    model: sid_eng.Model,
+    next: question.Next,
+) void {
+    if (!asks(allocator, sess, st, next)) goOn(allocator, sess, st, dlg, audio_ok, model, next);
+}
+
+/// True = a question stands now. A quit and a DROP always ask (there is no `^Z`
+/// for a DROP, and DUET cannot tell which half an unsaved change is in), the
+/// rest only when something is unsaved.
+fn asks(allocator: std.mem.Allocator, sess: *const Session, st: *hud.State, next: question.Next) bool {
+    switch (next) {
+        .quit, .drop => {},
+        else => if (!sessionDirty(sess)) return false,
     }
+    ask(allocator, sess, st, next, if (next == .drop)
+        halfName(sess)
+    else if (sessIdentity(sess)) |p| std.fs.path.basename(p) else "this song has no file yet");
     return true;
+}
+
+fn ask(allocator: std.mem.Allocator, sess: *const Session, st: *hud.State, next: question.Next, name: []const u8) void {
+    const unsaved = switch (next) {
+        .drop, .save => false,
+        else => sessionDirty(sess),
+    };
+    const q = question.Question.init(allocator, next, unsaved, name, st.frame_no) catch {
+        st.setStatusImportant("out of memory - nothing was done");
+        return;
+    };
+    if (st.ask) |*old| old.deinit(allocator);
+    st.ask = q;
+}
+
+/// The half a DROP takes, by its file, or as the button calls it.
+fn halfName(sess: *const Session) []const u8 {
+    const it = sess.coplay_guest == .it;
+    const path = if (it) sess.module_path else sess.swm_path;
+    return if (path) |p| std.fs.path.basename(p) else if (it) "IT" else "SWM";
+}
+
+/// What nothing stands in the way of any more.
+fn goOn(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    dlg: *filedialog.FileDialog,
+    audio_ok: *bool,
+    model: sid_eng.Model,
+    next: question.Next,
+) void {
+    switch (next) {
+        .quit => st.quit = true,
+        .new => newProject(allocator, sess, st, audio_ok, model),
+        .new_it => newItSession(allocator, sess, st, audio_ok, model),
+        .new_sw => |chips| {
+            st.newsw_popup = false;
+            newSwmSession(allocator, sess, st, audio_ok, model, chips);
+        },
+        .open => |path| {
+            // it REPLACES, always: a pairing or a per-slot LOAD left armed by
+            // a dialog that was closed does not ride along
+            dlg.close();
+            sess.add_coplay = false;
+            sess.load_into = null;
+            applyOpen(allocator, sess, st, audio_ok, path);
+        },
+        .drop => dropCoplayGuest(allocator, sess, st, audio_ok),
+        .save => if (sess.proj_path) |pp| applySave(allocator, sess, st, pp),
+    }
+}
+
+/// The question is answered.
+fn answered(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    dlg: *filedialog.FileDialog,
+    cfg: *configm.Config,
+    audio_ok: *bool,
+    model: sid_eng.Model,
+    a: question.Answer,
+) void {
+    var q = st.ask orelse return;
+    defer q.deinit(allocator);
+    st.ask = null;
+    st.ask_hold = true;
+    switch (a) {
+        .yes => goOn(allocator, sess, st, dlg, audio_ok, model, q.next),
+        .no => if (q.next == .save) st.setStatus("NOT SAVED - SAVE AS on the PROJECT page takes another name"),
+        .save => {
+            // `^C` over the save dialog of an earlier SAVE: it is the same save,
+            // and the name typed there stands
+            const at_it = st.then != null and dlg.open and dlg.save_mode;
+            stay(allocator, st);
+            st.then = q.next.dupe(allocator) catch {
+                st.setStatusImportant("out of memory - nothing was done");
+                return;
+            };
+            if (!at_it) {
+                dlg.close();
+                sess.add_coplay = false;
+                sess.load_into = null;
+                saveAction(allocator, sess, st, dlg, cfg);
+            }
+        },
+    }
+    afterSave(allocator, sess, st, dlg, audio_ok, model);
+}
+
+/// SAVE was the answer, and nothing of that save is left to do. Is the song
+/// saved? Then on. If not (it failed, ESC in the dialog, NO to an OVERWRITE),
+/// DUET stays, with what the save had to say.
+fn afterSave(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    dlg: *filedialog.FileDialog,
+    audio_ok: *bool,
+    model: sid_eng.Model,
+) void {
+    const next = st.then orelse return;
+    if (st.ask != null or (dlg.open and dlg.save_mode)) return;
+    if (sessionDirty(sess)) return stay(allocator, st);
+    st.then = null;
+    defer next.free(allocator);
+    goOn(allocator, sess, st, dlg, audio_ok, model, next);
+}
+
+/// What waited for a save does not happen.
+fn stay(allocator: std.mem.Allocator, st: *hud.State) void {
+    if (st.then) |next| next.free(allocator);
+    st.then = null;
 }
 
 /// THE MODEL SWITCH, one step. `dir` says which way the ring walks:
@@ -22168,26 +22339,20 @@ fn loadRecentFixture(allocator: std.mem.Allocator, cfg: *configm.Config, path: [
     cfg.fixRecent(paths[0..n]);
 }
 
-/// ENTER on a RECENT row: the NEW buttons' press-twice gate over unsaved
-/// changes (a row is one ENTER on a page you walk with arrows — the
-/// dialog's OPEN has the dialog itself as its second step), then the
-/// readable check again (a file can vanish while DUET runs), then the
-/// very road the OPEN dialog's pick takes.
+/// ENTER on a RECENT row: is the file still there (it can vanish while DUET
+/// runs)? Then the very road the OPEN dialog's pick takes.
 fn openRecent(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
+    dlg: *filedialog.FileDialog,
     cfg: *configm.Config,
     audio_ok: *bool,
-    was_confirm: bool,
+    model: sid_eng.Model,
     i: usize,
 ) void {
     if (i >= st.recent.len) return;
     var buf: [128]u8 = undefined;
-    const name = std.fs.path.basename(st.recent[i]);
-    const gate = std.fmt.bufPrint(&buf, "OPEN {s}: unsaved changes - ENTER again discards them", .{name}) catch
-        "RECENT: unsaved changes - ENTER again discards them";
-    if (!newGateOk(sess, st, was_confirm, projview.recWid(i), gate)) return;
     // the path is the CONFIG's string: copy it, because the open notes
     // a new top entry and the list it lives in is re-taken next frame
     const path = allocator.dupe(u8, st.recent[i]) catch return;
@@ -22201,11 +22366,7 @@ fn openRecent(
         }) catch "that file is gone - taken off the RECENT list");
         return;
     }
-    // an open from this list REPLACES, always: a pairing or a per-slot
-    // LOAD left armed by a dialog that was closed does not ride along
-    sess.add_coplay = false;
-    sess.load_into = null;
-    applyOpen(allocator, sess, st, audio_ok, path);
+    leave(allocator, sess, st, dlg, audio_ok, model, .{ .open = path });
 }
 
 /// DEL (or BKSP, the lists' own clear key) on a RECENT row: off the
@@ -22272,30 +22433,22 @@ fn projNav(
         .num_commit, .num_adjust, .cycled, .text_commit => st.flash_req = true,
         else => {},
     }
-    // any consumed key other than the second NEW press disarms the confirm
-    const prev_until = st.confirm_new_until;
-    const was_confirm = st.frame_no < prev_until;
-    st.confirm_new_until = 0;
-    // ... and the same discipline for the SOUNDS switch's 1:1 seed offer
+    // any consumed key other than the second ENTER disarms the SOUNDS
+    // switch's 1:1 seed offer
     const prev_seed = st.confirm_seed_until;
     const was_seed = st.frame_no < prev_seed;
     st.confirm_seed_until = 0;
     switch (ev) {
         .none => {
-            st.confirm_new_until = prev_until;
             st.confirm_seed_until = prev_seed;
             return false;
         },
         .moved, .text_cancel => {},
         .activated => |id| switch (@as(projview.Wid, @enumFromInt(id))) {
-            // THE NEW ROW (IV.3): three fresh starts, one gate each —
-            // arming NEW then pressing NEW SWM warns again instead of
-            // discarding on the other button's confirm
-            .new => if (newGateOk(sess, st, was_confirm, .new, "NEW: unsaved changes - ENTER again discards them"))
-                newProject(allocator, sess, st, audio_ok, model),
-            .new_it => if (newGateOk(sess, st, was_confirm, .new_it, "NEW IT: unsaved changes - ENTER again discards them"))
-                newItSession(allocator, sess, st, audio_ok, model),
-            // ... except NEW SWM…, whose gate moved INTO the picker
+            // THE NEW ROW (IV.3): three fresh starts
+            .new => leave(allocator, sess, st, dlg, audio_ok, model, .new),
+            .new_it => leave(allocator, sess, st, dlg, audio_ok, model, .new_it),
+            // ... and NEW SWM…, whose question comes from INSIDE the picker
             // (X.7): opening a chooser destroys nothing, and the ENTER
             // that names a format is the one that discards the session
             .new_swm => {
@@ -22329,7 +22482,7 @@ fn projNav(
                         std.fs.path.stem(sp)
                     else
                         "untitled";
-                    dlg.openForSave(.project, sessFileMode(sess), cfg, def, null);
+                    dlg.openForSave(.project, sessFileMode(sess), cfg, def, moduleExt(sess));
                 }
             },
             // THE SOUNDS SWITCH (I.2d): IT's instrument/sample mode.
@@ -22456,9 +22609,10 @@ fn projNav(
                 allocator,
                 sess,
                 st,
+                dlg,
                 cfg,
                 audio_ok,
-                was_confirm,
+                model,
                 projview.widRec(id).?,
             ),
             // X.5 — THE PAIRING VERB, and its inverse in the same cell.
@@ -22468,7 +22622,7 @@ fn projNav(
             // what is already loaded.
             .coplay => {
                 if (sess.song.module != null and sess.song.sw_module != null) {
-                    dropCoplayGuest(allocator, sess, st, audio_ok);
+                    leave(allocator, sess, st, dlg, audio_ok, model, .drop);
                 } else if (sess.song.sw_module != null) {
                     sess.add_coplay = true;
                     dlg.openFor(.module, sessFileMode(sess), sessArms(sess), cfg);
@@ -22921,6 +23075,11 @@ fn runSession(
     // M40: the surgery's copies die with the session too — .quit and
     // Ctrl+C end the loop without any close handler running
     defer pcmFreeBufs(allocator, sess);
+    // ... and a question still on screen, or what waited for its SAVE
+    defer {
+        if (st.ask) |*q| q.deinit(allocator);
+        stay(allocator, &st);
+    }
     if (start_open) dlg.openFor(.any, sessFileMode(sess), sessArms(sess), &cfg);
 
     // a tracker loads stopped; --play restores the player behavior
@@ -22983,8 +23142,7 @@ fn runSession(
     // counters, this keeps the ballistics and lives exactly as long as
     // the session does.
     var load_meter: audio.load_mod.Meter = .{};
-    var quit = false;
-    while (!quit) {
+    while (!st.quit) {
         next_deadline += FRAME_NS;
 
         // ---- frontend upkeep: the terminal's ~2.5 s resize poll (one
@@ -22996,7 +23154,9 @@ fn runSession(
         // ---- input: drain everything pending (non-blocking)
         while (try fe.next()) |fev| {
             switch (fev) {
-                .quit => quit = true,
+                .quit => if (st.ask == null or st.ask.?.next != .quit)
+                    leave(allocator, sess, &st, &dlg, &audio_ok, model, .quit),
+                .end => st.quit = true,
                 .resize => |sz| {
                     // grid change (terminal resize / window resize / font
                     // step): build the new SHARED pair first — an error
@@ -23036,13 +23196,28 @@ fn runSession(
                         }
                         continue;
                     }
-                    // the file dialog swallows everything while open;
-                    // Ctrl+C stays the emergency exit
+                    // THE QUESTION (XXXIV.2d2) stands in front of everything
+                    if (st.ask) |*q| {
+                        if (k.event != .Press) continue;
+                        const a: question.Answer = if (k.type == .CtrlC) blk: {
+                            // the emergency way out: a second ^C, unsaved or not
+                            if (q.next == .quit) st.quit = true;
+                            break :blk .no;
+                        } else q.key(movyToFormKey(k) orelse continue, st.frame_no) orelse continue;
+                        answered(allocator, sess, &st, &dlg, &cfg, &audio_ok, model, a);
+                        player_inst = sess.eng.player;
+                        sw_player = sess.eng.sw_player;
+                        continue;
+                    }
+                    if (k.event == .Press) st.ask_hold = false else if (st.ask_hold) continue;
+                    // ... and ^C asks it from everywhere: out of a popup, a
+                    // text field, the file dialog
+                    if (k.type == .CtrlC) {
+                        if (k.event == .Press) leave(allocator, sess, &st, &dlg, &audio_ok, model, .quit);
+                        continue;
+                    }
+                    // the file dialog swallows everything else while open
                     if (dlg.open) {
-                        if (k.type == .CtrlC) {
-                            quit = true;
-                            continue;
-                        }
                         const dlg_act = dlg.handleKey(k, &cfg, &st);
                         // SPACE: play the highlighted file where it lies
                         if (dlg_act == .audition)
@@ -23087,6 +23262,11 @@ fn runSession(
                                     player_inst = sess.eng.player;
                                     sw_player = sess.eng.sw_player;
                                 } else openImportPicker(allocator, sess, &st, dlg.pickedPath());
+                            } else if (replacesSong(sess, dlg.pickedPath()) and
+                                asks(allocator, sess, &st, .{ .open = dlg.pickedPath() }))
+                            {
+                                // in front of the dialog: CANCEL is back in it
+                                dlg.open = true;
                             } else {
                                 applyOpen(allocator, sess, &st, &audio_ok, dlg.pickedPath());
                                 player_inst = sess.eng.player;
@@ -23096,6 +23276,12 @@ fn runSession(
                                 if (st.page() == .instruments)
                                     pageTransitions(sess, &st, .pattern);
                             }
+                        }
+                        // it may have been the save an answer waits for
+                        if (dlg_act == .picked or dlg_act == .closed) {
+                            afterSave(allocator, sess, &st, &dlg, &audio_ok, model);
+                            player_inst = sess.eng.player;
+                            sw_player = sess.eng.sw_player;
                         }
                         continue;
                     }
@@ -23128,7 +23314,7 @@ fn runSession(
                             };
                         }
                         switch (k.type) {
-                            .Escape, .CtrlC => st.save_popup = false,
+                            .Escape => st.save_popup = false,
                             .Up => st.save_scroll -|= 1,
                             .Down => st.save_scroll = @min(
                                 st.save_scroll + 1,
@@ -23171,7 +23357,7 @@ fn runSession(
                         if (k.event == .Release) continue;
                         const last = st.fxr_report.n -| 1;
                         switch (k.type) {
-                            .Escape, .CtrlC, .Enter => st.fxr_popup = false,
+                            .Escape, .Enter => st.fxr_popup = false,
                             .Up => st.fxr_scroll -|= 1,
                             .Down => st.fxr_scroll = @min(st.fxr_scroll + 1, last),
                             .PageUp => st.fxr_scroll -|= 8,
@@ -23183,42 +23369,27 @@ fn runSession(
                         continue;
                     }
                     // X.7 — THE SW FORMAT PICKER (s59): modal, four
-                    // rows, and the ROW is the answer. The NEW-family
-                    // gate lives HERE and not on the button, because
-                    // opening a chooser destroys nothing — the ENTER
-                    // that picks a format is the press that discards
-                    // the session, so that is the one that must ask.
-                    // Moving the cursor disarms it (the same discipline
-                    // projNav keeps): the confirm belongs to the row it
-                    // was given for.
+                    // rows, and the ROW is the answer. The question about
+                    // unsaved work is asked HERE and not on the button,
+                    // because opening a chooser destroys nothing — the
+                    // ENTER that picks a format is the press that discards
+                    // the session.
                     if (st.newsw_popup) {
                         if (k.event != .Press) continue;
-                        const was_confirm = st.frame_no < st.confirm_new_until;
-                        st.confirm_new_until = 0;
                         switch (k.type) {
-                            .Escape, .CtrlC => st.newsw_popup = false,
+                            .Escape => st.newsw_popup = false,
                             .Up => st.newsw_sel -|= 1,
                             .Down => st.newsw_sel = @min(
                                 st.newsw_sel + 1,
                                 swmod.MAX_CHIPS - 1,
                             ),
                             .Enter => {
-                                const chips: usize = @as(usize, st.newsw_sel) + 1;
-                                var mb: [96]u8 = undefined;
-                                var eb: [8]u8 = undefined;
-                                const msg = std.fmt.bufPrint(&mb, "NEW {s}: unsaved changes - " ++
-                                    "ENTER again discards them", .{
-                                    swExtUpperBuf(chips, &eb),
-                                }) catch "NEW SW TUNE: unsaved changes - ENTER again discards them";
-                                if (newGateOk(sess, &st, was_confirm, .new_swm, msg)) {
-                                    st.newsw_popup = false;
-                                    newSwmSession(allocator, sess, &st, &audio_ok, model, chips);
-                                    // NEW rebuilds the whole graph: the
-                                    // loop's mirrors must never outlive
-                                    // it (the co-play NEW segfault)
-                                    player_inst = sess.eng.player;
-                                    sw_player = sess.eng.sw_player;
-                                }
+                                leave(allocator, sess, &st, &dlg, &audio_ok, model, .{ .new_sw = @as(usize, st.newsw_sel) + 1 });
+                                // NEW rebuilds the whole graph: the
+                                // loop's mirrors must never outlive
+                                // it (the co-play NEW segfault)
+                                player_inst = sess.eng.player;
+                                sw_player = sess.eng.sw_player;
                             },
                             else => {},
                         }
@@ -23344,7 +23515,7 @@ fn runSession(
                     }
                     // the help popup swallows input; help key / ESC close
                     if (st.help_open) {
-                        if (k.type == .Escape or k.type == .CtrlC) {
+                        if (k.type == .Escape) {
                             st.help_open = false;
                         } else if (k.type == .Left) {
                             st.help_page = if (st.help_page == 0)
@@ -23384,7 +23555,7 @@ fn runSession(
                         const rows_shown: usize = 14;
                         const n = st.undo_view.recs.len;
                         switch (k.type) {
-                            .Escape, .CtrlC => st.undo_popup = false,
+                            .Escape => st.undo_popup = false,
                             // UP/DN walk the SELECTION; the scroll follows
                             // it (the HEAD line can share the window, so
                             // the follow margin is one row generous)
@@ -23594,7 +23765,7 @@ fn runSession(
                         const n_ins = if (sess.import_src) |m| m.view().count() else 0;
                         const vis = insview.importVisible(rows);
                         switch (k.type) {
-                            .Escape, .CtrlC => closeImportPicker(sess, &st, &aud, &jam_hold),
+                            .Escape => closeImportPicker(sess, &st, &aud, &jam_hold),
                             .Up => insimport.move(&st.import, n_ins, vis, .up),
                             .Down => insimport.move(&st.import, n_ins, vis, .down),
                             .PageUp => insimport.move(&st.import, n_ins, vis, .page_up),
@@ -23650,7 +23821,7 @@ fn runSession(
                         const n_smp = st.pcmSlotCount();
                         const vis = insview.importVisible(rows);
                         switch (k.type) {
-                            .Escape, .CtrlC => {
+                            .Escape => {
                                 auditionRelease(sess, &st, &aud, &jam_hold);
                                 st.seed_popup = false;
                                 st.setStatus("+I##: cancelled - nothing was created");
@@ -23809,7 +23980,7 @@ fn runSession(
                         continue;
                     }
                     // cockpit text editing claims ESC (revert) before the
-                    // global quit — Ctrl+C always quits
+                    // question about quitting
                     if (k.type == .Escape and st.page() == .project and
                         st.proj_form.editing)
                     {
@@ -23825,20 +23996,12 @@ fn runSession(
                         st.ins_focus = .rack;
                         continue;
                     }
-                    // quit is a TWO-PRESS gate (m64): ESC or the quit key
-                    // arms, the second press exits, any other key disarms.
-                    // Ctrl+C stays the immediate emergency exit.
-                    if (k.type == .CtrlC) {
-                        quit = true;
-                        continue;
-                    }
-                    const quit_armed = st.frame_no < st.confirm_quit_until;
-                    if (k.event == .Press) st.confirm_quit_until = 0;
+                    // ESC with nothing left to leave is about quitting (m64)
                     if (k.type == .Escape) {
-                        if (k.event != .Press) continue; // a held ESC never quits
+                        if (k.event != .Press) continue; // a held ESC never asks
                         // THE MARK (XII): ESC is always the way out of a
-                        // block, and it takes precedence over the quit
-                        // gate — the ESC-ambush rule says what you SEE
+                        // block, and it takes precedence over the
+                        // question — the ESC-ambush rule says what you SEE
                         // is what the key does, and a marked block is
                         // the most visible thing on the screen.
                         if (st.page() == .pattern and st.sel.on) {
@@ -23846,12 +24009,7 @@ fn runSession(
                             st.setStatus("unmarked");
                             continue;
                         }
-                        if (quit_armed) {
-                            quit = true;
-                        } else {
-                            st.confirm_quit_until = st.frame_no + hud.CONFIRM_FRAMES;
-                            st.setStatusImportant("press again to quit");
-                        }
+                        leave(allocator, sess, &st, &dlg, &audio_ok, model, .quit);
                         continue;
                     }
                     // splash: any other key dismisses it (and is consumed)
@@ -24360,20 +24518,11 @@ fn runSession(
                             .open_instrument => dlg.openFor(.swi, sessFileMode(sess), sessArms(sess), &cfg),
                             .project_save => saveAction(allocator, sess, &st, &dlg, &cfg),
                             .project_new => {
-                                // the cockpit NEW's press-twice gate, global
-                                // (shared arm + hud.CONFIRM_FRAMES window:
-                                // what you see is what the next press does)
-                                if (sessionDirty(sess) and st.frame_no >= st.confirm_new_until) {
-                                    st.confirm_new_until = st.frame_no + hud.CONFIRM_FRAMES;
-                                    st.setStatusImportant("NEW: unsaved changes - ^N again discards them");
-                                } else {
-                                    st.confirm_new_until = 0;
-                                    newProject(allocator, sess, &st, &audio_ok, model);
-                                    // NEW rebuilds the graph: the loop
-                                    // mirrors must never outlive it
-                                    player_inst = sess.eng.player;
-                                    sw_player = sess.eng.sw_player;
-                                }
+                                leave(allocator, sess, &st, &dlg, &audio_ok, model, .new);
+                                // NEW rebuilds the graph: the loop
+                                // mirrors must never outlive it
+                                player_inst = sess.eng.player;
+                                sw_player = sess.eng.sw_player;
                             },
                             .marker_set => {
                                 // XXI.d THE MARKERS: a sync marker at the
@@ -24567,14 +24716,7 @@ fn runSession(
                             .chan_solo => if (!patternMuteSolo(sess, &st, player_inst, true) and
                                 !consoleMuteSolo(sess, &st, player_inst, true))
                                 st.setStatus("SOLO: the cursor's column on the pattern page, or a console strip"),
-                            .quit => {
-                                if (quit_armed) {
-                                    quit = true;
-                                } else {
-                                    st.confirm_quit_until = st.frame_no + hud.CONFIRM_FRAMES;
-                                    st.setStatusImportant("press again to quit");
-                                }
-                            },
+                            .quit => leave(allocator, sess, &st, &dlg, &audio_ok, model, .quit),
                             // s62: the footer chip is four short words, so
                             // the SWITCH is where they are taught — the
                             // pulse_toggle precedent, one stop down this
@@ -24866,6 +25008,13 @@ fn runSession(
                 },
             }
         }
+
+        // a letter or ENTER answers once it proved to be no paste
+        if (st.ask) |*q| if (q.tick(st.frame_no)) |a| {
+            answered(allocator, sess, &st, &dlg, &cfg, &audio_ok, model, a);
+            player_inst = sess.eng.player;
+            sw_player = sess.eng.sw_player;
+        };
 
         // an audition that found every preview slot busy retries while
         // the cut fades the previous one out (a couple of ticks)
@@ -25774,6 +25923,16 @@ fn runSession(
                 0.45,
             );
         }
+        if (st.ask) |*q| {
+            const r = q.rect(cols, rows);
+            frame.shadeRect(
+                @as(i32, @intCast(r.x0)) - 2,
+                @as(i32, @intCast(r.y0 * 2)) - 2,
+                @intCast(r.w + 4),
+                @intCast(r.h * 2 + 4),
+                0.45,
+            );
+        }
         frame.composite();
 
         // ---- undo: the gesture ends when the cursor leaves (ONE
@@ -25794,6 +25953,7 @@ fn runSession(
             dlg.draw(&canvas, &st);
         }
         canvas_mod.keys_grounds = .{ null, null };
+        if (st.ask) |*q| q.draw(&canvas);
         // D3 THE COMMIT FLASH, over the finished page (0 once it decayed)
         canvas.flashRun(
             flash_spot,
