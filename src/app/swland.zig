@@ -196,7 +196,7 @@ pub const Landing = struct {
     /// (GOTCHAS § Undo).
     ///
     /// Whoever calls this sets no sticky `sess.dirty`: the store's
-    /// save-point counter has it, and `^Z` puts the `*` out again.
+    /// save point has it, and `^Z` puts the `*` out again.
     pub fn record(self: *const Landing, store: *undo.Store, what: undo.Addr, run: u64) void {
         store.closeRun();
         store.beginGroup();

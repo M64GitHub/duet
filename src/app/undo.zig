@@ -582,6 +582,9 @@ const Stack = struct {
     recs: [CAP_RECORDS]Record = undefined,
     len: usize = 0,
     cursor: usize = 0,
+    /// Where the cursor stood at the last save. A history born after it
+    /// stood at its beginning. Says nothing once `Store.lost` is set.
+    saved: usize = 0,
     open: bool = false, // the top record is still taking keystrokes
     run: u64 = 0, // the caller's cursor fingerprint for that run
 };
@@ -599,19 +602,19 @@ pub const Store = struct {
     /// Bytes held in record blobs — a budget the snapshot classes will
     /// want; zero while only patches are recorded.
     blob_bytes: usize = 0,
-    /// SAVE-POINT TRACKING (II.4): how far the document has walked
-    /// from the last save, in RECORDS — +1 for every new or redone
-    /// record, −1 for every undone one. 0 = the document IS the saved
-    /// one (so the `*` can disappear when you undo back to it).
-    /// Negative = BELOW the save point (undone past it).
-    unsaved: i64 = 0,
     /// Every push, folded or new (XXVIII D3: the commit flash fires
     /// when this moves — one keystroke that landed is one flash).
     edits: u64 = 0,
-    /// The counter lost its meaning until the next save: an edit
-    /// BRANCHED below the save point (its redo path back is gone), or
-    /// a record was lost where an edit landed (push's OOM clear).
-    tainted: bool = false,
+    /// THE SAVE POINT (II.4, XXXIV.2c): every history remembers where it
+    /// stood at the save (`Stack.saved`), and the document is the saved
+    /// one when ALL of them stand there again. Never one number over all
+    /// of them: an undo in one would hide an edit in another.
+    ///
+    /// `lost` = one of them can never stand there again (a new edit below
+    /// the place, its redo dropped, its oldest record gone, the history
+    /// itself gone while it stood elsewhere), or an edit landed without a
+    /// record. Unsaved until the next save, whatever is undone.
+    lost: bool = false,
 
     pub fn init(gpa: std.mem.Allocator) Store {
         return .{ .gpa = gpa };
@@ -642,7 +645,10 @@ pub const Store = struct {
         after: Value,
         run: u64,
     ) void {
-        const st = self.stackFor(scope) orelse return;
+        const st = self.stackFor(scope) orelse {
+            self.lost = true; // the edit applied, and nothing remembers it
+            return;
+        };
         st.stamp = self.tick();
         self.edits +%= 1;
         self.open_run = run; // the gesture noteCursor will watch
@@ -653,9 +659,9 @@ pub const Store = struct {
         {
             const top = &st.recs[st.len - 1];
             const taken = self.take(after) catch {
-                // the edit APPLIED but its record is gone: the counter
-                // can no longer prove cleanliness (II.4)
-                self.tainted = true;
+                // the edit APPLIED but its record is gone: no undo can
+                // walk back over it
+                self.lost = true;
                 self.clearScope(scope);
                 return;
             };
@@ -666,29 +672,23 @@ pub const Store = struct {
 
         self.closeRun();
         const b = self.take(before) catch {
-            self.tainted = true;
+            self.lost = true;
             self.clearScope(scope);
             return;
         };
         const a = self.take(after) catch {
             var tmp = b;
             self.release(&tmp);
-            self.tainted = true;
+            self.lost = true;
             self.clearScope(scope);
             return;
         };
-        // II.4: a NEW record while below the save point destroys the
-        // redo path back to it — dirty until the next save, whatever
-        // the counter says from here
-        if (self.unsaved < 0) self.tainted = true;
-        self.unsaved += 1;
-
         // NO BRANCHES: a new edit drops whatever was undone
-        if (st.cursor < st.len) {
-            self.freeRange(st, st.cursor, st.len);
-            st.len = st.cursor;
-        }
+        self.cutFrom(st, st.cursor);
         if (st.len == CAP_RECORDS) {
+            // the save stood under the oldest record: out of reach now
+            if (st.saved == 0) self.lost = true;
+            st.saved -|= 1;
             self.freeRange(st, 0, 1);
             std.mem.copyForwards(Record, st.recs[0 .. CAP_RECORDS - 1], st.recs[1..CAP_RECORDS]);
             st.len -= 1;
@@ -738,9 +738,14 @@ pub const Store = struct {
     /// ANOTHER scope that is gone (XXXIV.2b). Never touches what is done.
     pub fn dropRedoFrom(self: *Store, scope: Scope, at: usize) void {
         const st = self.find(scope) orelse return;
-        const from = @max(at, st.cursor);
+        self.cutFrom(st, @max(at, st.cursor));
+    }
+
+    /// Drop every record from `from` on (the cursor is at or below it),
+    /// and with them the way back to a save that stood above it.
+    fn cutFrom(self: *Store, st: *Stack, from: usize) void {
         if (from >= st.len) return;
-        if (self.unsaved < 0) self.tainted = true;
+        if (st.saved > from) self.lost = true;
         self.freeRange(st, from, st.len);
         st.len = from;
     }
@@ -767,7 +772,6 @@ pub const Store = struct {
                 while (i > 0 and st.recs[i - 1].group == g) i -= 1;
                 const out = st.recs[i..st.cursor];
                 st.cursor = i;
-                self.unsaved -= @intCast(out.len); // II.4: toward the save
                 return out;
             },
             .redo => {
@@ -777,7 +781,6 @@ pub const Store = struct {
                 while (i < st.len and st.recs[i].group == g) i += 1;
                 const out = st.recs[st.cursor..i];
                 st.cursor = i;
-                self.unsaved += @intCast(out.len);
                 return out;
             },
         }
@@ -788,18 +791,25 @@ pub const Store = struct {
     /// A save happened: the document AS IT IS is the reference the `*`
     /// measures against from now on. Ends the open gesture too — a
     /// keystroke folding across a save would move the document without
-    /// moving the counter.
+    /// moving any cursor.
     pub fn markSaved(self: *Store) void {
-        self.unsaved = 0;
-        self.tainted = false;
+        for (self.stacks) |slot| {
+            if (slot) |st| st.saved = st.cursor;
+        }
+        self.lost = false;
         self.closeRun();
     }
 
-    /// Is the document provably the saved one? Counting covers every
+    /// Is the document provably the saved one? The histories cover every
     /// RECORDED edit; anything unrecorded is the session's sticky flag
     /// (imports, structural ops without records), OR'd in by the caller.
     pub fn isClean(self: *const Store) bool {
-        return self.unsaved == 0 and !self.tainted;
+        if (self.lost) return false;
+        for (self.stacks) |slot| {
+            const st = slot orelse continue;
+            if (st.cursor != st.saved) return false;
+        }
+        return true;
     }
 
     /// How many steps each direction — for the status line's signpost
@@ -885,11 +895,19 @@ pub const Store = struct {
         for (&self.stacks) |*slot| {
             const st = slot.* orelse continue;
             if (!std.meta.eql(st.scope, scope)) continue;
-            self.freeRange(st, 0, st.len);
-            self.gpa.destroy(st);
-            slot.* = null;
+            self.forget(slot);
             return;
         }
+    }
+
+    /// One history goes, whole. Standing where it stood at the save it
+    /// changes nothing; standing elsewhere it was the only way back.
+    fn forget(self: *Store, slot: *?*Stack) void {
+        const st = slot.* orelse return;
+        if (st.cursor != st.saved) self.lost = true;
+        self.freeRange(st, 0, st.len);
+        self.gpa.destroy(st);
+        slot.* = null;
     }
 
     /// Every scope of one kind — what a verb that RENUMBERS a namespace
@@ -899,18 +917,15 @@ pub const Store = struct {
         for (&self.stacks) |*slot| {
             const st = slot.* orelse continue;
             if (st.scope != tag) continue;
-            self.freeRange(st, 0, st.len);
-            self.gpa.destroy(st);
-            slot.* = null;
+            self.forget(slot);
         }
     }
 
     /// A new document: nothing that came before means anything now —
-    /// the save-point counter included (a fresh document is clean).
+    /// the save point included (a fresh document is clean).
     pub fn clearAll(self: *Store) void {
         self.deinit();
-        self.unsaved = 0;
-        self.tainted = false;
+        self.lost = false;
     }
 
     // THE RENUMBER PASSES ARE GONE (M27). They existed for exactly one
@@ -959,10 +974,7 @@ pub const Store = struct {
             } else if (free == null) free = i;
         }
         const idx = free orelse blk: {
-            const st = self.stacks[oldest].?;
-            self.freeRange(st, 0, st.len);
-            self.gpa.destroy(st);
-            self.stacks[oldest] = null;
+            self.forget(&self.stacks[oldest]);
             break :blk oldest;
         };
         const st = self.gpa.create(Stack) catch return null;
@@ -2015,7 +2027,7 @@ test "a new edit truncates the redo tail, per scope" {
 
 // s166 THE OPEN TEXT FIELD's ESC: the typing folds into ONE record, the
 // stamp proves it is new, one undo takes it back and dropRedo forgets it
-// — the record under it is untouched, and the save counter is back home.
+// — the record under it is untouched, and the song is the saved one again.
 test "a cancelled text edit: one undo, no redo, the older edit kept" {
     var s = Store.init(t.allocator);
     defer s.deinit();
@@ -2484,11 +2496,11 @@ test "save point: undo back to the save is clean, branching taints" {
     try t.expect(!s.isClean());
     _ = s.step(P0, .redo);
     try t.expect(s.isClean());
-    // a fold moves the document but not the counter — the save closed
+    // a fold moves the document but not the cursor — the save closed
     // the run, so a fresh record counts (the markSaved-closeRun rule)
     s.push(P0, A0, cellV(50, 0), cellV(50, 1), 3);
     s.push(P0, A0, cellV(50, 1), cellV(50, 2), 3); // folds
-    try t.expectEqual(@as(i64, 1), s.unsaved);
+    try t.expectEqual(@as(usize, 2), s.depth(P0, .undo));
     _ = s.step(P0, .undo);
     try t.expect(s.isClean());
     // BRANCH below the save point: a new edit there taints until save
@@ -2499,12 +2511,12 @@ test "save point: undo back to the save is clean, branching taints" {
     try t.expect(!s.isClean());
     s.markSaved();
     try t.expect(s.isClean());
-    // groups count record-wise both ways
+    // a group goes back to the save in one press
     s.beginGroup();
     s.push(P0, A0, cellV(60, 0), cellV(61, 0), 5);
     s.push(P0, .{ .cell = .{ .row = 9, .chan = 0 } }, cellV(0, 0), cellV(62, 0), 5);
     s.endGroup();
-    try t.expectEqual(@as(i64, 2), s.unsaved);
+    try t.expect(!s.isClean());
     _ = s.step(P0, .undo); // one press, the whole group
     try t.expect(s.isClean());
 }
@@ -2513,8 +2525,297 @@ test "save point: clearAll resets to clean (a new document)" {
     var s = Store.init(t.allocator);
     defer s.deinit();
     s.push(P0, A0, cellV(0, 0), cellV(49, 0), 1);
-    s.clearAll();
+    s.clearScope(P0); // unsaved for good ...
+    try t.expect(!s.isClean());
+    s.clearAll(); // ... but for a new document
     try t.expect(s.isClean());
+}
+
+// XXXIV.2c: one number over all histories let an undo in one hide an edit
+// in another, and `^N` dropped the song without asking. The first three rows
+// were driven on s183's build, the fourth always asked.
+test "XXXIV.2c: an undo from before the save never hides an edit made after it" {
+    const pairs = [_][2]Scope{
+        .{ .{ .it_pattern = 0 }, .{ .it_pattern = 1 } },
+        .{ .orders, .channels },
+        .{ .{ .swm_seq = .{ .sub = 0, .trk = 0 } }, .{ .swm_seq = .{ .sub = 0, .trk = 1 } } },
+    };
+    for (pairs) |p| {
+        var s = Store.init(t.allocator);
+        defer s.deinit();
+        s.push(p[0], A0, cellV(0, 0), cellV(49, 0), 1); // the older edit
+        s.markSaved();
+        s.push(p[1], A0, cellV(0, 0), cellV(61, 0), 2);
+        try t.expect(!s.isClean()); // the fourth row: nothing undone, it asks
+        _ = s.step(p[0], .undo).?;
+        try t.expect(!s.isClean());
+        // ... and both ways home, in either order, are the saved song again
+        _ = s.step(p[1], .undo).?;
+        try t.expect(!s.isClean());
+        _ = s.step(p[0], .redo).?;
+        try t.expect(s.isClean());
+    }
+}
+
+const PB = Scope{ .it_pattern = 1 };
+
+/// One plain edit, never folded into the one before it.
+fn edit(s: *Store, scope: Scope, n: u8) void {
+    s.closeRun();
+    s.push(scope, A0, cellV(n, 0), cellV(n + 1, 0), 0);
+}
+
+test "XXXIV.2c: two histories go back to the save in either order" {
+    for ([_][2]Scope{ .{ P0, PB }, .{ PB, P0 } }) |order| {
+        var s = Store.init(t.allocator);
+        defer s.deinit();
+        edit(&s, P0, 1);
+        s.markSaved();
+        edit(&s, P0, 2);
+        edit(&s, PB, 1); // this history is born after the save
+        edit(&s, PB, 2);
+        for (order) |scope| {
+            try t.expect(!s.isClean());
+            while (s.depth(scope, .undo) > @intFromBool(scope.it_pattern == 0))
+                _ = s.step(scope, .undo).?;
+        }
+        try t.expect(s.isClean());
+    }
+}
+
+test "XXXIV.2c: the save in the middle of a history, and what puts it out of reach" {
+    var s = Store.init(t.allocator);
+    defer s.deinit();
+    for (1..5) |i| edit(&s, P0, @intCast(i));
+    _ = s.step(P0, .undo);
+    _ = s.step(P0, .undo);
+    s.markSaved(); // two done, two undone
+    _ = s.step(P0, .redo);
+    try t.expect(!s.isClean());
+    _ = s.step(P0, .undo);
+    try t.expect(s.isClean());
+
+    // the undone ones go, here or above: the save stands
+    s.dropRedoFrom(P0, 3);
+    try t.expect(s.isClean());
+    edit(&s, P0, 10); // a new edit ON the save drops the rest of them
+    try t.expectEqual(@as(usize, 0), s.depth(P0, .redo));
+    _ = s.step(P0, .undo);
+    try t.expect(s.isClean());
+
+    // the way back up to it dropped from below
+    _ = s.step(P0, .undo);
+    s.dropRedoFrom(P0, 2); // ... not yet: what goes stands above the save
+    _ = s.step(P0, .redo);
+    try t.expect(s.isClean());
+    _ = s.step(P0, .undo);
+    s.dropRedo(P0);
+    try t.expect(!s.isClean());
+    s.markSaved();
+
+    // a new edit BELOW the save, and as many steps as before
+    _ = s.step(P0, .undo);
+    edit(&s, P0, 20);
+    try t.expectEqual(@as(usize, 1), s.depth(P0, .undo)); // where the save stood
+    try t.expect(!s.isClean());
+    s.markSaved();
+    try t.expect(s.isClean());
+}
+
+test "XXXIV.2c: the 257th record takes the save with it only if it stood at the very beginning" {
+    for ([_]usize{ 0, 1 }) |at| {
+        var s = Store.init(t.allocator);
+        defer s.deinit();
+        for (0..at) |_| edit(&s, P0, 1);
+        s.markSaved();
+        for (at..CAP_RECORDS) |_| edit(&s, P0, 1);
+        while (s.depth(P0, .undo) > at) _ = s.step(P0, .undo);
+        try t.expect(s.isClean()); // a full history still reaches it
+        while (s.step(P0, .redo) != null) {}
+        edit(&s, P0, 1);
+        while (s.step(P0, .undo) != null) {}
+        try t.expectEqual(at == 1, s.isClean());
+    }
+}
+
+test "XXXIV.2c: the 65th history pushes one out, and that counts only if it had moved" {
+    for ([_]bool{ false, true }) |moved| {
+        var s = Store.init(t.allocator);
+        defer s.deinit();
+        for (0..CAP_SCOPES) |i| edit(&s, .{ .it_pattern = @intCast(i) }, 1);
+        s.markSaved();
+        if (moved) { // pattern 00 leaves the save, and the others are used after it
+            _ = s.step(P0, .undo);
+            for (1..CAP_SCOPES) |i| {
+                _ = s.step(.{ .it_pattern = @intCast(i) }, .undo);
+                _ = s.step(.{ .it_pattern = @intCast(i) }, .redo);
+            }
+        }
+        const new = Scope{ .it_pattern = 999 };
+        edit(&s, new, 1);
+        try t.expectEqual(@as(usize, 0), s.view(P0).recs.len); // it went
+        _ = s.step(new, .undo);
+        try t.expectEqual(!moved, s.isClean());
+    }
+}
+
+test "XXXIV.2c: a history cleared at the save changes nothing, away from it the song is unsaved" {
+    for ([_]bool{ false, true }) |kind| for ([_]bool{ false, true }) |moved| {
+        var s = Store.init(t.allocator);
+        defer s.deinit();
+        edit(&s, P0, 1);
+        s.markSaved();
+        if (moved) edit(&s, P0, 2);
+        if (kind) s.clearKind(.it_pattern) else s.clearScope(P0);
+        try t.expectEqual(!moved, s.isClean());
+        // the slot's next history begins where the old one stood
+        edit(&s, P0, 5);
+        try t.expect(!s.isClean());
+        _ = s.step(P0, .undo);
+        try t.expectEqual(!moved, s.isClean());
+        // nothing is ever cleared into a saved song but by a save, or a new one
+        s.clearScope(P0);
+        try t.expectEqual(!moved, s.isClean());
+        if (kind) s.markSaved() else s.clearAll();
+        try t.expect(s.isClean());
+    };
+}
+
+test "XXXIV.2c: a group is one step to the save and one back" {
+    var s = Store.init(t.allocator);
+    defer s.deinit();
+    edit(&s, P0, 1);
+    s.markSaved();
+    s.beginGroup();
+    for (0..3) |r| s.push(PB, .{ .cell = .{ .row = @intCast(r), .chan = 0 } }, cellV(0, 0), cellV(9, 0), 0);
+    s.endGroup();
+    _ = s.step(P0, .undo);
+    try t.expect(!s.isClean());
+    _ = s.step(PB, .undo);
+    try t.expect(!s.isClean());
+    _ = s.step(P0, .redo);
+    try t.expect(s.isClean());
+}
+
+test "XXXIV.2c: an edit whose record could not be kept is unsaved until the next save" {
+    // the history itself, a new record's bytes, and those of a folded one
+    for (0..4) |fail_at| {
+        var fa = std.testing.FailingAllocator.init(t.allocator, .{ .fail_index = fail_at });
+        var s = Store.init(fa.allocator());
+        defer s.deinit();
+        const b = [_]u8{ 1, 2, 3 };
+        // the edit that fails is the last one: nothing after it may be what says so
+        while (!fa.has_induced_failure) s.push(P0, .ins_whole, .{ .blob = &b }, .{ .blob = &b }, 7);
+        try t.expectEqual(@as(usize, 0), s.view(P0).recs.len);
+        try t.expect(!s.isClean());
+        s.markSaved();
+        try t.expect(s.isClean());
+    }
+}
+
+/// THE DOCUMENT BESIDE THE STORE, for the random test: every edit writes a
+/// number that was never there before, so two documents are equal only if
+/// every history stands at the same place in both.
+const Beside = struct {
+    const CELLS = 4;
+    const Doc = [CAP_SCOPES + 8][CELLS]u32;
+    s: Store,
+    doc: Doc = @splat(@splat(0)),
+    fresh: u32 = 0,
+
+    fn scopeAt(at: usize) Scope {
+        return .{ .it_pattern = @intCast(at) };
+    }
+    /// `n` cells as one step; the same cell twice in a row folds.
+    fn write(self: *Beside, at: usize, first: usize, n: usize) void {
+        if (n > 1) self.s.beginGroup();
+        defer self.s.endGroup();
+        for (first..first + n) |c| {
+            const cell = &self.doc[at][c % CELLS];
+            self.fresh += 1;
+            self.s.push(scopeAt(at), .{ .smp_field = @intCast(c % CELLS) }, .{ .word = cell.* }, .{ .word = self.fresh }, c % CELLS);
+            cell.* = self.fresh;
+        }
+    }
+    fn walk(self: *Beside, at: usize, dir: Dir) bool {
+        const recs = self.s.step(scopeAt(at), dir) orelse return false;
+        for (0..recs.len) |k| {
+            const r = recs[if (dir == .undo) recs.len - 1 - k else k];
+            self.doc[at][r.addr.smp_field] = (if (dir == .undo) r.before else r.after).word;
+        }
+        return true;
+    }
+};
+
+test "XXXIV.2c: edits, ^Z, ^Y, saves and lost histories at random - clean means saved" {
+    var prng = std.Random.DefaultPrng.init(0x2C_1983);
+    const rnd = prng.random();
+    var clean: usize = 0; // it said yes ...
+    var home: usize = 0; // ... after a walk that ended where the save stood
+    var full: usize = 0;
+    var evicted: usize = 0;
+
+    // few histories that are walked a lot, then more than there is room for
+    for ([_]usize{ 2, 5, CAP_SCOPES + 8 }) |n| for (0..4) |round| {
+        var b = Beside{ .s = Store.init(t.allocator) };
+        defer b.s.deinit();
+        var saved = b.doc;
+        var dropped = false; // since the save: a step or a history is gone
+
+        for (0..2000) |_| {
+            // round 0 is a hand that stays: one history fills up
+            const at = if (round == 0) 0 else rnd.uintLessThan(usize, n);
+            const v = b.s.view(Beside.scopeAt(at));
+            var walked = false;
+            const rarely = round > 0 or rnd.uintLessThan(usize, 12) == 0;
+            switch (rnd.uintLessThan(usize, 24)) {
+                0 => if (rarely) {
+                    b.s.markSaved();
+                    saved = b.doc;
+                    dropped = false;
+                },
+                1 => if (round > 1) {
+                    b.s.clearScope(Beside.scopeAt(at));
+                    dropped = dropped or v.recs.len > 0;
+                },
+                2...5 => walked = b.walk(at, .undo),
+                6...9 => walked = b.walk(at, .redo),
+                // every history back to where it stood, last one first or not
+                10 => if (rarely) for (0..n) |k| {
+                    const a = if (round % 2 == 0) k else n - 1 - k;
+                    const st = b.s.find(Beside.scopeAt(a)) orelse continue;
+                    while (st.cursor > st.saved and b.walk(a, .undo)) walked = true;
+                    while (st.cursor < st.saved and b.walk(a, .redo)) walked = true;
+                },
+                else => |what| {
+                    const many: usize = if (what == 11) 3 else 1;
+                    var there: usize = 0;
+                    for (b.s.stacks) |x| there += @intFromBool(x != null);
+                    if (b.s.find(Beside.scopeAt(at)) == null and there == CAP_SCOPES) {
+                        dropped = true;
+                        evicted += 1;
+                    }
+                    if (v.cursor + many > CAP_RECORDS) {
+                        dropped = true;
+                        full += 1;
+                    }
+                    dropped = dropped or v.cursor < v.recs.len;
+                    b.write(at, rnd.uintLessThan(usize, Beside.CELLS), many);
+                },
+            }
+            const same = std.meta.eql(b.doc, saved);
+            if (b.s.isClean()) {
+                try t.expect(same);
+                clean += 1;
+                home += @intFromBool(walked);
+            } else try t.expect(!same or dropped);
+        }
+    };
+    // it was where it hurts, not beside it
+    try t.expect(clean > 1000);
+    try t.expect(home > 300);
+    try t.expect(full > 100);
+    try t.expect(evicted > 100);
 }
 
 // M27 KILLED THE RENUMBER PASSES, and with them their three tests

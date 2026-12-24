@@ -680,6 +680,7 @@ test "XXXIV.2b: edits, rows, ^Z and ^Y at random - no edit is lost, and all of i
     var total: usize = 0;
     var rows: usize = 0;
     var held: usize = 0; // a press that named another track
+    var clean: usize = 0; // the store said "this is the saved song"
 
     for (0..60) |round| {
         const chips: usize = 1 + round % 2;
@@ -695,8 +696,20 @@ test "XXXIV.2b: edits, rows, ^Z and ^Y at random - no edit is lost, and all of i
         defer log.deinit(t_.allocator);
         var done: usize = 0; // steps that stand, as the presses count them
 
+        // XXXIV.2c: two histories write these lists, and the song is the
+        // saved one only when both stand where they stood
+        var saved = first;
+
         const presses: usize = 100;
-        for (0..presses) |_| {
+        for (0..presses) |press| {
+            if (b.store.isClean()) {
+                clean += 1;
+                for (0..n) |i| try t_.expect(saved[i].is(b.sm.sequences[i]));
+            }
+            if (press % 13 == 12) {
+                b.store.markSaved();
+                for (0..n) |i| saved[i] = Shot.List.of(b.sm.sequences[i]);
+            }
             total += 1;
             const trk = rnd.uintLessThan(usize, n);
             var was: [6]Shot.List = undefined;
@@ -792,6 +805,7 @@ test "XXXIV.2b: edits, rows, ^Z and ^Y at random - no edit is lost, and all of i
     // the walk was where it hurts, not beside it
     try t_.expect(rows > 200);
     try t_.expect(held > 100);
+    try t_.expect(clean > 500);
 }
 
 test "XXXIV.2b: a full history forgets its oldest step, and never takes a wrong one" {

@@ -4695,7 +4695,7 @@ fn pcmAudition(
 /// [SAVE]: the device-stopped liturgy, then DIRECT field stores into
 /// the live slot (never appendSampleAt — that births a default struct
 /// and would wipe vol/pan/vib/name), and ONE whole-struct undo record.
-/// The push moves the save-point counter itself, so no sess.dirty and
+/// The push itself leaves the save point, so no sess.dirty and
 /// no clearScope here (II.4 — bounceWriteSlot does both only because
 /// it records nothing). The popup STAYS OPEN on the saved state.
 fn pcmSave(
@@ -11434,7 +11434,7 @@ fn landSw(sess: *Session, st: *hud.State, audio_ok: *bool, l: *swland.Landing, w
 }
 
 /// ... and its tail alone, for `applyOpen`, which runs a cycle of its own.
-/// No sticky `sess.dirty`: the record's counter carries the `*` (II.4).
+/// No sticky `sess.dirty`: the record carries the `*` (II.4).
 fn landedSw(sess: *Session, st: *hud.State, l: *const swland.Landing, what: undo.Addr) void {
     // a W## lives in the .swm the save writes, and so do its tune's chords
     if (sess.song.sw_module != null and (l.kind == .swm_inst or l.chords != null)) sess.swm_dirty = true;
@@ -13770,7 +13770,7 @@ fn insPasteHeld(
     }
     sess.undo.endGroup();
     sess.undo.closeRun();
-    // the star: the undo counter carries it (II.4 — no sticky beside a push)
+    // the star: the undo store carries it (II.4 — no sticky beside a push)
     st.dirty = true;
 
     // the cursor goes back to the LIST, on the slot: one ^Z from there
@@ -16592,9 +16592,9 @@ fn undoStep(
             std.fmt.bufPrint(&buf, "nothing to {s} in {s}", .{ verb, here }) catch "nothing to undo");
         return;
     };
-    // no dirty flags here (II.4): the step itself moved the save-point
-    // counter, and setting the sticky would keep the `*` lit on the
-    // very undo that walks back to the save
+    // no dirty flags here (II.4): the store knows where the save stood,
+    // and setting the sticky would keep the `*` lit on the very undo
+    // that walks back to it
     applyUndoGroupCycled(allocator, sess, st, audio_ok, scope, recs, dir);
     var abuf: [24]u8 = undefined;
     const last = recs[recs.len - 1];
@@ -16801,7 +16801,7 @@ fn undoTravel(
 }
 
 /// Is the session's document different from the last save? The store's
-/// save-point counter covers every RECORDED edit (so undoing back to
+/// save point covers every RECORDED edit (so undoing back to
 /// the save clears it — II.4); `sess.dirty` is the STICKY half, set
 /// only by mutations no record carries (imports, structural creates,
 /// cockpit facts) and cleared by saves alone.
@@ -16847,7 +16847,7 @@ fn sessSwmExt(sess: *const Session) []const u8 {
 
 fn sessionDirty(sess: *const Session) bool {
     // swm_dirty is NOT in here: every SWM mutation carries a record
-    // (the counter sees it), and that flag only decides whether the
+    // (the store sees it), and that flag only decides whether the
     // next save rewrites the .swm file
     return sess.dirty or !sess.undo.isClean();
 }
