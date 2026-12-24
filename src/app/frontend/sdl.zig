@@ -356,25 +356,6 @@ pub const GuiFrontend = struct {
     /// Scripted-harness injection: one key per two frames (press, then
     /// its release next frame — jam gate-offs stay honest), pushed as
     /// real SDL events so they walk the true translate path.
-    /// THE SYSTEM CLIPBOARD (XXIV): the window IS a native app, so SDL
-    /// hands over the OS clipboard directly — on Windows too.
-    pub fn readClipboard(self: *GuiFrontend, allocator: std.mem.Allocator) !?[]u8 {
-        _ = self;
-        if (!c.SDL_HasClipboardText()) return null;
-        const p = c.SDL_GetClipboardText() orelse return null;
-        defer c.SDL_free(p);
-        const s = std.mem.span(p);
-        if (s.len == 0) return null;
-        return try allocator.dupe(u8, s);
-    }
-
-    pub fn writeClipboard(self: *GuiFrontend, allocator: std.mem.Allocator, text: []const u8) !void {
-        _ = self;
-        const z = try allocator.dupeZ(u8, text);
-        defer allocator.free(z);
-        if (!c.SDL_SetClipboardText(z.ptr)) return error.ClipboardWriteFailed;
-    }
-
     pub fn pump(self: *GuiFrontend, frame_no: u64) void {
         self.frame_no = frame_no;
         if (frame_no < SCRIPT_START) return;

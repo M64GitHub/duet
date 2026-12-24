@@ -27,7 +27,6 @@ const widgets = @import("widgets.zig");
 const patedit = @import("patedit.zig");
 const patsel = @import("patsel.zig"); // THE MARK (XII)
 const opspick = @import("opspick.zig"); // ... and its ops picker (XII.3)
-const clippick = @import("clippick.zig"); // XXIV THE SYSTEM CLIPBOARD's picker (ALT+V)
 const clipfile = @import("../clipfile.zig"); // XXXIV.3 ONE CLIPBOARD: the header an item wears, its history
 const clipitem = @import("../clipitem.zig"); // ... and what a ring is called
 const tabclip = @import("tabclip.zig"); // XXXIV.3c: the one table of a SID instrument the cursor is in
@@ -440,9 +439,6 @@ pub const State = struct {
     /// instrument) and its cursor.
     ops_popup: bool = false,
     ops: opspick.State = .{},
-    /// XXIV THE SYSTEM CLIPBOARD PICKER (ALT+V) and its cursor.
-    clip_popup: bool = false,
-    clippick: clippick.State = .{},
     /// THE SEQUENCE KIND PICKER's (s72), on the SWM song face.
     seq_popup: bool = false,
     seq_pick: seqpick.State = .{},
@@ -4347,57 +4343,6 @@ fn slotScope(st: *const State, buf: []u8) []const u8 {
     else
         std.fmt.bufPrint(buf, " {c}{X:0>2} {s} - {s} TABLE ", .{ secTag(sec)[0], at + 1, name, p.word() })) catch " INSTRUMENT ";
     return std.fmt.bufPrint(buf, " {c}{X:0>2} {s} ", .{ secTag(sec)[0], at + 1, name }) catch " INSTRUMENT ";
-}
-
-/// THE SYSTEM CLIPBOARD PICKER (XXIV, s139) — the ops popup's mold, five
-/// rows: the title names the scope COPY and CUT will take (the block, or
-/// the side the picker marked), and every row prints the chord that runs
-/// the same verb without the list.
-pub fn drawClipPopup(c: *TextCanvas, st: *const State, km: *const kb_mod.Keymap) void {
-    if (!st.clip_popup) return;
-    const w: usize = 66;
-    const n = clippick.ENTRIES.len;
-    const h = n + 5;
-    if (c.w < w + 2 or c.h < h + 2) return;
-    const x0 = (c.w - w) / 2;
-    const y0 = (c.h - h) / 2;
-
-    var tbuf: [72]u8 = undefined;
-    const g = st.selGrid();
-    const title = if (st.sel.rect(g)) |r| blk: {
-        const all = r.chans() >= st.used_chans;
-        const sw = st.swmView() != null;
-        break :blk std.fmt.bufPrint(&tbuf, " SYSTEM CLIPBOARD - {s} {d} ROWS x {d} CH ", .{
-            if (!st.clippick.marked)
-                @as([]const u8, "BLOCK")
-            else if (!all)
-                "SIDE"
-            else if (sw)
-                "PHRASE"
-            else
-                "PATTERN",
-            r.rows(),
-            r.chans(),
-        }) catch " SYSTEM CLIPBOARD ";
-    } else " SYSTEM CLIPBOARD - nothing marked ";
-    widgets.frame(c, x0, y0, w, h, title);
-
-    for (clippick.ENTRIES, 0..) |e, i| {
-        const y = y0 + 1 + i;
-        const on = i == st.clippick.sel;
-        const fg = if (on) theme.bg else theme.text;
-        const bg = if (on) theme.focus_bg else theme.bg;
-        c.putRepeat(x0 + 2, y, w - 4, ' ', fg, bg);
-        c.putStr(x0 + 3, y, e.name, fg, bg);
-        // the fast road, printed beside the slow one
-        const lab = km.label(e.act);
-        if (lab.len > 0 and lab.len + 6 < w)
-            c.putStr(x0 + w - 3 - lab.len, y, lab, if (on) fg else theme.accent_hot, bg);
-    }
-    const sel = st.clippick.selected();
-    const room = w - 6;
-    c.putStr(x0 + 3, y0 + h - 3, sel.desc[0..@min(sel.desc.len, room)], theme.text_dim, theme.bg);
-    c.putStr(x0 + 3, y0 + h - 1, " ENTER runs  ESC ", theme.text_dim, theme.header_bg);
 }
 
 /// THE CLIPBOARD'S HISTORY (XXXIV.3b) — one row an item, newest first:

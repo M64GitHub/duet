@@ -193,9 +193,6 @@ const opspick = @import("ui/opspick.zig"); // ... and the ops picker, ^P on the 
 const clipfile = @import("clipfile.zig"); // XXXIV.3 ONE CLIPBOARD: the folder every DUET shares
 const clipitem = @import("clipitem.zig"); // ... and what an item holds, as bytes
 const swland = @import("swland.zig"); // a SID instrument lands: import, IMPORT ALL, ^D, LOAD (XXXIV.2)
-const clippick = @import("ui/clippick.zig"); // XXIV THE SYSTEM CLIPBOARD's picker (ALT+V)
-const sysclip = @import("ui/sysclip.zig"); // ... and its text, OpenMPT's, both ways
-const clipboard_mod = @import("clipboard.zig"); // ... and the terminal's road to the OS clipboard
 const swiedit = @import("ui/swiedit.zig");
 const smpedit = @import("ui/smpedit.zig");
 const insedit = @import("ui/insedit.zig");
@@ -523,7 +520,6 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     var start_fx_face: u8 = 0; // --page mixfx2: the FX + returns face
     var start_savereport = false; // --page savereport: VIII.5's popup up
     var start_fxreport = false; // --page fxreport: XII.7's TRANSLATE REPORT
-    var start_clip = false; // --page clip: XXIV's SYSTEM CLIPBOARD picker up
     var start_history = false; // --page history: THE CLIPBOARD'S HISTORY up (XXXIV.3b)
     var export_state: exportedit.Phase = .setup; // --export-state twin
     var start_bounce = false; // --page bounce: M39's popup twin
@@ -882,13 +878,6 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             if (i + 1 >= args.len) return usageError("--clipboard-dir <folder>");
             clip_dir = args[i + 1];
             i += 1;
-        } else if (std.mem.eql(u8, a, "--clipboard-file")) {
-            // XXIV: the SYSTEM CLIPBOARD as a FILE — the headless twin's
-            // clipboard, so ptydrive and --gui-keys can copy in one run
-            // and paste in another without touching the machine's own
-            if (i + 1 >= args.len) return usageError("--clipboard-file <path>");
-            sysclip_file = args[i + 1];
-            i += 1;
         } else if (std.mem.eql(u8, a, "--pcm-state")) {
             // M40's popup twin state, for --page pcm dumps: `edited`
             // runs two real ops (REVERSE + FADE OUT) over the loaded
@@ -1226,9 +1215,6 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 // is made of real decode/encode answers and cannot
                 // drift from the verb.
                 start_fxreport = true;
-                break :blk .pattern;
-            } else if (std.mem.eql(u8, pg, "clip")) blk: {
-                start_clip = true; // XXIV: the SYSTEM CLIPBOARD picker over the grid
                 break :blk .pattern;
             } else if (std.mem.eql(u8, pg, "history")) blk: {
                 // XXXIV.3b, over --clipboard-dir's folder. The history is
@@ -1918,7 +1904,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, song, module_path, swm_path, start_page, start_viz, start_bars, grid, start_help, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, start_fxreport, start_clip, start_history, export_state, start_bounce, bounce_state, start_sheet, sheet_state, sheet_stale, start_fx, start_swi, start_smp, start_pcm, pcm_edited, oscTwinArg(start_osc, start_osc_large, start_osc_hold), start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face, &km),
+        .dump_screen => try runDumpScreen(allocator, song, module_path, swm_path, start_page, start_viz, start_bars, grid, start_help, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, start_fxreport, start_history, export_state, start_bounce, bounce_state, start_sheet, sheet_state, sheet_stale, start_fx, start_swi, start_smp, start_pcm, pcm_edited, oscTwinArg(start_osc, start_osc_large, start_osc_hold), start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face, &km),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581, sid_quality orelse .interpolate),
         .dust_test => |maybe_wav| try runDustTest(allocator, maybe_wav, sid_quality orelse .interpolate),
         .dusk_test => |maybe_wav| try runDuskTest(allocator, maybe_wav),
@@ -2053,14 +2039,14 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                     std.process.exit(1);
                 };
                 defer fe.deinit(allocator);
-                try runSession(gui_fe.GuiFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, start_fxreport, start_clip, start_history, export_state, start_bounce, bounce_state, start_fx, start_swi, start_smp, start_pcm, pcm_edited, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face);
+                try runSession(gui_fe.GuiFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, start_fxreport, start_history, export_state, start_bounce, bounce_state, start_fx, start_swi, start_smp, start_pcm, pcm_edited, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face);
             } else {
                 var fe = term_fe.TermFrontend.init(allocator) catch |err| switch (err) {
                     error.TermTooSmall => return, // the message already printed
                     else => return err,
                 };
                 defer fe.deinit(allocator);
-                try runSession(term_fe.TermFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, start_fxreport, start_clip, start_history, export_state, start_bounce, bounce_state, start_fx, start_swi, start_smp, start_pcm, pcm_edited, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face);
+                try runSession(term_fe.TermFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, start_fxreport, start_history, export_state, start_bounce, bounce_state, start_fx, start_swi, start_smp, start_pcm, pcm_edited, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face);
             }
         },
     }
@@ -5113,12 +5099,11 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\                       mixfx2 = the FX units and their return strips).
         \\                       Popups over a page, mostly for --dump-screen:
         \\                       open|ptnlen|undo|export|bounce|sheet|pcm|newsw|
-        \\                       savereport|fxreport|clip|history|fx (fx = THE FX PICKER;
-        \\                       --fx-list picks which; clip = the SYSTEM CLIPBOARD
-        \\                       list; history = ALT+SHIFT+P's list over the folder
-        \\                       --clipboard-dir names, after --page ins the
-        \\                       instruments' own; sheet = THE WAV SHEET over the
-        \\                       rack's pick)
+        \\                       savereport|fxreport|history|fx (fx = THE FX PICKER;
+        \\                       --fx-list picks which; history = ALT+SHIFT+P's
+        \\                       list over the folder --clipboard-dir names, after
+        \\                       --page ins the instruments' own; sheet = THE WAV
+        \\                       SHEET over the rack's pick)
         \\  --view <g>           co-play pattern grid: it|unity|poly|swm (^V cycles;
         \\                       --swm-view = --view swm)
         \\  --chan-view <c>      channel width: full|ins|note (^W cycles) — the narrow
@@ -5237,9 +5222,6 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --clipboard-dir <d>  ALT+C's folder instead of ~/.local/share/duet/clipboard
         \\                       (a test's clipboard; --gui-shot and --gui-keys keep
         \\                       their copies in memory without it)
-        \\  --clipboard-file <f> the system clipboard as a file: ALT+V's COPY writes
-        \\                       it, PASTE reads it (a test's clipboard; the machine's
-        \\                       own is untouched)
         \\  --recent-list <f>    the PROJECT page's RECENT list from a file, one path
         \\                       a line (a test's list; config.zon's is untouched)
         \\  --osc-state <s>      with --page osc: keys|chan|sid|dust|dusk (the source)
@@ -5756,9 +5738,6 @@ fn runDumpScreen(
     export_popup: bool,
     save_popup: bool,
     fxreport_popup: bool,
-    /// --page clip: XXIV's SYSTEM CLIPBOARD picker, opened the way ALT+V
-    /// opens it (the side marked, so the title has a scope to name)
-    clip_popup: bool,
     /// --page history: the clipboard's, over the folder --clipboard-dir names
     history_popup: bool,
     export_phase: exportedit.Phase,
@@ -5827,7 +5806,6 @@ fn runDumpScreen(
         }
     }
     st.undo_popup = undo_popup;
-    if (clip_popup) clipOpen(&st);
     if (export_popup) {
         var est: u32 = 0;
         if (module) |m| {
@@ -6119,7 +6097,6 @@ fn drawPage(canvas: *canvas_mod.TextCanvas, st: *hud.State, km: *const keymap.Ke
     if (st.undo_popup) hud.drawUndoPopup(canvas, st);
     if (st.fx_popup) hud.drawFxPopup(canvas, st);
     if (st.ops_popup) hud.drawOpsPopup(canvas, st, km);
-    if (st.clip_popup) hud.drawClipPopup(canvas, st, km);
     if (st.hist_popup) hud.drawHistPopup(canvas, st);
     if (st.seq_popup) hud.drawSeqPopup(canvas, st);
     if (st.import_popup) insview.drawImportPopup(canvas, st);
@@ -7717,7 +7694,7 @@ fn histPaste(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, audio
 
 /// The marked block's cells into `buf` (`rows * chans` of them, the
 /// clip's own reading order), and the clip shape that describes them —
-/// what ALT+C keeps, and what the SYSTEM CLIPBOARD spells (XXIV).
+/// what ALT+C keeps.
 fn blockGather(sess: *const Session, st: *const hud.State, r: patsel.Rect, g: patsel.Grid, buf: []itf.Cell) patsel.Clip {
     const c0 = r.col0 / r.nf;
     const c1 = r.col1 / r.nf;
@@ -7742,14 +7719,6 @@ fn blockGather(sess: *const Session, st: *const hud.State, r: patsel.Rect, g: pa
     };
 }
 
-// ------------------------------------------------ XXIV THE SYSTEM CLIPBOARD
-//
-// The block verbs again, through the operating system's clipboard, as
-// TEXT (ui/sysclip.zig: OpenMPT's own, DUET's word over the SID kinds).
-// Two DUETs trade blocks; so do DUET and OpenMPT. THE CLIPBOARD
-// (ALT+C/ALT+P) is never touched by any of these — m64's ruling: the
-// two roads do not overlap.
-
 /// `--clipboard-dir`: THE CLIPBOARD's folder (XXXIV.3). Null = the shared
 /// one in the home directory.
 var clip_dir: ?[]const u8 = null;
@@ -7757,183 +7726,10 @@ var clip_dir: ?[]const u8 = null;
 /// copies stays in its memory.
 var clip_scripted = false;
 
-/// `--clipboard-file`: the system clipboard as a FILE, for the headless
-/// twins. Null = the frontend's real one.
-var sysclip_file: ?[]const u8 = null;
-
 /// `--recent-list` (XXXIII): THE RECENT LIST as a FILE. Null = the
 /// config's own list (a live session), or none at all (a scripted shot,
 /// a dump — the same picture on every machine).
 var recent_list_file: ?[]const u8 = null;
-
-fn sysclipRead(comptime FE: type, fe: *FE, allocator: std.mem.Allocator) !?[]u8 {
-    if (sysclip_file) |path| {
-        const bytes = std.fs.cwd().readFileAlloc(allocator, path, clipboard_mod.MAX_BYTES) catch |err| switch (err) {
-            error.FileNotFound => return null,
-            else => return err,
-        };
-        if (bytes.len == 0) {
-            allocator.free(bytes);
-            return null;
-        }
-        return bytes;
-    }
-    return fe.readClipboard(allocator);
-}
-
-fn sysclipWrite(comptime FE: type, fe: *FE, allocator: std.mem.Allocator, text: []const u8) !void {
-    if (sysclip_file) |path| return std.fs.cwd().writeFile(.{ .sub_path = path, .data = text });
-    return fe.writeClipboard(allocator, text);
-}
-
-/// Why the clipboard could not be reached, in the user's words.
-fn sysclipWhy(err: anyerror) []const u8 {
-    return switch (err) {
-        error.NoClipboardTool => clipboard_mod.NO_TOOL_MSG,
-        error.ToolFailed => "the clipboard tool did not take the text",
-        error.OutOfMemory => "out of memory - nothing moved",
-        else => "the system clipboard could not be reached",
-    };
-}
-
-/// COPY / CUT to the system clipboard: the marked block, spelled.
-fn sysclipCopy(comptime FE: type, fe: *FE, allocator: std.mem.Allocator, sess: *Session, st: *hud.State, cut: bool) bool {
-    if (st.page() != .pattern) return false;
-    const g = st.selGrid();
-    const r = st.sel.rect(g) orelse {
-        st.setStatus("no block - ALT+B marks one, ALT+D ladders one");
-        return true;
-    };
-    const chans = r.col1 / r.nf - r.col0 / r.nf + 1;
-    const buf = allocator.alloc(itf.Cell, r.rows() * chans) catch {
-        st.setStatus("out of memory - nothing was copied");
-        return true;
-    };
-    defer allocator.free(buf);
-    const clip = blockGather(sess, st, r, g, buf);
-    const text = sysclip.spell(allocator, clip, buf) catch {
-        st.setStatus("out of memory - nothing was copied");
-        return true;
-    };
-    defer allocator.free(text);
-    sysclipWrite(FE, fe, allocator, text) catch |err| {
-        st.setStatus(sysclipWhy(err));
-        return true;
-    };
-    if (cut) _ = blockRun(sess, st, .cut, 0);
-    var cb: [96]u8 = undefined;
-    st.setStatus(std.fmt.bufPrint(&cb, "{s} {d} ROWS x {d} CH TO THE SYSTEM CLIPBOARD{s}", .{
-        if (cut) @as([]const u8, "CUT") else "COPIED",
-        clip.rows,
-        clip.chans,
-        // a SID-side block wears DUET's own word: OpenMPT cannot take it
-        if (clip.kind != .it or clip.sw) @as([]const u8, " - AS DUET TEXT, ANOTHER DUET READS IT") else "",
-    }) catch "COPIED TO THE SYSTEM CLIPBOARD");
-    return true;
-}
-
-/// PASTE / MIX PASTE / TRANSLATE PASTE from the system clipboard: the
-/// text read into a clip of its own, then the one paste walk.
-fn sysclipPaste(comptime FE: type, fe: *FE, allocator: std.mem.Allocator, sess: *Session, st: *hud.State, km: *const keymap.Keymap, mode: PasteMode) bool {
-    if (st.page() != .pattern) return false;
-    // the list's key comes off the LIVE keymap: it moved twice before
-    // it settled (s139b/c), which is exactly the hard-coded-key lesson
-    var kb: [140]u8 = undefined;
-    const text = (sysclipRead(FE, fe, allocator) catch |err| {
-        st.setStatus(sysclipWhy(err));
-        return true;
-    }) orelse {
-        st.setStatus(std.fmt.bufPrint(&kb, "the system clipboard is empty - COPY in the {s} list puts a block there", .{
-            km.label(.sysclip_menu),
-        }) catch "the system clipboard is empty");
-        return true;
-    };
-    defer allocator.free(text);
-    const parsed = sysclip.parse(allocator, text) catch |err| {
-        switch (err) {
-            error.NotAPatternBlock => st.setStatus(std.fmt.bufPrint(&kb, "the system clipboard holds no pattern block - {s} COPY puts one there; OpenMPT's copy works too", .{
-                km.label(.sysclip_menu),
-            }) catch "the system clipboard holds no pattern block"),
-            error.EmptyBlock => st.setStatus("the system clipboard holds a block with nothing in it"),
-            error.OutOfMemory => st.setStatus("out of memory - nothing was pasted"),
-        }
-        return true;
-    };
-    defer allocator.free(parsed.cells);
-    const done = blockPasteFrom(sess, st, mode, .{
-        .clip = parsed.clip,
-        .cells = parsed.cells,
-        // the text carries no chord table: its chords are this song's
-        .chords = chordsFor(sess, parsed.clip.sw),
-    });
-    // what the text carried and DUET has no spelling for is said, not
-    // swallowed: an XM block's effects, a volume word IT lacks
-    if (parsed.dropped > 0) {
-        var nb: [200]u8 = undefined;
-        const cur = st.status_buf[0..st.status_len];
-        st.setStatus(std.fmt.bufPrint(&nb, "{s} - {d} PIECES OF THE TEXT HAVE NO IT SPELLING{s}", .{
-            cur[0..@min(cur.len, 120)],
-            parsed.dropped,
-            if (parsed.foreign) @as([]const u8, " (an XM/MOD block: its effects are another alphabet)") else "",
-        }) catch cur);
-    }
-    return done;
-}
-
-/// THE PICKER (ALT+V): the ops picker's rules — with a block up it names
-/// it, without one it marks the side the cursor is on, so COPY has a
-/// visible scope; the paste verbs let the mark go again on the way out.
-fn clipOpen(st: *hud.State) void {
-    if (st.page() != .pattern) return;
-    st.clippick = .{};
-    if (!st.sel.on) {
-        st.sel.markColumn(st.selGrid(), st.selCursor()); // the channel...
-        st.sel.markColumn(st.selGrid(), st.selCursor()); // ... then the side
-        st.sel.pat = st.pattern_idx;
-        st.clippick.marked = true;
-    }
-    st.clip_popup = true;
-}
-
-fn clipClose(st: *hud.State, unmark: bool) void {
-    st.clip_popup = false;
-    if (unmark and st.clippick.marked) st.sel.clear();
-    st.clippick.marked = false;
-}
-
-fn clipRun(comptime FE: type, fe: *FE, allocator: std.mem.Allocator, sess: *Session, st: *hud.State, km: *const keymap.Keymap, op: clippick.Op) void {
-    switch (op) {
-        .copy => _ = sysclipCopy(FE, fe, allocator, sess, st, false),
-        .cut => _ = sysclipCopy(FE, fe, allocator, sess, st, true),
-        .paste => _ = sysclipPaste(FE, fe, allocator, sess, st, km, .paste),
-        .mix => _ = sysclipPaste(FE, fe, allocator, sess, st, km, .mix),
-        .translate => _ = sysclipPaste(FE, fe, allocator, sess, st, km, .translate),
-    }
-}
-
-/// The picker's keys while it is up; it owns the keyboard, like its
-/// siblings.
-fn clipKey(comptime FE: type, fe: *FE, allocator: std.mem.Allocator, sess: *Session, st: *hud.State, km: *const keymap.Keymap, k: anytype) bool {
-    if (!st.clip_popup) return false;
-    if (k.event != .Press and k.event != .Repeat) return true;
-    switch (k.type) {
-        .Escape => clipClose(st, true),
-        .Up => st.clippick.move(-1),
-        .Down => st.clippick.move(1),
-        .Home, .PageUp => st.clippick.move(-99),
-        .End, .PageDown => st.clippick.move(99),
-        .Enter => {
-            const e = st.clippick.selected();
-            // a mark the picker made was for COPY's sake; a paste has
-            // no use for it and should not leave it behind
-            const is_paste = e.op == .paste or e.op == .mix or e.op == .translate;
-            clipClose(st, is_paste);
-            clipRun(FE, fe, allocator, sess, st, km, e.op);
-        },
-        else => {},
-    }
-    return true;
-}
 
 /// The paste family's three verbs (XII.2, XII.6, XII.7).
 const PasteMode = enum { paste, mix, translate };
@@ -8085,10 +7881,10 @@ fn blockPaste(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, mode
     return blockPasteFrom(sess, st, mode, sess.block);
 }
 
-/// ... over ANY block: the clipboard's, or one the SYSTEM CLIPBOARD's text
-/// was read into (XXIV) — one walk, one receipt, one seam law. A block
-/// keeps its numbers, and nothing here asks whether this song's instruments
-/// are the same ones (m64, s182: *"i would just paste"*).
+/// ... the block `clipBring` or the history's ENTER brought in: one walk,
+/// one receipt, one seam law. A block keeps its numbers, and nothing here
+/// asks whether this song's instruments are the same ones (m64, s182: *"i
+/// would just paste"*).
 fn blockPasteFrom(sess: *Session, st: *hud.State, mode: PasteMode, block: clipitem.Block) bool {
     if (st.page() != .pattern) return false;
     const clip = block.clip;
@@ -22812,7 +22608,6 @@ fn runSession(
     start_export: bool,
     start_savereport: bool,
     start_fxreport: bool,
-    start_clip: bool,
     start_history: bool,
     export_state: exportedit.Phase,
     start_bounce: bool,
@@ -22955,7 +22750,6 @@ fn runSession(
     // ... and XII.7's, the interactive half of `--dump-screen --page
     // fxreport`, so ptydrive can walk the popup's keys with it up
     if (start_fxreport) fxReportTwin(&st);
-    if (start_clip) clipOpen(&st);
     // --page fx: the picker's own twin. It shows the LIST (the cell
     // under a fresh boot's cursor is empty, so the live ENTER lands on
     // the same top row); the keypress road itself is ptydrive's job.
@@ -23676,9 +23470,7 @@ fn runSession(
                         sw_player = sess.eng.sw_player;
                         continue;
                     }
-                    // ... and XXIV's SYSTEM CLIPBOARD picker, the same mold
-                    if (clipKey(FE, fe, allocator, sess, &st, &km, k)) continue;
-                    // ... and its twin on the SWM song face (s72)
+                    // ... and the ops picker's twin on the SWM song face (s72)
                     if (seqPickKey(sess, &st, k)) continue;
                     // pattern-length popup (modal): digit entry, ENTER
                     // applies through the device-stopped cycle
@@ -24643,15 +24435,6 @@ fn runSession(
                                 seqPickHere(&st)
                             else
                                 opsOpen(sess, &st),
-                            // XXIV THE SYSTEM CLIPBOARD: the same verbs
-                            // through the OS — ALT+V lists them, and each
-                            // has its chord. ALT+C's clipboard is untouched.
-                            .sysclip_menu => clipOpen(&st),
-                            .sysclip_copy => _ = sysclipCopy(FE, fe, allocator, sess, &st, false),
-                            .sysclip_cut => _ = sysclipCopy(FE, fe, allocator, sess, &st, true),
-                            .sysclip_paste => _ = sysclipPaste(FE, fe, allocator, sess, &st, &km, .paste),
-                            .sysclip_mix => _ = sysclipPaste(FE, fe, allocator, sess, &st, &km, .mix),
-                            .sysclip_translate => _ = sysclipPaste(FE, fe, allocator, sess, &st, &km, .translate),
                             // ... and ALT+P pastes the INSTRUMENT there,
                             // a device-stopped rebuild: the loop's player
                             // mirrors follow it (the undo arm's rule)

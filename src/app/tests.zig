@@ -23,8 +23,6 @@ test {
     _ = @import("ui/patsel.zig"); // THE MARK (XII) — the grid's selection
     _ = @import("ui/fxacross.zig"); // THE FX TRANSLATE (XII.7) — the five dialects' gestures
     _ = @import("ui/opspick.zig"); // ... and the ops picker, ^P on the grid and on an instrument (XII.3, XXXIV.2)
-    _ = @import("ui/sysclip.zig"); // XXIV THE SYSTEM CLIPBOARD — OpenMPT's text, both ways
-    _ = @import("ui/clippick.zig"); // ... and its picker (ALT+V)
     _ = @import("ui/fxpick.zig"); // ... and THE FX PICKER's lists + rules
     _ = @import("ui/ordedit.zig"); // the song screen: orders + channels
     _ = @import("ui/seqedit.zig"); // ... and the SWM face: the sequence keys

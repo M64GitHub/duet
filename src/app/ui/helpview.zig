@@ -640,31 +640,6 @@ fn drawBlock(p: *Pane, km: *const kb.Keymap, lx: usize, rx: usize, top: usize) v
     y += 1;
     p.str(rx, y, "  come too, in its language.", theme.text_dim, theme.bg);
     y += 1;
-    // XXIV — the same five verbs through the SYSTEM clipboard, so two
-    // DUETs (or DUET and OpenMPT) trade blocks. EVERY CHORD IS PRINTED
-    // (m64, s139e: the list's key alone was here and he read the family
-    // as missing): the picker is the discovery road and these are the
-    // fast one — and on a machine whose OS eats the bare Option letters
-    // they are the ONLY road (s139c).
-    //
-    // `fixed`, not `kv`: an ALT+SHIFT label is 11 characters and kv's
-    // field is 7, so kv would push describe() past the 30-column
-    // column and clip it mid-word. The labels still come off the LIVE
-    // keymap — this family moved twice before it settled.
-    fixed(p, rx, y, km.label(.sysclip_menu), "system clipboard");
-    y += 1;
-    p.str(rx, y, "  out to another DUET/OpenMPT", theme.text_dim, theme.bg);
-    y += 1;
-    for ([_]struct { a: kb.Action, w: []const u8 }{
-        .{ .a = .sysclip_copy, .w = "copy out" },
-        .{ .a = .sysclip_cut, .w = "cut out" },
-        .{ .a = .sysclip_paste, .w = "paste in" },
-        .{ .a = .sysclip_mix, .w = "... into gaps" },
-        .{ .a = .sysclip_translate, .w = "... translated" },
-    }) |r| {
-        fixed(p, rx, y, km.label(r.a), r.w);
-        y += 1;
-    }
     fixed(p, rx, y, "ALT+Q/A", "semitone +/-");
     y += 1;
     fixed(p, rx, y, "+SHIFT", "... an octave");

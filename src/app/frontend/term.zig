@@ -13,7 +13,6 @@ const std = @import("std");
 const movy = @import("movy");
 const canvas_mod = @import("../ui/canvas.zig");
 const fe = @import("event.zig");
-const clipboard = @import("../clipboard.zig"); // XXIV: the OS tools, as child processes
 
 /// zig `defer`s don't run on @panic — without this a crash strands the
 /// user in a raw-mode alt-screen with a hidden cursor and kitty flags
@@ -163,19 +162,6 @@ pub const TermFrontend = struct {
     /// Terminal resize is POLLED every ~2.5 s (one ioctl), no SIGWINCH
     /// plumbing. A change (including a width-only change beyond the
     /// column cap — the centering offset moves) queues a resize event.
-    /// THE SYSTEM CLIPBOARD (XXIV): a terminal has none of its own, so
-    /// the OS tools are asked — `pbpaste`/`pbcopy`, `wl-paste`/`wl-copy`,
-    /// `xclip`, `xsel` (app/clipboard.zig). Null = it holds no text.
-    pub fn readClipboard(self: *TermFrontend, allocator: std.mem.Allocator) !?[]u8 {
-        _ = self;
-        return clipboard.read(allocator);
-    }
-
-    pub fn writeClipboard(self: *TermFrontend, allocator: std.mem.Allocator, text: []const u8) !void {
-        _ = self;
-        return clipboard.write(allocator, text);
-    }
-
     pub fn pump(self: *TermFrontend, frame_no: u64) void {
         if (frame_no % 150 != 0) return;
         const tsz = movy.terminal.getSize() catch return; // probe failed: keep the current stack

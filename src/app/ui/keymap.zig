@@ -185,17 +185,6 @@ pub const Action = enum {
     /// family (Alt+B/E/D/L/U). Was ALT+K until s132 — Option+K is a
     /// macOS dead key (m64's hand pass), so a note never reached it.
     marker_set,
-    /// XXIV THE SYSTEM CLIPBOARD (s139): the block verbs again, through
-    /// the operating system's clipboard — text OpenMPT and a second
-    /// DUET read. ALT+V is the picker; the four chords are its rows'
-    /// own keys (ALT+SHIFT+letter, the block verb's letter). The
-    /// internal ALT+C/ALT+P clipboard is untouched by all of them.
-    sysclip_menu,
-    sysclip_copy,
-    sysclip_cut,
-    sysclip_paste,
-    sysclip_mix,
-    sysclip_translate,
 };
 
 /// Non-character keys the layout can bind (mirrors the movy KeyTypes
@@ -777,23 +766,6 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     // XXI.d THE MARKERS — ALT+G, beside the Alt mark family (s132: was
     // alt+k, a macOS dead key — m64's hand pass)
     .{ .marker_set, "alt+g" },
-    // XXIV THE SYSTEM CLIPBOARD: ALT+SHIFT+X opens the picker, so the
-    // whole family lives on ALT+SHIFT — the list beside its own verbs.
-    // The road here (s139b/c): ALT+V, then ALT+X, both died on m64's
-    // Mac, and `kitty +kitten show_key -m kitty` printed NOTHING for
-    // either — macOS swallows exactly those two bare Option chords
-    // upstream of the terminal, invisible to ptydrive and --gui-log
-    // both (GOTCHAS § Verifying the UI). ALT+SHIFT+X arrived clean
-    // (CSI 120:88;4u), like the five verb chords. Bare alt+x stays as
-    // the second spelling for machines that deliver it. Each row's
-    // chord is the block verb's letter with SHIFT added; TRANSLATE
-    // takes T.
-    .{ .sysclip_menu, "alt+shift+x,alt+x" },
-    .{ .sysclip_copy, "alt+shift+c" },
-    .{ .sysclip_cut, "alt+shift+z" },
-    .{ .sysclip_paste, "alt+shift+v" },
-    .{ .sysclip_mix, "alt+shift+m" },
-    .{ .sysclip_translate, "alt+shift+t" },
 };
 
 pub fn default() Keymap {
@@ -902,18 +874,25 @@ pub fn describe(a: Action) []const u8 {
         .osc_toggle => "scope normal/large/hold/off",
         .rail_toggle => "order list + OUT meter",
         .marker_set => "sync marker at the cursor",
-        .sysclip_menu => "system clipboard list",
-        .sysclip_copy => "copy to the system clipboard",
-        .sysclip_cut => "cut to the system clipboard",
-        .sysclip_paste => "paste the system clipboard",
-        .sysclip_mix => "system clipboard into the gaps",
-        .sysclip_translate => "system clipboard, translated",
     };
 }
 
 // ---------------------------------------------------------------- loading
 
-/// On-disk shape: every field optional, names = action names.
+/// Actions DUET no longer has. A layout that names one still loads, with
+/// every other key it sets; the retired name binds nothing and takes no key.
+const RETIRED = [_][]const u8{
+    "sysclip_menu",  "sysclip_copy", "sysclip_cut",
+    "sysclip_paste", "sysclip_mix",  "sysclip_translate",
+};
+
+fn isRetired(name: []const u8) bool {
+    for (RETIRED) |r| if (std.mem.eql(u8, r, name)) return true;
+    return false;
+}
+
+/// On-disk shape: every field optional, names = action names (and the
+/// RETIRED ones, at the end).
 const Raw = struct {
     name: ?[]const u8 = null,
     play_start: ?[]const u8 = null,
@@ -1028,7 +1007,7 @@ pub fn loadSlice(gpa: std.mem.Allocator, src: [:0]const u8) LoadError!Keymap {
     var km = default();
     if (raw.name) |n| km.setName(n);
     inline for (@typeInfo(Raw).@"struct".fields) |field| {
-        if (comptime std.mem.eql(u8, field.name, "name")) continue;
+        if (comptime std.mem.eql(u8, field.name, "name") or isRetired(field.name)) continue;
         if (@field(raw, field.name)) |spec| {
             const a = @field(Action, field.name);
             km.bind(a, spec) catch |err| {
@@ -1259,6 +1238,42 @@ test "bad key tokens are rejected loudly" {
     try std.testing.expectError(error.BadKeyToken, loadSlice(gpa,
         \\.{ .stop = "ctrl+c" }
     ));
+}
+
+test "a layout with retired actions keeps every other key, and they take none" {
+    const gpa = std.testing.allocator;
+    const km = try loadSlice(gpa,
+        \\.{
+        \\    .name = "old",
+        \\    .stop = "f4",
+        \\    .sysclip_menu = "alt+shift+x,alt+x",
+        \\    .sysclip_copy = "alt+c",
+        \\    .sysclip_cut = "alt+shift+z",
+        \\    .sysclip_paste = "alt+shift+p",
+        \\    .sysclip_mix = "none",
+        \\    .sysclip_translate = "hyper+q",
+        \\    .block_mix = "alt+shift+m",
+        \\}
+    );
+    // the user's own two
+    try std.testing.expectEqualStrings("old", km.name());
+    try std.testing.expectEqual(Action.stop, km.action(.{ .special = .f4 }).?);
+    try std.testing.expectEqual(Action.block_mix, km.action(.{ .alt_shift = 'm' }).?);
+    // the retired ones: no key of theirs does anything, and one they share
+    // with a living action is still that action's
+    try std.testing.expectEqual(@as(?Action, null), km.action(.{ .alt_shift = 'x' }));
+    try std.testing.expectEqual(@as(?Action, null), km.action(.{ .alt = 'x' }));
+    try std.testing.expectEqual(@as(?Action, null), km.action(.{ .alt_shift = 'z' }));
+    try std.testing.expectEqual(Action.block_copy, km.action(.{ .alt = 'c' }).?);
+    try std.testing.expectEqual(Action.clip_history, km.action(.{ .alt_shift = 'p' }).?);
+    // ... and no retired name is an action again
+    for (RETIRED) |name| try std.testing.expect(std.meta.stringToEnum(Action, name) == null);
+}
+
+test "the built-in layout leaves the freed chords free" {
+    const km = default();
+    for ("cmtvxz") |ch| try std.testing.expectEqual(@as(?Action, null), km.action(.{ .alt_shift = ch }));
+    try std.testing.expectEqual(@as(?Action, null), km.action(.{ .alt = 'x' }));
 }
 
 test "ctrl chords rebind through the overlay" {
