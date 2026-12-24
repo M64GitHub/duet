@@ -23224,7 +23224,8 @@ fn runSession(
                             auditionRequest(allocator, sess, &st, &aud, &jam_hold, dlg.pickedPath());
                         if (dlg_act == .closed) {
                             auditionRelease(sess, &st, &aud, &jam_hold);
-                            sess.load_into = null; // ESC spends the per-slot LOAD too
+                            sess.load_into = null; // ESC spends the per-slot LOAD too,
+                            sess.add_coplay = false; // ... and a pairing: the next OPEN replaces
                         }
                         if (dlg_act == .picked) {
                             auditionRelease(sess, &st, &aud, &jam_hold);

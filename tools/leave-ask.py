@@ -205,6 +205,15 @@ def lands(home):
     return "a sample and a second half"
 
 
+def unpaired(home):
+    """+ CO-PLAY, then ESC in its dialog: the next OPEN replaces again (s183d)."""
+    x, d, was = start(home, unsaved=False)
+    shutil.copyfile(os.path.join(pd.ROOT, nl.SWM, "60minuteman.swm"), x.path("half.swm"))
+    d.keys(TOP + "right " * 4 + "enter").see(r"CO-PLAY: pick")
+    d.keys("esc ^o h a l f enter").see(r"OPENED half\.swm.*OPEN replaces")
+    return "ESC takes the pairing back"
+
+
 def drop(home, first, second, unsaved):
     for i, yes in enumerate(("y", "left enter")):
         x = Box(home, f"x{i}")
@@ -559,6 +568,7 @@ CASES |= {
     "door drop it unsaved": (drop, ".swm", ".it", True),
     "door recent": (recent,),
     "door lands": (lands,),
+    "door co-play taken back": (unpaired,),
     "save dialog": (dialog,),
     "save fails": (fails,),
     "save mixer": (mixer,),

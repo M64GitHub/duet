@@ -401,7 +401,9 @@ pub const FileDialog = struct {
 
     fn entryLess(_: void, a: Entry, b: Entry) bool {
         if (a.is_dir != b.is_dir) return a.is_dir; // dirs first ('..' sorts up)
-        if (a.is_dir and std.mem.eql(u8, a.name, "..")) return true;
+        // nothing is less than itself: the sort runs off the list's end if
+        // `..` says so when it is compared with its own copy (s183d, a crash)
+        if (a.is_dir and std.mem.eql(u8, a.name, "..")) return !std.mem.eql(u8, b.name, "..");
         if (b.is_dir and std.mem.eql(u8, b.name, "..")) return false;
         return std.ascii.lessThanIgnoreCase(a.name, b.name);
     }
@@ -1032,6 +1034,18 @@ pub fn fuzzyScore(name: []const u8, q: []const u8, positions: ?*[QUERY_MAX]u8) ?
         if (!found) return null;
     }
     return score;
+}
+
+test "the list's order: `..` first, folders, then files, and nothing before itself" {
+    const list = [_]Entry{
+        .{ .name = @constCast(".."), .is_dir = true, .size = 0 },
+        .{ .name = @constCast("a"), .is_dir = true, .size = 0 },
+        .{ .name = @constCast("B"), .is_dir = true, .size = 0 },
+        .{ .name = @constCast("..."), .is_dir = false, .size = 0 },
+        .{ .name = @constCast("a.it"), .is_dir = false, .size = 0 },
+    };
+    for (list, 0..) |x, i| for (list, 0..) |y, k|
+        try std.testing.expectEqual(i < k, FileDialog.entryLess({}, x, y));
 }
 
 test "fuzzy: subsequence + ranking basics" {
