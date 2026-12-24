@@ -244,14 +244,6 @@ pub const TermFrontend = struct {
         try self.screen.addRenderSurface(allocator, frame.surface);
         self.screen.render();
         canvas.blitTo(self.screen.output_surface);
-        // A SLOW TERMINAL LOSES LINES (s182): movy sends only the rows that
-        // changed, and when the terminal has not taken the last frame yet the
-        // next one REPLACES it, its rows with it, while movy counts them as
-        // sent. A list that opened in that moment stayed half drawn. So the
-        // frame after a dropped one is whole, every time: a terminal that is
-        // always behind gets whole frames only, and each of them is right.
-        const dropped = self.dout.droppedFrames();
         try self.dout.output(&self.screen);
-        if (self.dout.droppedFrames() != dropped) self.dout.force_full = true;
     }
 };

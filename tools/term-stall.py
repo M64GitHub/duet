@@ -6,8 +6,8 @@ arrive whole?
 
 movy sends only the rows that changed. When the terminal has not taken the last
 frame yet, the next one replaces it, and the replaced one's rows count as sent:
-they stayed missing until something changed them again. `term.zig` follows a
-dropped frame with a whole one. This stops reading the pty for a second while
+they stayed missing until something changed them again. movy v0.4.1 sends them
+again with the frame that replaces it. This stops reading the pty for a second while
 `^P` opens over a moving background, reads on, and counts the list's lines.
 DUET_BIN drives another build."""
 import codecs
