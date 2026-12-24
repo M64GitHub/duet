@@ -41,14 +41,14 @@ class Duet:
 
     live = []  # every session of the case: ALL are read, whoever is asked
 
-    def __init__(self, home, *args, per=0.12):
+    def __init__(self, home, *args, per=0.12, cwd=pd.ROOT):
         self.per, self.rest, self.home = per, "", home
         self.grid = [[" "] * COLS for _ in range(ROWS)]
         self.r = self.c = 0
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.environ.update(TERM="xterm-256color", LINES=str(ROWS), COLUMNS=str(COLS), HOME=home)
-            os.chdir(pd.ROOT)
+            os.chdir(cwd)
             os.execv(pd.BIN, [pd.BIN, *args])
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
         self.dec = pd.codecs.getincrementaldecoder("utf-8")("replace")

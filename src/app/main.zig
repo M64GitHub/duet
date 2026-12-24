@@ -23,6 +23,7 @@ const duet = @import("duet"); // THE LIBRARY (XXI.c) — every engine name comes
 const movy = @import("movy");
 const audio = @import("device.zig");
 const wavfile = @import("wavfile.zig");
+const savefile = @import("savefile.zig"); // XXXIV.2d1: a save destroys nothing
 const wavsheet = @import("wavsheet.zig"); // XXXI THE WAV SHEET // XXI.e THE I/O PURGE — the wav writer, uniquePath, the bounce sinks, the file writers
 const fmrender = @import("fmrender.zig"); // XXX — DUST FM's sound lab, `--fm-render`
 const hud = @import("ui/hud.zig");
@@ -1505,21 +1506,13 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     // the document already wears); `--sid-quality` wins over the .zon
     // the same way, for the same reason: the CLI is where an A/B is
     // run from (s64).
-    if (cli_sid_chans > 0) {
-        song.setRig(legacyRig(
-            sid_channels,
-            sid_chan_count,
-            sid_model orelse .mos8580,
-            if (song.module) |m| m.usedChannels() else 4,
-        ));
-        // saved hybrid songs carry their SID columns pan-disabled — re-enable
-        if (song.module) |m| clearSidPanMute(m, sid_channels[0..sid_chan_count]);
-    }
-    if (sid_model) |m| {
-        if (sid_model_typed) forceChipModels(&song.rig, m);
-        song.sid_model = m;
-    }
-    if (sid_quality) |q| song.rig.quality = q;
+    const cli_rig = CliRig{
+        .chans = sid_channels,
+        .n_chans = cli_sid_chans,
+        .model = if (sid_model_typed) sid_model else null,
+        .quality = sid_quality,
+    };
+    cli_rig.apply(song);
 
     // THE BOOT POOL (XVII): the project's own bank FIRST, positionally
     // (the container spelled S01..S24 and every one of those numbers is
@@ -1594,12 +1587,11 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     }
     // a launch that names NO song: the roads that build one (the
     // session, the dump twin, the two authoring roads) get the duet
-    // template here, alike — and remember whether the rig was its
+    // template here, alike
     const songless = song.module == null and song.sw_module == null and !song.zon;
-    var template_rig = false;
     if (songless and (mode == .run or mode == .dump_screen or mode == .save_proj or mode == .export_swm)) {
         // --save-project refuses a co-play first; it cannot be songless
-        template_rig = try templateSong(allocator, song, song.sid_model);
+        try templateSong(allocator, song, song.sid_model);
         if (wavs_pending) {
             importWavs(allocator, song.module.?, wav_files.items) catch |err| {
                 std.debug.print("wav import failed: {}\n", .{err});
@@ -1721,7 +1713,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                     std.process.exit(1);
                 };
                 defer allocator.free(bytes);
-                try std.fs.cwd().writeFile(.{ .sub_path = out_path, .data = bytes });
+                try savefile.one(allocator, out_path, bytes);
                 std.debug.print("resaved {s} ({d} bytes, {d}SID) -> {s}\n", .{
                     swm_path orelse "(swm)", bytes.len, sm.chips(), out_path,
                 });
@@ -1801,7 +1793,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                     std.process.exit(1);
                 };
                 defer allocator.free(bytes);
-                try std.fs.cwd().writeFile(.{ .sub_path = out_path, .data = bytes });
+                try savefile.one(allocator, out_path, bytes);
                 std.debug.print("resaved {s} ({d} bytes) -> {s}\n", .{
                     song.swi_pool.names[0], bytes.len, out_path,
                 });
@@ -1828,7 +1820,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 std.process.exit(1);
             };
             defer allocator.free(bytes);
-            try std.fs.cwd().writeFile(.{ .sub_path = out_path, .data = bytes });
+            try savefile.one(allocator, out_path, bytes);
             std.debug.print("resaved {s} ({d} bytes) -> {s}\n", .{
                 module_path orelse "(fresh template)", bytes.len, out_path,
             });
@@ -1857,7 +1849,9 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             defer freeSwiBank(allocator, cli_bank);
             // `--save-project` builds a DUET; a co-play is made in the
             // session, where the adoption road runs
-            saveProjectFiles(allocator, song, m, song.author(), cli_bank, null, zon_path, it_path) catch |err| {
+            var save = savefile.Save.init(allocator);
+            defer save.deinit();
+            saveProjectFiles(&save, song, m, song.author(), cli_bank, null, zon_path, it_path) catch |err| {
                 std.debug.print("save-project failed: {}\n", .{err});
                 std.process.exit(1);
             };
@@ -1995,7 +1989,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             // disarmed by the move
             var sess = Session{
                 .song = song,
-                .template_rig = template_rig,
+                .cli_rig = cli_rig,
                 .undo = undo.Store.init(allocator),
                 .ins_clip = insclip.Clip.init(allocator),
                 .block_mem = std.heap.ArenaAllocator.init(allocator),
@@ -10679,6 +10673,7 @@ fn swmAddSubtune(sess: *Session, st: *hud.State) void {
     st.seq_track = @min(st.seq_track, sm.tracks() -| 1);
     swmSelectSubtune(sess, st, made);
     sess.swm_dirty = true;
+    sess.dirty = true; // (no undo record carries it)
     st.dirty = true;
 
     // WHICH PHRASES IT OPENED ON, because that is the one fact the
@@ -16846,9 +16841,9 @@ fn sessSwmExt(sess: *const Session) []const u8 {
 }
 
 fn sessionDirty(sess: *const Session) bool {
-    // swm_dirty is NOT in here: every SWM mutation carries a record
-    // (the store sees it), and that flag only decides whether the
-    // next save rewrites the .swm file
+    // swm_dirty is NOT in here: an SWM edit carries a record (the store
+    // sees it), and the six that do not (the header's five fields, a new
+    // subtune) set `sess.dirty` as well
     return sess.dirty or !sess.undo.isClean();
 }
 
@@ -17673,8 +17668,9 @@ const Session = struct {
     /// labels — with an owner, `song.zig`. The Engine binds to it by
     /// pointer, the bounce shadows it. Heap-stable for the life of a
     /// document and REPLACED WHOLE by the content-replacing roads
-    /// (`replaceSong`: a `.zon` open, the three NEW verbs); the
-    /// half-replacing opens (`.it`/`.swm`) swap one module inside it.
+    /// (`replaceSong`: every open and the three NEW verbs); only the
+    /// pairing verb and its inverse (`+ CO-PLAY`, DROP) change one half
+    /// inside it.
     song: *song_mod.Song,
     /// ONE CLIPBOARD (XXXIV.3): which item is current, a file every DUET
     /// sees or a copy of our own that is none.
@@ -17716,9 +17712,8 @@ const Session = struct {
     /// The loop hands it to the config once a frame — one writer of
     /// config.zon, however many roads opened or saved something.
     recent_note: ?[]u8 = null,
-    /// sid_channels came from the duet template (bare launch), not the
-    /// user — released when real content replaces the untitled song
-    template_rig: bool = false,
+    /// what the command line said about the chips, for every song opened
+    cli_rig: CliRig = .{},
     /// unsaved mutations (imports, field edits); the save path clears it
     dirty: bool = false,
     /// unsaved SWM-row edits — the save paths rewrite the .swm file
@@ -17805,7 +17800,7 @@ const Session = struct {
         return self.eng.hybridOn();
     }
 
-    /// The content-replacing roads' swap (a `.zon` open, the three NEW
+    /// The content-replacing roads' swap (every open, the three NEW
     /// verbs): the old document and everything the session kept ABOUT
     /// it go — every undo scope (a file operation does not EDIT the
     /// document, it replaces it; the store stays usable and the next
@@ -17816,6 +17811,9 @@ const Session = struct {
     fn replaceSong(self: *Session, allocator: std.mem.Allocator, new: *song_mod.Song) void {
         self.deinitContent(allocator);
         self.song = new;
+        self.coplay_guest = null;
+        self.dirty = false;
+        self.swm_dirty = false;
     }
 
     fn deinitContent(self: *Session, allocator: std.mem.Allocator) void {
@@ -17840,6 +17838,21 @@ const Session = struct {
         return self.import_name_buf[0..self.import_name_len];
     }
 };
+
+/// An `.it` or `.swm` as the document `duet <path>` boots into: a fresh Song
+/// around it, and the command line's own will on top.
+fn openSongFile(
+    allocator: std.mem.Allocator,
+    path: []const u8,
+    kind: song_mod.Kind,
+    cli_rig: CliRig,
+) !*song_mod.Song {
+    const bytes = try std.fs.cwd().readFileAlloc(allocator, path, 256 << 20);
+    defer allocator.free(bytes);
+    const song = try song_mod.Song.open(allocator, bytes, kind, null, null);
+    cli_rig.apply(song);
+    return song;
+}
 
 fn loadItFile(allocator: std.mem.Allocator, path: []const u8) !*itf.Module {
     const bytes = try std.fs.cwd().readFileAlloc(allocator, path, 256 << 20);
@@ -17878,10 +17891,10 @@ fn writeProjectFile(
     allocator: std.mem.Allocator,
     path: []const u8,
     spec: project.SaveSpec,
-) project.SaveError!void {
+) !void {
     const bytes = try project.serialize(allocator, spec);
     defer allocator.free(bytes);
-    std.fs.cwd().writeFile(.{ .sub_path = path, .data = bytes }) catch return error.ProjectWrite;
+    try savefile.one(allocator, path, bytes);
 }
 
 /// THE SONG'S RESOLVER over the filesystem (XXI.b, DESIGN-LIBDUET
@@ -17947,16 +17960,43 @@ fn isProjectError(err: anyerror) bool {
 
 /// A launch with no song gets THE DUET TEMPLATE: an untitled module
 /// with channels 05-07 reserved as SID voices 1-3 — every new song is
-/// born a duet. Returns whether the rig was templated (a typed
-/// `--sid-channels` keeps its own binding; the Session's
-/// `template_rig` remembers). The four songless roads — the session,
-/// `--dump-screen`, `--save-project`, `--export-swm` — take it alike.
-fn templateSong(allocator: std.mem.Allocator, song: *song_mod.Song, model: sid_eng.Model) !bool {
+/// born a duet (a typed `--sid-channels` keeps its own binding). The four
+/// songless roads — the session, `--dump-screen`, `--save-project`,
+/// `--export-swm` — take it alike.
+fn templateSong(allocator: std.mem.Allocator, song: *song_mod.Song, model: sid_eng.Model) !void {
     song.setModule(try itf.Module.createEmpty(allocator, "untitled"));
-    if (song.sid_chan_count != 0) return false;
-    song.setRig(templateRig(model));
-    return true;
+    if (song.sid_chan_count == 0) song.setRig(templateRig(model));
 }
+
+/// What the command line said about the chips. It holds for the whole
+/// launch: on the song that `duet` started with, and on every `.it` and
+/// `.swm` opened later (XXXIV.2d1), which are the session `duet <that file>`
+/// would have been. A `.zon` opened later brings a rig of its own.
+const CliRig = struct {
+    chans: [3]u8 = @splat(sidrig.UNBOUND), // --sid-channels
+    n_chans: usize = 0,
+    model: ?sid_eng.Model = null, // --sid-model, typed
+    quality: ?sidrig.Quality = null, // --sid-quality
+
+    fn apply(self: *const CliRig, song: *song_mod.Song) void {
+        // a module's SID notes are its own: no columns beside it (either/or)
+        if (self.n_chans > 0 and song.sw_module == null) {
+            song.setRig(legacyRig(
+                self.chans,
+                self.n_chans,
+                self.model orelse .mos8580,
+                if (song.module) |m| m.usedChannels() else 4,
+            ));
+            // saved hybrid songs carry their SID columns pan-disabled — re-enable
+            if (song.module) |m| clearSidPanMute(m, self.chans[0..self.n_chans]);
+        }
+        if (self.model) |m| {
+            forceChipModels(&song.rig, m);
+            song.sid_model = m;
+        }
+        if (self.quality) |q| song.rig.quality = q;
+    }
+};
 
 /// A song file the container names, as a path the app can open: the
 /// spelling joined to the `.zon`'s own directory (an absolute spelling
@@ -19137,14 +19177,15 @@ fn dropItHalf(allocator: std.mem.Allocator, sess: *Session) void {
     sess.song.module = null;
     if (sess.module_path) |p| allocator.free(p);
     sess.module_path = null;
-    sess.template_rig = false;
     sess.coplay_guest = null;
 }
 
 /// X.5 — UNPAIR: release the half the pairing brought in, through the
 /// same stop -> teardown -> swap -> rebuild cycle every content change
 /// takes. Which half is the button's own label, so the receipt only has
-/// to say what is left.
+/// to say what is left. EVERY history goes with it (XXXIV.2d1): some hold
+/// both halves in one step, and an `.it` record points into the memory that
+/// is freed here.
 fn dropCoplayGuest(
     allocator: std.mem.Allocator,
     sess: *Session,
@@ -19157,6 +19198,7 @@ fn dropCoplayGuest(
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
     clearGlances(sess); // half the channel map changes meaning
+    sess.undo.clearAll();
     if (drop_it) dropItHalf(allocator, sess) else dropSwmHalf(allocator, sess);
     graphBuild(sess);
     if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
@@ -19170,6 +19212,11 @@ fn dropCoplayGuest(
         "DROPPED the IT half - the module plays alone again"
     else
         "DROPPED the SID module - a plain IT song again (its chips went with it)");
+}
+
+fn openFailed(st: *hud.State, base: []const u8, err: anyerror) void {
+    var buf: [96]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&buf, "OPEN FAILED: {s} ({})", .{ base, err }) catch "OPEN FAILED");
 }
 
 fn applyOpen(
@@ -19222,11 +19269,20 @@ fn applyOpen(
     // because a module onto a duet WITH chips was refused outright
     // instead. Pairing is a verb now (`+ CO-PLAY`), and it sets
     // `add_coplay` to say so; everything else replaces.
-    const adding = sess.add_coplay;
+    //
+    // ... and REPLACES means all of it (XXXIV.2d1): an `.it` and an `.swm`
+    // used to change one module inside the old document, and the old
+    // project's path stayed (`^S` wrote the new song over the old project),
+    // its undo (`^Z` into freed memory), its mixer, banks and chords.
+    //
+    // A pairing brings the half the session LACKS, and nothing else.
+    const adding = sess.add_coplay and switch (kind) {
+        .it => sess.song.module == null,
+        .swm => sess.song.sw_module == null,
+        else => false,
+    };
     defer sess.add_coplay = false; // spent by THIS open, like load_into
-    if (adding and kind == .swm and sess.song.rig.activeCount() > 0 and
-        sess.song.sw_module == null)
-    {
+    if (adding and kind == .swm and sess.song.rig.activeCount() > 0) {
         // the duet's own SID half is its SD columns — either/or, said
         // before anything is read
         st.setStatus("CO-PLAY: switch this project's own SID chips off first - " ++
@@ -19242,13 +19298,13 @@ fn applyOpen(
     var new_swi_name: ?[]u8 = null;
     var new_wav: ?wav.WavPcm = null;
     switch (kind) {
-        .it => new_mod = loadItFile(allocator, path) catch |err| {
-            st.setStatus(std.fmt.bufPrint(&buf, "OPEN FAILED: {s} ({})", .{ base, err }) catch "OPEN FAILED");
-            return;
-        },
-        .swm => new_swm = loadSwmFile(allocator, path) catch |err| {
-            st.setStatus(std.fmt.bufPrint(&buf, "OPEN FAILED: {s} ({})", .{ base, err }) catch "OPEN FAILED");
-            return;
+        .it, .swm => if (!adding) {
+            const as: song_mod.Kind = if (kind == .it) .it else .swm;
+            new_song = openSongFile(allocator, path, as, sess.cli_rig) catch |err| return openFailed(st, base, err);
+        } else if (kind == .it) {
+            new_mod = loadItFile(allocator, path) catch |err| return openFailed(st, base, err);
+        } else {
+            new_swm = loadSwmFile(allocator, path) catch |err| return openFailed(st, base, err);
         },
         .swi => {
             const bytes = std.fs.cwd().readFileAlloc(allocator, path, 4096) catch |err| {
@@ -19342,7 +19398,12 @@ fn applyOpen(
     var imported: u8 = 0; // .wav: the new P## number (0 = table full)
     var imported_w: u8 = 0; // .swi into an SWM session: the new W## (s41)
     var imported_s: ?usize = null; // ... or the S## slot it fell into
-    var released: ?[]const u8 = null; // X.4: the half this open let go
+    // X.4: the half this open lets go, for the receipt
+    const released: ?[]const u8 = if (adding) null else switch (kind) {
+        .it => if (sess.song.sw_module != null) "SID module" else null,
+        .swm => if (sess.song.module != null) "IT song" else null,
+        else => null,
+    };
     var imp_rate: u32 = 0;
     var imp_stereo = false;
     sess.eng.stop();
@@ -19351,49 +19412,25 @@ fn applyOpen(
     clearGlances(sess); // a new song's channels, a clean slate
 
     switch (kind) {
-        .it => {
-            // X.4: unless this open was asked to PAIR, the other half
-            // goes — an `.it` alone is an `.it` session
-            if (!adding and sess.song.sw_module != null) {
-                dropSwmHalf(allocator, sess);
-                released = "SID module";
-            }
-            if (sess.song.module) |m| m.deinit();
+        .it => if (adding) {
             sess.song.module = new_mod;
-            if (sess.module_path) |p| allocator.free(p);
             sess.module_path = allocator.dupe(u8, path) catch null;
-            if (adding) sess.coplay_guest = .it;
-            if (sess.template_rig) {
-                // the reserved duet columns belong to the template song;
-                // a loaded .it plays as authored (bind via --sid-channels
-                // or the project rig)
-                sess.song.clearRig();
-                sess.template_rig = false;
-            } else {
-                // ... and EVERY other open takes the new song's width
-                // too (IX.0). This used to be the template branch's job
-                // alone, so only the first `.it` of a session was ever
-                // measured and every one after it wore the previous
-                // song's column count.
-                sess.song.adoptItChannels();
-            }
+            sess.coplay_guest = .it;
+            sess.song.adoptItChannels(); // the new song's own width (IX.0)
+        } else {
+            sess.replaceSong(allocator, new_song.?);
+            sess.module_path = allocator.dupe(u8, path) catch null;
         },
-        .swm => {
-            // X.4: the same law from the other side. A pristine bare
-            // launch used to be the ONE case that released its untitled
-            // song here; every open does now, and the receipt says so.
-            if (!adding and sess.song.module != null) {
-                dropItHalf(allocator, sess);
-                released = "IT song";
-            }
-            if (adding) sess.coplay_guest = .swm;
-            if (sess.song.sw_module) |m| m.deinit();
+        .swm => if (adding) {
             sess.song.sw_module = new_swm;
-            sess.swm_dirty = false; // fresh rows from disk
-            if (sess.swm_path) |p| allocator.free(p);
             sess.swm_path = allocator.dupe(u8, path) catch null;
+            sess.coplay_guest = .swm;
+            sess.swm_dirty = false; // fresh rows from disk
             sess.song.subtune = 0;
             sess.song.adoptSwmChips(); // X.2: the module names its chips
+        } else {
+            sess.replaceSong(allocator, new_song.?);
+            sess.swm_path = allocator.dupe(u8, path) catch null;
         },
         .swi => append: {
             defer if (new_swi_name) |n| allocator.free(n);
@@ -19439,9 +19476,6 @@ fn applyOpen(
             sess.replaceSong(allocator, ns);
             if (ns.it_ref) |f| sess.module_path = projectSibling(allocator, path, f) catch null;
             if (ns.swm_ref) |f| sess.swm_path = projectSibling(allocator, path, f) catch null;
-            sess.template_rig = false;
-            sess.dirty = false;
-            sess.swm_dirty = false;
             sess.proj_path = allocator.dupe(u8, path) catch null;
         },
     }
@@ -19550,8 +19584,9 @@ fn poolOverCap(sess: *const Session) bool {
     return sess.song.swi_pool.count() > swexport.instCap(exportChipCount(sess.song.rig));
 }
 
-/// The SAVE core: write <stem>.it + <stem>.zon side by side. The
-/// WRITTEN .it carries its SID columns pan-disabled (bit 7) so foreign
+/// The SAVE core: write <stem>.it + <stem>.zon side by side, and what
+/// `save` already holds with them (a co-play's module) — all of them or
+/// none (savefile.zig). The WRITTEN .it carries its SID columns pan-disabled (bit 7) so foreign
 /// trackers play silence there instead of pool-index garbage (decided
 /// with the save path — internal_docs/HISTORY.md's HANDOFF archive, item 5)
 /// — the live module is never
@@ -19559,7 +19594,7 @@ fn poolOverCap(sess: *const Session) bool {
 /// references become basenames when they sit in the .zon's directory,
 /// absolute paths otherwise.
 fn saveProjectFiles(
-    allocator: std.mem.Allocator,
+    save: *savefile.Save,
     /// THE DOCUMENT (XXI.b): the rig, the room, the saved mutes, the
     /// chords, the knobs, the banks, the comment — its half of the
     /// spec is `saveSpec`'s; this road adds what is POLICY here
@@ -19570,8 +19605,8 @@ fn saveProjectFiles(
     /// and owned by the caller.
     swi_bank: []const project.SwiOut,
     /// XVII.A2 — the co-play module's basename, or null for a duet.
-    /// It sits BESIDE the `.zon` by then (`adoptSessionSwm` put it
-    /// there), so a basename is the whole reference. Before A2 this
+    /// It goes BESIDE the `.zon` in the same save (`swmBeside`), so a
+    /// basename is the whole reference. Before A2 this
     /// road did not carry the module at all, and every F10 over a
     /// co-play project quietly turned it into an IT-only one.
     swm_ref: ?[]const u8,
@@ -19588,9 +19623,8 @@ fn saveProjectFiles(
             if (ch < itf.MAX_CHANNELS) wmod.chan_pan[ch] |= 128;
         }
     }
-    const bytes = try itw.write(allocator, &wmod);
-    defer allocator.free(bytes);
-    try std.fs.cwd().writeFile(.{ .sub_path = it_path, .data = bytes });
+    const mem = save.mem();
+    try save.add(it_path, try itw.write(mem, &wmod));
 
     // (XVII: the realpath dance that used to stand here — deciding
     // whether each `.swi` sat beside the `.zon` and could be written as
@@ -19603,8 +19637,7 @@ fn saveProjectFiles(
     // a commented project quietly ate the paragraph. Carry the TARGET
     // file's own header (a save-as to a fresh name starts blank, which
     // is right: the paragraph belongs to the file it describes).
-    const old = std.fs.cwd().readFileAlloc(allocator, zon_path, 1 << 20) catch null;
-    defer if (old) |o| allocator.free(o);
+    const old = std.fs.cwd().readFileAlloc(mem, zon_path, 1 << 20) catch null;
     var spec = song.saveSpec(swi_bank);
     spec.name = m.name;
     spec.author = author;
@@ -19614,7 +19647,45 @@ fn saveProjectFiles(
     // what the song itself would answer (IX.1)
     spec.declare_it_channels = r.it_channels != itColsOf(m, r.itCap());
     spec.header = if (old) |o| project.leadingComment(o) else "";
-    try writeProjectFile(allocator, zon_path, spec);
+    try save.add(zon_path, try project.serialize(mem, spec));
+    try save.commit();
+}
+
+/// A save that failed says which file, why, and what is on disk now. False,
+/// so a road can end on it.
+fn saveFailed(st: *hud.State, what: []const u8, save: *const savefile.Save, err: anyerror) bool {
+    var buf: [200]u8 = undefined;
+    st.setStatusImportant(std.fmt.bufPrint(&buf, "{s} FAILED: {s}{s}{s} - {s}", .{
+        what,
+        save.failed,
+        @as([]const u8, if (save.failed.len > 0) ": " else ""),
+        exportReason(err),
+        @as([]const u8, if (save.touched)
+            "a file may be damaged: SAVE AS elsewhere"
+        else
+            "nothing changed"),
+    }) catch "SAVE FAILED");
+    st.status_until = st.frame_no + 240; // a sentence to read, no key to press
+    return false;
+}
+
+/// One song file, out: the bare `.it` and `.swm` saves.
+fn saveSongFile(
+    allocator: std.mem.Allocator,
+    st: *hud.State,
+    song: union(enum) { it: *const itf.Module, swm: *const swmod.SwModule },
+    path: []const u8,
+) bool {
+    var save = savefile.Save.init(allocator);
+    defer save.deinit();
+    const what = if (song == .it) "IT SAVE" else "SWM SAVE";
+    const bytes = switch (song) {
+        .it => |m| itw.write(save.mem(), m) catch |err| return saveFailed(st, what, &save, err),
+        .swm => |sm| sww.write(save.mem(), sm) catch |err| return saveFailed(st, what, &save, err),
+    };
+    save.add(path, bytes) catch |err| return saveFailed(st, what, &save, err);
+    save.commit() catch |err| return saveFailed(st, what, &save, err);
+    return true;
 }
 
 /// A SAVE's second half: the freshly written `.zon` is read back (the
@@ -19652,7 +19723,7 @@ fn adoptWrittenProject(
 /// basename when the SWM sits next to the .zon, absolute path
 /// otherwise (the swi-refs rule).
 fn saveSwmProject(
-    allocator: std.mem.Allocator,
+    save: *savefile.Save,
     author: []const u8,
     swm_src: []const u8,
     bounce: project.ExportCfg,
@@ -19662,16 +19733,20 @@ fn saveSwmProject(
     var zreal_buf: [std.fs.max_path_bytes]u8 = undefined;
     const zreal = std.fs.cwd().realpath(zdir, &zreal_buf) catch zdir;
     var rbuf: [std.fs.max_path_bytes]u8 = undefined;
-    const abs = std.fs.cwd().realpath(swm_src, &rbuf) catch swm_src;
-    const dir_of = std.fs.path.dirname(abs) orelse ".";
-    const ref = if (std.mem.eql(u8, dir_of, zreal)) std.fs.path.basename(abs) else abs;
-    try writeProjectFile(allocator, zon_path, .{
+    const ref = if (std.fs.cwd().realpath(swm_src, &rbuf)) |abs|
+        if (std.mem.eql(u8, std.fs.path.dirname(abs) orelse ".", zreal)) std.fs.path.basename(abs) else abs
+    else |_|
+        // a first save: the module gets its place, beside the .zon, only
+        // when this file is complete too
+        std.fs.path.basename(swm_src);
+    try save.add(zon_path, try project.serialize(save.mem(), .{
         .name = std.fs.path.stem(zon_path),
         .author = author,
         .it = null,
         .swm = ref,
         .bounce = bounce,
-    });
+    }));
+    try save.commit();
 }
 
 /// EXPORT SID -> .SWM: build a standalone SwModule from the SD columns
@@ -19780,7 +19855,7 @@ fn exportReason(err: anyerror) []const u8 {
         error.PatternTooLong => "a pattern > 248 rows",
         error.PatternTooBig => "a pattern too dense (> 249 bytes)",
         error.NoSidChannels => "no SID channels",
-        else => "write error",
+        else => savefile.why(err),
     };
 }
 
@@ -19890,19 +19965,37 @@ fn applySave(
     // this save is the one that moved it, so the receipt can say so.
     var abuf: [96]u8 = undefined;
     var adopted: []const u8 = "";
-    if (sess.song.sw_module != null and !adoptSessionSwm(allocator, sess, st, zon_path, &abuf, &adopted))
-        return;
+    var save = savefile.Save.init(allocator);
+    defer save.deinit();
+    var mbuf: [std.fs.max_path_bytes]u8 = undefined;
+    var swm_new: ?[]const u8 = null;
+    if (sess.song.sw_module) |sm| {
+        const want = swmBeside(&mbuf, zon_path, sm) orelse {
+            st.setStatus("SAVE: path too long");
+            return;
+        };
+        const bytes = sww.write(save.mem(), sm) catch |err| {
+            _ = saveFailed(st, "SWM SAVE", &save, err);
+            return;
+        };
+        save.add(want, bytes) catch |err| {
+            _ = saveFailed(st, "SAVE", &save, err);
+            return;
+        };
+        swm_new = want;
+    }
     const m = sess.song.module orelse {
         // SWM-only session: the .zon wraps the SWM (it = null is a
         // valid project form) — no .it sibling is written
-        const swm_src = sess.swm_path orelse {
+        const swm_src = swm_new orelse {
             st.setStatus("SAVE: nothing to save in this session");
             return;
         };
-        saveSwmProject(allocator, st.author, swm_src, sess.song.export_cfg, zon_path) catch |err| {
-            st.setStatus(std.fmt.bufPrint(&buf, "SAVE FAILED: {}", .{err}) catch "SAVE FAILED");
+        saveSwmProject(&save, st.author, swm_src, sess.song.export_cfg, zon_path) catch |err| {
+            _ = saveFailed(st, "SAVE", &save, err);
             return;
         };
+        adoptSessionSwm(allocator, sess, swm_src, &abuf, &adopted);
         // the reader validates the writer immediately (XXI.b: the
         // labels it read back become the document's — it IS a project
         // now, named as the file names it)
@@ -19946,7 +20039,7 @@ fn applySave(
     };
     defer freeSwiBank(allocator, bank);
     saveProjectFiles(
-        allocator,
+        &save,
         sess.song,
         m,
         st.author,
@@ -19955,15 +20048,16 @@ fn applySave(
         // round trip. Collapsing the holes would renumber the pool under
         // the song's own typed ins bytes — the block's whole subject.
         bank,
-        // XVII.A2 — and the co-play module, which `adoptSessionSwm` has
-        // just written beside the `.zon` under this project's own name
-        if (sess.song.sw_module != null) if (sess.swm_path) |p| std.fs.path.basename(p) else null else null,
+        // XVII.A2 — and the co-play module, which goes beside the `.zon`
+        // under this project's own name in the same save
+        if (swm_new) |p| std.fs.path.basename(p) else null,
         zon_path,
         it_path,
     ) catch |err| {
-        st.setStatus(std.fmt.bufPrint(&buf, "SAVE FAILED: {}", .{err}) catch "SAVE FAILED");
+        _ = saveFailed(st, "SAVE", &save, err);
         return;
     };
+    if (swm_new) |p| adoptSessionSwm(allocator, sess, p, &abuf, &adopted);
     // the reader validates the writer immediately (XXI.b: the labels
     // it read back become the document's)
     if (!adoptWrittenProject(allocator, sess, st, zon_path)) return;
@@ -19973,7 +20067,6 @@ fn applySave(
     sess.module_path = allocator.dupe(u8, it_path) catch null;
     sess.dirty = false;
     sess.undo.markSaved(); // II.4
-    sess.template_rig = false; // the rig is project-declared now
     st.module_path = sess.module_path;
     st.author = sess.song.author();
     st.dirty = false;
@@ -20993,12 +21086,7 @@ fn applySwmSaveAs(
         typed_path
     else
         std.fmt.bufPrint(&pbuf, "{s}{s}", .{ stripSwExt(typed_path), sm.layout.ext }) catch typed_path;
-    wavfile.writeSwmFile(allocator, sm, path) catch |err| {
-        st.setStatusImportant(std.fmt.bufPrint(&buf, "SWM SAVE FAILED: {s}", .{
-            exportReason(err),
-        }) catch "SWM SAVE FAILED");
-        return;
-    };
+    if (!saveSongFile(allocator, st, .{ .swm = sm }, path)) return;
     if (sess.swm_path) |p| allocator.free(p);
     sess.swm_path = allocator.dupe(u8, path) catch null;
     st.swm_path = sess.swm_path;
@@ -21038,15 +21126,7 @@ fn writeSessionIt(
 ) bool {
     const m = sess.song.module orelse return false;
     var buf: [128]u8 = undefined;
-    const bytes = itw.write(allocator, m) catch {
-        st.setStatusImportant("IT SAVE FAILED: out of memory");
-        return false;
-    };
-    defer allocator.free(bytes);
-    std.fs.cwd().writeFile(.{ .sub_path = path, .data = bytes }) catch |err| {
-        st.setStatusImportant(std.fmt.bufPrint(&buf, "IT SAVE FAILED: {}", .{err}) catch "IT SAVE FAILED");
-        return false;
-    };
+    if (!saveSongFile(allocator, st, .{ .it = m }, path)) return false;
     sess.dirty = false;
     sess.undo.markSaved(); // II.4: this document is the reference now
     st.dirty = false;
@@ -21091,13 +21171,7 @@ fn writeSessionSwm(allocator: std.mem.Allocator, sess: *Session, st: *hud.State)
         st.setStatus("SAVE: the SWM has no file path");
         return false;
     };
-    wavfile.writeSwmFile(allocator, sm, path) catch |err| {
-        var buf: [96]u8 = undefined;
-        st.setStatusImportant(std.fmt.bufPrint(&buf, "SWM SAVE FAILED: {s}", .{
-            exportReason(err),
-        }) catch "SWM SAVE FAILED");
-        return false;
-    };
+    if (!saveSongFile(allocator, st, .{ .swm = sm }, path)) return false;
     sess.swm_dirty = false;
     return true;
 }
@@ -21114,39 +21188,19 @@ fn writeSessionSwm(allocator: std.mem.Allocator, sess: *Session, st: *hud.State)
 ///
 /// It runs on EVERY project save, not only a dirty one, because the
 /// `.zon` must be able to name a sibling — that is what makes the
-/// project self-contained. `from` comes back holding the old file's
-/// basename when this save is the one that moved it, and empty on every
-/// re-save after that; `buf` backs it, since the string it names is
+/// project self-contained. Called once the files are in place (a save that
+/// failed moved nothing); `path` is `swmBeside`'s. `from` comes back holding
+/// the old file's basename when this save is the one that moved it, and empty
+/// on every re-save after that; `buf` backs it, since the string it names is
 /// freed here.
 fn adoptSessionSwm(
     allocator: std.mem.Allocator,
     sess: *Session,
-    st: *hud.State,
-    zon_path: []const u8,
+    path: []const u8,
     buf: *[96]u8,
     from: *[]const u8,
-) bool {
-    const sm = sess.song.sw_module orelse return true;
-    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
-    const stem = if (std.ascii.endsWithIgnoreCase(zon_path, ".zon"))
-        zon_path[0 .. zon_path.len - 4]
-    else
-        zon_path;
-    // the EXTENSION is the chip count's, never the CLI's (X.7) — a 2SID
-    // module beside a project is a `.sws`, the same rule the export and
-    // the save dialog follow
-    const want = std.fmt.bufPrint(&pbuf, "{s}{s}", .{ stem, swmod.extForChips(sm.chips()) }) catch {
-        st.setStatus("SAVE: path too long");
-        return false;
-    };
-    const moved = if (sess.swm_path) |p| !std.mem.eql(u8, p, want) else true;
-    wavfile.writeSwmFile(allocator, sm, want) catch |err| {
-        var ebuf: [96]u8 = undefined;
-        st.setStatusImportant(std.fmt.bufPrint(&ebuf, "SWM SAVE FAILED: {s}", .{
-            exportReason(err),
-        }) catch "SWM SAVE FAILED");
-        return false;
-    };
+) void {
+    const moved = if (sess.swm_path) |p| !std.mem.eql(u8, p, path) else true;
     if (moved) {
         if (sess.swm_path) |p| {
             const old = std.fs.path.basename(p);
@@ -21155,10 +21209,20 @@ fn adoptSessionSwm(
             from.* = buf[0..n];
             allocator.free(p);
         }
-        sess.swm_path = allocator.dupe(u8, want) catch null;
+        sess.swm_path = allocator.dupe(u8, path) catch null;
     }
     sess.swm_dirty = false;
-    return true;
+}
+
+/// ... and the module's place in a project: the project's own name, and the
+/// EXTENSION the chip count's, never the CLI's (X.7) — a 2SID module beside a
+/// project is a `.sws`, the same rule the export and the save dialog follow.
+fn swmBeside(buf: []u8, zon_path: []const u8, sm: *const swmod.SwModule) ?[]const u8 {
+    const stem = if (std.ascii.endsWithIgnoreCase(zon_path, ".zon"))
+        zon_path[0 .. zon_path.len - 4]
+    else
+        zon_path;
+    return std.fmt.bufPrint(buf, "{s}{s}", .{ stem, swmod.extForChips(sm.chips()) }) catch null;
 }
 
 /// The NEW button: reset the session to the fresh duet template —
@@ -21188,9 +21252,6 @@ fn newProject(
     sess.eng.teardown();
     clearGlances(sess); // a new song's channels, a clean slate
     sess.replaceSong(allocator, ns);
-    sess.template_rig = true;
-    sess.dirty = false;
-    sess.swm_dirty = false;
     // ... inside the stopped window
     engine.setModelAll(model);
     graphBuild(sess);
@@ -21251,9 +21312,6 @@ fn newItSession(
     sess.eng.teardown();
     clearGlances(sess); // a new song's channels, a clean slate
     sess.replaceSong(allocator, ns);
-    sess.template_rig = false;
-    sess.dirty = false;
-    sess.swm_dirty = false;
     engine.setModelAll(model);
     graphBuild(sess);
     if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
@@ -21309,9 +21367,6 @@ fn newSwmSession(
     sess.eng.teardown();
     clearGlances(sess); // a new song's channels, a clean slate
     sess.replaceSong(allocator, ns);
-    sess.template_rig = false;
-    sess.dirty = false;
-    sess.swm_dirty = false;
     engine.setModelAll(model);
     graphBuild(sess);
     if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
@@ -21978,6 +22033,7 @@ fn setSwHeaderNum(
     const engine: *sid_eng.SidEngine = &sess.eng.sid;
     // (XXI.d: the Engine's, reached through the session — the parameter is gone)
     const sm = sess.song.sw_module orelse return;
+    const was = sm.header;
     var buf: [110]u8 = undefined;
     switch (which) {
         .fspeed => {
@@ -22006,7 +22062,11 @@ fn setSwHeaderNum(
             }) catch "");
         },
     }
+    // no undo record carries a header edit, so the sticky half says it is
+    // unsaved; a nudge against the rail moved nothing
+    if (std.meta.eql(was, sm.header)) return;
     sess.swm_dirty = true;
+    sess.dirty = true;
     st.dirty = true;
 }
 
@@ -22015,6 +22075,7 @@ fn setSwHeaderNum(
 fn swmDirtyReceipt(sess: *Session, st: *hud.State, field: []const u8) void {
     const sm = sess.song.sw_module orelse return;
     sess.swm_dirty = true;
+    sess.dirty = true; // (no undo record carries it)
     st.dirty = true;
     var buf: [110]u8 = undefined;
     st.setStatus(std.fmt.bufPrint(&buf, "{s} set - the {s} carries ONE 40-char line, and it now reads \"{s}\"", .{

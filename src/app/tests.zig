@@ -16,6 +16,7 @@ test {
     _ = @import("ui/oscview.zig"); // XVIII.j THE HELD SCALE — the reader's gain law (s142)
     _ = @import("load.zig"); // THE CPU METER (s64) — the callback's own load
     _ = @import("wavfile.zig"); // XXI.e THE I/O PURGE — the wav writer, uniquePath, the sinks, the file writers
+    _ = @import("savefile.zig"); // XXXIV.2d1 A SAVE DESTROYS NOTHING — written beside, swapped at the end; links, permissions, pipes
     _ = @import("ui/screens.zig"); // THE SCREEN LIST — rungs + the pair
     _ = @import("ui/widgets.zig"); // the form kit reducer
     _ = @import("ui/theme.zig"); // THE COLOUR SCHEMES (s166) — apply, names, contrast

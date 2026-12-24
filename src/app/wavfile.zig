@@ -14,6 +14,7 @@ const std = @import("std");
 const duet = @import("duet");
 const wav = duet.audio.wav;
 const bounce = duet.bounce;
+const savefile = @import("savefile.zig");
 
 // ------------------------------------------------------- the wav writer
 // Moved verbatim from src/audio/wav.zig (the reader stayed): the same
@@ -279,24 +280,25 @@ fn exists(p: []const u8) bool {
 // ------------------------------------------------------ the file writers
 // The three format writers return BYTES (the library's law); the app
 // puts them on disk. Moved from it/writer.zig, swwriter.zig,
-// swiwriter.zig — the `write` twins stayed.
+// swiwriter.zig — the `write` twins stayed. An old file goes only when the
+// new one is complete (savefile.zig).
 
 pub fn writeItFile(gpa: std.mem.Allocator, mod: *const duet.it.format.Module, path: []const u8) !void {
     const bytes = try duet.it.writer.write(gpa, mod);
     defer gpa.free(bytes);
-    try std.fs.cwd().writeFile(.{ .sub_path = path, .data = bytes });
+    try savefile.one(gpa, path, bytes);
 }
 
 pub fn writeSwmFile(gpa: std.mem.Allocator, mod: *const duet.sid.swmod.SwModule, path: []const u8) !void {
     const bytes = try duet.sid.swwriter.write(gpa, mod);
     defer gpa.free(bytes);
-    try std.fs.cwd().writeFile(.{ .sub_path = path, .data = bytes });
+    try savefile.one(gpa, path, bytes);
 }
 
 pub fn writeSwiFile(gpa: std.mem.Allocator, inst: *const duet.sid.swinst.SwInstrument, path: []const u8) !void {
     const bytes = try duet.sid.swiwriter.write(gpa, inst);
     defer gpa.free(bytes);
-    try std.fs.cwd().writeFile(.{ .sub_path = path, .data = bytes });
+    try savefile.one(gpa, path, bytes);
 }
 
 // --------------------------------------------------------------- tests
