@@ -28,6 +28,7 @@ const patedit = @import("patedit.zig");
 const patsel = @import("patsel.zig"); // THE MARK (XII)
 const opspick = @import("opspick.zig"); // ... and its ops picker (XII.3)
 const clippick = @import("clippick.zig"); // XXIV THE SYSTEM CLIPBOARD's picker (ALT+V)
+const clipfile = @import("../clipfile.zig"); // XXXIV.3 ONE CLIPBOARD: the header an item wears
 const seqpick = @import("seqpick.zig"); // the SWM orderlist's kind picker (s72)
 const kb_mod = @import("keymap.zig"); // the LIVE layout: the picker prints real keys
 const dustm = duet.sid.dust; // DUST (XIII) — the patch bank's shapes
@@ -420,9 +421,16 @@ pub const State = struct {
     /// parks at a fixed home far from the PCM channels, so only columns
     /// are contiguous on screen).
     sel: patsel.Sel = .{},
-    /// ... and the shape of what was last copied, mirrored here for the
-    /// header chip (the CELLS live with the session — see Session.clip).
-    clip: patsel.Clip = .{},
+    /// ... and what ALT+P would paste, for the header chip: the header of
+    /// the clipboard's current item, whichever DUET copied it (XXXIV.3).
+    /// main.zig's `clipWatch` refreshes it, twice within half a second.
+    clip: ?clipfile.Header = null,
+    /// The item the chip has looked at; the watch reads a file only when
+    /// this changes.
+    clip_id: u64 = 0,
+    /// The LIVE layout (`buildKeyHint` points it): a receipt or a chip that
+    /// names a key reads it here, never from a string.
+    km: ?*const kb_mod.Keymap = null,
     /// THE OPS PICKER's popup (^P: XII.3 on the grid, XXXIV.2 on an
     /// instrument) and its cursor.
     ops_popup: bool = false,
@@ -1042,6 +1050,11 @@ pub const State = struct {
             if (now > out_at) col = theme.mix(col, theme.header_bg, T.at(out_at, theme.status_out_ms, now));
         }
         return col;
+    }
+
+    /// The key an action has in the live layout; "" = none.
+    pub fn key(self: *const State, a: kb_mod.Action) []const u8 {
+        return if (self.km) |km| km.label(a) else "";
     }
 
     /// The pink class: safety confirms (NEW over dirty, quit gate).
@@ -2383,18 +2396,23 @@ pub fn drawHeader(c: *TextCanvas, st: *const State) void {
     // the third playing-only voice)
     c.fillRow(1, theme.text, theme.header_bg);
     c.putStr(2, 1, "SONG", theme.text_dim, theme.header_bg);
+    var left: usize = 7; // where the song's name ends
     if (st.swmView()) |sm| {
         const name = if (st.swm_path orelse st.module_path) |p| std.fs.path.basename(p) else "(swm)";
         c.putStr(7, 1, name, theme.text_bright, theme.header_bg);
         c.putStr(8 + name.len, 1, swmod.authorTrim(&sm.header), theme.text_dim, theme.header_bg);
+        left += name.len;
     } else if (st.module) |m| {
         const name = if (m.name.len > 0) m.name else if (st.module_path) |p|
             std.fs.path.basename(p)
         else
             "(unnamed)";
         c.putStr(7, 1, name, theme.text_bright, theme.header_bg);
-        if (st.swm != null) // M8 co-playback: a SWM rides the IT clock
+        left += name.len;
+        if (st.swm != null) { // M8 co-playback: a SWM rides the IT clock
             c.putStr(8 + name.len, 1, "+SWM", theme.sid_hdr, theme.header_bg);
+            left += 5;
+        }
     } else {
         c.putStr(7, 1, "<none - pass a .it file>", theme.text_bright, theme.header_bg);
     }
@@ -2403,7 +2421,11 @@ pub fn drawHeader(c: *TextCanvas, st: *const State) void {
     // where a transient status can never cover it
     const mode_s = st.fileMode().label();
     c.putStr(w - mode_s.len - 1, 1, mode_s, theme.mode_badge, theme.header_bg);
-    const pinfo = headerInfo(st, &buf);
+    const info = headerInfo(st, &buf);
+    // the clipboard's chip takes the room the name and the info leave, and
+    // gives way before either does
+    const chip = clipChip(st, w -| (left + 1 + info.len + mode_s.len + 3), buf[info.len..]);
+    const pinfo = buf[0 .. info.len + chip.len];
     if (pinfo.len + mode_s.len + 3 < w)
         c.putStr(w - pinfo.len - mode_s.len - 3, 1, pinfo, theme.text, theme.header_bg);
 }
@@ -2486,45 +2508,66 @@ fn headerInfo(st: *const State, buf: []u8) []const u8 {
                 r.chans(),
             }) catch "";
             end += s.len;
-        } else if (!st.clip.empty()) {
-            // ONE slot, never both: while a block is up the grid itself
-            // is showing you its size, so the clipboard takes the seat
-            // only when there is nothing marked to contradict it.
-            // The DIALECT leads (XII.5): five kinds of column can feed
-            // this clipboard, so the chip says which one it is holding —
-            // the block's columns are visible, a clip's are not.
-            //
-            // ... and since XII.6 the paste CROSSES a kind wall instead
-            // of refusing at it, the chip also answers the paste's own
-            // question one key early: on a column that will not take
-            // this clip whole, ALT+P lands the notes and drops
-            // everything else, and there is still time to move.
-            const col = st.cursorCol();
-            const lands = patsel.landsOn(
-                st.clip,
-                st.selGrid().kindOf(col),
-                st.colSwTrack(col) != null,
-            );
-            // ... and since XII.7 the chip names the OTHER verb in the
-            // same breath, because that is the moment the choice is
-            // still open: ALT+P lands the notes, ALT+SHIFT+P brings the
-            // effects across translated.
-            const s = std.fmt.bufPrint(buf[end..], "  {s} CLIP {d} ROWS x {d} CH{s}", .{
-                if (st.clip.sw) "SW" else patedit.kindWord(st.clip.kind),
-                st.clip.rows,
-                st.clip.chans,
-                switch (lands) {
-                    .whole => @as([]const u8, ""),
-                    // s139f: SD and SW are kin — the notes and the
-                    // effects land, the instrument does not
-                    .sid_kin => " -> NOTES + FX, ALT+S SETS THE INSTRUMENT",
-                    .notes => " -> NOTES ONLY, ALT+SHIFT+P TRANSLATES",
-                },
-            }) catch "";
-            end += s.len;
         }
     }
     return buf[0..end];
+}
+
+/// WHAT ALT+P WOULD PASTE (XXXIV.3), from whichever DUET copied it: "CLIP
+/// W03 BASS", "SW CLIP P13 00-05 4 CH x 6". Nothing copied, no chip.
+///
+/// ONE slot, never both: while a block is up the grid itself is showing you
+/// its size, so the clipboard takes the seat only when there is nothing
+/// marked to contradict it. The DIALECT leads (XII.5): five kinds of column
+/// can feed the clipboard, and a clip's columns are not on screen.
+///
+/// ... and since XII.6 the paste CROSSES a kind wall instead of refusing at
+/// it, so on a column that will not take this block whole the chip says so
+/// one key early, and names the OTHER verb (XII.7) while the choice is still
+/// open: the paste lands the notes, the translate brings the effects too.
+///
+/// The longest of its spellings that fits `room` columns.
+fn clipChip(st: *const State, room: usize, buf: []u8) []const u8 {
+    const h = if (st.clip) |*c| c else return "";
+    if (st.page() != .pattern and st.page() != .instruments) return "";
+    const at = clipfile.text(&h.at);
+    var short: []const u8 = "";
+    var long_buf: [64]u8 = undefined;
+    var long: []const u8 = "";
+    const from = std.meta.stringToEnum(fxacross.Dialect, clipfile.text(&h.kind));
+    if (st.page() == .pattern) {
+        if (st.sel.on and st.sel.rect(st.selGrid()) != null) return "";
+        if (from) |d| {
+            const col = st.cursorCol();
+            const key, const verb = switch (patsel.landsOn(
+                .{ .kind = d.sendKind(), .sw = d == .swm },
+                st.selGrid().kindOf(col),
+                st.colSwTrack(col) != null,
+            )) {
+                .whole => .{ "", "" },
+                // s139f: SD and SW are kin — the notes and the effects
+                // land, the instrument does not
+                .sid_kin => blk: {
+                    short = " -> NOTES + FX";
+                    break :blk .{ st.key(.block_set_ins), "SETS THE INSTRUMENT" };
+                },
+                .notes => blk: {
+                    short = " -> NOTES ONLY";
+                    break :blk .{ st.key(.block_translate), "TRANSLATES" };
+                },
+            };
+            long = if (key.len == 0) short else std.fmt.bufPrint(&long_buf, "{s}, {s} {s}", .{ short, key, verb }) catch short;
+        }
+    }
+    const room_buf = buf[0..@min(room, buf.len)];
+    if (from) |d| {
+        return std.fmt.bufPrint(room_buf, "  {s} CLIP {s} {s}{s}", .{ d.word(), at, clipfile.text(&h.size), long }) catch
+            std.fmt.bufPrint(room_buf, "  {s} CLIP {s}{s}", .{ d.word(), at, short }) catch
+            std.fmt.bufPrint(room_buf, "  CLIP {s}", .{at}) catch "";
+    }
+    const nm = clipfile.text(&h.name);
+    return std.fmt.bufPrint(room_buf, "  CLIP {s} {s}", .{ at, nm[0..@min(nm.len, 26)] }) catch
+        std.fmt.bufPrint(room_buf, "  CLIP {s}", .{at}) catch "";
 }
 
 fn defaultSpeed(st: *const State) usize {
@@ -3960,7 +4003,7 @@ pub fn drawSaveReportPopup(c: *TextCanvas, st: *const State) void {
         c.putStr(x0 + w - hint.len - 3, y0 + h - 1, hint, theme.text_dim, theme.header_bg);
 }
 
-/// THE TRANSLATE REPORT (XII.7) — what the last ALT+SHIFT+P did, one
+/// THE TRANSLATE REPORT (XII.7) — what the last TRANSLATE did, one
 /// line per correspondence. m64's ruling: a status line cannot carry a
 /// thousand cells' worth of honesty, so the headline stays a sentence
 /// and the REASONS live here.
@@ -5335,4 +5378,46 @@ test "the song line's play position: ORD and ROW in hex, the IT total too" {
     sw.play_order = 11;
     sw.play_row = 30;
     try t.expect(std.mem.startsWith(u8, headerInfo(&sw, &buf), "ORD 0B ROW 1E  SID-WIZARD"));
+}
+
+test "XXXIV.3: the clip chip says what ALT+P would paste, in the room there is" {
+    const t = std.testing;
+    var buf: [160]u8 = undefined;
+    var km = kb_mod.default();
+    const m = try itf.Module.createEmpty(t.allocator, "a");
+    defer m.deinit();
+    var st = State{ .km = &km, .module = m };
+    try t.expectEqualStrings("", clipChip(&st, 99, &buf)); // nothing copied
+
+    // an IT block, the cursor on an IT channel: it lands whole
+    var h = clipfile.Header{};
+    clipfile.setText(&h.kind, "it");
+    clipfile.setText(&h.at, "P13 00-05");
+    clipfile.setText(&h.size, "4 CH x 6");
+    st.clip = h;
+    try t.expectEqualStrings("  IT CLIP P13 00-05 4 CH x 6", clipChip(&st, 99, &buf));
+    // ... on a SID column only its notes do, and the chip names the other verb
+    st.sid_mask = 1;
+    try t.expectEqualStrings("  IT CLIP P13 00-05 4 CH x 6 -> NOTES ONLY, ALT+T TRANSLATES", clipChip(&st, 99, &buf));
+    try t.expectEqualStrings("  IT CLIP P13 00-05 -> NOTES ONLY", clipChip(&st, 40, &buf));
+    try t.expectEqualStrings("  CLIP P13 00-05", clipChip(&st, 20, &buf));
+    try t.expectEqualStrings("", clipChip(&st, 10, &buf));
+    // SD and SW are kin
+    clipfile.setText(&st.clip.?.kind, "swm");
+    try t.expectEqualStrings("  SW CLIP P13 00-05 4 CH x 6 -> NOTES + FX, ALT+S SETS THE INSTRUMENT", clipChip(&st, 99, &buf));
+    // the key is the live layout's: with none, none is named
+    st.km = null;
+    try t.expectEqualStrings("  SW CLIP P13 00-05 4 CH x 6 -> NOTES + FX", clipChip(&st, 99, &buf));
+
+    // an instrument reads the same on both pages, and nowhere else
+    h = .{};
+    clipfile.setText(&h.at, "W03");
+    clipfile.setText(&h.name, "BASS");
+    st.clip = h;
+    try t.expectEqualStrings("  CLIP W03 BASS", clipChip(&st, 99, &buf));
+    st.setPage(.instruments);
+    try t.expectEqualStrings("  CLIP W03 BASS", clipChip(&st, 99, &buf));
+    try t.expectEqualStrings("  CLIP W03", clipChip(&st, 12, &buf));
+    st.setPage(.mixer);
+    try t.expectEqualStrings("", clipChip(&st, 99, &buf));
 }

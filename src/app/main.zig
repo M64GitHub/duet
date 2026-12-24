@@ -142,7 +142,7 @@ const tempoedit = @import("ui/tempoedit.zig");
 const version = duet.version;
 const fxpick = @import("ui/fxpick.zig");
 const insimport = @import("ui/insimport.zig");
-const insclip = @import("ui/insclip.zig"); // XXXII THE INSTRUMENT CLIPBOARD
+const insclip = @import("ui/insclip.zig"); // XXXII AN INSTRUMENT, COPIED
 const savereport = @import("ui/savereport.zig");
 const mixerview = @import("ui/mixerview.zig");
 const mixedit = @import("ui/mixedit.zig");
@@ -189,6 +189,8 @@ const patedit = @import("ui/patedit.zig");
 const patsel = @import("ui/patsel.zig");
 const fxacross = @import("ui/fxacross.zig"); // ... and THE FX TRANSLATE (XII.7)
 const opspick = @import("ui/opspick.zig"); // ... and the ops picker, ^P on the grid and on an instrument (XII.3, XXXIV.2)
+const clipfile = @import("clipfile.zig"); // XXXIV.3 ONE CLIPBOARD: the folder every DUET shares
+const clipitem = @import("clipitem.zig"); // ... and what an item holds, as bytes
 const swland = @import("swland.zig"); // a SID instrument lands: import, IMPORT ALL, ^D, LOAD (XXXIV.2)
 const clippick = @import("ui/clippick.zig"); // XXIV THE SYSTEM CLIPBOARD's picker (ALT+V)
 const sysclip = @import("ui/sysclip.zig"); // ... and its text, OpenMPT's, both ways
@@ -597,6 +599,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             if (fit.next()) |s| gui_opts.shot_step = @max(1, try std.fmt.parseInt(u32, s, 10));
             if (fit.next()) |s| gui_opts.shot_count = @max(1, try std.fmt.parseInt(u32, s, 10));
             scripted_shot = true;
+            clip_scripted = true;
             gui_opts.shot_path = args[i + 2];
             i += 2;
         } else if (frontend == .gui and std.mem.eql(u8, a, "--gui-motion")) {
@@ -609,6 +612,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             // through the real translate into the live loop
             if (i + 1 >= args.len) return usageError("--gui-keys \"<tokens>\"");
             gui_opts.keys_script = args[i + 1];
+            clip_scripted = true;
             i += 1;
         } else if (frontend == .gui and std.mem.eql(u8, a, "--gui-size")) {
             // the window's grid in CELLS (XXVIII: the contact sheets
@@ -868,6 +872,13 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             // list, shown and pushed to, never written to config.zon
             if (i + 1 >= args.len) return usageError("--recent-list <path>");
             recent_list_file = args[i + 1];
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--clipboard-dir")) {
+            // XXXIV.3: the clipboard's FOLDER, for a test that wants a
+            // shared one; without it a scripted run keeps its copies in
+            // memory, and no tool ever writes the user's own
+            if (i + 1 >= args.len) return usageError("--clipboard-dir <folder>");
+            clip_dir = args[i + 1];
             i += 1;
         } else if (std.mem.eql(u8, a, "--clipboard-file")) {
             // XXIV: the SYSTEM CLIPBOARD as a FILE — the headless twin's
@@ -1992,6 +2003,8 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 .template_rig = template_rig,
                 .undo = undo.Store.init(allocator),
                 .ins_clip = insclip.Clip.init(allocator),
+                .block_mem = std.heap.ArenaAllocator.init(allocator),
+                .clips = .{ .where = clipWhere() },
             };
             song_owned = false;
             if (boot_swm_dirty) {
@@ -2005,12 +2018,10 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             if (swm_path) |sp| sess.swm_path = try allocator.dupe(u8, sp);
             if (project_path) |pp| sess.proj_path = try allocator.dupe(u8, pp);
             defer sess.deinitContent(allocator);
-            // the clipboard outlives every document in the session, so
-            // it is freed with the SESSION and not with the content
-            defer if (sess.clip_buf.len > 0) allocator.free(sess.clip_buf);
-            // ... and so is THE INSTRUMENT CLIPBOARD (XXXII): it holds its
-            // own copy, so a ^O between ALT+C and ALT+P frees nothing it
-            // reads
+            // a copy outlives every document in the session, so it is freed
+            // with the SESSION and not with the content: a ^O between ALT+C
+            // and ALT+P frees nothing the paste reads
+            defer sess.block_mem.deinit();
             defer sess.ins_clip.deinit();
             // THE FIRST SCREEN (s60, m64): a launch that names NO file
             // lands on the COCKPIT, not the grid. A fresh untitled
@@ -2160,6 +2171,7 @@ fn movyToInKey(k: anytype) ?keymap.InKey {
 
 /// Footer hint from the LIVE layout, so a reload keeps it truthful.
 fn buildKeyHint(st: *hud.State, km: *const keymap.Keymap) void {
+    st.km = km;
     var buf: [112]u8 = undefined;
     const s = std.fmt.bufPrint(
         &buf,
@@ -5210,6 +5222,9 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --sheet-state <s>    with --page sheet: running|preview|stale|failed
         \\  --export-state <s>   with --page export: setup|running|done
         \\  --pcm-state <s>      with --page pcm: fresh|edited
+        \\  --clipboard-dir <d>  ALT+C's folder instead of ~/.local/share/duet/clipboard
+        \\                       (a test's clipboard; --gui-shot and --gui-keys keep
+        \\                       their copies in memory without it)
         \\  --clipboard-file <f> the system clipboard as a file: ALT+V's COPY writes
         \\                       it, PASTE reads it (a test's clipboard; the machine's
         \\                       own is untouched)
@@ -5861,6 +5876,11 @@ fn runDumpScreen(
     st.rig = song.rig;
     for (st.rig.chips, 0..) |c, ci| st.sid_voice_chan[ci] = c.chans;
     buildKeyHint(&st, km);
+    // a dump never shows the user's clipboard, only a folder it is given
+    if (clip_dir) |d| {
+        var clips = clipfile.Clipboard{ .where = .{ .folder = d } };
+        clipWatch(&clips, &st);
+    }
     st.sid_mask = st.rig.sdMask();
     // ... and the two synth masks the live road's syncRigToState sets
     // beside it (s119c): without them the twin's DUST/DUSK columns have
@@ -7329,28 +7349,213 @@ fn blockCellRead(st: *const hud.State, sess: *const Session, row: usize, col: us
     return if (row < pat.rows) pat.at(row, chan) else .{};
 }
 
-/// COPY (Alt-C) — and the first half of CUT. Fills the session
-/// clipboard from the marked block; the buffer is allocated once and
-/// kept, so a copy never fails for want of memory after the first.
-fn blockCopy(sess: *Session, st: *hud.State, allocator: std.mem.Allocator) bool {
+/// COPY (Alt-C) — and the first half of CUT: the marked block, with the
+/// chord table of the song it is in, onto THE CLIPBOARD. Null = nothing was
+/// copied, and the status line says why.
+fn blockCopy(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) ?CopyNote {
     const g = st.selGrid();
-    const r = st.sel.rect(g) orelse return false;
+    const r = st.sel.rect(g) orelse return null;
+    // the new copy whole before the old one goes
+    var mem = std.heap.ArenaAllocator.init(allocator);
+    sess.block = blockTake(mem.allocator(), sess, st, r, g) catch {
+        mem.deinit();
+        st.setStatus("out of memory - nothing was copied");
+        return null;
+    };
+    sess.block_mem.deinit();
+    sess.block_mem = mem;
 
-    const c0 = r.col0 / r.nf;
-    const c1 = r.col1 / r.nf;
-    const chans = c1 - c0 + 1;
-    const need = r.rows() * chans;
-    if (sess.clip_buf.len < need) {
-        const grown = allocator.alloc(itf.Cell, need) catch {
-            st.setStatus("out of memory - nothing was copied");
+    // where it was. A multi-track SWM block is one phrase a track; the
+    // first one names it
+    const col = r.lo + r.col0 / r.nf;
+    const pat: usize = if (st.colSwTrack(col)) |trk| @as(usize, st.swm_ptns[trk]) + 1 else st.pattern_idx;
+    var ab: [24]u8 = undefined;
+    const at = std.fmt.bufPrint(&ab, "P{X:0>2} {X:0>2}-{X:0>2}", .{ pat, r.row0, r.row1 }) catch "";
+    return clipPublish(allocator, sess, st, clipitem.blockHead(&sess.block, at, clipSong(sess)), clipitem.packBlock(allocator, &sess.block));
+}
+
+fn blockTake(a: std.mem.Allocator, sess: *const Session, st: *const hud.State, r: patsel.Rect, g: patsel.Grid) !clipitem.Block {
+    const cells = try a.alloc(itf.Cell, r.rows() * (r.col1 / r.nf - r.col0 / r.nf + 1));
+    const clip = blockGather(sess, st, r, g, cells);
+    return .{ .clip = clip, .cells = cells, .chords = try a.dupe(u8, chordsFor(sess, clip.sw)) };
+}
+
+/// ALT+C on the grid, and `^P`'s COPY.
+fn blockCopyKey(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) void {
+    const note = blockCopy(allocator, sess, st) orelse return;
+    var cb: [120]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&cb, "COPIED {d} ROWS x {d} CH{s}", .{
+        sess.block.clip.rows, sess.block.clip.chans, note.text(),
+    }) catch "COPIED");
+}
+
+/// ALT+Z, and `^P`'s CUT: a copy that failed empties nothing.
+fn blockCutKey(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) void {
+    if (!st.sel.on) {
+        _ = blockRun(sess, st, .cut, 0); // "no block - ..."
+        return;
+    }
+    const note = blockCopy(allocator, sess, st) orelse return;
+    _ = blockRun(sess, st, .cut, 0);
+    var cb: [160]u8 = undefined;
+    if (st.status()) |said|
+        st.setStatus(std.fmt.bufPrint(&cb, "{s}{s}", .{ said, note.text() }) catch return);
+}
+
+// ------------------------------------------------- XXXIV.3 ONE CLIPBOARD
+//
+// ALT+C writes a file every DUET on this machine sees (clipfile.zig), with a
+// pattern block or an instrument in it (clipitem.zig); ALT+P, ALT+M and the
+// translate paste the CURRENT one, the last thing copied in any DUET.
+
+var clip_path_buf: [std.fs.max_path_bytes]u8 = undefined;
+
+fn clipWhere() clipfile.Clipboard.Where {
+    if (clip_dir) |d| return .{ .folder = d };
+    if (clip_scripted) return .memory;
+    // ~/.local/share and not ~/.cache: the history is kept, and cleaners
+    // empty caches
+    var hb: [std.fs.max_path_bytes]u8 = undefined;
+    const home = configm.homeDir(&hb) orelse return .none;
+    return .{ .folder = std.fmt.bufPrint(&clip_path_buf, "{s}/.local/share/duet/clipboard", .{home}) catch return .none };
+}
+
+/// The song an item says it came from.
+fn clipSong(sess: *const Session) []const u8 {
+    return if (sessIdentity(sess)) |p| std.fs.path.basename(p) else "untitled";
+}
+
+/// The end of a copy's receipt: how many its ring holds now, or why the copy
+/// is in this DUET only.
+const CopyNote = struct {
+    buf: [48]u8 = undefined,
+    n: usize = 0,
+
+    fn text(self: *const CopyNote) []const u8 {
+        return self.buf[0..self.n];
+    }
+};
+
+/// The copy just made, to the clipboard. Takes `body` over.
+fn clipPublish(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, head: clipfile.Header, body: clipitem.PackError![]u8) CopyNote {
+    defer if (body) |b| allocator.free(b) else |_| {};
+    const kept = sess.clips.publish(head, body);
+    clipWatch(&sess.clips, st); // the chip at once
+    var note = CopyNote{};
+    note.n = (switch (kept) {
+        .file => |n| std.fmt.bufPrint(&note.buf, " - {d} IN HISTORY", .{n}),
+        .own => |err| std.fmt.bufPrint(&note.buf, "{s}", .{switch (err) {
+            error.MemoryOnly => "",
+            error.TooBig => " - OVER 64 MB, IN THIS DUET ONLY",
+            error.OutOfMemory => " - OUT OF MEMORY, IN THIS DUET ONLY",
+            else => " - NO FILE WRITTEN, IN THIS DUET ONLY",
+        }}),
+    } catch "").len;
+    return note;
+}
+
+/// THE HEADER CHIP follows what any DUET copied: a look at the folder's
+/// names, and one header read when the newest is another than last time.
+fn clipWatch(clips: *clipfile.Clipboard, st: *hud.State) void {
+    const now = clips.now();
+    const id: u64 = switch (now) {
+        .nothing => 0,
+        .own => |h| h.id,
+        .file => |r| r.id,
+    };
+    if (id == st.clip_id) return;
+    st.clip_id = id;
+    st.clip = switch (now) {
+        .nothing => null,
+        .own => |h| h,
+        .file => |r| clips.header(r) catch null,
+    };
+}
+
+/// ... a quarter of a second at 60 frames: a copy in another DUET shows
+/// within half of one.
+const CLIP_WATCH_FRAMES = 15;
+
+/// THE CURRENT ITEM into `sess.block` / `sess.ins_clip`, for a view that
+/// takes `want` (null = a page that takes none). False = there is nothing to
+/// paste here, and the status line says what is held and where it goes.
+fn clipBring(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, want: ?clipfile.Ring) bool {
+    var buf: [120]u8 = undefined;
+    // a file may go between the look and the read: an identical copy moved
+    // to the top. Then there is a newer one, so look again
+    for (0..4) |_| {
+        const now = sess.clips.now();
+        const head = switch (now) {
+            .nothing => {
+                const k = st.key(.block_copy);
+                st.setStatus(std.fmt.bufPrint(&buf, "the clipboard is empty{s}{s}{s}", .{
+                    if (k.len > 0) @as([]const u8, " - ") else "", k, if (k.len > 0) @as([]const u8, " copies") else "",
+                }) catch "the clipboard is empty");
+                return false;
+            },
+            .own => |h| h,
+            .file => |r| sess.clips.header(r) catch |err| {
+                if (err == error.Gone) continue;
+                clipFailed(st, err, null);
+                return false;
+            },
+        };
+        const ring = head.ringOf().?;
+        if (want == null or ring != want.?) {
+            st.setStatus(clipitem.refusal(&head, ring, switch (st.page()) {
+                .pattern => .pattern,
+                .instruments => .instruments,
+                else => .elsewhere,
+            }, switch (ring) {
+                .dust => st.secExists(.dust),
+                .dusk => st.secExists(.dusk),
+                else => true,
+            }, &buf));
+            return false;
+        }
+        if (now == .own) return true;
+        clipLoad(allocator, sess, now.file, ring) catch |err| {
+            if (err == error.Gone) continue;
+            clipFailed(st, err, &head);
             return false;
         };
-        if (sess.clip_buf.len > 0) allocator.free(sess.clip_buf);
-        sess.clip_buf = grown;
+        return true;
     }
-    sess.clip = blockGather(sess, st, r, g, sess.clip_buf[0..need]);
-    st.clip = sess.clip; // the header chip's copy (cells stay session-side)
-    return true;
+    clipFailed(st, error.Gone, null);
+    return false;
+}
+
+fn clipFailed(st: *hud.State, err: clipfile.ReadError, head: ?*const clipfile.Header) void {
+    var wb: [48]u8 = undefined;
+    const what: []const u8 = if (head) |h| blk: {
+        const nm = clipfile.text(&h.name);
+        break :blk std.fmt.bufPrint(&wb, "{s} {s}", .{ clipfile.text(&h.at), nm[0..@min(nm.len, 20)] }) catch "the copy";
+    } else "the last copy";
+    var buf: [120]u8 = undefined;
+    st.setStatusImportant(switch (err) {
+        error.Newer => std.fmt.bufPrint(&buf, "{s} is from a newer DUET, this one cannot read it - nothing pasted", .{what}),
+        error.Damaged => std.fmt.bufPrint(&buf, "{s} is damaged - nothing pasted, copy it again", .{what}),
+        error.Gone => std.fmt.bufPrint(&buf, "{s} is gone from the clipboard - copy it again", .{what}),
+        error.Unreadable => std.fmt.bufPrint(&buf, "{s} cannot be read - nothing pasted", .{what}),
+        error.OutOfMemory => "out of memory - nothing pasted",
+    } catch "nothing pasted");
+}
+
+/// One file's item, in place of what this DUET held.
+fn clipLoad(allocator: std.mem.Allocator, sess: *Session, r: clipfile.Ref, ring: clipfile.Ring) clipfile.ReadError!void {
+    const body = try sess.clips.load(allocator, r, clipitem.format(ring));
+    defer allocator.free(body);
+    if (clipitem.familyOf(ring)) |fam| {
+        const fresh = try clipitem.unpackIns(allocator, fam, body);
+        sess.ins_clip.deinit();
+        sess.ins_clip = fresh;
+    } else {
+        var mem = std.heap.ArenaAllocator.init(allocator);
+        errdefer mem.deinit();
+        sess.block = try clipitem.unpackBlock(allocator, mem.allocator(), body);
+        sess.block_mem.deinit();
+        sess.block_mem = mem;
+    }
 }
 
 /// The marked block's cells into `buf` (`rows * chans` of them, the
@@ -7384,9 +7589,16 @@ fn blockGather(sess: *const Session, st: *const hud.State, r: patsel.Rect, g: pa
 //
 // The block verbs again, through the operating system's clipboard, as
 // TEXT (ui/sysclip.zig: OpenMPT's own, DUET's word over the SID kinds).
-// Two DUETs trade blocks; so do DUET and OpenMPT. The internal
-// ALT+C/ALT+P clipboard is never touched by any of these — m64's
-// ruling: the two roads do not overlap.
+// Two DUETs trade blocks; so do DUET and OpenMPT. THE CLIPBOARD
+// (ALT+C/ALT+P) is never touched by any of these — m64's ruling: the
+// two roads do not overlap.
+
+/// `--clipboard-dir`: THE CLIPBOARD's folder (XXXIV.3). Null = the shared
+/// one in the home directory.
+var clip_dir: ?[]const u8 = null;
+/// `--gui-shot` / `--gui-keys`: nobody is at the keyboard, so what this run
+/// copies stays in its memory.
+var clip_scripted = false;
 
 /// `--clipboard-file`: the system clipboard as a FILE, for the headless
 /// twins. Null = the frontend's real one.
@@ -7491,7 +7703,12 @@ fn sysclipPaste(comptime FE: type, fe: *FE, allocator: std.mem.Allocator, sess: 
         return true;
     };
     defer allocator.free(parsed.cells);
-    const done = blockPasteFrom(sess, st, mode, parsed.clip, parsed.cells);
+    const done = blockPasteFrom(sess, st, mode, .{
+        .clip = parsed.clip,
+        .cells = parsed.cells,
+        // the text carries no chord table: its chords are this song's
+        .chords = chordsFor(sess, parsed.clip.sw),
+    });
     // what the text carried and DUET has no spelling for is said, not
     // swallowed: an XM block's effects, a volume word IT lacks
     if (parsed.dropped > 0) {
@@ -7667,7 +7884,7 @@ fn chordFor(sess: *Session, doc_sw: bool, rep: *fxacross.Report, x: u8, y: u8) ?
     return first_free;
 }
 
-/// PASTE (Alt-P), MIX PASTE (Alt-M) and TRANSLATE PASTE (Alt-Shift-P).
+/// PASTE (Alt-P), MIX PASTE (Alt-M) and TRANSLATE PASTE (Alt-T).
 /// The clip lands with its top-left at the CURSOR, on the fields it was
 /// cut from — the cursor supplies the row and the column, never the
 /// field, which is what keeps a volume column out of an effect column.
@@ -7698,7 +7915,7 @@ fn chordFor(sess: *Session, doc_sw: bool, rep: *fxacross.Report, x: u8, y: u8) ?
 /// `BlockBuf` is one file's working copy, so the walk is bounded by
 /// `docSpan` and stops dead where a co-played SWM's tracks begin.
 ///
-/// **AND SINCE XII.7, ALT+SHIFT+P CARRIES THE EFFECTS TOO.** The
+/// **AND SINCE XII.7 THE TRANSLATE CARRIES THE EFFECTS TOO.** The
 /// TRANSLATE is the same walk with one thing added at the seam: every
 /// cell the notes-only path was about to strip is first read into
 /// GESTURES (`fxacross`) and written back in the destination's own
@@ -7706,18 +7923,20 @@ fn chordFor(sess: *Session, doc_sw: bool, rep: *fxacross.Report, x: u8, y: u8) ?
 /// sustain. What has no counterpart is COUNTED WITH ITS REASON, and the
 /// report popup is where those reasons go, because a status line cannot
 /// carry a thousand cells' worth of honesty.
-fn blockPaste(sess: *Session, st: *hud.State, mode: PasteMode) bool {
-    return blockPasteFrom(sess, st, mode, sess.clip, sess.clip_buf);
+fn blockPaste(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, mode: PasteMode) bool {
+    if (!clipBring(allocator, sess, st, if (st.page() == .pattern) .pattern else null)) return true;
+    return blockPasteFrom(sess, st, mode, sess.block);
 }
 
-/// ... over ANY clip: the session's own, or one the SYSTEM CLIPBOARD's
-/// text was read into (XXIV) — one walk, one receipt, one seam law.
-fn blockPasteFrom(sess: *Session, st: *hud.State, mode: PasteMode, clip: patsel.Clip, cells: []const itf.Cell) bool {
+/// ... over ANY block: the clipboard's, or one the SYSTEM CLIPBOARD's text
+/// was read into (XXIV) — one walk, one receipt, one seam law. A block
+/// keeps its numbers, and nothing here asks whether this song's instruments
+/// are the same ones (m64, s182: *"i would just paste"*).
+fn blockPasteFrom(sess: *Session, st: *hud.State, mode: PasteMode, block: clipitem.Block) bool {
     if (st.page() != .pattern) return false;
-    if (clip.empty()) {
-        st.setStatus("nothing on the clipboard - ALT+C copies a block");
-        return true;
-    }
+    const clip = block.clip;
+    const cells = block.cells;
+    if (clip.empty()) return false;
     const g = st.selGrid();
     const at_col = st.cursorCol();
     const span = docSpan(st, at_col);
@@ -7796,9 +8015,9 @@ fn blockPasteFrom(sess: *Session, st: *hud.State, mode: PasteMode, clip: patsel.
     // THE TRANSLATE's own state, all of it dead weight on the two older
     // verbs: the report it fills, one effect MEMORY per source column
     // (so `H00` can read the depth the block's own first row set), and a
-    // snapshot of the source document's chord table — snapshotted
-    // because the destination's may be rewritten under us while chords
-    // are being allocated, and a copy costs 255 bytes.
+    // snapshot of the chord table the block came WITH — its own song's,
+    // which may be another tune's; a snapshot, because it may also be the
+    // destination's, rewritten under us while chords are being allocated.
     var rep = fxacross.Report{
         .from = from,
         .to = fxacross.dialectOf(g.kindOf(at_col), to_sw),
@@ -7809,9 +8028,8 @@ fn blockPasteFrom(sess: *Session, st: *hud.State, mode: PasteMode, clip: patsel.
     var ch_before_buf: [swmod.CHORDS_CAP]u8 = undefined;
     var ch_before: []const u8 = &.{};
     if (xlat) {
-        const sc = chordsFor(sess, clip.sw);
-        @memcpy(src_chords_buf[0..sc.len], sc);
-        src_chords = src_chords_buf[0..sc.len];
+        @memcpy(src_chords_buf[0..block.chords.len], block.chords);
+        src_chords = src_chords_buf[0..block.chords.len];
         const dc = chordsFor(sess, to_sw);
         @memcpy(ch_before_buf[0..dc.len], dc);
         ch_before = ch_before_buf[0..dc.len];
@@ -7929,6 +8147,22 @@ fn blockPasteFrom(sess: *Session, st: *hud.State, mode: PasteMode, clip: patsel.
     var mnb: [32]u8 = undefined;
     var fnb: [32]u8 = undefined;
     var xnb: [64]u8 = undefined;
+    // the other half of the port gesture, named where it is wanted. A
+    // PLAIN paste that crossed a seam also names the verb that would have
+    // kept the effects: this is the exact moment somebody wanted it and
+    // did not know it was there. (A KIN landing brought the notes AND the
+    // effects; only the instrument stayed behind, because the two sides
+    // number different banks — s139f.) The keys are the live layout's.
+    var tb: [80]u8 = undefined;
+    var tail = std.Io.Writer.fixed(&tb);
+    if (n_notes != 0 or n_kin != 0) {
+        const set = st.key(.block_set_ins);
+        if (set.len > 0) tail.print(" - {s} SETS THE INSTRUMENT", .{set}) catch {};
+        const over = st.key(.block_translate);
+        if (n_notes != 0 and !xlat and over.len > 0) tail.print("{s} {s} TRANSLATES THE FX", .{
+            if (set.len > 0) @as([]const u8, ",") else " -", over,
+        }) catch {};
+    }
     st.setStatus(std.fmt.bufPrint(&buf, "{s}{s} {d} ROWS x {d} CH{s}{s}{s}{s}{s}{s}", .{
         switch (mode) {
             .mix => @as([]const u8, "MIXED"),
@@ -7971,19 +8205,7 @@ fn blockPasteFrom(sess: *Session, st: *hud.State, mode: PasteMode, clip: patsel.
         else
             "",
         if (clipped) @as([]const u8, " - clipped at the end") else "",
-        // the other half of the port gesture, named where it is
-        // wanted. A PLAIN paste that crossed a seam also names the
-        // verb that would have kept the effects: this is the exact
-        // moment somebody wanted it and did not know it was there.
-        if (n_notes != 0 and !xlat)
-            @as([]const u8, " - ALT+S SETS THE INSTRUMENT, ALT+SHIFT+P TRANSLATES THE FX")
-        else if (n_notes != 0 or n_kin != 0)
-            // a KIN landing brought the notes AND the effects; only the
-            // instrument stayed behind, because the two sides number
-            // different banks (s139f)
-            " - ALT+S SETS THE INSTRUMENT"
-        else
-            "",
+        tail.buffered(),
     }) catch "PASTED");
     // THE REPORT OPENS ITSELF (m64's ruling): a translate that dropped
     // anything has a reason for every cell, and a reason nobody sees is
@@ -8425,20 +8647,11 @@ fn opsRun(
     op: opspick.Block,
 ) void {
     switch (op) {
-        .copy => {
-            if (blockCopy(sess, st, allocator)) {
-                var cb: [72]u8 = undefined;
-                st.setStatus(std.fmt.bufPrint(&cb, "COPIED {d} ROWS x {d} CH", .{
-                    sess.clip.rows, sess.clip.chans,
-                }) catch "COPIED");
-            }
-        },
-        .cut => {
-            if (blockCopy(sess, st, allocator)) _ = blockRun(sess, st, .cut, 0);
-        },
-        .paste => _ = blockPaste(sess, st, .paste),
-        .mix => _ = blockPaste(sess, st, .mix),
-        .translate => _ = blockPaste(sess, st, .translate),
+        .copy => blockCopyKey(allocator, sess, st),
+        .cut => blockCutKey(allocator, sess, st),
+        .paste => _ = blockPaste(allocator, sess, st, .paste),
+        .mix => _ = blockPaste(allocator, sess, st, .mix),
+        .translate => _ = blockPaste(allocator, sess, st, .translate),
         .clear => _ = blockRun(sess, st, .clear, 0),
         .semi_up => _ = blockRun(sess, st, .transpose, 1),
         .semi_down => _ = blockRun(sess, st, .transpose, -1),
@@ -8466,7 +8679,7 @@ fn slotOpsRun(
     op: opspick.Slot,
 ) void {
     const verb: screens.SlotBtn = switch (op) {
-        .copy => return insCopy(sess, st),
+        .copy => return insCopy(allocator, sess, st),
         .paste => return insPaste(allocator, sess, st, audio_ok),
         .new_ins => return itiSeedOpen(st),
         .import => return dlg.openFor(.import, st.fileMode(), st.synthArms(), cfg),
@@ -11330,7 +11543,8 @@ fn landSw(sess: *Session, st: *hud.State, audio_ok: *bool, l: *swland.Landing, w
 /// ... and its tail alone, for `applyOpen`, which runs a cycle of its own.
 /// No sticky `sess.dirty`: the record's counter carries the `*` (II.4).
 fn landedSw(sess: *Session, st: *hud.State, l: *const swland.Landing, what: undo.Addr) void {
-    if (sess.song.sw_module != null) sess.swm_dirty = true; // a W## lives in the .swm the save writes
+    // a W## lives in the .swm the save writes, and so do its tune's chords
+    if (sess.song.sw_module != null and (l.kind == .swm_inst or l.chords != null)) sess.swm_dirty = true;
     st.chords_view = activeChords(sess);
     l.record(&sess.undo, what, undoRun(st));
     st.dirty = true;
@@ -13337,12 +13551,12 @@ fn smpDuplicate(
     }) catch "sample copied");
 }
 
-// ============================================ XXXII THE INSTRUMENT CLIPBOARD
+// ============================================= XXXII AN INSTRUMENT, COPIED
 // ALT+C / ALT+P on the instruments page (m64, s175c): the block keys,
 // reused — the page decides what they copy. The pure half (what a copy
-// holds, where a paste's samples land) is ui/insclip.zig; these are the
-// two roads. The paste is "^D, but onto THIS slot, from a clipboard that
-// may come from another song".
+// holds, where a paste's samples and its chord land) is ui/insclip.zig;
+// these are the two roads. The paste is "^D, but onto THIS slot, from a
+// clipboard that may come from another song, or another DUET".
 
 /// The slot the rack cursor names — on the list or inside its editor
 /// (one cursor, `ins_sel`) — as a clipboard family, its index in its own
@@ -13409,9 +13623,9 @@ fn clipSlotName(sess: *const Session, s: InsSlot) []const u8 {
 }
 
 /// ALT+C on the instruments page: the slot under the cursor onto THE
-/// INSTRUMENT CLIPBOARD, which takes its own copy of everything (an I##
-/// or K## its samples too). Nothing in the song changes; no record.
-fn insCopy(sess: *Session, st: *hud.State) void {
+/// CLIPBOARD, with everything it plays (an I## or K## its samples, a SID
+/// instrument its chord). Nothing in the song changes; no record.
+fn insCopy(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) void {
     var buf: [120]u8 = undefined;
     const here = insSlotHere(sess, st) orelse {
         st.setStatus("ALT+C copies the slot under the cursor - pick one on the list");
@@ -13419,7 +13633,8 @@ fn insCopy(sess: *Session, st: *hud.State) void {
     };
     var sb: [4]u8 = undefined;
     const slot = here.text(&sb);
-    const clip = &sess.ins_clip;
+    // the new copy whole before the old one goes
+    var clip = insclip.Clip.init(allocator);
     const smps: []const itf.Sample = if (sess.song.module) |m| m.samples else &.{};
     const res: insclip.CopyError!void = switch (here.kind) {
         .sample => clip.copySample(&smps[here.idx]),
@@ -13439,10 +13654,14 @@ fn insCopy(sess: *Session, st: *hud.State) void {
             error.NoWavetable => std.fmt.bufPrint(&buf, "{s} reads P{X:0>2}, an empty slot - fill it or set SAMPLE to 00, then copy", .{
                 slot, sess.song.dusk_bank[here.idx].sample,
             }) catch "its wavetable slot is empty - nothing to copy",
-            error.OutOfMemory => "COPY: out of memory",
+            error.OutOfMemory => "COPY: out of memory - nothing was copied",
         });
+        clip.deinit();
         return;
     };
+    sess.ins_clip.deinit();
+    sess.ins_clip = clip;
+    const note = clipPublish(allocator, sess, st, clipitem.insHead(&clip, slot, clipSong(sess)), clipitem.packIns(allocator, &clip));
     const nm = clip.name();
     var wb: [24]u8 = undefined;
     const with: []const u8 = switch (here.fam) {
@@ -13452,17 +13671,19 @@ fn insCopy(sess: *Session, st: *hud.State) void {
             else => std.fmt.bufPrint(&wb, " + its {d} samples", .{clip.carried.len}) catch "",
         },
         .dusk => if (clip.carried.len > 0) " + its wavetable" else "",
+        .sw => if (clip.held.?.sw.bringsChord()) " + its chord" else "",
         else => "",
     };
-    st.setStatus(std.fmt.bufPrint(&buf, "COPIED {s} {s}{s} - ALT+P on {s} pastes it", .{
-        slot, if (nm.len > 0) nm else "(unnamed)", with, here.fam.onList(),
-    }) catch "COPIED - ALT+P on the same list pastes it");
+    st.setStatus(std.fmt.bufPrint(&buf, "COPIED {s} {s}{s}{s}", .{
+        slot, if (nm.len > 0) nm else "(unnamed)", with, note.text(),
+    }) catch "COPIED");
 }
 
 /// ALT+P on the instruments page: the clipboard onto the slot under the
 /// cursor, OVERWRITING it with no confirm — one ^Z takes it back (M14:
 /// a verb may drop its gate the day it carries an undo record). Same
-/// family only; an I## or K## brings the samples it plays (m64, s176).
+/// family only; an I## or K## brings the samples it plays (m64, s176), a
+/// SID instrument its chord (`insPasteSw`).
 ///
 /// DECIDE, THEN MOVE (applyImportPatch's shape): every refusal is said
 /// before the device stops. The landing is the device-stopped liturgy —
@@ -13476,30 +13697,23 @@ fn insPaste(
     audio_ok: *bool,
 ) void {
     var buf: [120]u8 = undefined;
-    const clip = &sess.ins_clip;
-    const fam = clip.family() orelse {
-        st.setStatus("nothing copied - ALT+C on an instrument copies it");
-        return;
-    };
     const here = insSlotHere(sess, st) orelse {
-        st.setStatus("ALT+P pastes onto the slot under the cursor - pick one on the list");
+        const k = st.key(.block_paste);
+        st.setStatus(std.fmt.bufPrint(&buf, "{s} pastes onto the slot under the cursor - pick one on the list", .{
+            if (k.len > 0) k else "PASTE",
+        }) catch "pick a slot on the list to paste onto");
         return;
     };
-    if (here.fam != fam) {
-        const armed = switch (fam) {
-            .dust => st.secExists(.dust),
-            .dusk => st.secExists(.dusk),
-            else => true,
-        };
-        st.setStatus(insclip.wrongList(fam, armed, &buf));
-        return;
-    }
+    if (!clipBring(allocator, sess, st, clipitem.ringOf(here.fam))) return;
+    const clip = &sess.ins_clip;
+    const fam = here.fam;
     var sb: [4]u8 = undefined;
     const slot = here.text(&sb);
     const t = here.idx;
     const held = &clip.held.?;
     const nm_raw = clip.name();
     const nm = if (nm_raw.len > 0) nm_raw else "(unnamed)";
+    if (fam == .sw) return insPasteSw(allocator, sess, st, audio_ok, here, nm);
 
     // ---- WHERE ITS SAMPLES LAND, decided before anything moves
     var plan = insclip.SamplePlan{};
@@ -13532,9 +13746,7 @@ fn insPaste(
         .sample => insclip.sameSample(&sess.song.module.?.samples[t], &held.sample),
         .instrument => plan.fresh == 0 and
             insclip.sameInstrument(&sess.song.module.?.instruments[t], &landed_ins),
-        .swi => std.meta.eql(sess.song.swi_pool.insts[t], held.sw.inst) and
-            std.mem.eql(u8, sess.song.swi_pool.names[t], held.sw.label),
-        .swm_inst => std.meta.eql(sess.song.sw_module.?.instruments[t], held.sw.inst),
+        .swi, .swm_inst => unreachable, // insPasteSw
         .dust => std.meta.eql(sess.song.dust_bank[t], held.dust),
         .dusk => plan.fresh == 0 and std.meta.eql(sess.song.dusk_bank[t], landed_dusk),
     };
@@ -13545,8 +13757,7 @@ fn insPaste(
     }
 
     // the name it had, for the receipt — kept BEFORE the slot is written
-    // (an S##'s or a patch's name lives inside the struct the paste
-    // replaces)
+    // (a patch's name lives inside the struct the paste replaces)
     var was_buf: [32]u8 = undefined;
     const old_name = clipSlotName(sess, here);
     const was_len = @min(old_name.len, was_buf.len);
@@ -13606,13 +13817,7 @@ fn insPaste(
         .instrument => sess.song.module.?.importInstrumentAt(t, &landed_ins) catch {
             failed = true;
         },
-        .swi => sess.song.swi_pool.set(allocator, t, held.sw.inst, held.sw.label) catch {
-            failed = true;
-        },
-        .swm_inst => {
-            sess.song.sw_module.?.instruments[t] = held.sw.inst;
-            sess.swm_dirty = true; // a W## lives in the .swm the save writes
-        },
+        .swi, .swm_inst => unreachable,
         .dust => sess.song.dust_bank[t] = held.dust,
         .dusk => sess.song.dusk_bank[t] = landed_dusk,
     };
@@ -13671,8 +13876,7 @@ fn insPaste(
     switch (here.kind) {
         .sample => smpedit.refocus(&st.smp_ed, &sess.song.module.?.samples[t]),
         .instrument => insedit.refocus(&st.iti_ed, &sess.song.module.?.instruments[t]),
-        .swi => swiedit.refocus(&st.swi_ed, &sess.song.swi_pool.insts[t]),
-        .swm_inst => swiedit.refocus(&st.swi_ed, &sess.song.sw_module.?.instruments[t]),
+        .swi, .swm_inst => unreachable,
         .dust => dustedit.refocus(&st.dust_ed, &sess.song.dust_bank[t]),
         .dusk => duskedit.refocus(&st.dusk_ed, &sess.song.dusk_bank[t]),
     }
@@ -13699,19 +13903,71 @@ fn insPaste(
         std.fmt.bufPrint(&cb, " + its sample into P{X:0>2}", .{first}) catch ""
     else
         std.fmt.bufPrint(&cb, " + {d} samples into P{X:0>2}-P{X:0>2}", .{ plan.fresh, first, last }) catch "";
-    // the chord stays home (insclip's header) — say so when this song's
-    // chord of that number is not the one it arped where it was copied
+    st.setStatus(std.fmt.bufPrint(&buf, "{s} <- {s}{s}{s} - ^Z takes it back", .{
+        slot, nm, was_text, with,
+    }) catch "pasted - ^Z takes it back");
+}
+
+/// ... and a SID instrument, S## or W##, onto the slot under the cursor,
+/// with the chord it calls (m64, s182: *"if such chord table already exists,
+/// that existing one will be used"*). `insclip.planChord` decides, and
+/// swland.zig's `Landing` lands both under one `^Z`.
+fn insPasteSw(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    audio_ok: *bool,
+    here: InsSlot,
+    nm: []const u8,
+) void {
+    var buf: [120]u8 = undefined;
+    const sw = &sess.ins_clip.held.?.sw;
+    var sb: [4]u8 = undefined;
+    const slot = here.text(&sb);
+    var l = swland.Landing.init(allocator, sess.song);
+    defer l.deinit();
+    l.kind = here.kind; // the list the cursor is on, whatever else is loaded
+
+    var out: [swmod.CHORDS_CAP]u8 = @splat(0);
+    var p = insclip.planChord(sw, activeChords(sess), &out);
     var hb: [48]u8 = undefined;
-    const chord: []const u8 = if (fam == .sw) blk: {
-        const c = held.sw.chord orelse break :blk "";
-        break :blk switch (insclip.chordHere(&held.sw, activeChords(sess)) orelse .same) {
-            .same => "",
-            .differs => std.fmt.bufPrint(&hb, " - it arps chord {X:0>2}, this song's own", .{c.num}) catch "",
-            .missing => std.fmt.bufPrint(&hb, " - it arps chord {X:0>2}, which this song lacks", .{c.num}) catch "",
-        };
-    } else "";
-    st.setStatus(std.fmt.bufPrint(&buf, "{s} <- {s}{s}{s}{s} - ^Z takes it back", .{
-        slot, nm, was_text, with, chord,
+    var chord: []const u8 = "";
+    if (p.full != null or (p.chords != null and !l.putChords(sess.song, p.chords.?))) {
+        p.inst = sw.inst; // as it was where it was copied
+        chord = " - ITS CHORD STAYED BEHIND, THE TABLE IS FULL";
+    } else if (p.chord_dst) |n|
+        chord = (if (p.reused)
+            std.fmt.bufPrint(&hb, ", its chord is {X:0>2} here", .{n})
+        else
+            std.fmt.bufPrint(&hb, " + its chord into {X:0>2}", .{n})) catch "";
+
+    // a paste that changes nothing owes no record (GOTCHAS § Undo)
+    const pool = here.kind == .swi;
+    const now = if (pool) &sess.song.swi_pool.insts[here.idx] else &sess.song.sw_module.?.instruments[here.idx];
+    if (l.chords == null and std.meta.eql(now.*, p.inst) and
+        (!pool or std.mem.eql(u8, sess.song.swi_pool.names[here.idx], sw.label)))
+    {
+        st.setStatus(std.fmt.bufPrint(&buf, "{s} already holds {s} - nothing to paste", .{ slot, nm }) catch
+            "the slot already holds it - nothing to paste");
+        return;
+    }
+    // the name it had, kept before the slot is written
+    var wb: [24]u8 = undefined;
+    const old = now.nameTrim();
+    const was: []const u8 = if (old.len > 0) std.fmt.bufPrint(&wb, " (was {s})", .{old}) catch "" else "";
+    l.add(sess.song, here.idx, p.inst, sw.label) catch {
+        st.setStatusImportant("PASTE: out of memory - nothing landed");
+        return;
+    };
+    landSw(sess, st, audio_ok, &l, .rack_paste);
+
+    // back on the LIST, on the slot: one ^Z from there takes the paste back
+    st.text_edit = false;
+    st.ins_focus = .rack;
+    st.noteInsSelection();
+    swiedit.refocus(&st.swi_ed, now);
+    st.setStatus(std.fmt.bufPrint(&buf, "{s} <- {s}{s}{s} - ^Z takes it back", .{
+        slot, nm, was, chord,
     }) catch "pasted - ^Z takes it back");
 }
 
@@ -17278,19 +17534,16 @@ const Session = struct {
     /// (`replaceSong`: a `.zon` open, the three NEW verbs); the
     /// half-replacing opens (`.it`/`.swm`) swap one module inside it.
     song: *song_mod.Song,
-    /// THE MARK's clipboard (XII). The shape lives in `clip`, the cells
-    /// in a buffer allocated on the FIRST copy and kept for the session
-    /// — a whole side of a 256-row pattern is 16k cells, which belongs
-    /// on the heap and not in the UI state. It outlives documents on
-    /// purpose: copying a phrase out of one tune and into another is
-    /// the point of having a clipboard at all.
-    clip: patsel.Clip = .{},
-    clip_buf: []itf.Cell = &.{},
-    /// XXXII THE INSTRUMENT CLIPBOARD — the instruments page's ALT+C /
-    /// ALT+P, a clipboard of its own (the same keys, the page picks).
-    /// It OWNS what it holds, in its own arena, and outlives every
-    /// document like `clip` does: copy in one project, ^O another, paste
-    /// there (m64's ruling). Never a pointer into a Song (insclip.zig).
+    /// ONE CLIPBOARD (XXXIV.3): which item is current, a file every DUET
+    /// sees or a copy of our own that is none.
+    clips: clipfile.Clipboard,
+    /// The last block copied here or read from its file, in an arena of its
+    /// own ...
+    block: clipitem.Block = .{},
+    block_mem: std.heap.ArenaAllocator,
+    /// ... and the last instrument, the same. Both outlive documents on
+    /// purpose — copy in one tune, ^O another, paste there — so neither
+    /// ever points into a Song (insclip.zig).
     ins_clip: insclip.Clip,
     sw_module: ?*swmod.SwModule = null,
     swi_pool: SwiPool = .{},
@@ -20472,7 +20725,10 @@ fn applySwPatternLength(sess: *Session, st: *hud.State, trk: usize, new_rows: u1
 /// An SWM pattern's rows as an undo blob: 4 explicit bytes a row (an
 /// auto struct's layout is not a serialization format).
 fn packSwRows(rows: []const swmod.Row, buf: *[swmod.ROWS_CAP * 4]u8) []const u8 {
-    const n = @min(rows.len, swmod.ROWS_CAP);
+    // `usize` said out loud: `@min` with a small constant answers in the
+    // smallest type that holds it, a u8 here, and `n * 4` wrapped from 64
+    // rows on - an empty blob, and a ^Z that restored nothing (s182)
+    const n: usize = @min(rows.len, swmod.ROWS_CAP);
     for (rows[0..n], 0..) |r, i| {
         buf[i * 4 + 0] = r.note;
         buf[i * 4 + 1] = r.ins;
@@ -22529,6 +22785,7 @@ fn runSession(
         // ioctl — m64's "nothing slowed down unnecessarily"), or the
         // GUI's scripted-harness key injection (frontend/*.zig)
         fe.pump(st.frame_no);
+        if (st.frame_no % CLIP_WATCH_FRAMES == 0) clipWatch(&sess.clips, &st);
 
         // ---- input: drain everything pending (non-blocking)
         while (try fe.next()) |fev| {
@@ -24010,27 +24267,21 @@ fn runSession(
                             // the only one that writes nothing, so it
                             // is the only one outside blockRun.
                             .block_copy => {
-                                // XXXII: the same keys, the page picks the
-                                // clipboard — on the instruments page the
-                                // SLOT is what ALT+C copies (m64, s175c)
+                                // XXXII: the same keys, the page picks what
+                                // they copy — on the instruments page the
+                                // SLOT (m64, s175c)
                                 if (st.page() == .instruments) {
-                                    insCopy(sess, &st);
+                                    insCopy(allocator, sess, &st);
                                     continue;
                                 }
                                 if (st.page() != .pattern) continue;
                                 if (!st.sel.on) {
                                     st.setStatus("no block - ALT+B marks one, ALT+D ladders one");
-                                } else if (blockCopy(sess, &st, allocator)) {
-                                    var cb: [72]u8 = undefined;
-                                    st.setStatus(std.fmt.bufPrint(&cb, "COPIED {d} ROWS x {d} CH", .{
-                                        sess.clip.rows, sess.clip.chans,
-                                    }) catch "COPIED");
-                                }
+                                } else blockCopyKey(allocator, sess, &st);
                             },
                             .block_cut => {
                                 if (st.page() != .pattern) continue;
-                                if (st.sel.on and !blockCopy(sess, &st, allocator)) continue;
-                                _ = blockRun(sess, &st, .cut, 0);
+                                blockCutKey(allocator, sess, &st);
                             },
                             // ONE ACTION, THE PAGE PICKS THE TARGET (the
                             // s65 rule `chan_mute` already follows): on
@@ -24045,7 +24296,7 @@ fn runSession(
                                 opsOpen(sess, &st),
                             // XXIV THE SYSTEM CLIPBOARD: the same verbs
                             // through the OS — ALT+V lists them, and each
-                            // has its chord. The internal clip is untouched.
+                            // has its chord. ALT+C's clipboard is untouched.
                             .sysclip_menu => clipOpen(&st),
                             .sysclip_copy => _ = sysclipCopy(FE, fe, allocator, sess, &st, false),
                             .sysclip_cut => _ = sysclipCopy(FE, fe, allocator, sess, &st, true),
@@ -24060,10 +24311,10 @@ fn runSession(
                                 player_inst = sess.eng.player;
                                 sw_player = sess.eng.sw_player;
                             } else {
-                                _ = blockPaste(sess, &st, .paste);
+                                _ = blockPaste(allocator, sess, &st, .paste);
                             },
-                            .block_mix => _ = blockPaste(sess, &st, .mix),
-                            .block_translate => _ = blockPaste(sess, &st, .translate),
+                            .block_mix => _ = blockPaste(allocator, sess, &st, .mix),
+                            .block_translate => _ = blockPaste(allocator, sess, &st, .translate),
                             .block_semi_up => _ = blockRun(sess, &st, .transpose, 1),
                             .block_semi_down => _ = blockRun(sess, &st, .transpose, -1),
                             .block_oct_up => _ = blockRun(sess, &st, .octave, 12),

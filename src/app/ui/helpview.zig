@@ -625,13 +625,16 @@ fn drawBlock(p: *Pane, km: *const kb.Keymap, lx: usize, rx: usize, top: usize) v
         kv(p, rx, y, 30, km, a);
         y += 1;
     }
+    // XXXIV.3 — the one thing the two verbs' names cannot say
+    p.str(rx, y, "  one clipboard for all DUETs", theme.text_dim, theme.bg);
+    y += 1;
     // XII.7 — the one line that says what TRANSLATE is FOR, next to the
     // key. The verb's own name does not tell you it crosses a seam.
-    p.str(rx, y, "  paste onto another kind of", theme.text_dim, theme.bg);
+    p.str(rx, y, "  translate: onto another kind", theme.text_dim, theme.bg);
     y += 1;
-    p.str(rx, y, "  column and the effects come", theme.text_dim, theme.bg);
+    p.str(rx, y, "  of column, and the effects", theme.text_dim, theme.bg);
     y += 1;
-    p.str(rx, y, "  too, in its own language.", theme.text_dim, theme.bg);
+    p.str(rx, y, "  come too, in its language.", theme.text_dim, theme.bg);
     y += 1;
     // XXIV — the same five verbs through the SYSTEM clipboard, so two
     // DUETs (or DUET and OpenMPT) trade blocks. EVERY CHORD IS PRINTED
@@ -904,11 +907,11 @@ fn drawInstruments(
         fixed(p, lx, y, km.label(.pattern_ops), "ALL of it, as a list");
         y += 1;
     }
-    // XXXII THE INSTRUMENT CLIPBOARD: the block keys again — the page
-    // picks the clipboard — and ^D is DUPLICATE beside them, so the two
-    // never read as one verb.
+    // XXXII, XXXIV.3: the block keys again — the page picks what they
+    // copy, one clipboard holds it — and ^D is DUPLICATE beside them, so
+    // the two never read as one verb.
     if (km.label(.block_copy).len > 0) {
-        fixed(p, lx, y, km.label(.block_copy), "COPY it (to any song)");
+        fixed(p, lx, y, km.label(.block_copy), "COPY it (to any DUET)");
         y += 1;
     }
     if (km.label(.block_paste).len > 0) {

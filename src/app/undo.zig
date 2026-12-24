@@ -222,7 +222,7 @@ pub const Addr = union(enum) {
     /// somewhere to go forwards to.) STRUCTURAL, for `rack_del`'s
     /// reason: the apply writes bytes the audio thread reads.
     rack_set,
-    /// XXXII THE INSTRUMENT CLIPBOARD — an ALT+P: `rack_set`'s package
+    /// XXXII AN INSTRUMENT, PASTED — an ALT+P: `rack_set`'s package
     /// and apply exactly, its own tag only so the history says PASTE and
     /// not LOAD. An I## or K## paste that brings its samples is ONE GROUP
     /// of these: the target slot first, then every P## it filled — so

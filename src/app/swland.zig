@@ -29,6 +29,7 @@ const Song = duet.song.Song;
 const Ins = swinst.SwInstrument;
 const undo = @import("undo.zig");
 const insimport = @import("ui/insimport.zig");
+const insclip = @import("ui/insclip.zig");
 
 // ------------------------------------------------------ the song's two homes
 
@@ -135,6 +136,14 @@ pub const Landing = struct {
         return .{ .gpa = gpa, .kind = if (s.sw_module != null) .swm_inst else .swi };
     }
 
+    /// The bank it lands in. `init` takes the one a newcomer goes to; a paste
+    /// onto the slot under the cursor sets `kind` to the list that slot is on
+    /// (a project with S##s and a .swm shows both).
+    fn bank(self: *const Landing, s: *const Song) []const Ins {
+        if (self.kind == .swi) return s.swi_pool.insts;
+        return if (s.sw_module) |sm| sm.instruments else &.{};
+    }
+
     pub fn deinit(self: *Landing) void {
         for (self.slots.items) |sl| {
             self.gpa.free(sl.label);
@@ -147,11 +156,11 @@ pub const Landing = struct {
     /// `inst` will land in slot `at`, over whatever is there.
     pub fn add(self: *Landing, s: *const Song, at: usize, inst: Ins, label: []const u8) !void {
         const pool = self.kind == .swi;
-        const bank = bankOf(s);
-        if (at >= bank.len) return error.BadSlot;
+        const slots = self.bank(s);
+        if (at >= slots.len) return error.BadSlot;
         const own = try self.gpa.dupe(u8, if (pool) label else "");
         errdefer self.gpa.free(own);
-        const before = try pack(self.gpa, self.kind, at, &bank[at], if (pool) s.swi_pool.names[at] else "");
+        const before = try pack(self.gpa, self.kind, at, &slots[at], if (pool) s.swi_pool.names[at] else "");
         errdefer self.gpa.free(before);
         const after = try pack(self.gpa, self.kind, at, &inst, own);
         errdefer self.gpa.free(after);
@@ -171,8 +180,8 @@ pub const Landing = struct {
     pub fn commit(self: *Landing, s: *Song) void {
         if (self.chords) |*c| _ = setChords(s, c.now.bytes()); // `putChords` asked already
         for (self.slots.items) |*sl| {
-            if (s.sw_module) |sm| {
-                sm.instruments[sl.at] = sl.inst;
+            if (self.kind == .swm_inst) {
+                s.sw_module.?.instruments[sl.at] = sl.inst; // `add` found it there
             } else {
                 s.swi_pool.insts[sl.at] = sl.inst;
                 std.mem.swap([]const u8, &s.swi_pool.names[sl.at], &sl.label);
@@ -421,4 +430,57 @@ test "a landing is all or nothing: whatever allocation fails, the song has not m
             _ = try importAll(&l, song, from, "src.swm");
         }
     }.run, .{ s, src });
+}
+
+test "XXXIV.3: a pasted instrument and its chord, new, used and left behind - one ^Z each, on the cursor's list" {
+    const src = try tune(&.{2}, &.{2}, &CH); // W03 calls chord 2
+    defer src.deinit();
+    var clip = insclip.Clip.init(t.allocator);
+    defer clip.deinit();
+    try clip.copySw(&src.instruments[2], "", src.chords);
+    const sw = &clip.held.?.sw;
+
+    // a project with S##s AND a .swm: both lists are on screen
+    const s = try Song.create(t.allocator);
+    defer s.destroy();
+    s.sw_module = try swmod.createTemplate(t.allocator, 1);
+    var own = swinst.defaultInstrument();
+    own.name = "mine    ".*;
+    try s.swi_pool.set(s.gpa, 4, own, "mine.swi");
+    var store = undo.Store.init(t.allocator);
+    defer store.deinit();
+
+    const full = [_]u8{ 0x01, 0x7F } ** 32;
+    for ([_]undo.RackKind{ .swi, .swm_inst }) |kind| {
+        for ([_]struct { []const u8, []const u8, u8 }{
+            // this song's chords; what they become; the number it names here
+            .{ &.{ 0x05, 0x7F }, &.{ 0x05, 0x7F, 0x00, 0x03, 0x07, 0x7E }, 2 },
+            .{ CH[4..], CH[4..], 1 },
+            .{ &full, &full, 2 },
+        }) |case| {
+            try t.expect(setChords(s, case[0]));
+            const pool = s.swi_pool.insts[4];
+            const bank = s.sw_module.?.instruments[4];
+            var out: [swmod.CHORDS_CAP]u8 = undefined;
+            const p = insclip.planChord(sw, chordsOf(s), &out);
+            try t.expectEqual(case[2], p.inst.data[swinst.OFF_DEF_CHORD]);
+            var l = Landing.init(s.gpa, s);
+            defer l.deinit();
+            l.kind = kind;
+            if (p.chords) |b| try t.expect(l.putChords(s, b));
+            try l.add(s, 4, p.inst, "");
+            l.commit(s);
+            l.record(&store, .rack_paste, 0);
+            try t.expectEqualSlices(u8, case[1], chordsOf(s));
+            // the slot the cursor was on, and not its namesake on the other list
+            try t.expectEqualDeep(if (kind == .swi) p.inst else pool, s.swi_pool.insts[4]);
+            try t.expectEqualDeep(if (kind == .swi) bank else p.inst, s.sw_module.?.instruments[4]);
+            try t.expectEqual(@as(usize, 1), store.steps(.rack, .undo));
+            try walk(s, &store, .undo);
+            try t.expectEqualSlices(u8, case[0], chordsOf(s));
+            try t.expectEqualDeep(pool, s.swi_pool.insts[4]);
+            try t.expectEqualStrings("mine.swi", s.swi_pool.names[4]);
+            try t.expectEqualDeep(bank, s.sw_module.?.instruments[4]);
+        }
+    }
 }

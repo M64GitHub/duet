@@ -156,14 +156,12 @@ pub const Action = enum {
     block_cut, // Alt-Z
     block_paste, // Alt-P
     block_mix, // Alt-M: only into empty fields
-    /// XII.7 — THE FX TRANSLATE. Alt-Shift-P: the paste, with the
-    /// EFFECTS carried across the seam too. It is the second verb and
-    /// not a wider Alt-P on purpose (m64's ruling): a plain paste is
-    /// still how you land bare notes under effects you mean to write
-    /// yourself. IT owns all twenty-six alt letters in its own pattern
-    /// editor, so alt+shift is the only free real estate — and it
-    /// already reads here as "the bigger version of the same verb",
-    /// which is exactly what Alt-Shift-Q/A are to Alt-Q/A.
+    /// XII.7 — THE FX TRANSLATE. Alt-T: the paste, with the EFFECTS
+    /// carried across the seam too. It is the second verb and not a wider
+    /// Alt-P on purpose (m64's ruling): a plain paste is still how you
+    /// land bare notes under effects you mean to write yourself. It was
+    /// Alt-Shift-P until s182: that chord is the clipboard history's,
+    /// beside its paste, and this is the "more exotic function" (m64).
     block_translate,
     block_semi_up, // Alt-Q / SHIFT+RIGHT
     block_semi_down, // Alt-A / SHIFT+LEFT
@@ -753,7 +751,7 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     .{ .block_cut, "alt+z" },
     .{ .block_paste, "alt+p" },
     .{ .block_mix, "alt+m" },
-    .{ .block_translate, "alt+shift+p" },
+    .{ .block_translate, "alt+t" },
     .{ .block_semi_up, "alt+q" },
     .{ .block_semi_down, "alt+a" },
     .{ .block_oct_up, "alt+shift+q" },

@@ -114,7 +114,7 @@ pub const SLOT_W: usize = 66;
 
 /// THE GRID'S LIST.
 pub const BLOCK_ROWS = [_]Entry{
-    .{ .op = .{ .block = .copy }, .name = "COPY", .act = .block_copy, .desc = "take the block to the clipboard" },
+    .{ .op = .{ .block = .copy }, .name = "COPY", .act = .block_copy, .desc = "take the block - to paste here or in another DUET" },
     .{ .op = .{ .block = .cut }, .name = "CUT", .act = .block_cut, .desc = "copy it, then empty it" },
     .{ .op = .{ .block = .paste }, .name = "PASTE", .act = .block_paste, .desc = "the clipboard at the cursor, on the fields it was cut from" },
     .{ .op = .{ .block = .mix }, .name = "MIX PASTE", .act = .block_mix, .desc = "paste into the GAPS only - what is already playing stays" },
@@ -143,7 +143,7 @@ pub const BLOCK_ROWS = [_]Entry{
 /// AN INSTRUMENT'S LIST. A verb two families spell differently is two rows
 /// with the same op, each on its own lists — no list ever shows both.
 pub const SLOT_ROWS = [_]Entry{
-    .{ .op = .{ .slot = .copy }, .name = "COPY", .act = .block_copy, .desc = "take it - for another slot, or for another song" },
+    .{ .op = .{ .slot = .copy }, .name = "COPY", .act = .block_copy, .desc = "take it - for another slot, another song or another DUET" },
     .{ .op = .{ .slot = .paste }, .name = "PASTE OVER", .act = .block_paste, .desc = "put the copied one in this slot, over what it holds" },
     .{ .op = .{ .slot = .new_ins }, .on = Lists.initOne(.instrument), .name = "NEW FROM A SAMPLE...", .desc = "a new I## in the first empty slot - you pick its sample" },
     .{ .op = .{ .slot = .edit }, .on = Lists.initOne(.sample), .name = "EDIT THE SAMPLE...", .key = "A", .desc = "crop, reverse, normalize, fade - hear it before you keep it" },

@@ -1,20 +1,20 @@
-//! XXXII THE INSTRUMENT CLIPBOARD — ALT+C / ALT+P on the instruments
-//! page, the pure half: what a copy HOLDS and what a paste WILL DO,
-//! decided before anything moves (THE IMPORT's shape — insimport.zig).
-//! The session owns one `Clip`; main.zig's `insCopy` / `insPaste` are
-//! the roads, and the pattern page's block clipboard is a different one
-//! — the same keys, the page picks (m64, s175c: on LSDJ and the M8
-//! *"copy and paste are independent of the context ... always the same
-//! keys"*).
+//! AN INSTRUMENT, COPIED (XXXII, m64's s175c; XXXIV.3) — ALT+C / ALT+P on
+//! the instruments page, the pure half: what a copy HOLDS and what a paste
+//! WILL DO, decided before anything moves (THE IMPORT's shape —
+//! insimport.zig). main.zig's `insCopy` / `insPaste` are the roads.
 //!
-//! THE CLIPBOARD OWNS ITS COPY. It outlives every document in the
-//! session — copy in one project, `^O` another, paste there (m64's
-//! ruling) — so nothing in it may point into a Song: a Song's arena dies
-//! at the next content swap, and a pointer that outlives it is the s175
-//! segfault's class (GOTCHAS § Our own architecture, *a mirror
-//! re-pointed once a frame*). Every slice a copy holds — a name, a
-//! filename, PCM, a label, a chord — is re-duped into the clip's own
-//! arena, which the next ALT+C resets and the session's end frees.
+//! ONE CLIPBOARD since s182: the last thing copied in any DUET, a pattern
+//! block or an instrument, is what ALT+P pastes. `clipitem.zig` turns a
+//! `Clip` into a file's bytes and back, `clipfile.zig` keeps the files. A
+//! `Clip` is the copy on its way in or out.
+//!
+//! THE CLIP OWNS ITS COPY. It outlives every document in the session, so
+//! nothing in it may point into a Song: a Song's arena dies at the next
+//! content swap, and a pointer that outlives it is the s175 segfault's class
+//! (GOTCHAS § Our own architecture, *a mirror re-pointed once a frame*).
+//! Every slice a copy holds — a name, a filename, PCM, a label, a chord — is
+//! re-duped into the clip's own arena, which the next copy resets and the
+//! session's end frees.
 //!
 //! SAME FAMILY ONLY (m64): a P## onto a P##, an I## onto an I##, a D##
 //! onto a D##, a K## onto a K##. S## and W## are ONE family — both are a
@@ -33,17 +33,18 @@
 //! blank left the whole paste REFUSES — an instrument landed on the
 //! wrong samples is not the one that was copied.
 //!
-//! THE CHORD DOES NOT. A SID-Wizard instrument's only outside reference
-//! is the chord its arp table calls — shared song furniture it VISITS,
-//! not its body (insimport's header), and +CHORDS starts OFF on every
-//! import by m64's ruling. ALT+P has no switch to turn on, so the chord
-//! stays home and the receipt says so when this song's chord of that
-//! number is a different one (`chordHere`).
+//! THE CHORD TRAVELS TOO (m64, s182). A SID-Wizard instrument's only
+//! outside reference is the chord its arp table calls. The copy takes that
+//! chord along, and the paste lands it by IMPORT ALL's rule (`planChord`):
+//! an identical one already in this song is used, the SAME number first;
+//! otherwise it takes the lowest free number. With the chord table full the
+//! instrument lands without it, and the receipt says the chord stayed behind.
 
 const std = @import("std");
 const duet = @import("duet"); // THE LIBRARY (XXI.c) — every engine name comes through the module
 const itf = duet.it.format;
 const swinst = duet.sid.swinst;
+const swmod = duet.sid.swmod;
 const dustm = duet.sid.dust;
 const duskm = duet.sid.dusk;
 const insimport = @import("insimport.zig");
@@ -67,50 +68,13 @@ pub const Family = enum {
             .dusk => "K##",
         };
     }
-
-    /// ... with its article: "ALT+P on a D## pastes it".
-    pub fn onList(self: Family) []const u8 {
-        return switch (self) {
-            .sample => "a P##",
-            .instrument => "an I##",
-            .sw => "an S## or W##",
-            .dust => "a D##",
-            .dusk => "a K##",
-        };
-    }
-
-    /// What one slot of it holds.
-    pub fn noun(self: Family) []const u8 {
-        return switch (self) {
-            .sample => "sample",
-            .instrument => "instrument",
-            .sw => "SID-Wizard instrument",
-            .dust, .dusk => "patch",
-        };
-    }
 };
-
-/// The refusal for a paste onto the wrong list — the ruling's own
-/// sentence. `armed` = the family's list exists in this session (only
-/// D## and K## can be missing for a reason the user can fix here: no
-/// slot armed — THE ARMED INSTANCE IS THE GATE, M41's law 0).
-pub fn wrongList(have: Family, armed: bool, buf: []u8) []const u8 {
-    if (!armed) switch (have) {
-        .dust => return "the clipboard holds a D## patch - arm a DUST slot on the PROJECT page for a D## list",
-        .dusk => return "the clipboard holds a K## patch - arm a DUSK slot on the PROJECT page for a K## list",
-        else => {},
-    };
-    return std.fmt.bufPrint(buf, "the clipboard holds {s} {s} - paste it on the {s} list", .{
-        have.onList(), have.noun(), have.list(),
-    }) catch "the clipboard holds another kind of instrument";
-}
 
 /// A sample the copy carries — one an I##'s map names, or a K##'s
 /// wavetable — with the 1-based number it had where it was copied.
 pub const Carried = struct { num: u8, smp: itf.Sample };
 
-/// The chord an S## / W## arps, as it was where it was copied — kept
-/// for the receipt only (the chord does not travel).
+/// The chord an S## / W## arps, as it was where it was copied.
 pub const Chord = struct {
     num: u8,
     exists: bool,
@@ -124,6 +88,12 @@ pub const Sw = struct {
     /// once); a W## has none.
     label: []const u8 = "",
     chord: ?Chord = null,
+
+    /// It calls a chord, and that chord had notes where it was copied.
+    pub fn bringsChord(self: *const Sw) bool {
+        const c = self.chord orelse return false;
+        return c.exists and c.entries.len > 0 and c.entries.len < swmod.CHORDS_CAP;
+    }
 };
 
 pub const Held = union(Family) {
@@ -225,8 +195,8 @@ pub const Clip = struct {
         self.held = .{ .instrument = ins };
     }
 
-    /// An S## / W##, its origin label, and — for the receipt — the
-    /// chord its arp table calls, read out of the table it plays in.
+    /// An S## / W##, its origin label, and the chord its arp table
+    /// calls, read out of the table it plays in.
     pub fn copySw(
         self: *Clip,
         src: *const swinst.SwInstrument,
@@ -384,16 +354,26 @@ pub fn landDusk(src: *const duskm.Patch, p: *const SamplePlan) duskm.Patch {
     return out;
 }
 
-/// What this song's chord of the copied number is, against the one the
-/// instrument arped where it was copied. null = it arps no chord.
-pub const ChordHere = enum { same, differs, missing };
-
-pub fn chordHere(sw: *const Sw, chords: []const u8) ?ChordHere {
-    const c = sw.chord orelse return null;
+/// Where the copied instrument's chord will play in the target song:
+/// IMPORT ALL's decision (`insimport.plan`) over the ONE chord the copy
+/// brought, with the samples' own-number-first rule in front of it — a paste
+/// inside one song must not move an instrument to a twin of its chord.
+/// `out` receives the rebuilt chord table when the plan grows it.
+pub fn planChord(sw: *const Sw, chords: []const u8, out: *[swmod.CHORDS_CAP]u8) insimport.Plan {
+    const as_it_is = insimport.Plan{ .inst = sw.inst };
+    if (!sw.bringsChord()) return as_it_is;
+    const c = sw.chord.?;
     const v = chordedit.view(chords, c.num);
-    if (!v.exists or v.entries.len == 0) return if (c.exists and c.entries.len > 0) .missing else .same;
-    if (c.exists and v.term == c.term and std.mem.eql(u8, v.entries, c.entries)) return .same;
-    return .differs;
+    if (v.exists and v.term == c.term and std.mem.eql(u8, v.entries, c.entries)) return as_it_is;
+    // a table of one: the plan reads the chord out of it as number 1
+    var one = sw.inst;
+    one.data[swinst.OFF_DEF_CHORD] = 1;
+    var src: [swmod.CHORDS_CAP]u8 = undefined;
+    @memcpy(src[0..c.entries.len], c.entries);
+    src[c.entries.len] = c.term;
+    var p = insimport.plan(&one, src[0 .. c.entries.len + 1], chords, true, out);
+    if (p.full != null) p.inst = sw.inst; // it lands as it was
+    return p;
 }
 
 // -------------------------------------------------- nothing to paste
@@ -655,7 +635,7 @@ fn mkSw(name: []const u8, row: [3]u8, chord: u8) swinst.SwInstrument {
     return inst;
 }
 
-test "XXXII: S## and W## are one family; the chord stays home and says so" {
+test "XXXIV.3: the chord travels — used where it is, else a free number, else it stays behind" {
     var clip = Clip.init(t.allocator);
     defer clip.deinit();
     // a WF-arp row calling CURCHORD ($7F) with byte $08 = chord 2
@@ -666,29 +646,42 @@ test "XXXII: S## and W## are one family; the chord stays home and says so" {
     try t.expectEqual(Family.sw, clip.family().?);
     try t.expectEqualStrings("arps.swi", clip.held.?.sw.label);
     const sw = &clip.held.?.sw;
-    try t.expectEqual(ChordHere.same, chordHere(sw, &home).?);
-    const other = [_]u8{ 0x00, 0x7F, 0x00, 0x03, 0x07, 0x7F }; // chord 2 = 0 3 7
-    try t.expectEqual(ChordHere.differs, chordHere(sw, &other).?);
-    const none = [_]u8{ 0x00, 0x7F };
-    try t.expectEqual(ChordHere.missing, chordHere(sw, &none).?);
-    // an instrument that never runs the chord names none
+    var out: [swmod.CHORDS_CAP]u8 = undefined;
+
+    // the same song: nothing moves — not even with a twin at a LOWER number
+    const twins = [_]u8{ 0x00, 0x04, 0x07, 0x7F, 0x00, 0x04, 0x07, 0x7F };
+    for ([_][]const u8{ &home, &twins }) |c| {
+        const p = planChord(sw, c, &out);
+        try t.expect(std.meta.eql(inst, p.inst));
+        try t.expectEqual(@as(?[]const u8, null), p.chords);
+        try t.expectEqual(@as(?u8, null), p.chord_dst);
+    }
+    // another song has it under another number: that one is used
+    const theirs = [_]u8{ 0x00, 0x04, 0x07, 0x7F, 0x00, 0x03, 0x07, 0x7F };
+    const used = planChord(sw, &theirs, &out);
+    try t.expect(used.reused and used.chords == null);
+    try t.expectEqual(@as(u8, 1), used.chord_dst.?);
+    try t.expectEqual(@as(u8, 1), used.inst.data[swinst.OFF_DEF_CHORD]);
+    // the song does not have it: the lowest free number, behind what is there
+    const other = [_]u8{ 0x00, 0x03, 0x07, 0x7F };
+    const new = planChord(sw, &other, &out);
+    try t.expect(!new.reused);
+    try t.expectEqual(@as(u8, 2), new.chord_dst.?);
+    try t.expectEqualSlices(u8, &(other ++ [_]u8{ 0x00, 0x04, 0x07, 0x7F }), new.chords.?);
+    // ... and an empty table takes it as chord 1
+    const first = planChord(sw, &.{}, &out);
+    try t.expectEqual(@as(u8, 1), first.chord_dst.?);
+    try t.expectEqualSlices(u8, &.{ 0x00, 0x04, 0x07, 0x7F }, first.chords.?);
+    // all 32 numbers taken: the instrument as it was, and the plan says so
+    var full: [chordedit.MAX_CHORD * 2]u8 = undefined;
+    for (0..chordedit.MAX_CHORD) |i| full[i * 2 ..][0..2].* = .{ 0x01, 0x7F };
+    const none = planChord(sw, &full, &out);
+    try t.expect(none.full != null and none.chords == null);
+    try t.expect(std.meta.eql(inst, none.inst));
+
+    // an instrument that never runs its chord brings none
     const plain = mkSw("plain", .{ 0x81, 0xC8, 0x00 }, 2);
     try clip.copySw(&plain, "", &home);
-    try t.expectEqual(@as(?ChordHere, null), chordHere(&clip.held.?.sw, &home));
-}
-
-test "XXXII: the refusal names the family and the list" {
-    var buf: [128]u8 = undefined;
-    try t.expectEqualStrings(
-        "the clipboard holds a D## patch - paste it on the D## list",
-        wrongList(.dust, true, &buf),
-    );
-    try t.expectEqualStrings(
-        "the clipboard holds an S## or W## SID-Wizard instrument - paste it on the S## or W## list",
-        wrongList(.sw, true, &buf),
-    );
-    try t.expectEqualStrings(
-        "the clipboard holds a K## patch - arm a DUSK slot on the PROJECT page for a K## list",
-        wrongList(.dusk, false, &buf),
-    );
+    try t.expectEqual(@as(?Chord, null), clip.held.?.sw.chord);
+    try t.expect(std.meta.eql(plain, planChord(&clip.held.?.sw, &other, &out).inst));
 }

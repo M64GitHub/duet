@@ -125,7 +125,7 @@ const HEX = "0123456789ABCDEF";
 // ------------------------------------------------------------ the writer
 
 /// The text for `clip` over its cells (`cells[r * clip.chans + c]`, as
-/// `Session.clip_buf` is read). The caller frees it.
+/// `clipitem.Block.cells` is read). The caller frees it.
 pub fn spell(alloc: std.mem.Allocator, clip: patsel.Clip, cells: []const itf.Cell) ![]u8 {
     std.debug.assert(cells.len >= clip.rows * clip.chans);
     const tag = Tag.of(clip.kind, clip.sw);

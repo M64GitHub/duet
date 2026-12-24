@@ -45,7 +45,9 @@ test {
     _ = @import("ui/tempoedit.zig"); // ... and the SWM tempo programs (s80)
     _ = @import("ui/dustedit.zig"); // ... and DUST's patch faces (XIII.b)
     _ = @import("ui/insimport.zig"); // ... and THE IMPORT's picker + chord plan
-    _ = @import("ui/insclip.zig"); // XXXII THE INSTRUMENT CLIPBOARD — the copy it owns, the paste's plan
+    _ = @import("ui/insclip.zig"); // XXXII AN INSTRUMENT, COPIED — the copy it owns, where its samples and its chord land
+    _ = @import("clipfile.zig"); // XXXIV.3 ONE CLIPBOARD — the shared folder: names, rings, two writers at once
+    _ = @import("clipitem.zig"); // ... and what an item holds, as bytes that stay readable
     _ = @import("config.zig"); // XXXIII THE RECENT LIST — newest first, twelve, the prune, the fixture
     _ = @import("ui/filedialog.zig"); // ... and the file dialog: fuzzy + the mode's ext narrowing (s46)
     _ = @import("ui/savereport.zig"); // ... and THE SAVE REPORT's derivation (VIII.5)

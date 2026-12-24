@@ -7,8 +7,8 @@
 //! the app root; every row prints its own chord (the picker is the
 //! discovery road, the keys are the fast road).
 //!
-//! THE INTERNAL CLIPBOARD IS NOT TOUCHED. ALT+C/ALT+P keep their own
-//! buffer (`Session.clip`); these verbs read and write the SYSTEM's,
+//! ALT+C's CLIPBOARD IS NOT TOUCHED. ALT+C/ALT+P keep their own files
+//! (`clipfile.zig`); these verbs read and write the SYSTEM's,
 //! through the text in `sysclip.zig`. A COPY here leaves what ALT+C
 //! copied exactly where it was — the two roads never overlap, which is
 //! what m64 asked for.

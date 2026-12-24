@@ -92,7 +92,7 @@ pub const Dialect = enum {
 
     /// The ColKind whose send bytes this dialect uses (`patedit.duetSend`
     /// forks on it). `.swm` has none — the caller checks first.
-    fn sendKind(self: Dialect) patedit.ColKind {
+    pub fn sendKind(self: Dialect) patedit.ColKind {
         return switch (self) {
             .it => .it,
             .sd, .swm => .sd,
