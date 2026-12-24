@@ -5071,9 +5071,16 @@ fn usageError(what: []const u8) noreturn {
     std.process.exit(2);
 }
 
+/// Standard output, written where it stands. NEVER `File.writer` for it: that one
+/// writes from offset 0 of a file, so `--dump x.swm > f` kept the last instrument
+/// only, and `>>` wrote over what was there (ultimon's request 8; a pipe hid it).
+fn textOut() std.fs.File.Writer {
+    return std.fs.File.stdout().writerStreaming(&.{});
+}
+
 /// --help / -h: the logo masthead (1:1 half-blocks) + the option list.
 fn printHelp(allocator: std.mem.Allocator) !void {
-    var bw = std.fs.File.stdout().writer(&.{});
+    var bw = textOut();
     const w = &bw.interface;
     const color = std.fs.File.stdout().isTty() and
         !std.process.hasNonEmptyEnvVarConstant("NO_COLOR");
@@ -6127,7 +6134,7 @@ fn drawPage(canvas: *canvas_mod.TextCanvas, st: *hud.State, km: *const keymap.Ke
 
 /// SWM module info dump (headless verification vs SID-Wizard's editor).
 fn dumpSwm(sm: *const swmod.SwModule) !void {
-    var bw = std.fs.File.stdout().writer(&.{});
+    var bw = textOut();
     const w = &bw.interface;
     const h = &sm.header;
     try w.print(
@@ -6173,7 +6180,7 @@ fn dumpSwm(sm: *const swmod.SwModule) !void {
 
 /// SWM pattern dump (1-based pattern number like the orderlist).
 fn dumpSwmPattern(sm: *const swmod.SwModule, num: usize) !void {
-    var bw = std.fs.File.stdout().writer(&.{});
+    var bw = textOut();
     const w = &bw.interface;
     if (num == 0 or num > sm.patterns.len) return usageError("pattern number out of range");
     const p = &sm.patterns[num - 1];
@@ -6203,7 +6210,7 @@ fn dumpSwmPattern(sm: *const swmod.SwModule, num: usize) !void {
 /// Text dump of a parsed SID-Wizard instrument (headless verification —
 /// compare against SID-Wizard's own instrument editor display).
 fn dumpSwi(inst: *const swinst.SwInstrument, fname: []const u8) !void {
-    var bw = std.fs.File.stdout().writer(&.{});
+    var bw = textOut();
     const w = &bw.interface;
     const ct = inst.ctrl();
     try w.print("=== {s}  ({s}, {d} bytes)\n", .{ inst.nameTrim(), fname, inst.size });

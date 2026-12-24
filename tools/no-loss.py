@@ -7,7 +7,8 @@
          Every kind over every kind, with a loud old song.
   edit   an edit no undo step carries still counts as unsaved: `^N` asks.
   save   a save that fails leaves every old file as it was, and nothing beside
-         them; links, permissions and pipes stay what they are.
+         them; links, permissions and pipes stay what they are. A text output
+         (`--dump x > f`) arrives whole.
   chip   a module opens on the chip its `X.swm.chip` names, on every road, and
          every save of it keeps that file true, or leaves it alone (XXXIV.2e).
 
@@ -469,6 +470,34 @@ def piped(home):
     return f"{n} writers: /dev/stdout, a file behind it, a named pipe"
 
 
+def texts(home):
+    """A text output lands in a file as it does in a pipe, behind what stands there."""
+    x = Box(home)
+    put(x.dir, "a", OLD["it"] + OLD["swm"])
+    for name in "agogo", "arp-filtupd":
+        shutil.copyfile(os.path.join(pd.ROOT, CORPUS, "swi", name + ".swi"), x.path(name + ".swi"))
+    modes = ["--dump a.swm", "--dump a.it", "--dump-pat 1 a.swm", "--dump-pat 1 a.it", "--help",
+             "--swi-dump agogo.swi arp-filtupd.swi", "--dump-screen a.it", "--dump-screen --page proj a.swm"]
+    for mode in modes:
+        run_ = lambda out: subprocess.run([pd.BIN, *mode.split()], cwd=x.dir, check=True, stdout=out, stderr=subprocess.DEVNULL)  # noqa: E731,B023
+        want = run_(subprocess.PIPE).stdout
+        if len(want) < 200:
+            raise Fail(f"{mode}: {len(want)} bytes through a pipe")
+        for how in "wb", "ab":
+            with open(x.path("out"), "wb") as f:
+                f.write(b"HEAD\n")
+            with open(x.path("out"), how) as f:
+                f.write(b"MORE\n")
+                f.flush()
+                run_(f)
+                run_(f)
+                f.write(b"TAIL\n")
+            got = open(x.path("out"), "rb").read()
+            if got != (b"HEAD\n" if how == "ab" else b"") + b"MORE\n" + want * 2 + b"TAIL\n":
+                raise Fail(f"{mode} {'>>' if how == 'ab' else '>'} out: {len(got)} bytes, not the {len(want)} of the pipe twice and the lines around them")
+    return f"{len(modes)} texts, > and >>"
+
+
 def killed(home):
     """The plug, pulled in the middle: the file is the old one or the new one."""
     x = Box(home)
@@ -865,6 +894,7 @@ CASES |= {
     "save closed folder": (closed_folder,),
     "save link": (linked,),
     "save pipe": (piped,),
+    "save text": (texts,),
     "save kill": (killed,),
 }
 CASES |= {f"chip {f.__name__[5:]}": (f,) for f in (
