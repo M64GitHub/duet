@@ -408,6 +408,9 @@ pub const Song = struct {
     /// a song that arrives later than the container did (the boot
     /// road's `duet proj.zon song.it`).
     it_channels_declared: bool = false,
+    /// The chips that had a model BEFORE the module's were adopted, by bit:
+    /// a `.zon` named it. `takeSwmModels` leaves those alone.
+    swm_named: u8 = 0,
 
     /// A bounce's SHADOW (§ 4.3): the content pointers and the pool's
     /// slice are BORROWED from the source Song; `destroy` frees only
@@ -781,10 +784,32 @@ pub const Song = struct {
     /// default — and every chip above the module's count parks.
     pub fn adoptSwmChips(self: *Song) void {
         const sm = self.sw_module orelse return;
+        self.swm_named = 0;
+        for (self.rig.chips, 0..) |c, i| {
+            if (c.model != null) self.swm_named |= @as(u8, 1) << @intCast(i);
+        }
         self.setRig(self.rig.adoptFileChips(
             sm.chips(),
             @enumFromInt(@intFromEnum(self.sid_model)),
         ));
+    }
+
+    /// XXXIV.2e: what a file beside the module says about its chips, one model
+    /// per chip (the host read it: the library opens no file). It ranks under a
+    /// `.zon` that named the model and over the 8580 a chip is born as. The
+    /// chips that took theirs from here come back by bit, 0 = none.
+    pub fn takeSwmModels(self: *Song, models: []const sidrig.Model) u8 {
+        const sm = self.sw_module orelse return 0;
+        var r = self.rig;
+        var took: u8 = 0;
+        for (r.chips[0..sm.chips()], 0..) |*c, i| {
+            const bit = @as(u8, 1) << @intCast(i);
+            if (i >= models.len or self.swm_named & bit != 0) continue;
+            c.model = models[i];
+            took |= bit;
+        }
+        self.setRig(r);
+        return took;
     }
 
     // ---- the content halves ----
@@ -1333,6 +1358,46 @@ test "song: the shadow copies the by-value parts, shares the pointers, and bare 
     try t.expectEqual(@as(u16, 0), bare.sid_mute);
     try t.expectEqual(@as(f32, 0), bare.room.master.fader.db);
     try t.expect(bare.chords.len == 2); // chords are SONG data, not room
+}
+
+test "XXXIV.2e: a file beside the module fills the chips no .zon named, and only those" {
+    const gpa = t.allocator;
+    const M = sidrig.Model;
+    for (1..5) |n| {
+        const sm = try swmod.createTemplate(gpa, n);
+        const bytes = try @import("sid/swwriter.zig").write(gpa, sm);
+        sm.deinit();
+        defer gpa.free(bytes);
+        const s = try Song.openSwm(gpa, bytes);
+        defer s.destroy();
+        const all = [_]M{ .mos6581, .mos8580, .mos6581, .mos6581 };
+        try t.expectEqual((@as(u8, 1) << @intCast(n)) - 1, s.takeSwmModels(&all));
+        for (s.rig.chips, 0..) |c, i|
+            try t.expectEqual(if (i < n) @as(?M, all[i]) else null, c.model);
+        try t.expectEqual(sid_eng.Model.mos6581, s.sid_model); // the keyboard's chip follows
+        try t.expectEqual(@as(usize, 0), s.sid_chan_count); // ... and no column appears
+    }
+    // a .zon that names chip 1 and not chip 2
+    const sm = try swmod.createTemplate(gpa, 2);
+    const bytes = try @import("sid/swwriter.zig").write(gpa, sm);
+    sm.deinit();
+    defer gpa.free(bytes);
+    var tr = TableResolver{ .it = bytes, .it_name = "x.sws" };
+    const zon =
+        \\.{ .version = 11, .swm = "x.sws",
+        \\   .sids = .{ .{ .model = "8580" }, .{ .pan = -20 } } }
+    ;
+    const s = try Song.open(gpa, zon, .zon, tr.resolver(), null);
+    defer s.destroy();
+    try t.expectEqual(@as(u8, 0b10), s.takeSwmModels(&.{ .mos6581, .mos6581 }));
+    try t.expectEqual(@as(?M, .mos8580), s.rig.chips[0].model);
+    try t.expectEqual(@as(?M, .mos6581), s.rig.chips[1].model);
+    try t.expectEqual(@as(i8, -20), s.rig.chips[1].pan);
+    // no module, nothing to take
+    const none = try Song.create(gpa);
+    defer none.destroy();
+    try t.expectEqual(@as(u8, 0), none.takeSwmModels(&.{.mos6581}));
+    try t.expectEqual(@as(usize, 0), none.rig.activeCount());
 }
 
 test "song: setRig keeps the chip-0 view and the model in step" {

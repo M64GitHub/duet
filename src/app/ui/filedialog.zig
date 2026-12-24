@@ -42,6 +42,7 @@ const movy = @import("movy");
 const theme = @import("theme.zig");
 const hud = @import("hud.zig");
 const config = @import("../config.zig");
+const chipfile = @import("../chipfile.zig"); // XXXIV.2e: a module's `.chip` is overwritten with it
 const widgets = @import("widgets.zig");
 const patedit = @import("patedit.zig"); // the piano's note math (audition pitch)
 const itf = duet.it.format; // noteText
@@ -237,10 +238,16 @@ pub const FileDialog = struct {
     }
 
     /// Every file a save in this context writes, by extension: a project is
-    /// its `.zon`, its `.it` and a co-play's module.
-    fn files(self: *const FileDialog, buf: *[3][]const u8) []const []const u8 {
-        buf.* = .{ self.saveExt(), ".it", self.swm_ext };
-        return buf[0..if (self.ctx != .project) 1 else if (self.with_module) 3 else 2];
+    /// its `.zon`, its `.it` and a co-play's module, and a module has its chip
+    /// file (`chip` holds that one's name).
+    fn files(self: *const FileDialog, buf: *[4][]const u8, chip: *[16]u8) []const []const u8 {
+        const of = std.fmt.bufPrint(chip, "{s}" ++ chipfile.EXT, .{self.swm_ext}) catch unreachable;
+        if (self.ctx == .swm) {
+            buf[0..2].* = .{ self.swm_ext, of };
+            return buf[0..2];
+        }
+        buf.* = .{ self.saveExt(), ".it", self.swm_ext, of };
+        return buf[0..if (self.ctx != .project) 1 else if (self.with_module) 4 else 2];
     }
 
     pub fn close(self: *FileDialog) void {
@@ -644,13 +651,15 @@ pub const FileDialog = struct {
         }) catch return .none;
         if (!was_armed) {
             const stem = joined[0 .. joined.len - want_ext.len];
-            var there: [3][]const u8 = undefined;
+            var there: [4][]const u8 = undefined;
             var n: usize = 0;
-            var fbuf: [3][]const u8 = undefined;
-            for (self.files(&fbuf)) |x| {
+            var fbuf: [4][]const u8 = undefined;
+            var cbuf: [16]u8 = undefined;
+            for (self.files(&fbuf, &cbuf)) |x| {
                 var pb: [std.fs.max_path_bytes]u8 = undefined;
                 const path = std.fmt.bufPrint(&pb, "{s}{s}", .{ stem, x }) catch continue;
                 std.fs.cwd().access(path, .{}) catch continue;
+                if (std.mem.endsWith(u8, x, chipfile.EXT) and !chipfile.lies(path)) continue;
                 there[n] = x;
                 n += 1;
             }

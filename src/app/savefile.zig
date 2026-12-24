@@ -19,8 +19,8 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
-/// A project's `.swm`, `.it` and `.zon`.
-const MAX = 3;
+/// A project's `.swm`, `.swm.chip`, `.it` and `.zon`.
+const MAX = 4;
 
 /// A file a dead DUET left beside a song is older than this; a younger one
 /// may be another DUET's, being written.

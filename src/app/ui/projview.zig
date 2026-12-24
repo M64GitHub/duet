@@ -1046,7 +1046,7 @@ fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize, syn_n: u
             }) catch ""
         else
             std.fmt.bufPrint(buf, "{d} SID{s} from {s}" ++ DOT ++ "{d} SW tracks, ins cap {d}" ++
-                DOT ++ "MODEL and PAN are DUET's own, saved in the .zon", .{
+                DOT ++ "MODEL: .chip file" ++ DOT ++ "PAN: not saved", .{
                 cn, plural(cn), src, cn * sidrig.VOICES, swInstCap(cn),
             }) catch "";
         putJoined(c, X + 2, y0 + cn + 1, s, theme.text_dim);

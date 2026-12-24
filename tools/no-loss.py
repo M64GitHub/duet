@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""NO WORK IS LOST (XXXIV.2d1). Three laws, each through the real keys:
+"""NO WORK IS LOST (XXXIV.2d1). Four laws, each through the real keys:
 
   open   a song opened over another one IS the session `duet <that song>`:
          every page reads the same, `^Z` has nothing, `^S` writes that song's
@@ -8,6 +8,8 @@
   edit   an edit no undo step carries still counts as unsaved: `^N` asks.
   save   a save that fails leaves every old file as it was, and nothing beside
          them; links, permissions and pipes stay what they are.
+  chip   a module opens on the chip its `X.swm.chip` names, on every road, and
+         every save of it keeps that file true, or leaves it alone (XXXIV.2e).
 
   python3 tools/no-loss.py              # every case, under a minute; exit 0 = all pass
   python3 tools/no-loss.py --only save
@@ -496,6 +498,349 @@ def killed(home):
     return f"120 kills: {sum(seen.values())} after the swap, {left} in the middle of the write, the rest before it"
 
 
+# ------------------------------------------------------------------- chip
+
+A, B = "6581", "8580"
+TUNES = [(SWM + "clear-sky.swm", ".swm"), (SWM + "childhood.sws", ".sws"),
+         (CORPUS + "swm/thizizda.swt", ".swt"), (CORPUS + "swm/4sid-example.swq", ".swq")]
+TOP = "f12 " + "up " * 9
+MODEL = TOP + "down " * 7  # the switch of SID 1 ...
+MODEL_IT = MODEL + "left "  # ... on the page of a song with an .it, where the way down ends on PAN
+SAVE_AS, SWM_AS = TOP + "down " * 4 + "right right enter", TOP + "down " * 4 + "right right right enter"
+EXPORT = TOP + "down " * 5 + "right enter"
+
+
+def chip_file(b, name, text):
+    """The file beside `name`; None = none."""
+    if text is None:
+        if os.path.exists(b.path(name + ".chip")):
+            os.remove(b.path(name + ".chip"))
+    else:
+        with open(b.path(name + ".chip"), "wb") as f:
+            f.write(text.encode())
+
+
+def chip_is(b, name, text):
+    try:
+        got = open(b.path(name + ".chip"), "rb").read().decode()
+    except FileNotFoundError:
+        got = None
+    if got != text:
+        raise Fail(f"{name}.chip holds {got!r}, not {text!r}")
+
+
+def shown(b, *args):
+    """The chips the PROJECT page shows, and what stderr said."""
+    p = subprocess.run([pd.BIN, "--dump-screen", "--page", "proj", *args], cwd=b.dir, capture_output=True, text=True, check=True)
+    return re.findall(r"\[ (6581|8580) \]", p.stdout), p.stderr.strip()
+
+
+def want(got, chips, what):
+    if got != chips:
+        raise Fail(f"{what}: the page shows {got}, not {chips}")
+
+
+def zon_of(b, name, swm, *models, it=None):
+    sids = ".sids = .{ " + ", ".join(f'.{{ .model = "{m}" }}' for m in models) + " }," if models else ""
+    song = f'.it = "{it}", ' if it else ""
+    with open(b.path(name), "w") as f:
+        f.write(f'.{{ .version = 11, .name = "p", {song}.swm = "{swm}", {sids} }}\n')
+
+
+def chip_order(home):
+    """--sid-model, a .zon that names the model, the file, 8580: every pair."""
+    x, n = Box(home), 0
+    put(x.dir, "a", TUNES[:1])
+    put(x.dir, "s", OLD["it"])
+    for typed in None, A, B:
+        flag = ["--sid-model", typed] if typed else []
+        for text in None, A, B:
+            chip_file(x, "a.swm", text)
+            for args in ["a.swm"], ["s.it", "a.swm"]:
+                want(shown(x, *flag, *args)[0], [typed or text or B], f"{flag} {args} .chip {text}")
+                n += 1
+            for named in None, A, B:
+                for it in None, "s.it":
+                    zon_of(x, "p.zon", "a.swm", *[named] if named else [], it=it)
+                    want(shown(x, *flag, "p.zon")[0], [typed or named or text or B], f"{flag} .zon {named} {it} .chip {text}")
+                    n += 1
+    # a .zon that names one of two: the file fills the other
+    put(x.dir, "b", TUNES[1:2])
+    chip_file(x, "b.sws", f"{A} {A}")
+    zon_of(x, "q.zon", "b.sws", B)
+    want(shown(x, "q.zon")[0], [B, A], "a .zon that names SID 1 only")
+    return f"{n + 1} ways"
+
+
+def chip_lines(home):
+    """1 to 4 chips, 1 to 4 values, and every odd file."""
+    x, n = Box(home), 0
+    put(x.dir, "a", TUNES)
+    for k, (_, ext) in enumerate(TUNES, 1):
+        name = "a" + ext
+        for vals in [A], [B], [A, B], [B, A], [A, B, A], [B, B, A, A]:
+            chip_file(x, name, " ".join(vals) + "\n")
+            got, err = shown(x, name)
+            want(got, [vals[min(i, len(vals) - 1)] for i in range(k)], f"{name} {vals}")
+            if err:
+                raise Fail(f"{name} {vals}: {err}")
+            n += 1
+    for text, chips, says in [
+        (A, [A, A], ""), (f"  {A}\t{B} \r\n", [A, B], ""), (f"{A}\r\n", [A, A], ""),
+        ("6582\n", [B, B], 'SID 8580: "6582" in a.sws.chip is no SID DUET knows'),
+        (f"{A} MOS{A}\n", [A, B], 'SID 6581 8580: "MOS6581" in a.sws.chip is no SID DUET knows'),
+        ("\x1b[2J\n", [B, B], 'SID 8580: "?[2J" in a.sws.chip is no SID DUET knows'),
+        ("", [B, B], "SID 8580: a.sws.chip is empty"), (None, [B, B], ""),
+    ]:
+        chip_file(x, "a.sws", text)
+        got, err = shown(x, "a.sws")
+        want(got, chips, f"{text!r}")
+        if err != says:
+            raise Fail(f"{text!r}: said {err!r}")
+        n += 1
+    chip_file(x, "a.sws", A)
+    os.chmod(x.path("a.sws.chip"), 0)
+    if shown(x, "a.sws") != ([B, B], "SID 8580: a.sws.chip cannot be read"):
+        raise Fail("a file nobody may read")
+    chip_file(x, "a.sws", None)
+    os.mkdir(x.path("a.sws.chip"))
+    if shown(x, "a.sws") != ([B, B], ""):
+        raise Fail("a folder of that name counts")
+    return f"{n + 2} files"
+
+
+def chip_render(home):
+    x = Box(home)
+    put(x.dir, "a", TUNES[:2])
+
+    def wav(*args):
+        r = subprocess.run([pd.BIN, "--render", "o.wav", "--seconds", "4", *args], cwd=x.dir, capture_output=True, text=True, check=True)
+        return open(x.path("o.wav"), "rb").read(), r.stderr
+    plain, typed = wav("a.swm")[0], wav("--sid-model", A, "a.swm")[0]
+    chip_file(x, "a.swm", A + "\n")
+    if plain == typed or wav("a.swm")[0] != typed or wav("--sid-model", B, "a.swm")[0] != plain:
+        raise Fail("a.swm: not the bytes of --sid-model")
+    chip_file(x, "a.swm", "?")
+    bad, said = wav("a.swm")
+    if bad != plain or 'SID 8580: "?" in a.swm.chip is no SID DUET knows' not in said:
+        raise Fail(f"an unknown value: {said}")
+    zon_of(x, "p.zon", "a.sws", A, B)
+    mixed = wav("p.zon")[0]
+    chip_file(x, "a.sws", f"{A} {B}\n")
+    if wav("a.sws")[0] != mixed or mixed == wav("--sid-model", A, "a.sws")[0]:
+        raise Fail("a.sws: not the bytes of a .zon that names both")
+    return "6581, unknown, 6581 8580"
+
+
+def chip_open(home):
+    """Every way in says where the chip came from, and the sound is not NEW's."""
+    x = Box(home)
+    put(x.dir, "a", TUNES[:2])
+    put(x.dir, "s", OLD["it"])
+    chip_file(x, "a.swm", A + "\n")
+    chip_file(x, "a.sws", f"{A} {B}\n")
+    zon_of(x, "p.zon", "a.sws")
+    with open(x.path("list"), "w") as f:
+        f.write(os.path.realpath(x.path("a.swm")) + "\n")
+    was = tree(x.dir)
+    d = x.duet("--recent-list", x.path("list"), "a.swm")
+    d.see(r"OPENED a\.swm - SID 6581 \(\.chip\)")
+    d.keys("f12").see(r"\[ 6581 \]", None)
+    d.keys("f2 ^n").see(r"NEW SONG")  # nothing unsaved; and NEW is an 8580
+    d.keys("f12").see(r"\[ 8580 \]", None)
+    open_(d, "a.sws")
+    d.see(r"OPENED a\.sws - SID 6581 8580 \(\.chip\)")
+    d.keys(TOP + "down " * 4 + "enter").pump(0.2)
+    d.keys("down enter").see(r"OPENED a\.swm - SID 6581 \(\.chip\)")
+    open_(d, "p.zon")
+    d.see(r"OPENED p\.zon - SID 6581 8580 \(\.chip\)")
+    open_(d, "s.it")
+    d.see(r"OPENED s\.it - the SID module half was released")
+    d.keys(TOP + "down " * 3 + "right " * 4 + "enter").pump(0.2)
+    d.keys("a . s w s enter").see(r"CO-PLAY: a\.sws added - SID 6581 8580 \(\.chip\)")
+    want(re.findall(r"\[ (6581|8580) \]", "\n".join(d.keys("f12").rows())), [A, B], "+ CO-PLAY")
+    d.quit()
+    chip_file(x, "a.swm", "6582")
+    d = x.duet("a.swm")
+    d.see(r'OPENED a\.swm - SID 8580: "6582" in a\.swm\.chip is no SID DUET knows')
+    d.quit()
+    chip_file(x, "a.swm", A + "\n")
+    d = x.duet("--sid-model", B, "s.it")  # typed: it outranks the file, later too
+    d.keys(TOP + "down " * 3 + "right " * 4 + "enter").pump(0.2)
+    d.keys("a . s w m enter").see(r"CO-PLAY: a\.swm added - the IT song")
+    d.keys("f12").see(r"\[ 8580 \]", None)
+    open_(d, "a.sws")
+    want(re.findall(r"\[ (6581|8580) \]", "\n".join(d.keys("f12").rows())), [B, B], "--sid-model, then ^O")
+    x.same(was)
+    return "start, NEW, ^O, RECENT, .zon, + CO-PLAY, unknown, typed"
+
+
+def chip_save(home):
+    """`^S`: made for a 6581, kept true, never touched when it says the same."""
+    x = Box(home)
+    put(x.dir, "a", TUNES[:2])
+    swm, sws = (open(x.path(f), "rb").read() for f in ("a.swm", "a.sws"))
+    d = x.duet("a.swm")
+    d.keys("^s").see(r"SAVED a\.swm(?! \+)")
+    chip_is(x, "a.swm", None)
+    d.keys(MODEL + "enter").see(r"SID 1: MOS 6581 - SAVE keeps it in a \.chip file")
+    asked(d.keys("^n"))
+    d.keys("^s").see(r"SAVED a\.swm \+ a\.swm\.chip")
+    chip_is(x, "a.swm", A + "\n")
+    d.keys("^n").see(r"NEW SONG")
+    open_(d, "a.swm")
+    d.keys(MODEL + "enter").see(r"SID 1: MOS 8580")
+    d.keys("^s").see(r"SAVED a\.swm \+ a\.swm\.chip")
+    chip_is(x, "a.swm", B + "\n")
+    d.quit()
+    for text in A + "\n", f" {A} \r\n", A, B, "6582", "":  # open, ^S: the same two files
+        chip_file(x, "a.swm", text)
+        d = x.duet("a.swm")
+        d.keys("^s").see(r"SAVED a\.swm(?! \+)")
+        d.pump(0.1)
+        chip_is(x, "a.swm", text)
+        d.quit()
+    d = x.duet("--sid-model", A, "a.swm")  # the page shows it, so the file says it
+    d.keys("^s").see(r"SAVED a\.swm \+ a\.swm\.chip")
+    chip_is(x, "a.swm", A + "\n")
+    open_(d, "a.sws")
+    d.keys("^s").see(r"SAVED a\.sws \+ a\.sws\.chip")
+    chip_is(x, "a.sws", A + "\n")
+    d.keys(MODEL + "down enter").see(r"SID 2: MOS 8580")
+    d.keys("^s").see(r"SAVED a\.sws \+ a\.sws\.chip")
+    chip_is(x, "a.sws", f"{A} {B}\n")
+    if (open(x.path("a.swm"), "rb").read(), open(x.path("a.sws"), "rb").read()) != (swm, sws):
+        raise Fail("the module's own bytes moved")
+    return "6581, 8580, mixed, six spellings"
+
+
+def chip_over(home):
+    """SAVE AS over a tune with the other chip, and under a new name."""
+    x = Box(home)
+    put(x.dir, "a", TUNES[:1])
+    put(x.dir, "victim", OLD["swm"])
+    chip_file(x, "a.swm", A + "\n")
+    chip_file(x, "victim.swm", B + "\n")
+    d = x.duet("a.swm")
+    d.keys(SAVE_AS + " bksp f r e s h enter").see(r"SAVED fresh\.swm \+ fresh\.swm\.chip")
+    chip_is(x, "fresh.swm", A + "\n")
+    d.keys(SAVE_AS + " " + "bksp " * 5 + "v i c t i m enter")
+    d.see(r"victim\.swm \+ \.swm\.chip EXIST - ENTER overwrites", None)
+    chip_is(x, "victim.swm", B + "\n")
+    d.keys("enter").see(r"SAVED victim\.swm \+ victim\.swm\.chip")
+    chip_is(x, "victim.swm", A + "\n")
+    d.keys(MODEL + "enter").see(r"MOS 8580")  # ... and an 8580 over a 6581
+    d.keys(SAVE_AS + " " + "bksp " * 6 + "f r e s h enter enter").see(r"SAVED fresh\.swm \+ fresh\.swm\.chip")
+    chip_is(x, "fresh.swm", B + "\n")
+    d.keys(SAVE_AS + " " + "bksp " * 5 + "n o n e enter").see(r"SAVED none\.swm(?! \+)")
+    chip_is(x, "none.swm", None)
+    chip_is(x, "a.swm", A + "\n")
+    return "new, over an 8580, over a 6581, none for an 8580"
+
+
+def chip_project(home):
+    """A .zon that names the models makes no file, and keeps one that lies there."""
+    x = Box(home)
+    put(x.dir, "p", OLD["duo"])
+    d = x.duet("p.zon")
+    d.keys(MODEL_IT + "enter").see(r"SID 1: MOS 6581 - SAVE keeps it in the \.zon")
+    d.keys("^s").see(r"SAVED p\.zon \+ p\.it \+ p\.swm(?! \+)")
+    chip_is(x, "p.swm", None)
+    chip_file(x, "p.swm", B + "\n")  # an old one: true again
+    d.keys("^s").see(r"SAVED p\.zon \+ p\.it \+ p\.swm \+ p\.swm\.chip")
+    chip_is(x, "p.swm", A + "\n")
+    want(shown(x, "p.swm")[0], [A], "the module opened alone")
+    # ... the module under a name of its own is a tune like any other
+    d.keys(SWM_AS + " bksp q enter").see(r"SAVED q\.swm \+ q\.swm\.chip - project points here")
+    chip_is(x, "q.swm", A + "\n")
+    d.quit()
+    # another tune lies where the project saves: the question names its file too
+    put(x.dir, "m", TUNES[:1])
+    put(x.dir, "z", OLD["it"])
+    zon_of(x, "z.zon", "m.swm", A, it="z.it")
+    put(x.dir, "z", OLD["swm"])
+    chip_file(x, "z.swm", B + "\n")
+    d = x.duet("z.zon")
+    d.keys("^s").see(r"OVERWRITE z\.swm \+ z\.swm\.chip\?", None)
+    chip_is(x, "z.swm", B + "\n")
+    d.keys("esc")
+    d.quit()
+    # a .zon with only a module names no model: the file does
+    zon_of(x, "o.zon", "m.swm")
+    d = x.duet("o.zon")
+    d.keys(MODEL + "enter").see(r"MOS 6581")
+    d.keys("^s").see(r"SAVED o\.zon \+ o\.swm \+ o\.swm\.chip")
+    chip_is(x, "o.swm", A + "\n")
+    chip_is(x, "m.swm", None)
+    want(shown(x, "o.zon")[0], [A], "o.zon")
+    return "co-play, SAVE SWM AS, a stranger, only a module"
+
+
+def chip_export(home):
+    """EXPORT SID: the rig's live chips, in order. The command line writes one file."""
+    x = Box(home)
+    put(x.dir, "p", OLD["zon"])
+    n = len(shown(x, "p.zon")[0])
+    out = "e" + [ext for _, ext in TUNES][n - 1]
+    d = x.duet("p.zon")
+    chips = shown(x, "p.zon")[0]
+    said = lambda more: rf"exported {re.escape(out)}{more} - "  # noqa: E731
+    line = lambda c: (c[0] if len(set(c)) == 1 else " ".join(c)) + "\n"  # noqa: E731
+    for i in range(2):
+        made = chips != [B] * n
+        there = os.path.exists(x.path(out + ".chip"))
+        d.keys(EXPORT + " " + "bksp e enter" + (" enter" if i else ""))
+        d.see(said(rf" \+ {re.escape(out)}\.chip" if made or there else ""))
+        chip_is(x, out, line(chips) if made or there else None)
+        want(shown(x, out)[0], chips, "the export opened")
+        # the switch: 8580 > 6581 > off > 8580
+        if chips[0] == A:
+            d.keys(MODEL_IT + "enter enter").see(r"SID 1")
+        else:
+            d.keys(MODEL_IT + "enter").see(r"SID 1")
+        chips[0] = B if chips[0] == A else A
+    # SID 2 stays off: the module's second chip is the rig's third
+    if chips[0] == B:
+        d.keys(MODEL_IT + "enter").see(r"SID 1")
+    d.keys(MODEL_IT + "down down enter").see(r"SID 3 ON")
+    d.keys(EXPORT + " bksp g enter").see(r"exported g\.sws \+ g\.sws\.chip - ")
+    chip_is(x, "g.sws", f"{A} {B}\n")
+    d.quit()
+    subprocess.run([pd.BIN, "--export-swm", x.path("cli" + out[1:]), "p.zon"], cwd=x.dir, check=True, capture_output=True)
+    subprocess.run([pd.BIN, "--sid-model", A, "--resave", x.path("re" + out[1:]), out], cwd=x.dir, check=True, capture_output=True)
+    chip_is(x, "cli" + out[1:], None)
+    chip_is(x, "re" + out[1:], None)
+    return "one chip twice, then SID 1 and 3"
+
+
+def chip_fails(home):
+    """All files or none: whichever of the two cannot be written."""
+    x = Box(home)
+    put(x.dir, "a", TUNES[:1])
+    chip_file(x, "a.swm", B + "\n")
+    d = x.duet("a.swm")
+    d.keys("up f2 right 0 2 " + MODEL + "enter").see(r"MOS 6581")
+    was = tree(x.dir)
+    for f in "a.swm.chip", "a.swm":
+        os.chmod(x.path(f), 0o444)
+        d.keys("^s").see(rf"SWM SAVE FAILED: {re.escape(f)}: no write permission - nothing changed")
+        d.pump(0.1)
+        x.same(was)
+        os.chmod(x.path(f), 0o644)
+    chip_file(x, "a.swm", None)
+    os.mkdir(x.path("a.swm.chip"))
+    d.keys("^s").see(r"SWM SAVE FAILED: a\.swm\.chip: a folder has that name - nothing changed")
+    if open(x.path("a.swm"), "rb").read() != was["a.swm"]:
+        raise Fail("a.swm was written")
+    asked(d.keys("^n"))
+    os.rmdir(x.path("a.swm.chip"))
+    d.keys("^s").see(r"SAVED a\.swm \+ a\.swm\.chip")
+    chip_is(x, "a.swm", A + "\n")
+    if open(x.path("a.swm"), "rb").read() == was["a.swm"]:
+        raise Fail("the edit is not in a.swm")
+    return "read-only file, read-only module, a folder; then both"
+
+
 CASES = {f"open {o} > {n}": (opened, o, n) for o in OLD for n in NEW}
 CASES |= {
     "open stale block": (stale, "f2 alt+b down alt+q"),
@@ -522,6 +867,8 @@ CASES |= {
     "save pipe": (piped,),
     "save kill": (killed,),
 }
+CASES |= {f"chip {f.__name__[5:]}": (f,) for f in (
+    chip_order, chip_lines, chip_render, chip_open, chip_save, chip_over, chip_project, chip_export, chip_fails)}
 
 
 def run(name):

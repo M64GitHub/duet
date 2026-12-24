@@ -282,19 +282,13 @@ fn exists(p: []const u8) bool {
 }
 
 // ------------------------------------------------------ the file writers
-// The three format writers return BYTES (the library's law); the app
-// puts them on disk. Moved from it/writer.zig, swwriter.zig,
-// swiwriter.zig — the `write` twins stayed. An old file goes only when the
+// The format writers return BYTES (the library's law); the app puts them
+// on disk (a `.swm` has its chip file beside it, so main.zig saves it).
+// Moved from it/writer.zig and swiwriter.zig — the `write` twins stayed. An old file goes only when the
 // new one is complete (savefile.zig).
 
 pub fn writeItFile(gpa: std.mem.Allocator, mod: *const duet.it.format.Module, path: []const u8) !void {
     const bytes = try duet.it.writer.write(gpa, mod);
-    defer gpa.free(bytes);
-    try savefile.one(gpa, path, bytes);
-}
-
-pub fn writeSwmFile(gpa: std.mem.Allocator, mod: *const duet.sid.swmod.SwModule, path: []const u8) !void {
-    const bytes = try duet.sid.swwriter.write(gpa, mod);
     defer gpa.free(bytes);
     try savefile.one(gpa, path, bytes);
 }
