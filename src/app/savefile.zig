@@ -18,6 +18,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const Mark = @import("seen.zig").Mark;
 
 /// A project's `.swm`, `.swm.chip`, `.it` and `.zon`.
 const MAX = 4;
@@ -115,6 +116,15 @@ pub const Save = struct {
             f.tmp = null;
             self.touched = true;
         };
+    }
+
+    /// What this save, committed, has put into `path`; null = that file is not
+    /// one of its own.
+    pub fn wrote(self: *const Save, path: []const u8) ?Mark {
+        for (self.files[0..self.n]) |f| {
+            if (std.mem.eql(u8, f.name, std.fs.path.basename(path))) return Mark.of(f.bytes orelse return null);
+        }
+        return null;
     }
 
     fn straight(self: *Save, f: *const File) !void {
@@ -345,6 +355,8 @@ test "a project that cannot write one of its files writes none" {
         defer save.deinit();
         try save.add(try b.path("p.swm"), "a module that was not there");
         try save.add(try b.path("p.it"), "new song");
+        try t.expectEqual(Mark.of("new song"), save.wrote("elsewhere/p.it").?);
+        try t.expectEqual(null, save.wrote(try b.path("p.zon")));
         try b.count(4);
         try t.expectError(error.AccessDenied, save.add(try b.path("p.zon"), "new project"));
         try t.expectEqualStrings("p.zon", save.failed);

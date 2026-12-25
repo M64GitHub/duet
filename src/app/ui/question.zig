@@ -5,7 +5,9 @@
 //!   UNSAVED CHANGES           SAVE / DON'T SAVE / CANCEL   a quit, a NEW, an OPEN
 //!   DROP 60minuteman.swm?     YES / NO                     always: there is no ^Z for it
 //!   OVERWRITE dust-cloud.it?  YES / NO                     a plain ^S over a file that
-//!                                                          is not this song's
+//!                                                          is not this song's, or that
+//!                                                          something else has changed:
+//!                                                          then one line says so
 //!
 //! It opens on the answer that keeps everything, and ESC is that answer.
 //! `Y` and `N` answer the YES / NO ones; UNSAVED CHANGES has no letters, so
@@ -47,18 +49,23 @@ pub const Question = struct {
     unsaved: bool,
     /// the song's name, or what the YES would take; ours, like `next`
     name: []const u8,
+    /// one line under the title, "" = none; ours too
+    why: []const u8,
     sel: usize,
     /// a letter or ENTER waits a moment before it counts: see `typed`
     due: ?Answer = null,
     typed_at: u64,
 
-    pub fn init(gpa: std.mem.Allocator, next: Next, unsaved: bool, name: []const u8, frame: u64) !Question {
+    pub fn init(gpa: std.mem.Allocator, next: Next, unsaved: bool, name: []const u8, why: []const u8, frame: u64) !Question {
         const mine = try next.dupe(gpa);
         errdefer mine.free(gpa);
+        const its_name = try gpa.dupe(u8, name);
+        errdefer gpa.free(its_name);
         return .{
             .next = mine,
             .unsaved = unsaved,
-            .name = try gpa.dupe(u8, name),
+            .name = its_name,
+            .why = try gpa.dupe(u8, why),
             .sel = if (unsaved) 2 else 1,
             // the key that asked is text as well, but only its own frame's keys
             // can have come with it
@@ -69,6 +76,7 @@ pub const Question = struct {
     pub fn deinit(self: *Question, gpa: std.mem.Allocator) void {
         self.next.free(gpa);
         gpa.free(self.name);
+        gpa.free(self.why);
     }
 
     fn labels(self: *const Question) []const []const u8 {
@@ -128,8 +136,8 @@ pub const Question = struct {
 
     pub fn rect(self: *const Question, cw: usize, ch: usize) Rect {
         var tb: [256]u8 = undefined;
-        const w: usize = if (self.unsaved) 54 else @max(40, width(self.titleOf(&tb)) + 6);
-        const h: usize = if (self.unsaved) 9 else 7;
+        const w: usize = if (self.unsaved) 54 else @max(40, width(self.titleOf(&tb)) + 6, width(self.why) + 8);
+        const h: usize = if (self.unsaved) 9 else if (self.why.len > 0) 8 else 7;
         return .{ .x0 = (cw -| w) / 2, .y0 = (ch -| h) / 2, .w = w, .h = h };
     }
 
@@ -145,6 +153,9 @@ pub const Question = struct {
             var sb: [256]u8 = undefined;
             text(c, r.x0 + 4, y, self.then(&sb, r.w - 8), theme.text_dim, theme.bg);
             y += 2;
+        } else if (self.why.len > 0) {
+            text(c, r.x0 + 4, y - 1, self.why, theme.text, theme.bg);
+            y += 1;
         }
         var total: usize = 3 * (self.labels().len - 1);
         for (self.labels()) |l| total += l.len + 4;
@@ -180,6 +191,16 @@ pub const Question = struct {
         };
     }
 };
+
+/// Why an OVERWRITE is asked: `names`, `n` files, are not what they were when
+/// DUET last read or wrote them. `all` = they are every file the title names.
+pub fn changedLine(buf: *[256]u8, names: []const u8, n: usize, all: bool) []const u8 {
+    var nb: [4 * Question.NAME_W]u8 = undefined;
+    return std.fmt.bufPrint(buf, "{s} changed on disk since you opened {s}", .{
+        if (!all) fit(&nb, names, 32) else if (n == 1) "it" else "they",
+        if (n == 1) "it" else "them",
+    }) catch "changed on disk since you opened it";
+}
 
 /// A name in `max` cells: the middle goes when it is longer, the end — what
 /// kind of file it is — stays. What is no text is shown by its bytes' count.
@@ -221,7 +242,7 @@ fn text(c: *TextCanvas, x: usize, y: usize, s: []const u8, fg: theme.Rgb, bg: th
 const t = std.testing;
 
 fn ask(next: Next, unsaved: bool, name: []const u8) !Question {
-    return Question.init(t.allocator, next, unsaved, name, 100);
+    return Question.init(t.allocator, next, unsaved, name, "", 100);
 }
 
 /// One key alone, and the frames after it.
@@ -317,6 +338,41 @@ test "XXXIV.2d2: it fits 80x24, whatever the file is called" {
             try t.expectEqual('╮', c.cells[r.y0 * 80 + r.x0 + r.w - 1].ch);
         };
     }
+    // ... and with the longest reason there is
+    for (names) |name| for ([_]usize{ 1, 3 }) |n| for ([_]bool{ false, true }) |all| {
+        var wb: [256]u8 = undefined;
+        var q = try Question.init(t.allocator, .save, false, name, changedLine(&wb, name, n, all), 100);
+        defer q.deinit(t.allocator);
+        c.clear();
+        q.draw(&c);
+        const r = q.rect(80, 24);
+        try t.expect(r.x0 > 0 and r.x0 + r.w < 80);
+        try t.expect(width(q.why) + 8 <= r.w);
+        for (r.y0 + 1..r.y0 + r.h - 1) |y|
+            try t.expectEqual('│', c.cells[y * 80 + r.x0 + r.w - 1].ch);
+    };
+}
+
+test "XXXIV.2f: the reason says which files changed, and that it is one or more" {
+    var b: [256]u8 = undefined;
+    try t.expectEqualStrings("it changed on disk since you opened it", changedLine(&b, "a.swm", 1, true));
+    try t.expectEqualStrings("they changed on disk since you opened them", changedLine(&b, "p.it + p.swm", 2, true));
+    // another song's file is in the title too: name the one that changed
+    try t.expectEqualStrings("p.swm changed on disk since you opened it", changedLine(&b, "p.swm", 1, false));
+    try t.expectEqualStrings("p.zon + p.swm changed on disk since you opened them", changedLine(&b, "p.zon + p.swm", 2, false));
+
+    // the title, the reason, the answers: a row each, and NO is selected
+    var c = try TextCanvas.init(t.allocator, 80, 24);
+    defer c.deinit();
+    var q = try Question.init(t.allocator, .save, false, "a.swm", changedLine(&b, "a.swm", 1, true), 100);
+    defer q.deinit(t.allocator);
+    q.draw(&c);
+    const shown = try c.dumpAlloc(t.allocator);
+    defer t.allocator.free(shown);
+    var at: usize = 0;
+    for ([_][]const u8{ " OVERWRITE a.swm? ", "it changed on disk since you opened it", "YES", "NO" }) |want|
+        at = std.mem.indexOfPos(u8, shown, at, want) orelse return error.TestExpectedEqual;
+    try t.expectEqual(.no, press(&q, .enter, 200).?);
 }
 
 test "XXXIV.2d2: the words" {

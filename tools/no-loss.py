@@ -775,8 +775,9 @@ def chip_project(home):
     d.keys(MODEL_IT + "enter").see(r"SID 1: MOS 6581 - SAVE keeps it in the \.zon")
     d.keys("^s").see(r"SAVED p\.zon \+ p\.it \+ p\.swm(?! \+)")
     chip_is(x, "p.swm", None)
-    chip_file(x, "p.swm", B + "\n")  # an old one: true again
-    d.keys("^s").see(r"SAVED p\.zon \+ p\.it \+ p\.swm \+ p\.swm\.chip")
+    chip_file(x, "p.swm", B + "\n")  # one that says otherwise: true again, once he allows it
+    d.keys("^s").see(r"OVERWRITE p\.swm\.chip\?", None)
+    d.keys("y").see(r"SAVED p\.zon \+ p\.it \+ p\.swm \+ p\.swm\.chip")
     chip_is(x, "p.swm", A + "\n")
     want(shown(x, "p.swm")[0], [A], "the module opened alone")
     # ... the module under a name of its own is a tune like any other

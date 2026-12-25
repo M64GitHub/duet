@@ -14,6 +14,7 @@
 const std = @import("std");
 const duet = @import("duet");
 const Save = @import("savefile.zig").Save;
+const Mark = @import("seen.zig").Mark;
 
 pub const Model = duet.sid.rig.Model;
 pub const MAX = duet.sid.rig.MAX_SIDS;
@@ -75,6 +76,13 @@ pub fn read(buf: *Line, swm_path: []const u8) !?Chips {
     const f = try std.fs.cwd().openFile(path, .{});
     defer f.close();
     return parse(buf[0..try f.readAll(buf)]);
+}
+
+/// The file beside `swm_path`, all of it, for the save that must know whether
+/// something else has changed it; null = there is none.
+pub fn mark(swm_path: []const u8) ?Mark {
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    return Mark.at(std.fmt.bufPrint(&pb, "{s}" ++ EXT, .{swm_path}) catch return null);
 }
 
 /// Does a save of the module at `swm_path`, whose chips are `now`, write its
