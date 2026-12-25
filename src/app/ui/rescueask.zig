@@ -162,8 +162,9 @@ pub const Offer = struct {
         }
         if (self.n > ROWS) c.putStr(r.x0 + 3, r.y0 + r.h - 1, std.fmt.bufPrint(&b, " {d} of {d} ", .{ self.at + 1, self.n }) catch "", theme.text_dim, theme.header_bg);
         const y = r.y0 + 3 + self.rows();
-        c.putStr(x, y, "It opens as unsaved changes. Your file is as you saved", theme.text_dim, theme.bg);
-        c.putStr(x, y + 1, "it, until you press ^S.", theme.text_dim, theme.bg);
+        const saved = self.here().origin.path() != null;
+        c.putStr(x, y, if (saved) "It opens as unsaved changes. Your file is as you saved" else "It opens as unsaved changes. It has no file yet:", theme.text_dim, theme.bg);
+        c.putStr(x, y + 1, if (saved) "it, until you press ^S." else "^S asks for a name.", theme.text_dim, theme.bg);
         buttons(c, r, y + 3, &.{ "OPEN THE COPY", "NOT NOW", "THROW AWAY" }, self.sel);
         hint(c, r, if (self.n > 1) " UP/DN  LT/RT  ENTER  ESC = NOT NOW " else " LT/RT  ENTER  ESC = NOT NOW ");
     }
@@ -299,6 +300,9 @@ test "XXXIV.2g: the words, and it fits 80x24 with a long list and long names" {
         else
             &.{ " DUET ENDED WITH UNSAVED WORK ", "OPEN THE COPY", "NOT NOW", "THROW AWAY", " ESC = NOT NOW " };
         for (words) |want| try t.expect(std.mem.indexOf(u8, shown, want) != null);
+        // a song that was never saved has no file to be as it was
+        try t.expectEqual(!sure and names[at] != null, std.mem.indexOf(u8, shown, "Your file is as you saved") != null);
+        try t.expectEqual(!sure and names[at] == null, std.mem.indexOf(u8, shown, "^S asks for a name.") != null);
         try t.expectEqual(n > ROWS and !sure, std.mem.indexOf(u8, shown, " of 11 ") != null);
     };
     var b: [256]u8 = undefined;
