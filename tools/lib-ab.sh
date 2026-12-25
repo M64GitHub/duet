@@ -39,6 +39,7 @@
 # First run builds the tag (~minutes); later runs reuse the cache.
 # POSIX sh on purpose — the battery spells `sh tools/lib-ab.sh`.
 set -u
+export DUET_SILENT=1 # a driven DUET plays into nothing (tools/ptydrive.py)
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CACHE=${LIB_AB_CACHE:-$HOME/.cache/duet-lib-ab}
 TAG=${LIB_AB_TAG:-next-level-ui}

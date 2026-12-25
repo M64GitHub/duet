@@ -27,6 +27,8 @@ import tempfile
 
 from PIL import Image, ImageDraw, ImageFont
 
+os.environ["DUET_SILENT"] = "1"  # a driven DUET plays into nothing (ptydrive.py)
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GITAN = "local/goa/ca-gitan.it"  # XXVIII's test file: 36 channels (git-ignored)
 DEMO = "tests/corpus/coplay/co3-demo.zon"

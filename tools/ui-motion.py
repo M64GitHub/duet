@@ -30,6 +30,8 @@ import tempfile
 
 from PIL import Image, ImageDraw
 
+os.environ["DUET_SILENT"] = "1"  # a driven DUET plays into nothing (ptydrive.py)
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from importlib import import_module
 

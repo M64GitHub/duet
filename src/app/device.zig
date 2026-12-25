@@ -49,6 +49,12 @@ pub const State = struct {
 
 pub var state: State = .{};
 
+/// OUR TEST TOOLS ARE HEARD BY NOBODY (s185): with `DUET_SILENT` in the
+/// environment the device runs, every note is rendered, metered and tapped as
+/// ever, and the speakers get zeros. tools/ptydrive.py sets it for every session
+/// a tool drives. Set before the device starts.
+pub var silent = false;
+
 export fn sm_audio_callback(out: [*]f32, frame_count: u32, channels: u32) void {
     // the stopwatch starts before the first sample and stops after the
     // last: everything this callback costs is playback's cost, mix
@@ -66,11 +72,13 @@ export fn sm_audio_callback(out: [*]f32, frame_count: u32, channels: u32) void {
             t.render(t.ctx, out[0..n]);
         } else @memset(out[0..n], 0);
     } else @memset(out[0..n], 0);
+    if (silent) @memset(out[0..n], 0); // last: whoever listens in has listened
 
     load.end(t0, frame_count, state.sample_rate.load(.monotonic));
 }
 
 pub fn start(sample_rate: u32) !void {
+    silent = std.process.hasEnvVarConstant("DUET_SILENT");
     state.sample_rate.store(sample_rate, .monotonic);
     if (c.sm_audio_start(sample_rate, 2) != 0) return error.AudioDeviceInit;
     state.sample_rate.store(c.sm_audio_sample_rate(), .monotonic);
