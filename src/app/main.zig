@@ -97,6 +97,8 @@ const sheetview = @import("ui/sheetview.zig"); // XXXI THE WAV SHEET
 const sheetedit = @import("ui/sheetedit.zig");
 const pcmedit = @import("ui/pcmedit.zig");
 const question = @import("ui/question.zig");
+const rescue = @import("rescue.zig"); // XXXIV.2g THE RESCUE COPY
+const rescueask = @import("ui/rescueask.zig"); // ... and the offer to open it
 const pcmview = @import("ui/pcmview.zig");
 
 comptime {
@@ -265,7 +267,7 @@ const SwiPool = song_mod.SwiPool;
 /// bytes — `swiw.write`, the one encoding of an instrument in DUET —
 /// and every other slot is a declared hole. The caller frees the bodies
 /// with `freeSwiBank`.
-fn bankFromPool(allocator: std.mem.Allocator, pool: *const SwiPool) ![]project.SwiOut {
+fn bankFromPool(allocator: std.mem.Allocator, pool: *const SwiPool, tell: bool) ![]project.SwiOut {
     const bank = try allocator.alloc(project.SwiOut, SwiPool.CAP);
     errdefer allocator.free(bank);
     @memset(bank, .{});
@@ -275,7 +277,7 @@ fn bankFromPool(allocator: std.mem.Allocator, pool: *const SwiPool) ![]project.S
         // would not survive a round trip anyway: leave the slot a hole
         // rather than write a body that cannot be read back
         const body = swiw.write(allocator, &pool.insts[i]) catch |err| {
-            std.debug.print("swi: S{X:0>2} cannot be written: {} (slot left empty)\n", .{ i + 1, err });
+            if (tell) std.debug.print("swi: S{X:0>2} cannot be written: {} (slot left empty)\n", .{ i + 1, err });
             continue;
         };
         out.* = .{ .body = body, .from = pool.names[i] };
@@ -1861,7 +1863,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             const it_path = try std.fmt.bufPrint(&ibuf, "{s}.it", .{zon_path[0 .. zon_path.len - 4]});
             // XVII — the CLI's `.swi` arguments are a LOAD ROAD (they
             // are already in the pool); what gets written is the BANK
-            const cli_bank = try bankFromPool(allocator, &song.swi_pool);
+            const cli_bank = try bankFromPool(allocator, &song.swi_pool, true);
             defer freeSwiBank(allocator, cli_bank);
             // `--save-project` builds a DUET; a co-play is made in the
             // session, where the adoption road runs
@@ -2020,6 +2022,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 .block_mem = std.heap.ArenaAllocator.init(allocator),
                 .part_mem = std.heap.ArenaAllocator.init(allocator),
                 .clips = .{ .where = clipWhere() },
+                .rescue = .{ .base = rescueBase() },
             };
             song_owned = false;
             if (boot_swm_dirty) {
@@ -7408,6 +7411,17 @@ fn clipWhere() clipfile.Clipboard.Where {
     var hb: [std.fs.max_path_bytes]u8 = undefined;
     const home = configm.homeDir(&hb) orelse return .none;
     return .{ .folder = std.fmt.bufPrint(&clip_path_buf, "{s}/.local/share/duet/clipboard", .{home}) catch return .none };
+}
+
+var rescue_path_buf: [std.fs.max_path_bytes]u8 = undefined;
+
+/// The folder of the rescue copies, beside the clipboard's. null = a scripted
+/// run, "" = no home to put it in.
+fn rescueBase() ?[]const u8 {
+    if (clip_scripted) return null;
+    var hb: [std.fs.max_path_bytes]u8 = undefined;
+    const home = configm.homeDir(&hb) orelse return "";
+    return std.fmt.bufPrint(&rescue_path_buf, "{s}/.local/share/duet/rescue", .{home}) catch "";
 }
 
 /// The song an item says it came from.
@@ -16578,6 +16592,9 @@ const Session = struct {
     /// ONE CLIPBOARD (XXXIV.3): which item is current, a file every DUET
     /// sees or a copy of our own that is none.
     clips: clipfile.Clipboard,
+    /// THE RESCUE COPY of what is unsaved here (XXXIV.2g). A side thread has
+    /// its address: a Session stays where it is made.
+    rescue: rescue.Own = .{},
     /// The last block copied here or read from its file, in an arena of its
     /// own ...
     block: clipitem.Block = .{},
@@ -16606,7 +16623,7 @@ const Session = struct {
     /// can name itself (`DROP SWM` / `DROP IT`). Null in a co-play
     /// session that arrived whole from a `.zon` — there the SID half is
     /// the guest by convention, because the IT player is the clock.
-    coplay_guest: ?enum { it, swm } = null,
+    coplay_guest: ?rescue.Guest = null,
     module_path: ?[]u8 = null, // owned dupes — dialog paths are transient
     swm_path: ?[]u8 = null,
     proj_path: ?[]u8 = null, // the .zon this session saves to (F10)
@@ -19243,7 +19260,7 @@ fn applySave(
     // fresh `.swi` beside the `.zon` — designed behaviour that, because
     // the source path could be anywhere, edited files other songs read.
     // A save now emits the project, and the instruments are IN it.
-    const bank = bankFromPool(allocator, &sess.song.swi_pool) catch {
+    const bank = bankFromPool(allocator, &sess.song.swi_pool, true) catch {
         st.setStatus("SAVE FAILED: out of memory building the instrument bank");
         return;
     };
@@ -20840,6 +20857,8 @@ fn leave(
     model: sid_eng.Model,
     next: question.Next,
 ) void {
+    // a second ^C ends DUET on the spot: the copy is up to date by then
+    if (next == .quit) sess.rescue.soon();
     if (!asks(allocator, sess, st, next)) goOn(allocator, sess, st, dlg, audio_ok, model, next);
 }
 
@@ -20903,6 +20922,7 @@ fn goOn(
             sess.load_into = null;
             applyOpen(allocator, sess, st, audio_ok, path);
         },
+        .rescue => rescueOpen(allocator, sess, st, audio_ok),
         .drop => dropCoplayGuest(allocator, sess, st, audio_ok),
         .save => _ = saveNow(allocator, sess, st),
         .save_as => |path| {
@@ -20971,6 +20991,151 @@ fn afterSave(
     st.then = null;
     defer next.free(allocator);
     goOn(allocator, sess, st, dlg, audio_ok, model, next);
+}
+
+/// Once a frame: the copy follows the song while something is unsaved, and goes
+/// when nothing is (rescue.zig).
+fn rescueTick(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) void {
+    const own = &sess.rescue;
+    // it can wait: a message that stands is about something he did
+    if (st.status() == null) if (own.trouble()) |err| {
+        var buf: [200]u8 = undefined;
+        st.setStatus(std.fmt.bufPrint(&buf, "no rescue copy of this song: {s} - DUET tries again", .{
+            if (err == error.NoHomeFolder) "no home folder" else exportReason(err),
+        }) catch "no rescue copy of this song - DUET tries again");
+    };
+    if (!sessionDirty(sess)) return own.forget();
+    if (!own.due()) return;
+    own.hand(rescueCopy(allocator, sess) catch |err| return own.fail(err));
+}
+
+/// The song as an ordinary project, in memory. Nothing in it is the session's:
+/// the side thread writes it while the song goes on changing.
+fn rescueCopy(allocator: std.mem.Allocator, sess: *const Session) !rescue.Copy {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    errdefer arena.deinit();
+    const mem = arena.allocator();
+    const song = sess.song;
+    // All of it is built between two frames (a 14 MB song: 10 ms of 16.7). A
+    // buffer that grows is copied each time, so there is room from the start;
+    // what is not used of it costs nothing.
+    var room: usize = 1 << 20;
+    if (song.module) |m| for (m.samples) |*smp| {
+        room += 2 * std.mem.sliceAsBytes(smp.data).len;
+    };
+    _ = try mem.alloc(u8, room);
+    _ = arena.reset(.retain_capacity);
+    var files = rescue.Files{ .zon = "" };
+    // a `^Z` can bring an S## back beside a module. No project holds both, and
+    // the module is the song
+    var spec = song.saveSpec(if (song.sw_module == null) try bankFromPool(mem, &song.swi_pool, false) else &.{});
+    spec.name = song.name;
+    if (song.module) |m| {
+        // as it is: a project's own `.it` goes out with its SID channels muted for
+        // other trackers, and an open does not take that back for a parked chip
+        files.it = try itw.write(mem, m);
+        spec.it = rescue.Files.IT;
+        spec.declare_it_channels = song.rig.it_channels != itColsOf(m, song.rig.itCap());
+    }
+    if (song.sw_module) |sm| {
+        files.swm = try sww.write(mem, sm);
+        spec.swm = rescue.Files.SWM;
+    }
+    files.zon = try project.serialize(mem, spec);
+    const origin = rescue.Origin{
+        .proj_path = try fullPath(mem, sess.proj_path),
+        .module_path = try fullPath(mem, sess.module_path),
+        .swm_path = try fullPath(mem, sess.swm_path),
+        .seen = sess.seen,
+        .zon = song.zon,
+        .name = try mem.dupe(u8, song.name),
+        .it_ref = if (song.it_ref) |r| try mem.dupe(u8, r) else null,
+        .swm_ref = if (song.swm_ref) |r| try mem.dupe(u8, r) else null,
+        .guest = sess.coplay_guest,
+        .quality_was = sess.quality_was,
+    };
+    return .{ .arena = arena, .files = files, .origin = origin };
+}
+
+/// The same file, wherever the next DUET is started.
+fn fullPath(mem: std.mem.Allocator, path: ?[]const u8) !?[]const u8 {
+    const p = path orelse return null;
+    if (std.fs.path.isAbsolute(p)) return try mem.dupe(u8, p);
+    return try std.fs.path.join(mem, &.{ try std.process.getCwdAlloc(mem), p });
+}
+
+/// OPEN THE COPY: the copy the offer's cursor is on becomes the session, unsaved,
+/// under the song's own name. One that does not open says so and stays, and so
+/// does the offer.
+fn rescueOpen(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, audio_ok: *bool) void {
+    const offer = if (st.offer) |*o| o else return;
+    const o = &offer.here().origin;
+    const name = if (o.path()) |p| std.fs.path.basename(p) else "YOUR NEW SONG";
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const path = offer.here().zonPath(&pb, sess.rescue.base orelse return) orelse return;
+    applyOpen(allocator, sess, st, audio_ok, path);
+    var buf: [600]u8 = undefined;
+    if (sess.proj_path == null or !std.mem.eql(u8, sess.proj_path.?, path)) {
+        st.setStatusImportant(std.fmt.bufPrint(&buf, "THE COPY OF {s} STAYS: {s}", .{ name, st.status() orelse "" }) catch "THE COPY STAYS");
+        toRead(st);
+        return;
+    }
+    // it was opened as a project that lies in the rescue folder: whose it is, what
+    // was in its files and what it is called are the dead session's
+    for (
+        [_]*?[]u8{ &sess.proj_path, &sess.module_path, &sess.swm_path },
+        [_]?[]const u8{ o.proj_path, o.module_path, o.swm_path },
+    ) |to, from| {
+        if (to.*) |x| allocator.free(x);
+        to.* = if (from) |x| allocator.dupe(u8, x) catch null else null;
+    }
+    sess.song.adoptSaved(o.name, o.it_ref, o.swm_ref) catch {};
+    sess.song.zon = o.zon;
+    sess.seen = o.seen;
+    sess.quality_was = o.quality_was;
+    sess.coplay_guest = o.guest;
+    if (sess.recent_note) |x| allocator.free(x);
+    sess.recent_note = null;
+    if (sessIdentity(sess)) |p| noteRecentPath(allocator, sess, p);
+    sess.dirty = true;
+    sess.swm_dirty = sess.song.sw_module != null;
+    syncStateContent(st, sess);
+    st.setStatusImportant(std.fmt.bufPrint(&buf, "{s} IS BACK - not saved yet, ^S saves it", .{name}) catch
+        "IT IS BACK - not saved yet, ^S saves it");
+    toRead(st);
+    var f = offer.take();
+    sess.rescue.takeOver(&f);
+    offer.deinit(); // the others wait for the next start
+    st.offer = null;
+}
+
+/// The offer is answered.
+fn offerAnswered(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    dlg: *filedialog.FileDialog,
+    audio_ok: *bool,
+    model: sid_eng.Model,
+    act: rescueask.Act,
+) void {
+    st.ask_hold = true;
+    switch (act) {
+        // a start can have work of its own (`duet kick.wav`): that is asked about
+        .open => leave(allocator, sess, st, dlg, audio_ok, model, .rescue),
+        .later => {
+            st.offer.?.deinit();
+            st.offer = null;
+            st.setStatus("the copy stays - DUET asks again at the next start");
+        },
+        .away => {
+            var f = st.offer.?.take();
+            f.throwAway(sess.rescue.base orelse "");
+            if (st.offer.?.n > 0) return;
+            st.offer.?.deinit();
+            st.offer = null;
+        },
+    }
 }
 
 /// What waited for a save does not happen.
@@ -22317,6 +22482,17 @@ fn runSession(
     }
     if (start_open) dlg.openFor(.any, sessFileMode(sess), sessArms(sess), &cfg);
 
+    // THE RESCUE COPY (XXXIV.2g): what dead DUETs left. A start without a song
+    // is offered all of it, a start with one only that song's.
+    if (sess.rescue.base) |base| if (base.len > 0) {
+        st.offer = rescueask.Offer.init(allocator, rescue.find(allocator, base, sessIdentity(sess)));
+    };
+    defer if (st.offer) |*o| o.deinit();
+    // ... and what becomes of this one's own copy: it stays when DUET ends and
+    // nobody said DON'T SAVE, by an error or a second ^C
+    var keep_copy = true;
+    defer sess.rescue.end(keep_copy);
+
     // a tracker loads stopped; --play restores the player behavior
     // (autostart on launch) — F1/F2 are always one key away
     if (start_play) {
@@ -22354,7 +22530,7 @@ fn runSession(
     // bare launch = the D U E T splash over the fresh template's
     // chrome, ~3 s; any key skips. The caller decides (the template
     // means content is never null here); --page logo forces it.
-    var logo_until: u64 = if (start_logo) logoview.LOGO_FRAMES else 0;
+    var logo_until: u64 = if (start_logo and st.offer == null) logoview.LOGO_FRAMES else 0;
     // decode the mask once, splash or not: since s60 the cockpit wears
     // the same logotype as a WATERMARK, and a session that skipped the
     // splash must not be the one session without it (`catch {}` — a
@@ -22377,6 +22553,7 @@ fn runSession(
     // counters, this keeps the ballistics and lives exactly as long as
     // the session does.
     var load_meter: audio.load_mod.Meter = .{};
+    var unanswered = false; // a second ^C ended it
     while (!st.quit) {
         next_deadline += FRAME_NS;
 
@@ -22436,7 +22613,10 @@ fn runSession(
                         if (k.event != .Press) continue;
                         const a: question.Answer = if (k.type == .CtrlC) blk: {
                             // the emergency way out: a second ^C, unsaved or not
-                            if (q.next == .quit) st.quit = true;
+                            if (q.next == .quit) {
+                                st.quit = true;
+                                unanswered = true;
+                            }
                             break :blk .no;
                         } else q.key(movyToFormKey(k) orelse continue, st.frame_no) orelse continue;
                         answered(allocator, sess, &st, &dlg, &cfg, &audio_ok, model, a);
@@ -22449,6 +22629,13 @@ fn runSession(
                     // text field, the file dialog
                     if (k.type == .CtrlC) {
                         if (k.event == .Press) leave(allocator, sess, &st, &dlg, &audio_ok, model, .quit);
+                        continue;
+                    }
+                    // THE OFFER (XXXIV.2g) of what a dead DUET left
+                    if (st.offerUp()) |o| {
+                        if (k.event != .Press) continue;
+                        const act = o.key(movyToFormKey(k) orelse continue, st.frame_no) orelse continue;
+                        offerAnswered(allocator, sess, &st, &dlg, &audio_ok, model, act);
                         continue;
                     }
                     // the file dialog swallows everything else while open
@@ -24262,6 +24449,14 @@ fn runSession(
             sw_player = sess.eng.sw_player;
         };
 
+        if (st.ask == null) if (st.offerUp()) |o| if (o.tick(st.frame_no)) |act| {
+            offerAnswered(allocator, sess, &st, &dlg, &audio_ok, model, act);
+            player_inst = sess.eng.player;
+            sw_player = sess.eng.sw_player;
+            // it can be the first page: jam mode follows the new rack
+            if (st.page() == .instruments) pageTransitions(sess, &st, .pattern);
+        };
+
         // an audition that found every preview slot busy retries while
         // the cut fades the previous one out (a couple of ticks)
         if (aud.pending)
@@ -25171,6 +25366,7 @@ fn runSession(
         }
         for ([_]?question.Question.Rect{
             if (st.note) |*n| n.rect(cols, rows) else null,
+            if (st.offerUp()) |o| o.rect(cols, rows) else null,
             if (st.ask) |*q| q.rect(cols, rows) else null,
         }) |box| if (box) |r| frame.shadeRect(
             @as(i32, @intCast(r.x0)) - 2,
@@ -25200,6 +25396,7 @@ fn runSession(
         }
         canvas_mod.keys_grounds = .{ null, null };
         if (st.note) |*n| n.draw(&canvas);
+        if (st.offerUp()) |o| o.draw(&canvas);
         if (st.ask) |*q| q.draw(&canvas);
         // D3 THE COMMIT FLASH, over the finished page (0 once it decayed)
         canvas.flashRun(
@@ -25214,6 +25411,8 @@ fn runSession(
         // dirty-row writer thread; GUI: streaming texture + glyph atlas
         try fe.present(allocator, &canvas, frame, &st);
 
+        rescueTick(allocator, sess, &st);
+
         // ---- drift-compensating deadline pacing
         const now = std.time.nanoTimestamp();
         if (now < next_deadline) {
@@ -25222,4 +25421,5 @@ fn runSession(
             next_deadline = now;
         }
     }
+    keep_copy = unanswered;
 }

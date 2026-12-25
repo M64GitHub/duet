@@ -45,6 +45,8 @@ test {
     _ = @import("ui/bounceedit.zig"); // ... and THE BLOCK BOUNCE's (M39)
     _ = @import("ui/sheetedit.zig"); // ... and THE WAV SHEET's (XXXI)
     _ = @import("ui/question.zig"); // XXXIV.2d2 THE QUESTION BEFORE A SONG GOES AWAY — its answers, a paste, 80x24
+    _ = @import("rescue.zig"); // XXXIV.2g THE RESCUE COPY — a folder per DUET, its lock, one whole copy always, the side thread
+    _ = @import("ui/rescueask.zig"); // ... and THE OFFER at a start — its answers, a paste, the list, 80x24
     _ = @import("ui/savednote.zig"); // XXXIV.2h THE NOTE AFTER A SAVE — its two faces, its keys, 80x24
     _ = @import("ui/pcmedit.zig"); // ... and THE SAMPLE SURGERY's op engine (M40)
     _ = @import("ui/chordedit.zig"); // ... and the SWM chord table (IV.4)

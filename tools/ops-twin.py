@@ -132,6 +132,8 @@ def one(name):
     def start():
         for d in list(Duet.live):
             d.quit()
+        # they ended with unsaved work, and the next ones would be offered it
+        shutil.rmtree(os.path.join(home, ".local/share/duet/rescue"), ignore_errors=True)
         for side in "ab":  # the row before this one saved its files
             for f in files:
                 shutil.copyfile(os.path.join(folder, f), os.path.join(home, side, f))

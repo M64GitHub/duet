@@ -148,10 +148,11 @@ pub fn write(gpa: std.mem.Allocator, mod: *const itf.Module) Error![]u8 {
         const nch: usize = smp.channels;
         var ch: usize = 0;
         while (ch < nch) : (ch += 1) {
-            var fr: usize = 0;
-            while (fr < smp.length) : (fr += 1) {
-                try u16le(gpa, &out, @bitCast(smp.data[fr * nch + ch]));
-            }
+            // a channel at once: most of a big song is this, and the app
+            // builds one between two frames (the rescue copy)
+            const to = try out.addManyAsSlice(gpa, @as(usize, smp.length) * 2);
+            for (0..smp.length) |fr|
+                std.mem.writeInt(i16, to[fr * 2 ..][0..2], smp.data[fr * nch + ch], .little);
         }
     }
 

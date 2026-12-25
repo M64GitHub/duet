@@ -11,6 +11,7 @@ const sheetedit = @import("sheetedit.zig");
 const pcmedit = @import("pcmedit.zig");
 const question = @import("question.zig");
 const savednote = @import("savednote.zig");
+const rescueask = @import("rescueask.zig");
 const movy = @import("movy");
 const theme = @import("theme.zig");
 const motion = @import("motion.zig");
@@ -504,6 +505,9 @@ pub const State = struct {
     /// THE NOTE AFTER A SAVE of a lone module (XXXIV.2h). It takes the keys
     /// until it is read; `ask` can stand in front of it.
     note: ?savednote.Note = null,
+    /// THE OFFER at a start (XXXIV.2g): what a DUET that died left behind. It
+    /// takes the keys while it is `offerUp`.
+    offer: ?rescueask.Offer = null,
     /// The key that answered is still held down: its repeats are not meant
     /// for what stood behind.
     ask_hold: bool = false,
@@ -1030,6 +1034,13 @@ pub const State = struct {
             if (m.pattern == self.pattern_idx and m.row == row and m.chan == chan) return m.value;
         }
         return null;
+    }
+
+    /// Does the offer stand in front? It waits behind the save it asked for
+    /// itself, and behind that save's note.
+    pub fn offerUp(self: *State) ?*rescueask.Offer {
+        if (self.then != null or self.note != null) return null;
+        return if (self.offer) |*o| o else null;
     }
 
     pub fn setStatus(self: *State, msg: []const u8) void {

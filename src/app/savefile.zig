@@ -224,7 +224,7 @@ pub const Save = struct {
 
 /// On the disk before it takes the old one's place, or a power cut could leave
 /// the name with nothing behind it.
-fn onDisk(new: std.fs.File) !void {
+pub fn onDisk(new: std.fs.File) !void {
     new.sync() catch |err| switch (err) {
         error.InputOutput, error.NoSpaceLeft, error.DiskQuota => return err,
         else => {}, // a file system without it

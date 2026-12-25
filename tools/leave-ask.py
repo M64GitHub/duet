@@ -270,6 +270,8 @@ def recent(home):
             up(d.keys("^n"), "then NEW")
             d.keys("esc")
         d.quit()
+        # it ended with unsaved work, and the next one would be offered it
+        shutil.rmtree(os.path.join(x.home, ".local/share/duet/rescue"), ignore_errors=True)
     x.same(was)
     return "asks, and ^N after it asks again"
 

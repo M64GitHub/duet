@@ -29,6 +29,7 @@ pub const Next = union(enum) {
     new_it,
     new_sw: usize, // how many chips
     open: []const u8, // the file
+    rescue, // OPEN THE COPY, the offer's pick (XXXIV.2g)
     drop, // one half of a co-play
     save, // ^S
     save_as: []const u8, // the save dialog's pick: NO is back in the dialog
@@ -195,6 +196,7 @@ pub const Question = struct {
             .open => |p| std.fmt.bufPrint(buf, "then OPEN {s}", .{
                 fit(&nb, std.fs.path.basename(p), max - "then OPEN ".len),
             }) catch "then OPEN",
+            .rescue => "then OPEN THE COPY",
             else => "then QUIT",
         };
     }
@@ -395,6 +397,7 @@ test "XXXIV.2d2: the words" {
         .{ .new_it, true, "a.it", &.{"then NEW IT"} },
         .{ .{ .new_sw = 2 }, true, "a.it", &.{"then NEW .SWS"} },
         .{ .{ .open = "/x/y/b.zon" }, true, "a.it", &.{"then OPEN b.zon"} },
+        .{ .rescue, true, "a.it", &.{"then OPEN THE COPY"} },
         .{ .drop, false, "60minuteman.swm", &.{ " DROP 60minuteman.swm? ", "YES", "NO" } },
         .{ .save, false, "\u{fc}ber.it", &.{" OVERWRITE \u{fc}ber.it? "} },
         .{ .{ .save_as = "/x/ninfa.zon" }, false, "ninfa.swm", &.{ " OVERWRITE ninfa.swm? ", "YES", "NO" } },
