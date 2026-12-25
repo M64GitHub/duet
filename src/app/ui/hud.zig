@@ -10,6 +10,7 @@ const bounceedit = @import("bounceedit.zig");
 const sheetedit = @import("sheetedit.zig");
 const pcmedit = @import("pcmedit.zig");
 const question = @import("question.zig");
+const savednote = @import("savednote.zig");
 const movy = @import("movy");
 const theme = @import("theme.zig");
 const motion = @import("motion.zig");
@@ -500,6 +501,9 @@ pub const State = struct {
     /// ... and what waits for a SAVE that was its answer: it goes on when the
     /// song IS saved (a save dialog may stand in between), or not at all.
     then: ?question.Next = null,
+    /// THE NOTE AFTER A SAVE of a lone module (XXXIV.2h). It takes the keys
+    /// until it is read; `ask` can stand in front of it.
+    note: ?savednote.Note = null,
     /// The key that answered is still held down: its repeats are not meant
     /// for what stood behind.
     ask_hold: bool = false,

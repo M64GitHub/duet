@@ -91,6 +91,10 @@ pub const Wid = enum(u8) {
     /// split out so each lives on its activity's row (m64's three-row
     /// ruling, session 37).
     save_swm_as,
+    /// SAVE AS DUET (XXXIV.2h): a project around a lone module, so that its
+    /// mixer has a home. It has the seat of `save_swm_as`, which a lone
+    /// module needs only once it is in a project.
+    save_as_duet,
     /// How many PCM columns are live. Purely a view/play number: the
     /// module is 64 wide either way, so lowering it PARKS columns.
     it_chans,
@@ -244,6 +248,12 @@ pub fn widIsPan(id: u8) bool {
     return id >= p0 and id < p0 + sidrig.MAX_SIDS;
 }
 
+/// The module of a project goes out alone through SAVE SWM AS; a module that
+/// is no project yet has SAVE AS for that, and SAVE AS DUET in this seat.
+fn hasSaveSwmAs(st: *const hud.State) bool {
+    return st.swm != null and (st.module != null or st.project != null);
+}
+
 /// Which cockpit widgets have nothing on screen right now, as a mask over
 /// the form's widget indices. A PARKED chip's row prints its parked-cell count
 /// where the PAN switch would be, so the switch is not there to focus —
@@ -264,7 +274,9 @@ pub fn hiddenMask(st: *const hud.State) u64 {
             m |= @as(u64, 1) << @intCast(i);
         // the sketch's parenthesized pair: each appears only when its
         // session shape exists (m64's three-row ruling)
-        if (w.id == @intFromEnum(Wid.save_swm_as) and st.swm == null)
+        if (w.id == @intFromEnum(Wid.save_swm_as) and !hasSaveSwmAs(st))
+            m |= @as(u64, 1) << @intCast(i);
+        if (w.id == @intFromEnum(Wid.save_as_duet) and hasSaveSwmAs(st))
             m |= @as(u64, 1) << @intCast(i);
         if (w.id == @intFromEnum(Wid.export_swm) and
             !(st.module != null and st.sidChanCount() > 0))
@@ -426,7 +438,8 @@ fn recentRows(comptime first: u8) [N_RECENT]widgets.FormWidget {
 /// form carries with the file-owned rows made read-only rather than
 /// hidden (it replaced a single whole-rig MODEL switch that could not
 /// tell a `.sws`'s two chips apart). SAVE AS is this session's own
-/// save-somewhere-new, so the co-play split-out button is absent.
+/// save-somewhere-new; in a project of its own it is the project's, and the
+/// co-play's split-out button is here as well (XXXIV.2h).
 pub const FORM_WIDGETS_SWM = [_]widgets.FormWidget{
     // ITS OWN SONG BLOCK since s79 (m64: *"we can already fill in the
     // song name from the SID-Wizard tune — should also make it editable
@@ -447,6 +460,9 @@ pub const FORM_WIDGETS_SWM = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.recent), .kind = .button, .row = 4, .col = 0 },
     .{ .id = @intFromEnum(Wid.save), .kind = .button, .row = 4, .col = 2 },
     .{ .id = @intFromEnum(Wid.save_as), .kind = .button, .row = 4, .col = 3 },
+    // one seat, two shapes: a lone module, or one in its project
+    .{ .id = @intFromEnum(Wid.save_as_duet), .kind = .button, .row = 4, .col = 4 },
+    .{ .id = @intFromEnum(Wid.save_swm_as), .kind = .button, .row = 4, .col = 4 },
     .{ .id = @intFromEnum(Wid.export_wav), .kind = .button, .row = 5, .col = 0 },
     // the SIDS header row — the module owns the chip COUNT, never how
     // reSID samples them, so the knob is here in this shape too
@@ -648,7 +664,7 @@ pub fn widY(st: *const hud.State, L: Layout, id: u8) usize {
         .author, .sw_author, .gv, .mv => L.author,
         .speed, .tempo, .it_chans, .chan_hop, .pat_hop, .sw_speed, .sw_hilite, .sw_ptnlen => L.nums,
         .open, .new, .new_it, .new_swm, .coplay => L.verbs,
-        .recent, .save, .save_as, .save_swm_as => L.verbs + 1,
+        .recent, .save, .save_as, .save_swm_as, .save_as_duet => L.verbs + 1,
         .export_wav, .export_swm => L.verbs + 2,
         .home_rig, .quality => L.sids,
         else => L.name,
@@ -1046,8 +1062,12 @@ fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize, syn_n: u
             }) catch ""
         else
             std.fmt.bufPrint(buf, "{d} SID{s} from {s}" ++ DOT ++ "{d} SW tracks, ins cap {d}" ++
-                DOT ++ "MODEL: .chip file" ++ DOT ++ "PAN: not saved", .{
+                DOT ++ "{s}", .{
                 cn, plural(cn), src, cn * sidrig.VOICES, swInstCap(cn),
+                @as([]const u8, if (st.project != null)
+                    "MODEL and PAN: in the .zon"
+                else
+                    "MODEL: .chip file" ++ DOT ++ "PAN: not saved"),
             }) catch "";
         putJoined(c, X + 2, y0 + cn + 1, s, theme.text_dim);
         return;
@@ -1158,9 +1178,13 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         drawSwmSong(v, st, &buf, L, fw);
         drawVerbs(v, st, L, fw);
         v.putStr(X, L.prose, "SWM session - this module brings its own chips; there is no IT song to edit.", theme.text, theme.bg);
-        putJoined(v, X, L.prose + 1, std.fmt.bufPrint(&buf, "SAVE writes the {s}" ++ DOT ++
-            "SAVE AS picks a new file" ++ DOT ++ "NEW starts over.", .{sessSwExt(st)}) catch
-            "SAVE writes the module" ++ DOT ++ "SAVE AS picks a new file" ++ DOT ++ "NEW starts over.", theme.text_dim);
+        putJoined(v, X, L.prose + 1, if (st.project != null)
+            "SAVE writes the .zon and the module" ++ DOT ++ "the .zon keeps the mixer."
+        else
+            std.fmt.bufPrint(&buf, "SAVE writes the {s}" ++ DOT ++ "{s}", .{ sessSwExt(st), @as([]const u8, if (v.w >= 90)
+                "SAVE AS picks a new file" ++ DOT ++ "SAVE AS DUET keeps the mixer, too."
+            else
+                "SAVE AS: a new file" ++ DOT ++ "SAVE AS DUET keeps the mixer") }) catch "", theme.text_dim);
         // X.3: the SETUP table, in this shape too — the whole-rig MODEL
         // button it replaces could only say ONE thing for every chip,
         // which is the wrong answer the moment a .sws is open (real
@@ -1180,8 +1204,8 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
 
 /// THE THREE ACTIVITY ROWS (m64's session-37 ruling): open+new, save,
 /// export — each conditional button on its activity's line. Both
-/// shapes draw the same cells (the `[SWM]` form simply has no SAVE SWM
-/// AS or EXPORT SID). XXXIII put RECENT under OPEN and moved the save
+/// shapes draw the same cells (the `[SWM]` form has no EXPORT SID, and
+/// SAVE AS DUET where SAVE SWM AS stands otherwise). XXXIII put RECENT under OPEN and moved the save
 /// row's buttons one seat right, onto the grid the rows above and below
 /// already keep: SAVE under NEW IT (and over EXPORT SID), SAVE AS under
 /// NEW SWM..., SAVE SWM AS under + CO-PLAY.
@@ -1194,8 +1218,10 @@ fn drawVerbs(c: *TextCanvas, st: *const hud.State, L: Layout, fw: ?Wid) void {
     widgets.button(c, VAL_X, L.verbs + 1, "RECENT", fw == .recent);
     widgets.button(c, VAL_X + 18, L.verbs + 1, "SAVE", fw == .save);
     widgets.button(c, VAL_X + 30, L.verbs + 1, "SAVE AS", fw == .save_as);
-    if (st.module != null and st.swm != null)
-        widgets.button(c, VAL_X + 45, L.verbs + 1, "SAVE SWM AS", fw == .save_swm_as);
+    if (hasSaveSwmAs(st))
+        widgets.button(c, VAL_X + 45, L.verbs + 1, "SAVE SWM AS", fw == .save_swm_as)
+    else if (st.swm != null)
+        widgets.button(c, VAL_X + 45, L.verbs + 1, "SAVE AS DUET", fw == .save_as_duet);
     widgets.button(c, VAL_X, L.verbs + 2, "EXPORT WAV", fw == .export_wav);
     if (st.module != null and st.sidChanCount() > 0) {
         // says what it DOES: the SD columns become a real module, and
@@ -1518,15 +1544,25 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
         .save => switch (st.fileMode()) {
             // the compatibility promise, said where SAVE fires (s42)
             .it => "SAVE writes the .it, and ONLY it - [IT] is a compatibility mode",
-            .swm => std.fmt.bufPrint(buf, "SAVE writes the {s}, and ONLY it - " ++
-                "[SWM] is a compatibility mode", .{sessSwExt(st)}) catch null,
+            .swm => if (st.project != null)
+                "SAVE writes the .zon project and its module"
+            else
+                std.fmt.bufPrint(buf, "SAVE writes the {s}, and ONLY it - " ++
+                    "[SWM] is a compatibility mode", .{sessSwExt(st)}) catch null,
             .zon, .co => "SAVE writes the .zon project and its .it song (and the .swm, if changed)",
         },
         .save_as => switch (st.fileMode()) {
             .it => "SAVE AS: a new .it file ([IT] saves nothing else)",
-            .swm => std.fmt.bufPrint(buf, "SAVE AS: a new {s} file", .{sessSwExt(st)}) catch null,
+            .swm => if (st.project != null)
+                "SAVE AS: a new .zon project, its module beside it"
+            else
+                std.fmt.bufPrint(buf, "SAVE AS: a new {s} file", .{sessSwExt(st)}) catch null,
             .zon, .co => "SAVE AS: a new .zon project (and the .it song beside it)",
         },
+        .save_as_duet => if (st.win_w >= 96)
+            "SAVE AS DUET: a .zon project around this module - it keeps the mixer, FX, PAN and QUALITY"
+        else
+            "SAVE AS DUET: a .zon around this module - it keeps mixer, FX, PAN, QUALITY",
         .save_swm_as => std.fmt.bufPrint(buf, "SAVE SWM AS: write the SID module to its own new {s} file", .{
             sessSwExt(st),
         }) catch null,

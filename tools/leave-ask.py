@@ -8,7 +8,10 @@
   save   SAVE goes on only when the song is saved; what a save writes over is
          named first
   kept   a save of a module names what is not in the file, that and nothing
-         else, and DUET stays (XXXIV.2f)
+         else, and DUET stays (XXXIV.2f); the first time a note says it, too
+  duet   SAVE AS DUET, the project around a lone module: it holds everything,
+         its two notes come when they should and never twice, and no file of
+         anybody's goes unasked (XXXIV.2h)
   other  `^S` asks over a file that something else has changed: other bytes, not
          another date, and it follows the song wherever it goes (XXXIV.2f)
   from   `^C` out of every page, editor and popup, and NO is back in it; ten
@@ -56,6 +59,14 @@ def body(d):
 
 def shows(d, what):
     return what in "\n".join(d.rows())
+
+
+def finds(d, rx):
+    """A row of the screen, the pixels between the words taken for spaces."""
+    look = lambda: re.search(rx, re.sub(r"[▀▄█▌▐▁-▇]", " ", "\n".join(d.rows())), re.M)  # noqa: E731
+    if not settle(look):
+        raise Fail(f"no /{rx}/ on the screen; the top row: {d.rows()[0].strip()}")
+    return d
 
 
 def up(d, what):
@@ -437,6 +448,29 @@ def only(d, said):
     return d
 
 
+def note(d, *says):
+    """The note after a save, and what it says."""
+    up(d, "╭── SAVED ")
+    for s in says:
+        up(d, s)
+    if shows(d, "SAVE REPORT"):
+        raise Fail("two popups after one save")
+    return d
+
+
+def told(d, file, lost):
+    """`SAVED a.swm`: OK is selected. Read, and gone."""
+    note(d, f" SAVED {file} ", f"NOT in the file: {lost} ", "SAVE AS DUET keeps all of it.", "OK       SAVE AS DUET")
+    return gone(d.keys("enter"), "╭── SAVED ")
+
+
+def no_note(d):
+    d.pump(0.15)
+    if shows(d, "╭── SAVED "):
+        raise Fail("a note, and there is nothing new to say")
+    return d
+
+
 def tune(home, name="x", stem="a", kind="swm", args=()):
     x = Box(home, name)
     nl.put(x.dir, stem, nl.OLD[kind])
@@ -454,9 +488,10 @@ def kept(home):
         d.keys(keys + "^c")
         up(d, UNSAVED)
         only(d.keys("esc ^s"), f"SAVED a.swm - NOT in the file: {word}")
+        told(d, "a.swm", word)
         up(d.keys("^c"), QUIT)
         only(d.keys("esc ^s"), f"SAVED a.swm - NOT in the file: {word}")
-        only(d.keys(back + " ^s"), "SAVED a.swm")
+        only(no_note(d).keys(back + " ^s"), "SAVED a.swm")
         x.same(was)
         d.quit()
     return "a send, a fader, PAN, QUALITY"
@@ -467,6 +502,7 @@ def kept_all(home):
     only(d.keys(QUALITY + PAN + SEND + "f10"), f"SAVED a.swm - NOT in the file: {MIX}, PAN, QUALITY")
     d.pump(3.3)  # long enough to read
     only(d, f"SAVED a.swm - NOT in the file: {MIX}, PAN, QUALITY")
+    told(d, "a.swm", f"{MIX}, PAN, QUALITY")
     x.same(was)
     only(d.keys(nl.MODEL + "enter ^s"), f"SAVED a.swm + a.swm.chip - NOT in the file: {MIX}, PAN, QUALITY")
     x.same(was, ["a.swm.chip"])
@@ -492,7 +528,8 @@ def kept_none(home):
     only(d.keys("^s"), "SAVED a.swm")
     nl.open_(d, "b.swm")
     only(d.keys("^s"), "SAVED b.swm")
-    only(d.keys(QUALITY + "^s"), "SAVED b.swm - NOT in the file: QUALITY")
+    only(no_note(d).keys(QUALITY + "^s"), "SAVED b.swm - NOT in the file: QUALITY")
+    told(d, "b.swm", "QUALITY")
     nl.open_(d, "a.swm")
     only(d.keys("^s"), "SAVED a.swm")
     d.keys(TOP + "right right right enter enter").see(r"NEW \.SWM")
@@ -502,25 +539,19 @@ def kept_none(home):
 
 
 def kept_zon(home):
-    """A `.zon` around only a module keeps none of it either."""
+    """A `.zon` around only a module keeps all of it, and a `^S` says no more."""
     x = Box(home)
     nl.put(x.dir, "p", nl.OLD["swm"])
     nl.zon_of(x, "p.zon", "p.swm")
     d = x.duet("p.zon")
-    only(d.keys("^s"), "SAVED p.zon + p.swm (SWM project)")
-    only(d.keys(SEND + PAN + "^s"), f"SAVED p.zon + p.swm (SWM project) - NOT in the file: {MIX}, PAN")
-    up(d.keys("^c"), QUIT)
+    only(d.keys("^s"), "SAVED p.zon + p.swm")
+    only(d.keys(SEND + PAN + QUALITY + "^s"), "SAVED p.zon + p.swm")
+    up(no_note(d).keys("^c"), QUIT)
     d.keys("esc")
-    d.quit()
-    # one that somebody wrote by hand: the save takes it out of the file
-    with open(x.path("p.zon"), "w") as f:
-        f.write('.{ .version = 11, .name = "p", .swm = "p.swm", .sid_quality = "fast", '
-                '.sids = .{ .{ .model = "8580", .pan = -40 } }, .mixer = .{ .master = .{ .fader = .{ .on = true, .db = -6 } } } }\n')
-    d = x.duet("p.zon")
-    only(d.keys("^s"), f"SAVED p.zon + p.swm (SWM project) - NOT in the file: {MIX}, PAN, QUALITY")
-    if any(w in tree(x.dir)["p.zon"] for w in (b"mixer", b"pan", b"quality")):
-        raise Fail("it is in the file")
-    return "changed here, or written by hand"
+    zon = tree(x.dir)["p.zon"]
+    if not all(w in zon for w in (b".chip_send", b".pan = 5", b'.sid_quality = "resample"')):
+        raise Fail(f"it is not in the file:\n{zon.decode()}")
+    return "a send, PAN, QUALITY"
 
 
 def kept_out(home):
@@ -531,6 +562,7 @@ def kept_out(home):
         up(d.keys(EDIT + " " + SEND + door_), says)
         only(d.keys(SAVE), f"SAVED a.swm - NOT in the file: {MIX}")
         gone(alive(d))
+        told(d, "a.swm", MIX)
         if "a.swm" not in d.rows()[1] or tree(x.dir)["a.swm"] == was["a.swm"]:
             raise Fail("the song is gone, or not saved")
         up(d.keys("^c"), QUIT)
@@ -542,6 +574,7 @@ def kept_out(home):
 def kept_as(home):
     x, d, was = tune(home)
     only(d.keys(PAN + nl.SAVE_AS + " bksp b enter"), "SAVED b.swm - NOT in the file: PAN")
+    told(d, "b.swm", "PAN")
     changed(x, was, "b.swm")
     d.quit()
     x = Box(home, "y")  # a project keeps them: nothing to say
@@ -576,7 +609,7 @@ def kept_words(home):
     only(d.keys("^s"), "SAVED o.zon + o.swm - the module was copied here, m.swm is untouched")
     if "SONG o.swm" not in d.rows()[1]:
         raise Fail(f"the header names another file: {d.rows()[1]}")
-    only(d.keys("f2 ^s"), "SAVED o.zon + o.swm (SWM project)")
+    only(no_note(d).keys("f2 ^s"), "SAVED o.zon + o.swm")
     return "PAN, four spellings of one project, one that moves"
 
 
@@ -588,6 +621,434 @@ def kept_narrow(home):
     d.see(r"SID-WIZARD|SWM", None, 8.0)
     d.keys(QUALITY + PAN + SEND + "^s").see(rf"SAVED a-very-\S*\.\.\. - NOT in the file: {MIX}, PAN, QUALITY")
     return "80x24"
+
+
+# ------------------------------------------------------------------- duet
+
+BUTTON = nl.TOP + "up " * 4 + "down " * 4 + "right right right "  # the seat under + CO-PLAY
+COPLAY = TOP + "right " * 4 + "enter"
+ZON_AS = nl.SAVE_AS  # ... SAVE AS means the project now
+KEEPS = ("mixer, FX, PAN, QUALITY", "the notes and instruments", "^S saves both from now on.")
+COPY = "is a copy now."
+
+
+def become(d, stem, ext=".swm", of=None):
+    """`SAVED AS DUET`, read; `of` = the file it was copied from."""
+    note(d, " SAVED AS DUET ", f"{stem}.zon ", f"{stem}{ext} ", *KEEPS)
+    if of:
+        up(up(d, f"{stem}{ext} {COPY}"), f"Your {of} stays as it was.")
+    elif shows(d, COPY):
+        raise Fail("it says copy, and it is the same file")
+    return gone(d.keys("enter"), "╭── SAVED ")
+
+
+def fade(d):
+    """Another FADE in EXPORT AUDIO, and a RENDER taken back: the setting stays."""
+    up(d.keys("^e down right sright sright down down down enter"), "ESC abort")
+    up(d.keys("esc esc"), "ABORTED")
+    return gone(d.keys("enter"), "ABORTED")
+
+
+def field(x, name, key):
+    m = re.search(rf'\.{key} = "([^"]*)"', tree(x.dir)[name].decode())
+    return m and m.group(1)
+
+
+def duet_same(home):
+    """The tune's own name: nothing to ask, whatever else is called so."""
+    x = Box(home)
+    nl.put(x.dir, "a", nl.OLD["swm"])
+    nl.put(x.dir, "a", nl.NEW["it"])
+    nl.chip_file(x, "a.swm", "6581\n")
+    was = tree(x.dir)
+    d = x.duet("a.swm")
+    finds(d.keys(SEND + BUTTON), r"▸ SAVE AS DUET: a \.zon project around this module")
+    up(d.keys("enter"), " SAVE AS DUET: name.zon + name.swm ")
+    only(d.keys("enter"), "SAVED a.zon + a.swm")
+    become(d, "a")
+    x.same(was, ["a.zon"])
+    finds(finds(d, r"\[ SAVE SWM AS \]"), r"▸ SAVE SWM AS: ")  # the cursor kept its seat
+    for k in "^s", "f10", TOP + "down right enter":
+        only(d.keys(k), "SAVED a.zon + a.swm")
+        no_note(d)
+    x.same(was, ["a.zon"])
+    if field(x, "a.zon", "name") != "a" or b".it =" in tree(x.dir)["a.zon"]:
+        raise Fail("the project names something else")
+    return "an .it beside it, a .chip; three later saves say nothing"
+
+
+def duet_other(home):
+    """Another name copies the module; the project's name goes with its file's."""
+    x, d, was = tune(home)
+    only(d.keys(EDIT + " " + SEND + BUTTON + "enter bksp b enter"), "SAVED b.zon + b.swm")
+    become(d, "b", of="a.swm")
+    x.same(was, ["b.zon", "b.swm"])
+    if tree(x.dir)["b.swm"] == was["a.swm"] or "SONG b.swm" not in d.rows()[1]:
+        raise Fail("the edit is not in b.swm, or the header names another file")
+    his = tree(x.dir)
+    up(d.keys(ZON_AS), " SAVE AS DUET: name.zon + name.swm ")
+    only(d.keys("bksp c enter"), "SAVED c.zon + c.swm")
+    become(d, "c", of="b.swm")
+    x.same(his, ["c.zon", "c.swm"])
+    if [field(x, f"{s}.zon", "name") for s in "bc"] != ["b", "c"]:
+        raise Fail("the old name stayed")
+    # its own name once more is no new project
+    up(d.keys(ZON_AS + " enter"), "c.zon EXISTS - ENTER overwrites")
+    only(d.keys("enter"), "SAVED c.zon + c.swm")
+    no_note(d)
+    return "b, c, and c again"
+
+
+def duet_stranger(home):
+    """Another song's files are named first, and none of it stays in them."""
+    for i, (there, says) in enumerate([
+        ([".zon"], "b.zon EXISTS - ENTER overwrites"), ([".swm"], "b.swm EXISTS - ENTER overwrites"),
+        ([".zon", ".swm", ".swm.chip"], "b.zon + .swm + .swm.chip EXIST - ENTER overwrites"),
+    ]):
+        x, d, _ = tune(home, f"x{i}")
+        for ext in there:
+            if ext == ".swm":
+                nl.put(x.dir, "b", nl.NEW["swm"])
+            else:
+                with open(x.path("b" + ext), "w") as f:
+                    f.write("8580\n" if ext == ".swm.chip" else '// about another song\n.{ .version = 11, .name = "other", .it = "o.it" }\n')
+        was = tree(x.dir)
+        up(d.keys(SEND + BUTTON + "enter bksp b enter"), says)
+        x.same(was)
+        only(d.keys("enter"), "SAVED b.zon + b.swm")
+        become(d, "b", of="a.swm")
+        x.same(was, ["b.zon", "b.swm"])
+        if b"other" in tree(x.dir)["b.zon"]:
+            raise Fail("the other song's words are still in it")
+        d.quit()
+    return "a .zon, a .swm, all three"
+
+
+def duet_changed(home, name, says):
+    """The song's own file, and something else has changed it: that is asked in
+    front of the dialog, NO is back in it, and nothing was written."""
+    x, d, _ = tune(home)
+    if name == "a.zon":
+        become(d.keys(BUTTON + "enter enter"), "a")
+    elif name == "a.swm.chip":
+        nl.chip_file(x, "a.swm", "8580\n")
+        d.keys(nl.MODEL + "enter").see(r"MOS 6581")
+    if name != "a.swm.chip":
+        by_other(x, name)
+    was = tree(x.dir)
+    d.keys(SEND + (ZON_AS if name == "a.zon" else BUTTON + "enter"))
+    if name == "a.zon":
+        up(d.keys("enter"), "a.zon EXISTS - ENTER overwrites")
+    for no in "enter", "esc", "n", "^c":
+        up(up(d.keys("enter"), f"OVERWRITE {name}?"), SINCE)
+        d.keys(no).see(r"NOT SAVED - another name keeps both files")
+        gone(alive(d), "OVERWRITE")
+        d.see(r"❯ a", None)
+        x.same(was)
+        if name == "a.zon":
+            d.keys("enter")
+    up(d.keys("enter"), f"OVERWRITE {name}?")
+    only(d.keys("y"), says)
+    note(d, " SAVED AS DUET ").keys("esc") if name != "a.zon" else no_note(d)
+    if tree(x.dir)[name] == was[name]:
+        raise Fail(f"{name} was not written")
+    quiet(d, "SAVED a.zon + a.swm")
+    return "4 x no, yes"
+
+
+def duet_changed_else(home):
+    """Changed, and another name taken: nobody's file is at stake."""
+    x, d, _ = tune(home)
+    by_other(x, "a.swm")
+    was = tree(x.dir)
+    only(d.keys(BUTTON + "enter bksp b enter"), "SAVED b.zon + b.swm")
+    become(d, "b", of="a.swm")
+    x.same(was, ["b.zon", "b.swm"])
+    return "saved as b"
+
+
+def duet_new(home, chips):
+    """NEW SWM has no file yet; one to four chips, a MODEL and a PAN on each."""
+    ext = nl.TUNES[chips - 1][1]
+    x = Box(home)
+    d = x.duet()
+    d.keys(TOP + "right right right enter " + "down " * (chips - 1) + "enter").see(r"NEW " + re.escape(ext.upper()))
+    for i in range(chips):
+        d.keys(nl.MODEL + "down " * i + ("enter " if i % 2 == 0 else "") + "right " + "sright " * (i + 1))
+    up(d.keys(BUTTON + "enter"), f"name.zon + name{ext} ")
+    only(d.keys("bksp " * 8 + "n enter"), f"SAVED n.zon + n{ext} + n{ext}.chip")
+    become(d, "n", ext)
+    models, pans = [nl.A if i % 2 == 0 else nl.B for i in range(chips)], [5 * (i + 1) for i in range(chips)]
+    nl.want(nl.shown(x, "n.zon")[0], models, "n.zon")
+    nl.want(nl.shown(x, "n" + ext)[0], models, "the module alone")
+    if [int(p) for p in re.findall(r"\.pan = (-?\d+)", tree(x.dir)["n.zon"].decode())] != pans:
+        raise Fail("another PAN")
+    only(d.keys("^s"), f"SAVED n.zon + n{ext}")
+    return f"n{ext}, {chips} chip(s)"
+
+
+def duet_holds(home):
+    """Saved and opened again it is the same session, on every page; and it is
+    no longer the sound of the bare module."""
+    x, d, _ = tune(home, kind="sws")
+    # (the mixer back on its first face: that one is the user's, not the song's)
+    d.keys(FADER + SEND + "tab tab " + PAN + QUALITY + nl.MODEL + "down enter right sleft")
+    become(fade(d).keys(BUTTON + "enter enter"), "a", ".sws")
+    was = tree(x.dir)
+    e = x.duet("a.zon")
+    for page in nl.PAGES:
+        for one in d, e:
+            one.keys("f8 " + page)
+        nl.twins(d, e, page, False)
+    only(e.keys("f2 ^s"), "SAVED a.zon + a.sws + a.sws.chip" if "a.sws.chip" not in was else "SAVED a.zon + a.sws")
+    if tree(x.dir)["a.zon"] != was["a.zon"]:
+        raise Fail("saved again it is another file")
+    for w in b".chip_send", b".fader", b".pan = 5", b".pan = -5", b".sid_quality", b".bounce", b".fade = 2":
+        if w not in was["a.zon"]:
+            raise Fail(f"{w} is not in the project")
+    return f"{len(nl.PAGES)} pages, the same file again"
+
+
+HAND = '''// Written by hand.
+// Two lines about it.
+.{
+    .version = 11,
+    .name = "My Tune",
+    .author = "somebody",
+    .comment = "a note to itself",
+    .swm = "p.swm",
+    .sids = .{.{ .model = "6581", .pan = -40 }},
+    .sid_quality = "fast",
+    .chan_hop = 2,
+    .pat_hop = 7,
+    .bounce = .{ .seconds = 12, .fade = 3, .write = 1, .stems = .{1} },
+''' + nl.LOUD
+
+
+def duet_hand(home):
+    """Written by hand: a `^S` loses nothing, and moves no sample."""
+    x = Box(home)
+    nl.put(x.dir, "p", nl.OLD["swm"])
+    with open(x.path("p.zon"), "w") as f:
+        f.write(HAND)
+
+    def out(src, *args):
+        p = x.path("out" + args[0][2:5] + (".zon" if args[0] == "--resave" else ".wav"))
+        subprocess.run([pd.BIN, *args, p, "--seconds", "8", src] if args[0] == "--render" else [pd.BIN, *args, p, src],
+                       cwd=x.dir, check=True, capture_output=True)
+        data = open(p, "rb").read()
+        os.remove(p)
+        return data
+
+    said, heard, bare = out("p.zon", "--resave"), out("p.zon", "--render"), out("p.swm", "--render")
+    if heard == bare:
+        raise Fail("the project sounds like the bare module: the case shows nothing")
+    d = x.duet("p.zon")
+    only(d.keys("^s"), "SAVED p.zon + p.swm + p.swm.chip")
+    no_note(d)
+    if out("p.zon", "--render") != heard:
+        raise Fail("another sound after the save")
+    lines = lambda b: [r for r in b.decode().split("\n") if ".it_channels" not in r]  # noqa: E731
+    if lines(tree(x.dir)["p.zon"]) != lines(said):
+        raise Fail(f"the save dropped something:\n{tree(x.dir)['p.zon'].decode()}\nand it was\n{said.decode()}")
+    if out("p.zon", "--resave") != tree(x.dir)["p.zon"]:
+        raise Fail("--resave of it is another file")
+    # another file, and the name somebody gave it stays
+    only(d.keys(ZON_AS + " bksp q enter"), "SAVED q.zon + q.swm + q.swm.chip")
+    become(d, "q", of="p.swm")
+    if (field(x, "q.zon", "name"), field(x, "q.zon", "comment")) != ("My Tune", "a note to itself"):
+        raise Fail("its name or its comment is gone")
+    return "every field, the // lines, the render, --resave, SAVE AS"
+
+
+def duet_once(home):
+    """The other note: once a song, on every road, never for the EXPORT settings alone."""
+    roads = {"^s": "a.swm", "f10": "a.swm", TOP + "down right enter": "a.swm", nl.SAVE_AS + " bksp b enter": "b.swm"}
+    x, d, _ = tune(home)
+    only(fade(d).keys("^s"), "SAVED a.swm")
+    no_note(d)
+    only(d.keys(SEND + "^s"), f"SAVED a.swm - NOT in the file: {MIX}")
+    told(d, "a.swm", f"{MIX}, EXPORT settings")
+    for i, (road, file) in enumerate(roads.items()):
+        only(d.keys(road), f"SAVED {file} - NOT in the file: {MIX}")
+        no_note(d)
+    d.quit()
+    for i, (road, file) in enumerate(roads.items()):
+        x, d, _ = tune(home, f"y{i}")
+        nl.put(x.dir, "c", nl.NEW["swm"])
+        only(d.keys(SEND + road), f"SAVED {file} - NOT in the file: {MIX}")
+        told(d, file, MIX)
+        if i == 0:  # another song, and this one again: it has something new to say
+            for s in "c.swm", "a.swm":
+                nl.open_(d, s)
+                only(d.keys(PAN + "^s"), f"SAVED {s} - NOT in the file: PAN")
+                told(d, s, "PAN")
+        d.quit()
+    return "4 roads, once each; after ^O again"
+
+
+def duet_note(home):
+    """Its keys, and SAVE AS DUET in it."""
+    x, d, was = tune(home)
+    d.keys(SEND + "^s")
+    note(d, " SAVED a.swm ")
+    screen = body(d)
+    for k in "z", "^s", "f2", "tab", "up", "down", "space", "f5":
+        d.keys(k)
+    if not settle(lambda: body(d) == screen):
+        raise Fail("a key reached the page behind the note")
+    up(d.keys("^c"), QUIT)
+    gone(d.keys("esc"))
+    if not settle(lambda: body(d) == screen):
+        raise Fail("NO is not back in the note")
+    up(d.keys("right enter"), " SAVE AS DUET: name.zon + name.swm ")
+    gone(d.keys("esc"), "SAVE AS DUET:", "╭── SAVED ")  # ESC there: the song is as it was
+    x.same(was)
+    only(d.keys("^s"), f"SAVED a.swm - NOT in the file: {MIX}")
+    d.quit()
+    x, d, was = tune(home, "y")
+    d.keys(SEND + "^s right enter enter")
+    become(d, "a")
+    up(d.keys("^c"), QUIT)  # it is saved, all of it
+    d_keys(d, "y")
+    ends(d)
+    d = x.duet("a.zon")
+    finds(d.keys("f2 cdown tab"), r"A DLY\s+10 ")
+    return "nothing reaches the page, ^C and back, the dialog and out, the project"
+
+
+def duet_out(home):
+    """The note stands instead of the quit, and of whatever else was to follow."""
+    x, d, was = tune(home)
+    up(d.keys(SEND + "^c"), UNSAVED)
+    d.keys(SAVE)
+    note(alive(d), " SAVED a.swm ").keys("right enter")
+    up(d, " SAVE AS DUET: name.zon + name.swm ")
+    # ^C over that dialog, with a new edit behind it: SAVE is the song's own
+    # save, as over every SAVE AS, and it cannot hold the send
+    up(d.keys("esc " + EDIT + " " + BUTTON + "enter"), " SAVE AS DUET: name.zon + name.swm ")
+    up(d.keys("^c"), UNSAVED)
+    only(d.keys(SAVE), f"SAVED a.swm - NOT in the file: {MIX}")
+    no_note(gone(alive(d), "SAVE AS DUET: name"))
+    become(d.keys(BUTTON + "enter enter"), "a")
+    changed(x, was, "a.zon", "a.swm")
+    up(d.keys("^c"), QUIT)
+    d_keys(d, "y")
+    ends(d)
+    # in the project SAVE on the way out goes on: there is nothing to tell
+    d = x.duet("a.zon")
+    up(d.keys(SEND + "^c"), UNSAVED)
+    d_keys(d, SAVE)
+    ends(d)
+    return "it stays for the note, and quits from the project"
+
+
+def duet_report(home):
+    """A pattern nothing plays: one popup after a save, the report after the next."""
+    lost = "f2 " + "c= " * 14 + "home z "
+    x, d, _ = tune(home)
+    only(d.keys(lost + SEND + "^s"), f"SAVED a.swm - NOT in the file: {MIX}")
+    told(d, "a.swm", MIX)
+    if shows(d, "SAVE REPORT"):
+        raise Fail("the report came behind the note")
+    up(d.keys("^s"), "SAVE REPORT - a.swm")
+    d.keys("esc " + BUTTON + "enter enter")
+    become(d, "a")
+    if shows(d, "SAVE REPORT"):
+        raise Fail("the report came behind the note")
+    up(d.keys("^s"), "SAVE REPORT - a.zon")
+    return "both notes first"
+
+
+def duet_pair(home):
+    """+ CO-PLAY in such a project and back: the mixer stays through all of it."""
+    x, d, _ = tune(home, stem="p")
+    nl.put(x.dir, "s", nl.OLD["it"])
+    become(d.keys(SEND + BUTTON + "enter enter"), "p")
+    d.keys(COPLAY).see(r"CO-PLAY: pick")
+    d.keys("s enter").see(r"CO-PLAY: s\.it added")
+    only(d.keys("^s"), "SAVED p.zon + p.it + p.swm")
+    pair = tree(x.dir)
+    up(d.keys(COPLAY), "DROP p.it?")
+    d.keys("y").see(r"DROPPED")
+    only(d.keys("^s"), "SAVED p.zon + p.swm")
+    no_note(d)
+    zon = tree(x.dir)["p.zon"]
+    if b".it =" in zon or b".chip_send" not in zon or b".chip_send" not in pair["p.zon"]:
+        raise Fail(f"the project after DROP IT:\n{zon.decode()}")
+    x.same(pair, ["p.zon"])  # p.it stands, and is nobody's now
+    d.quit()
+    with open(os.path.join(x.home, "list"), "w") as f:
+        f.write(os.path.realpath(x.path("p.zon")) + "\n")
+    d = x.duet("--recent-list", os.path.join(x.home, "list"))
+    d.keys("space f12 " + "up " * 9 + "down " * 4 + "enter down enter").see(r"OPENED p\.zon")
+    finds(d.keys("f2 cdown tab"), r"A DLY\s+10 ")
+    d.keys(SEND + "^s").see(r"SAVED p\.zon \+ p\.swm$")
+    return "+ CO-PLAY, DROP IT, RECENT"
+
+
+def duet_swm_as(home):
+    """SAVE SWM AS in such a project, as in a co-play."""
+    x, d, _ = tune(home, stem="p")
+    become(d.keys(BUTTON + "enter enter"), "p")
+    up(d.keys(nl.SWM_AS), " SAVE SW MODULE: name.swm ")
+    d.keys("bksp q enter").see(r"SAVED q\.swm - project points here now \(save it too\)$")
+    no_note(d)
+    asks(d, "p.swm", None).keys("y")
+    only(d, "SAVED p.zon + p.swm - the module was copied here, q.swm is untouched")
+    no_note(d)
+    return "q.swm, and the project after it"
+
+
+def duet_words(home):
+    """Where a save keeps PAN and MODEL, before and after."""
+    x, d, _ = tune(home)
+    d.keys(nl.MODEL + "enter").see(r"SID 1: MOS 6581 - SAVE keeps it in a \.chip file beside the module$")
+    up(d, "MODEL: .chip file · PAN: not saved")
+    up(d, "SAVE writes the .swm · SAVE AS picks a new file · SAVE AS DUET keeps the mixer, too.")
+    become(d.keys(BUTTON + "enter enter"), "a")
+    up(d, "MODEL and PAN: in the .zon")
+    up(d, "SAVE writes the .zon and the module · the .zon keeps the mixer.")
+    d.keys(PAN).see(r"SID 1 pan R +5 - SAVE keeps it in the \.zon$")
+    d.keys(nl.MODEL + "enter").see(r"SID 1: MOS 8580 - SAVE keeps it in the \.zon$")
+    finds(d.keys(TOP + "down right"), r"▸ SAVE writes the \.zon project and its module *$")
+    finds(d.keys("right"), r"▸ SAVE AS: a new \.zon project, its module beside it *$")
+    return "the page and the top row"
+
+
+def duet_narrow(home, stem):
+    """80x24, names long and foreign: both notes whole."""
+    x, d, _ = tune(home, stem=stem)
+    size(d, 24, 80)
+    d.see(r"SID-WIZARD|SWM", None, 8.0)
+    box = lambda what: (finds(d, rf"╭── {what} ─+╮"), finds(d, r"╰─+ (LT/RT  )?ENTER ──╯"))  # noqa: E731
+    d.keys(QUALITY + PAN + SEND + "^s")
+    box(r"SAVED \S+\.swm")
+    finds(d, rf"│   NOT in the file: {MIX}, PAN, QUALITY +│")
+    d.keys("right enter enter")
+    box("SAVED AS DUET")
+    finds(d, r"│   \S+\.zon +mixer, FX, PAN, QUALITY +│")
+    finds(d, r"│   \S+\.swm +the notes and instruments +│")
+    d.keys("enter " + ZON_AS + " x enter")
+    box("SAVED AS DUET")
+    finds(d, r"│   \S+x\.swm is a copy now\. +│")
+    finds(d, r"│   Your \S+\.swm stays as it was\. +│")
+    return f"{len(stem)} letters"
+
+
+def duet_fails(home):
+    """A save that fails: no note, no project, and the song stays unsaved."""
+    x, d, was = tune(home)
+    os.chmod(x.path("a.swm"), 0o444)
+    d.keys(SEND + BUTTON + "enter enter").see(r"SAVE FAILED: a\.swm: no write permission - nothing changed")
+    no_note(d)
+    x.same(was)
+    finds(d, r"\[ SAVE AS DUET \]")
+    up(d.keys("^c"), UNSAVED)
+    d.keys("esc")
+    os.chmod(x.path("a.swm"), 0o644)
+    become(d.keys(BUTTON + "enter enter"), "a")
+    return "a read-only module, then both"
 
 
 # ------------------------------------------------------------------ other
@@ -856,7 +1317,8 @@ def other_out(home):
     up(d.keys(SEND + "^c"), UNSAVED)
     asks(d, "a.swm", key=SAVE)
     only(d.keys("y"), f"SAVED a.swm - NOT in the file: {MIX}")
-    up(alive(d).keys("^c"), QUIT)
+    told(alive(d), "a.swm", MIX)
+    up(d.keys("^c"), QUIT)
     return "NO stays, YES ends, and with a send it stays"
 
 
@@ -1041,6 +1503,17 @@ CASES |= {
 CASES |= {f"kept {n}": (f,) for n, f in {
     "each": kept, "all": kept_all, "none": kept_none, "zon": kept_zon, "way out": kept_out, "save as": kept_as,
     "words": kept_words, "80x24": kept_narrow}.items()}
+CASES |= {f"duet {f.__name__[5:].replace('_', ' ')}": (f,) for f in (
+    duet_same, duet_other, duet_stranger, duet_changed_else, duet_holds, duet_hand, duet_once, duet_note, duet_out,
+    duet_report, duet_pair, duet_swm_as, duet_words, duet_fails)}
+CASES |= {f"duet new {n}": (duet_new, n) for n in (1, 2, 3, 4)}
+CASES |= {
+    "duet changed .swm": (duet_changed, "a.swm", "SAVED a.zon + a.swm"),
+    "duet changed .chip": (duet_changed, "a.swm.chip", "SAVED a.zon + a.swm + a.swm.chip"),
+    "duet changed .zon": (duet_changed, "a.zon", "SAVED a.zon + a.swm"),
+    "duet 80x24 long": (duet_narrow, "a-very-long-name-for-a-tune-that-somebody"[:36]),
+    "duet 80x24 foreign": (duet_narrow, "\u00fcber-gr\u00f6\u00dfe-\u00e4\u00f6\u00fc"),
+}
 ALL3 = "SAVED p.zon + p.it + p.swm"
 CASES |= {
     "other .swm": (other, "swm", "p.swm", "SAVED p.swm"),

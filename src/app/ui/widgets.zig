@@ -142,6 +142,11 @@ pub const Form = struct {
         self.hidden = mask;
         if (self.widgets.len == 0 or !self.isHidden(self.focus)) return;
         const cur = self.focused();
+        // one seat, two shapes: the cursor stays in it
+        for (self.widgets, 0..) |w, i| if (!self.isHidden(i) and w.row == cur.row and w.col == cur.col) {
+            self.focus = i;
+            return;
+        };
         var fallback: ?usize = null;
         for (self.widgets, 0..) |w, i| {
             if (self.isHidden(i)) continue;

@@ -31,13 +31,21 @@ pub const Next = union(enum) {
     open: []const u8, // the file
     drop, // one half of a co-play
     save, // ^S
+    save_as: []const u8, // the save dialog's pick: NO is back in the dialog
 
     pub fn dupe(self: Next, gpa: std.mem.Allocator) !Next {
-        return if (self == .open) .{ .open = try gpa.dupe(u8, self.open) } else self;
+        return switch (self) {
+            .open => |p| .{ .open = try gpa.dupe(u8, p) },
+            .save_as => |p| .{ .save_as = try gpa.dupe(u8, p) },
+            else => self,
+        };
     }
 
     pub fn free(self: Next, gpa: std.mem.Allocator) void {
-        if (self == .open) gpa.free(self.open);
+        switch (self) {
+            .open, .save_as => |p| gpa.free(p),
+            else => {},
+        }
     }
 };
 
@@ -121,7 +129,7 @@ pub const Question = struct {
     pub const Rect = struct { x0: usize, y0: usize, w: usize, h: usize };
 
     /// How much of a name the widest box has room for.
-    const NAME_W = 54;
+    pub const NAME_W = 54;
 
     fn titleOf(self: *const Question, buf: *[256]u8) []const u8 {
         if (self.unsaved) return " UNSAVED CHANGES ";
@@ -129,7 +137,7 @@ pub const Question = struct {
         const nm = fit(&nb, self.name, NAME_W);
         return switch (self.next) {
             .drop => std.fmt.bufPrint(buf, " DROP {s}? ", .{nm}) catch " DROP? ",
-            .save => std.fmt.bufPrint(buf, " OVERWRITE {s}? ", .{nm}) catch " OVERWRITE? ",
+            .save, .save_as => std.fmt.bufPrint(buf, " OVERWRITE {s}? ", .{nm}) catch " OVERWRITE? ",
             else => " REALLY QUIT? ",
         };
     }
@@ -204,7 +212,7 @@ pub fn changedLine(buf: *[256]u8, names: []const u8, n: usize, all: bool) []cons
 
 /// A name in `max` cells: the middle goes when it is longer, the end — what
 /// kind of file it is — stays. What is no text is shown by its bytes' count.
-fn fit(buf: *[4 * Question.NAME_W]u8, name: []const u8, max: usize) []const u8 {
+pub fn fit(buf: *[4 * Question.NAME_W]u8, name: []const u8, max: usize) []const u8 {
     const n = width(name);
     const cap = @min(max, Question.NAME_W);
     if (!std.unicode.utf8ValidateSlice(name)) return "a file";
@@ -219,7 +227,7 @@ fn fit(buf: *[4 * Question.NAME_W]u8, name: []const u8, max: usize) []const u8 {
 }
 
 /// Cells a text takes: one a character.
-fn width(s: []const u8) usize {
+pub fn width(s: []const u8) usize {
     return std.unicode.utf8CountCodepoints(s) catch s.len;
 }
 
@@ -231,7 +239,7 @@ fn cell(s: []const u8, n: usize) usize {
 }
 
 /// `putStr` writes bytes; a file's name can be more than ASCII.
-fn text(c: *TextCanvas, x: usize, y: usize, s: []const u8, fg: theme.Rgb, bg: theme.Rgb) void {
+pub fn text(c: *TextCanvas, x: usize, y: usize, s: []const u8, fg: theme.Rgb, bg: theme.Rgb) void {
     var it = std.unicode.Utf8Iterator{ .bytes = s, .i = 0 };
     var i: usize = 0;
     while (it.nextCodepoint()) |cp| : (i += 1) c.put(x + i, y, if (cp < ' ') '?' else cp, fg, bg);
@@ -316,7 +324,7 @@ test "XXXIV.2d2: it fits 80x24, whatever the file is called" {
     defer c.deinit();
     const long = "m\u{fc}ller " ** 30 ++ "end.swm";
     const names = [_][]const u8{ "60minuteman.swm", "SWM", "", long, "\xff\xfe.it", "\u{e4}" ** 60 };
-    for ([_]Next{ .quit, .new, .new_it, .{ .new_sw = 4 }, .{ .open = "/a/" ++ long }, .drop, .save }) |next| {
+    for ([_]Next{ .quit, .new, .new_it, .{ .new_sw = 4 }, .{ .open = "/a/" ++ long }, .drop, .save, .{ .save_as = "/a/" ++ long } }) |next| {
         for (names) |name| for ([_]bool{ false, true }) |unsaved| {
             var q = try ask(next, unsaved, name);
             defer q.deinit(t.allocator);
@@ -389,6 +397,7 @@ test "XXXIV.2d2: the words" {
         .{ .{ .open = "/x/y/b.zon" }, true, "a.it", &.{"then OPEN b.zon"} },
         .{ .drop, false, "60minuteman.swm", &.{ " DROP 60minuteman.swm? ", "YES", "NO" } },
         .{ .save, false, "\u{fc}ber.it", &.{" OVERWRITE \u{fc}ber.it? "} },
+        .{ .{ .save_as = "/x/ninfa.zon" }, false, "ninfa.swm", &.{ " OVERWRITE ninfa.swm? ", "YES", "NO" } },
         .{ .save, false, long, &.{ " OVERWRITE a-very-long-name", "...r-type-.it? " } },
     }) |say| {
         var q = try ask(say[0], say[1], say[2]);

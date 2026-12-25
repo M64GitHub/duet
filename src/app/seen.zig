@@ -55,9 +55,48 @@ pub fn changed(path: []const u8, was: ?Mark) bool {
     return !std.meta.eql(was, now);
 }
 
+/// One file under both names: the same path, another spelling of it, a link.
+pub fn same(a: []const u8, b: []const u8) bool {
+    if (std.mem.eql(u8, a, b)) return true;
+    var ab: [std.fs.max_path_bytes]u8 = undefined;
+    var bb: [std.fs.max_path_bytes]u8 = undefined;
+    const x = std.fs.cwd().realpath(a, &ab) catch return false;
+    const y = std.fs.cwd().realpath(b, &bb) catch return false;
+    return std.mem.eql(u8, x, y);
+}
+
+/// May a save write over `path` unasked: nothing is there, or it is `own`, the
+/// file this half of the song lives in?
+pub fn ours(path: []const u8, own: ?[]const u8) bool {
+    std.fs.cwd().access(path, .{}) catch return true;
+    return same(path, own orelse return false);
+}
+
 // ------------------------------------------------------------------ tests
 
 const t = std.testing;
+
+test "XXXIV.2h: one file under two names, and whose it is" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const mem = arena.allocator();
+    const root = try tmp.dir.realpathAlloc(mem, ".");
+    try tmp.dir.writeFile(.{ .sub_path = "a.swm", .data = "song" });
+    try tmp.dir.writeFile(.{ .sub_path = "b.swm", .data = "song" }); // the same bytes are no one file
+    const a = try std.fs.path.join(mem, &.{ root, "a.swm" });
+    const a2 = try std.fmt.allocPrint(mem, "{s}/./a.swm", .{root});
+    const b = try std.fs.path.join(mem, &.{ root, "b.swm" });
+    const none = try std.fs.path.join(mem, &.{ root, "none.swm" });
+    try t.expect(same(a, a2) and !same(a, b));
+    try t.expect(same(none, none) and !same(none, a) and !same(a, none));
+    try t.expect(ours(a2, a) and !ours(b, a) and !ours(a, null) and !ours(a, none));
+    try t.expect(ours(none, null) and ours(none, a)); // nothing to lose
+    if (!std.fs.has_executable_bit) return;
+    try tmp.dir.symLink("a.swm", "l.swm", .{});
+    try t.expect(ours(try std.fs.path.join(mem, &.{ root, "l.swm" }), a));
+}
 
 test "XXXIV.2f: a file is changed when its bytes are others, and only then" {
     var tmp = t.tmpDir(.{});

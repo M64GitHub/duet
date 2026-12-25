@@ -1138,6 +1138,8 @@ fn drawProject(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, top: usize)
     y += 1;
     fixed(p, lx, y, "[SWM]", "the module, and only it");
     y += 1;
+    p.str(lx + 9, y, "SAVE AS DUET adds a .zon that keeps the mixer, too", theme.text_dim, theme.bg);
+    y += 1;
     fixed(p, lx, y, "[CO]", "the project, both halves saved with it");
     y += 1;
     p.str(lx + 9, y, "SAVE AS picks a new name; the first save always asks", theme.text_dim, theme.bg);

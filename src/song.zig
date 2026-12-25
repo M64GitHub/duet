@@ -1440,3 +1440,86 @@ test "song: the markers — set re-values, clear moves the last down, the count 
     try t.expectEqual(events.MAX_MARKERS, sh.markerSlice().len);
     try t.expectEqual(@as(?u16, 200), sh.markerAt(1, 16, 2));
 }
+
+test "XXXIV.2h: a project around a lone module holds everything the song has, there and back" {
+    const gpa = t.allocator;
+    const sww = @import("sid/swwriter.zig");
+    for (1..5) |chips| {
+        const sm = try swmod.createTemplate(gpa, @intCast(chips));
+        const module = blk: {
+            defer sm.deinit();
+            break :blk try sww.write(gpa, sm);
+        };
+        defer gpa.free(module);
+        const a = try Song.openSwm(gpa, module);
+        defer a.destroy();
+        // a value no default has, in every field a project keeps
+        var r = a.rig;
+        for (r.chips[0..chips], 0..) |*c, i| {
+            c.model = if (i % 2 == 0) .mos6581 else .mos8580;
+            c.pan = @intCast(@as(i32, @intCast(i)) * 20 - 35);
+        }
+        r.quality = .resample;
+        a.setRig(r);
+        a.setAuthor("somebody");
+        try a.setComment("a note to itself");
+        a.room.master.fader = .{ .on = true, .db = -6 };
+        a.room.master.eq = .{ .on = true, .lo_db = 3 };
+        a.room.comp.on = true;
+        a.room.lim.ceil_db = -2;
+        a.room.chips[chips - 1].fader = .{ .on = true, .db = 2 };
+        a.room.chip_send[chips - 1] = .{ 40, 30, 20, 10 };
+        a.room.fx.reverb.on = true;
+        a.room.fx.delay.fdbk = 71;
+        a.sid_mute = @as(u16, 0b101) << @intCast((chips - 1) * 3);
+        a.export_cfg = .{ .seconds = 42, .fade = 3, .bare = true, .float32 = true, .write = 2, .stems_len = 1 };
+        a.export_cfg.stems[0] = 1;
+        @memcpy(a.chords_buf[0..4], &[_]u8{ 0, 4, 7, 126 });
+        a.chords = a.chords_buf[0..4];
+        swmod.computeChordBases(a.chords, &a.chord_bases);
+        a.chan_hop = project.DEFAULT_CHAN_HOP + 1;
+        a.pat_hop = 7;
+        a.adoptMarkers(&.{ .{ .pattern = 1, .row = 2, .chan = 3, .value = 4 }, .{ .pattern = 5, .row = 6, .chan = 7, .value = 8 } });
+
+        const Files = struct {
+            swm: []const u8,
+            fn fetch(ctx: *anyopaque, name: []const u8) ?[]const u8 {
+                const self: *@This() = @ptrCast(@alignCast(ctx));
+                return if (std.mem.eql(u8, name, "x.swm")) self.swm else null;
+            }
+        };
+        var files = Files{ .swm = module };
+        const saved = struct {
+            fn f(s: *const Song) ![]u8 {
+                var spec = s.saveSpec(&.{});
+                spec.name = "x";
+                spec.swm = "x.swm";
+                return project.serialize(t.allocator, spec);
+            }
+        }.f;
+        const zon = try saved(a);
+        defer gpa.free(zon);
+        const b = try Song.open(gpa, zon, .zon, .{ .ctx = &files, .fetch = Files.fetch }, null);
+        defer b.destroy();
+
+        try t.expect(b.module == null and b.zon);
+        try expectSameSwm(gpa, b.sw_module.?, a.sw_module.?);
+        try t.expectEqualDeep(a.rig.chips, b.rig.chips);
+        try t.expectEqual(a.rig.quality, b.rig.quality);
+        try t.expectEqual(@as(usize, 0), b.sid_chan_count); // its chips bind no column
+        try t.expectEqualDeep(a.room, b.room);
+        try t.expectEqual(a.sid_mute, b.sid_mute);
+        try t.expectEqualDeep(a.export_cfg, b.export_cfg);
+        try t.expectEqualSlices(u8, a.chords, b.chords);
+        try t.expectEqual(a.chan_hop, b.chan_hop);
+        try t.expectEqual(a.pat_hop, b.pat_hop);
+        try t.expectEqualSlices(events.Marker, a.markerSlice(), b.markerSlice());
+        try t.expectEqualStrings("somebody", b.author());
+        try t.expectEqualStrings("a note to itself", b.comment);
+        try t.expectEqualStrings("x", b.name);
+        // ... and saved again it is the same file
+        const again = try saved(b);
+        defer gpa.free(again);
+        try t.expectEqualStrings(zon, again);
+    }
+}

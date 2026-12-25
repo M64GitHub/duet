@@ -43,6 +43,7 @@ const theme = @import("theme.zig");
 const hud = @import("hud.zig");
 const config = @import("../config.zig");
 const chipfile = @import("../chipfile.zig"); // XXXIV.2e: a module's `.chip` is overwritten with it
+const seenm = @import("../seen.zig"); // XXXIV.2h: one file under two names
 const widgets = @import("widgets.zig");
 const patedit = @import("patedit.zig"); // the piano's note math (audition pitch)
 const itf = duet.it.format; // noteText
@@ -113,6 +114,11 @@ pub const FileDialog = struct {
     swm_ext: []const u8 = ".swm",
     /// ... and a project save of a co-play writes that module as well.
     with_module: bool = false,
+    /// SAVE AS DUET (XXXIV.2h): a project around a lone module, without an `.it`.
+    lone: bool = false,
+    /// ... and where that module lives now: a save into the song's own file is
+    /// no overwrite (one that something else has changed is main.zig's to ask)
+    own_module: ?[]const u8 = null,
 
     picked_buf: [std.fs.max_path_bytes]u8 = undefined,
     picked_len: usize = 0,
@@ -165,6 +171,8 @@ pub const FileDialog = struct {
         self.save_mode = false;
         self.overwrite_armed = false;
         self.whole = false;
+        self.lone = false;
+        self.own_module = null;
         self.query_len = 0;
         self.setDir(dir_path);
         self.rescan(null);
@@ -196,10 +204,27 @@ pub const FileDialog = struct {
         // narrowing (s46) applies only to LOADS — so the listing has to
         // be taken again now that this dialog knows it is a save
         self.rescan(null);
-        const n = @min(default_name.len, QUERY_MAX);
+        var n = @min(default_name.len, QUERY_MAX);
+        // cut between two characters: half of one is no name for a file
+        while (n > 0 and n < default_name.len and default_name[n] & 0xC0 == 0x80) n -= 1;
         @memcpy(self.query_buf[0..n], default_name[0..n]);
         self.query_len = n;
         self.refilter();
+    }
+
+    /// SAVE AS DUET: the project around a lone module, which lives in
+    /// `own_module` (null = in no file yet).
+    pub fn openForSaveDuet(
+        self: *FileDialog,
+        mode: hud.FileMode,
+        cfg: *const config.Config,
+        default_name: []const u8,
+        swm_ext: []const u8,
+        own_module: ?[]const u8,
+    ) void {
+        self.openForSave(.project, mode, cfg, default_name, swm_ext);
+        self.lone = true;
+        self.own_module = own_module;
     }
 
     /// XXXI THE WAV SHEET's write: SAVE mode pinned to a folder (the one
@@ -238,16 +263,40 @@ pub const FileDialog = struct {
     }
 
     /// Every file a save in this context writes, by extension: a project is
-    /// its `.zon`, its `.it` and a co-play's module, and a module has its chip
-    /// file (`chip` holds that one's name).
+    /// its `.zon`, its `.it` and a co-play's module (or that module alone), and
+    /// a module has its chip file (`chip` holds that one's name).
     fn files(self: *const FileDialog, buf: *[4][]const u8, chip: *[16]u8) []const []const u8 {
         const of = std.fmt.bufPrint(chip, "{s}" ++ chipfile.EXT, .{self.swm_ext}) catch unreachable;
         if (self.ctx == .swm) {
             buf[0..2].* = .{ self.swm_ext, of };
             return buf[0..2];
         }
+        if (self.lone) {
+            buf[0..3].* = .{ self.saveExt(), self.swm_ext, of };
+            return buf[0..3];
+        }
         buf.* = .{ self.saveExt(), ".it", self.swm_ext, of };
         return buf[0..if (self.ctx != .project) 1 else if (self.with_module) 4 else 2];
+    }
+
+    /// Those of `files` that a save as `stem` would write over: the song's own
+    /// module is not one of them.
+    fn taken(self: *const FileDialog, stem: []const u8, buf: *[4][]const u8, chip: *[16]u8) []const []const u8 {
+        var n: usize = 0;
+        for (self.files(buf, chip)) |x| {
+            var pb: [std.fs.max_path_bytes]u8 = undefined;
+            const path = std.fmt.bufPrint(&pb, "{s}{s}", .{ stem, x }) catch continue;
+            std.fs.cwd().access(path, .{}) catch continue;
+            if (std.mem.endsWith(u8, x, chipfile.EXT) and !chipfile.lies(path)) continue;
+            if (self.own_module) |own| if (std.mem.startsWith(u8, x, self.swm_ext)) {
+                var ob: [std.fs.max_path_bytes]u8 = undefined;
+                const mine = std.fmt.bufPrint(&ob, "{s}{s}", .{ own, x[self.swm_ext.len..] }) catch continue;
+                if (seenm.same(path, mine)) continue;
+            };
+            buf[n] = x; // (never ahead of the one being read)
+            n += 1;
+        }
+        return buf[0..n];
     }
 
     pub fn close(self: *FileDialog) void {
@@ -651,20 +700,11 @@ pub const FileDialog = struct {
         }) catch return .none;
         if (!was_armed) {
             const stem = joined[0 .. joined.len - want_ext.len];
-            var there: [4][]const u8 = undefined;
-            var n: usize = 0;
             var fbuf: [4][]const u8 = undefined;
             var cbuf: [16]u8 = undefined;
-            for (self.files(&fbuf, &cbuf)) |x| {
-                var pb: [std.fs.max_path_bytes]u8 = undefined;
-                const path = std.fmt.bufPrint(&pb, "{s}{s}", .{ stem, x }) catch continue;
-                std.fs.cwd().access(path, .{}) catch continue;
-                if (std.mem.endsWith(u8, x, chipfile.EXT) and !chipfile.lies(path)) continue;
-                there[n] = x;
-                n += 1;
-            }
-            if (n > 0) {
-                self.warn_len = overwrites(&self.warn_buf, std.fs.path.basename(stem), there[0..n]).len;
+            const there = self.taken(stem, &fbuf, &cbuf);
+            if (there.len > 0) {
+                self.warn_len = overwrites(&self.warn_buf, std.fs.path.basename(stem), there).len;
                 self.overwrite_armed = true;
                 return .none;
             }
@@ -765,7 +805,9 @@ pub const FileDialog = struct {
                 .swi => " SAVE INSTRUMENT: name.swi ",
                 .module => " SAVE IT: name.it ", // [IT] mode's bare save (s42)
                 .wav => " WRITE THE WAV SHEET: name.wav ", // XXXI
-                else => if (self.with_module)
+                else => if (self.lone)
+                    std.fmt.bufPrint(&tbuf, " SAVE AS DUET: name.zon + name{s} ", .{self.swm_ext}) catch " SAVE AS DUET "
+                else if (self.with_module)
                     std.fmt.bufPrint(&tbuf, " SAVE PROJECT: name.zon + name.it + name{s} ", .{self.swm_ext}) catch " SAVE PROJECT "
                 else
                     " SAVE PROJECT: name.zon + name.it ",
@@ -1160,6 +1202,52 @@ test "save: Shift+Up/Down leave the jam octave alone" {
 // apart. Before the format picker existed this was invisible — nobody
 // had a 4SID session to save — and it would have written `.swq` bytes
 // under a `.swm` name.
+test "XXXIV.2h: SAVE AS DUET writes no .it, and the song's own module is no overwrite" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var rb: [std.fs.max_path_bytes]u8 = undefined;
+    const root = try tmp.dir.realpath(".", &rb);
+    for ([_][]const u8{ "a.sws", "a.sws.chip", "a.it", "b.sws", "b.zon", "c.sws.chip" }) |f| try tmp.dir.writeFile(.{ .sub_path = f, .data = "x" });
+    var pb: [3][std.fs.max_path_bytes]u8 = undefined;
+    const own = try std.fmt.bufPrint(&pb[0], "{s}/./a.sws", .{root}); // another spelling of it
+    const gone = try std.fmt.bufPrint(&pb[1], "{s}/c.sws", .{root}); // (its chip file is still there)
+    const Say = struct { bool, ?[]const u8, []const u8, []const []const u8 };
+    for ([_]Say{
+        .{ true, own, "a", &.{} },
+        .{ true, null, "a", &.{ ".sws", ".sws.chip" } },
+        .{ true, own, "b", &.{ ".zon", ".sws" } },
+        .{ true, gone, "c", &.{} },
+        .{ true, own, "c", &.{".sws.chip"} },
+        .{ true, own, "d", &.{} },
+        // a co-play's project names all of them, its .it too
+        .{ false, null, "a", &.{ ".it", ".sws", ".sws.chip" } },
+    }) |say| {
+        const d = FileDialog{ .gpa = std.testing.allocator, .ctx = .project, .save_mode = true, .swm_ext = ".sws", .with_module = true, .lone = say[0], .own_module = say[1] };
+        const stem = try std.fmt.bufPrint(&pb[2], "{s}/{s}", .{ root, say[2] });
+        var fbuf: [4][]const u8 = undefined;
+        var cbuf: [16]u8 = undefined;
+        const got = d.taken(stem, &fbuf, &cbuf);
+        try std.testing.expectEqual(say[3].len, got.len);
+        for (say[3], got) |want, x| try std.testing.expectEqualStrings(want, x);
+    }
+}
+
+test "XXXIV.2h: a save dialog's name is cut between characters, and no dialog inherits SAVE AS DUET" {
+    var d = FileDialog{ .gpa = std.testing.allocator };
+    defer d.deinit();
+    var cfg = config.Config{ .gpa = std.testing.allocator };
+    defer cfg.deinit();
+    d.openForSaveDuet(.swm, &cfg, "x" ++ "\u{fc}" ** 30, ".sws", "a.sws");
+    try std.testing.expectEqualStrings("x" ++ "\u{fc}" ** 19, d.query());
+    try std.testing.expect(d.lone and d.own_module != null);
+    d.openForSave(.project, .co, &cfg, "\u{fc}" ** 20, ".sws"); // it fits, whole
+    try std.testing.expectEqualStrings("\u{fc}" ** 20, d.query());
+    try std.testing.expect(!d.lone and d.own_module == null);
+    d.openForSaveDuet(.swm, &cfg, "a", ".sws", "a.sws");
+    d.openForSaveIn(.wav, .swm, "a", ".");
+    try std.testing.expect(!d.lone and d.own_module == null);
+}
+
 test "save: the SW family's four names ride on the dialog, not the context" {
     var d = FileDialog{ .gpa = std.testing.allocator };
     defer d.deinit();

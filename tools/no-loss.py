@@ -795,7 +795,8 @@ def chip_project(home):
     chip_is(x, "z.swm", B + "\n")
     d.keys("esc")
     d.quit()
-    # a .zon with only a module names no model: the file does
+    # a .zon with only a module names its model from the first save on, and the
+    # module opened alone has the file (XXXIV.2h)
     zon_of(x, "o.zon", "m.swm")
     d = x.duet("o.zon")
     d.keys(MODEL + "enter").see(r"MOS 6581")

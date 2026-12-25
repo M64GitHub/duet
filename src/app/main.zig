@@ -2013,7 +2013,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 .cli_rig = cli_rig,
                 .chip_note = chip_note,
                 .seen = seen,
-                .quality_was = cli_rig.quality orelse sidrig.Rig.init().quality,
+                .quality_was = song.rig.quality,
                 .undo = undo.Store.init(allocator),
                 .ins_clip = insclip.Clip.init(allocator),
                 .block_mem = std.heap.ArenaAllocator.init(allocator),
@@ -17745,6 +17745,8 @@ const Session = struct {
     /// ... and the QUALITY nobody chose for this song: a save that cannot keep
     /// another one says so (`notKept`)
     quality_was: sidrig.Quality,
+    /// ... which the note after a save has told him (XXXIV.2h): once a song
+    told_left: bool = false,
     /// XXXIII THE RECENT LIST's mailbox: the absolute path of the file
     /// an open or a save just made this session's own (`noteRecentPath`).
     /// The loop hands it to the config once a frame — one writer of
@@ -17852,8 +17854,8 @@ const Session = struct {
         self.deinitContent(allocator);
         self.song = new;
         self.seen = .{};
-        // a `.zon` may name one, and then it is the user's
-        self.quality_was = if (new.zon) sidrig.Rig.init().quality else new.rig.quality;
+        self.quality_was = new.rig.quality;
+        self.told_left = false;
         self.coplay_guest = null;
         self.dirty = false;
         self.swm_dirty = false;
@@ -19845,9 +19847,8 @@ fn toRead(st: *hud.State) void {
     st.status_until = st.frame_no + 240;
 }
 
-/// What a save of a module leaves behind, in words. A `.swm` has no field for
-/// any of it, and a `.zon` around only a module keeps none of it either
-/// (`saveSwmProject`). "" = nothing.
+/// What a save of a module alone leaves behind, in words: a `.swm` has no field
+/// for any of it. "" = nothing.
 fn notKept(buf: *[64]u8, sess: *const Session) []const u8 {
     const sm = sess.song.sw_module orelse return "";
     const panned = for (sess.song.rig.chips[0..sm.chips()]) |c| {
@@ -19867,34 +19868,38 @@ fn notKept(buf: *[64]u8, sess: *const Session) []const u8 {
     return buf[0..n];
 }
 
-/// A module is saved, alone or in a `.zon` of its own: `files` are what was
-/// written, `more` is what else there is to say about them. If the save left
+/// A module is saved, alone: `files` are what was written. If the save left
 /// something behind, that is what he has to read (m64: *"duet shall tell what
 /// it could not save"*), and nothing that waited for this save goes on. So the
-/// words before it give way when the row is too narrow for all of them.
-fn savedModule(allocator: std.mem.Allocator, sess: *const Session, st: *hud.State, files: []const u8, more: []const u8) void {
+/// words before it give way when the row is too narrow for all of them. The
+/// first time a note says it as well, and knows a way to keep it (XXXIV.2h).
+fn savedModule(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, files: []const u8) void {
     var buf: [1600]u8 = undefined;
     var lb: [64]u8 = undefined;
     const lost = notKept(&lb, sess);
     if (lost.len == 0) {
-        st.setStatus(std.fmt.bufPrint(&buf, "SAVED {s}{s}", .{ files, more }) catch "SAVED");
+        st.setStatus(std.fmt.bufPrint(&buf, "SAVED {s}", .{files}) catch "SAVED");
         return;
     }
     const room = @min(st.status_buf.len, hud.statusRoom(st.win_w)) -| ("SAVED  - NOT in the file: ".len + lost.len);
-    const whole = files.len + more.len <= room;
     var cut = files.len;
     if (cut > room) {
         cut = room -| 3;
         while (cut > 0 and files[cut] & 0xC0 == 0x80) cut -= 1; // between two characters
     }
-    st.setStatusImportant(std.fmt.bufPrint(&buf, "SAVED {s}{s}{s} - NOT in the file: {s}", .{
+    st.setStatusImportant(std.fmt.bufPrint(&buf, "SAVED {s}{s} - NOT in the file: {s}", .{
         files[0..cut],
         @as([]const u8, if (cut < files.len) "..." else ""),
-        if (whole) more else "",
         lost,
     }) catch "SAVED, but not everything");
     toRead(st);
     stay(allocator, st);
+    if (sess.told_left) return;
+    sess.told_left = true;
+    // the EXPORT settings are no work of their own: named here, and only here
+    st.note = .left(std.fs.path.basename(sess.swm_path orelse ""), std.fmt.bufPrint(&buf, "{s}{s}", .{
+        lost, @as([]const u8, if (sess.song.export_cfg.virgin()) "" else ", EXPORT settings"),
+    }) catch lost);
 }
 
 /// The bare `.it`, out.
@@ -19935,9 +19940,9 @@ fn sawModule(sess: *Session, save: *const savefile.Save, path: []const u8) void 
     sess.seen.chip = written orelse chipfile.mark(path);
 }
 
-/// A module joins a save, and its chip file with it. `make` false = the `.zon`
-/// of this save names the models: no new chip file, but one that lies there is
-/// kept true, or the module opened alone would sound wrong.
+/// A module joins a save, and its chip file with it. `make` false = it is half
+/// of a co-play: no new chip file, but one that lies there is kept true, or the
+/// module opened alone would sound wrong.
 fn addModule(
     save: *savefile.Save,
     song: *const song_mod.Song,
@@ -19988,37 +19993,33 @@ fn adoptWrittenProject(
     return true;
 }
 
-/// SAVE from the cockpit / F10: write both files, then ADOPT the
-/// result — the freshly written .zon is loaded back as the session's
-/// project (the reader validates the writer immediately), paths and
-/// author sync, dirty clears. UI positions stay (a save is not a load).
-/// SWM-only project save: a .zon referencing the SWM (it = null),
-/// basename when the SWM sits next to the .zon, absolute path
-/// otherwise (the swi-refs rule).
+/// The project around a lone module, which `save` holds already: `it` = null is
+/// a valid project. It keeps everything the song has and a module has no field
+/// for, like any other (XXXIV.2h). `was` is the `.zon` the song lives in now,
+/// and `same` = that is the one to write.
+///
+/// No S## list: a project names a module or holds SID instruments, never both
+/// (`project.parse` refuses it), and an instrument that comes to a lone module
+/// goes into the module's own bank.
 fn saveSwmProject(
     save: *savefile.Save,
-    author: []const u8,
-    swm_src: []const u8,
-    bounce: project.ExportCfg,
+    song: *const song_mod.Song,
+    swm_name: []const u8,
     zon_path: []const u8,
+    was: ?[]const u8,
+    same: bool,
 ) !void {
-    const zdir = std.fs.path.dirname(zon_path) orelse ".";
-    var zreal_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const zreal = std.fs.cwd().realpath(zdir, &zreal_buf) catch zdir;
-    var rbuf: [std.fs.max_path_bytes]u8 = undefined;
-    const ref = if (std.fs.cwd().realpath(swm_src, &rbuf)) |abs|
-        if (std.mem.eql(u8, std.fs.path.dirname(abs) orelse ".", zreal)) std.fs.path.basename(abs) else abs
-    else |_|
-        // a first save: the module gets its place, beside the .zon, only
-        // when this file is complete too
-        std.fs.path.basename(swm_src);
-    try save.add(zon_path, try project.serialize(save.mem(), .{
-        .name = std.fs.path.stem(zon_path),
-        .author = author,
-        .it = null,
-        .swm = ref,
-        .bounce = bounce,
-    }));
+    const mem = save.mem();
+    var spec = song.saveSpec(&.{});
+    // under a new name the project takes that one, unless somebody gave it
+    // another than its file's
+    const given = song.name.len > 0 and if (was) |p| same or !std.mem.eql(u8, song.name, std.fs.path.stem(p)) else false;
+    spec.name = if (given) song.name else std.fs.path.stem(zon_path);
+    spec.swm = swm_name;
+    // the `//` lines above the project belong to its file (`saveProjectFiles`)
+    const old = if (same) std.fs.cwd().readFileAlloc(mem, zon_path, 1 << 20) catch null else null;
+    spec.header = if (old) |o| project.leadingComment(o) else "";
+    try save.add(zon_path, try project.serialize(mem, spec));
     try save.commit();
 }
 
@@ -20231,6 +20232,10 @@ fn printExportNotes(stats: *const swexport.Stats, tempo: u8, r: ?sidrig.Rig) voi
     }
 }
 
+/// SAVE from the cockpit / F10: write both files, then ADOPT the
+/// result — the freshly written .zon is loaded back as the session's
+/// project (the reader validates the writer immediately), paths and
+/// author sync, dirty clears. UI positions stay (a save is not a load).
 fn applySave(
     allocator: std.mem.Allocator,
     sess: *Session,
@@ -20254,7 +20259,7 @@ fn applySave(
     // the `.zon` under the project's own name; the file it was opened
     // from is left exactly as it was. `adopted` names that file when
     // this save is the one that moved it, so the receipt can say so.
-    var abuf: [96]u8 = undefined;
+    var abuf: [std.fs.max_name_bytes]u8 = undefined;
     var adopted: []const u8 = "";
     var save = savefile.Save.init(allocator);
     defer save.deinit();
@@ -20267,7 +20272,7 @@ fn applySave(
             st.setStatus("SAVE: path too long");
             return;
         };
-        // a `.zon` that holds only this module names no model (`saveSwmProject`)
+        // a lone module gets its chip file here too: opened alone it needs it
         addModule(&save, sess.song, sm, want, sess.song.module == null, &chip) catch |err| {
             _ = saveFailed(st, "SAVE", &save, err);
             return;
@@ -20281,7 +20286,8 @@ fn applySave(
             st.setStatus("SAVE: nothing to save in this session");
             return;
         };
-        saveSwmProject(&save, st.author, swm_src, sess.song.export_cfg, zon_path) catch |err| {
+        const same = if (sess.proj_path) |p| seenm.same(zon_path, p) else false;
+        saveSwmProject(&save, sess.song, std.fs.path.basename(swm_src), zon_path, sess.proj_path, same) catch |err| {
             _ = saveFailed(st, "SAVE", &save, err);
             return;
         };
@@ -20297,20 +20303,24 @@ fn applySave(
         sess.dirty = false;
         sess.undo.markSaved(); // II.4: this document is the reference now
         st.dirty = false;
-        // the format keeps SWM instruments in the bank — loose .swi
-        // can't ride an swm project (either/or, m64's rule)
-        var fb: [1280]u8 = undefined;
-        savedModule(allocator, sess, st, std.fmt.bufPrint(&fb, "{s} + {s}{s}", .{
-            std.fs.path.basename(zon_path),
-            std.fs.path.basename(sess.swm_path orelse ""),
-            chipReceipt(&cb, swm_src, chip),
-        }) catch "", (if (adopted.len > 0)
-            std.fmt.bufPrint(&buf, " - the module was copied here, {s} is untouched", .{adopted})
-        else
-            std.fmt.bufPrint(&buf, " (SWM project{s})", .{
-                if (sess.song.swi_pool.count() > 0) "; loose .swi not referenced" else "",
-            })) catch "");
-        openSaveReport(allocator, sess, st, std.fs.path.basename(zon_path));
+        // SAVE AS DUET's seat on the PROJECT page is SAVE SWM AS's now
+        st.proj_form.setHidden(projview.hiddenMask(st));
+        const zon_name = std.fs.path.basename(zon_path);
+        const swm_name = std.fs.path.basename(sess.swm_path orelse "");
+        const and_chip = chipReceipt(&cb, swm_src, chip);
+        if (same) {
+            st.setStatus((if (adopted.len > 0)
+                std.fmt.bufPrint(&buf, "SAVED {s} + {s}{s} - the module was copied here, {s} is untouched", .{ zon_name, swm_name, and_chip, adopted })
+            else
+                std.fmt.bufPrint(&buf, "SAVED {s} + {s}{s}", .{ zon_name, swm_name, and_chip })) catch "SAVED");
+        } else {
+            // the song has become this project: the note says what that means,
+            // and nothing that waited for the save goes on over it
+            st.setStatus(std.fmt.bufPrint(&buf, "SAVED {s} + {s}{s}", .{ zon_name, swm_name, and_chip }) catch "SAVED");
+            st.note = .duet(zon_name, swm_name, adopted);
+            stay(allocator, st);
+        }
+        openSaveReport(allocator, sess, st, zon_name);
         noteRecentPath(allocator, sess, zon_path); // XXXIII: the project, saved
         return;
     };
@@ -21303,7 +21313,7 @@ fn saveAction(
     cfg: *configm.Config,
 ) void {
     var asked: Asked = .{};
-    asked.look(sess);
+    asked.look(sess, sess.proj_path);
     if (asked.names.n > 0) {
         const other = &asked.changed;
         var wb: [256]u8 = undefined;
@@ -21322,6 +21332,33 @@ fn saveAction(
         dlg.openForSave(.module, mode, cfg, "untitled", null)
     else
         dlg.openForSave(.project, mode, cfg, if (sess.module_path) |mp| std.fs.path.stem(mp) else "untitled", moduleExt(sess));
+}
+
+/// SAVE AS DUET (XXXIV.2h): the save dialog for a project around a lone module,
+/// or for the same project under another name.
+fn openSaveAsDuet(sess: *Session, dlg: *filedialog.FileDialog, cfg: *const configm.Config) void {
+    dlg.openForSaveDuet(
+        sessFileMode(sess),
+        cfg,
+        if (sess.proj_path orelse sess.swm_path) |p| std.fs.path.stem(p) else "untitled",
+        sessSwmExt(sess),
+        sess.swm_path,
+    );
+}
+
+/// ... and the project its dialog picked. Another song's file is asked about
+/// there, by its name, and the song's own is no overwrite, unless something else
+/// has changed it: that question stands in front of the dialog, and NO is back
+/// in it.
+fn saveAsDuet(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, dlg: *filedialog.FileDialog) void {
+    const zon_path = dlg.pickedPath();
+    var asked: Asked = .{};
+    asked.look(sess, zon_path);
+    const mine = &asked.changed;
+    if (mine.n == 0) return applySave(allocator, sess, st, zon_path);
+    var wb: [256]u8 = undefined;
+    ask(allocator, sess, st, .{ .save_as = zon_path }, mine.text(), question.changedLine(&wb, "", mine.n, true));
+    dlg.open = true;
 }
 
 /// `^S` with nothing left to ask: the song goes into its own files. False = it
@@ -21345,7 +21382,7 @@ fn saveNow(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) bool {
             st.dirty = false;
             savedModule(allocator, sess, st, std.fmt.bufPrint(&buf, "{s}{s}", .{
                 std.fs.path.basename(path), chipReceipt(&cb, path, chip),
-            }) catch "", "");
+            }) catch "");
             openSaveReport(allocator, sess, st, std.fs.path.basename(path));
             noteRecentPath(allocator, sess, path); // XXXIII
         }
@@ -21369,10 +21406,11 @@ fn moduleExt(sess: *const Session) ?[]const u8 {
     return if (sess.song.sw_module != null) sessSwmExt(sess) else null;
 }
 
-/// THE FILES A PLAIN `^S` ASKS ABOUT, all of them in one question: one that is
-/// not this song's (a project may play an `.it` of another name, and the save
+/// THE FILES A SAVE ASKS ABOUT, all of them in one question: one that is not
+/// this song's (a project may play an `.it` of another name, and the save
 /// writes `<project>.it`), and one of its own that something else has changed
-/// since DUET last read or wrote it (seen.zig).
+/// since DUET last read or wrote it (seen.zig). SAVE AS DUET asks about the
+/// second kind only: the first its dialog has named.
 const Asked = struct {
     names: Names = .{},
     /// ... those of them that are its own
@@ -21394,12 +21432,12 @@ const Asked = struct {
         }
     };
 
-    /// Every file `saveNow` would write.
-    fn look(self: *Asked, sess: *const Session) void {
-        const zon = sess.proj_path;
+    /// Every file a save would write: the project `zon`, or with null the
+    /// song's own one file.
+    fn look(self: *Asked, sess: *const Session, zon: ?[]const u8) void {
         // no project yet: the save dialog comes first, and asks for itself
         if (zon == null and sess.song.module != null and sessFileMode(sess) != .it) return;
-        if (zon) |p| _ = self.file(p, p, sess.seen.zon);
+        if (zon) |p| _ = self.file(p, sess.proj_path, sess.seen.zon);
         var pb: [std.fs.max_path_bytes]u8 = undefined;
         if (sess.song.module != null) {
             const it: ?[]const u8 = if (zon) |p|
@@ -21420,11 +21458,11 @@ const Asked = struct {
         const chip = std.fmt.bufPrint(&cb, "{s}" ++ chipfile.EXT, .{swm}) catch return;
         const own = if (sess.swm_path) |p| std.fmt.bufPrint(&ob, "{s}" ++ chipfile.EXT, .{p}) catch null else null;
         // (one that lies there without a module is nobody's)
-        if (strange or ours(chip, own)) _ = self.file(chip, own, sess.seen.chip);
+        if (strange or seenm.ours(chip, own)) _ = self.file(chip, own, sess.seen.chip);
     }
 
     fn file(self: *Asked, path: []const u8, own: ?[]const u8, was: ?seenm.Mark) enum { fine, stranger, changed } {
-        if (!ours(path, own)) {
+        if (!seenm.ours(path, own)) {
             self.names.add(path);
             return .stranger;
         }
@@ -21434,19 +21472,6 @@ const Asked = struct {
         return .changed;
     }
 };
-
-/// May a save write over `path` unasked: nothing is there, or it is `own`, the
-/// file this half of the song lives in?
-fn ours(path: []const u8, own: ?[]const u8) bool {
-    std.fs.cwd().access(path, .{}) catch return true;
-    const o = own orelse return false;
-    if (std.mem.eql(u8, path, o)) return true;
-    var ab: [std.fs.max_path_bytes]u8 = undefined;
-    var bb: [std.fs.max_path_bytes]u8 = undefined;
-    const a = std.fs.cwd().realpath(path, &ab) catch return false;
-    const b = std.fs.cwd().realpath(o, &bb) catch return false;
-    return std.mem.eql(u8, a, b);
-}
 
 fn stripZonExt(path: []const u8) []const u8 {
     return if (std.ascii.endsWithIgnoreCase(path, ".zon")) path[0 .. path.len - 4] else path;
@@ -21505,7 +21530,7 @@ fn applySwmSaveAs(
     else
         savedModule(allocator, sess, st, std.fmt.bufPrint(&buf, "{s}{s}", .{
             std.fs.path.basename(path), and_chip,
-        }) catch "", "");
+        }) catch "");
     openSaveReport(allocator, sess, st, std.fs.path.basename(path));
     // XXXIII: a bare [SWM] session's file IS the module; in a project
     // the .zon is what the list remembers (its own save notes it)
@@ -21598,7 +21623,7 @@ fn adoptSessionSwm(
     sess: *Session,
     st: *hud.State,
     path: []const u8,
-    buf: *[96]u8,
+    buf: *[std.fs.max_name_bytes]u8,
     from: *[]const u8,
 ) void {
     sess.swm_dirty = false;
@@ -21607,7 +21632,7 @@ fn adoptSessionSwm(
         if (std.mem.eql(u8, p, path)) return;
         // `./p.swm` is another spelling of `p.swm` and no other file: this save
         // wrote it, so there is no old one that still stands
-        if (!ours(path, p)) if (std.fs.cwd().access(p, .{})) {
+        if (!seenm.ours(path, p)) if (std.fs.cwd().access(p, .{})) {
             const old = std.fs.path.basename(p);
             const n = @min(old.len, buf.len);
             @memcpy(buf[0..n], old[0..n]);
@@ -21807,6 +21832,7 @@ fn openSaveReport(
     name: []const u8,
 ) void {
     if (st.then != null) return; // a save on the way out has nobody to read it
+    if (st.note != null) return; // one popup after a save, never two
     st.save_report = savereport.build(allocator, sess.song.module, sess.song.sw_module);
     st.save_scroll = 0;
     st.save_cleared = 0;
@@ -21999,7 +22025,7 @@ fn asks(allocator: std.mem.Allocator, sess: *const Session, st: *hud.State, next
 
 fn ask(allocator: std.mem.Allocator, sess: *const Session, st: *hud.State, next: question.Next, name: []const u8, why: []const u8) void {
     const unsaved = switch (next) {
-        .drop, .save => false,
+        .drop, .save, .save_as => false,
         else => sessionDirty(sess),
     };
     const q = question.Question.init(allocator, next, unsaved, name, why, st.frame_no) catch {
@@ -22045,6 +22071,10 @@ fn goOn(
         },
         .drop => dropCoplayGuest(allocator, sess, st, audio_ok),
         .save => _ = saveNow(allocator, sess, st),
+        .save_as => |path| {
+            dlg.close();
+            applySave(allocator, sess, st, path);
+        },
     }
 }
 
@@ -22065,7 +22095,11 @@ fn answered(
     st.ask_hold = true;
     switch (a) {
         .yes => goOn(allocator, sess, st, dlg, audio_ok, model, q.next),
-        .no => if (q.next == .save) st.setStatus("NOT SAVED - SAVE AS on the PROJECT page takes another name"),
+        .no => switch (q.next) {
+            .save => st.setStatus("NOT SAVED - SAVE AS on the PROJECT page takes another name"),
+            .save_as => st.setStatus("NOT SAVED - another name keeps both files"),
+            else => {},
+        },
         .save => {
             // `^C` over the save dialog of an earlier SAVE: it is the same save,
             // and the name typed there stands
@@ -22144,7 +22178,7 @@ fn cycleChipModel(
         // here, swapped at the next span head, heard mid-note.
         publishRigLive(sess, st, new);
         st.setStatus(std.fmt.bufPrint(&sbuf, "SID {d}: MOS {s} - {s}", .{
-            ci + 1, flip.name(), @as([]const u8, if (sess.song.module == null)
+            ci + 1, flip.name(), @as([]const u8, if (sess.song.module == null and sess.proj_path == null)
                 "SAVE keeps it in a .chip file beside the module"
             else
                 "SAVE keeps it in the .zon"),
@@ -22528,7 +22562,7 @@ fn applyChipPan(
         std.mem.trim(u8, projview.panLabel(new.chips[ci].pan, &pbuf), " "),
         @as([]const u8, if (sess.song.sw_module == null)
             ""
-        else if (sess.song.module == null)
+        else if (sess.song.module == null and sess.proj_path == null)
             " - a save does NOT keep it: a SID-Wizard file has no stereo field"
         else
             " - SAVE keeps it in the .zon"),
@@ -22820,8 +22854,11 @@ fn projNav(
                 dlg.openForSave(.swm, sessFileMode(sess), cfg, def, sessSwmExt(sess));
             },
             .save => saveAction(allocator, sess, st, dlg, cfg),
+            .save_as_duet => openSaveAsDuet(sess, dlg, cfg),
             .save_as => {
-                if (sess.song.module == null and sess.song.sw_module != null) {
+                if (sess.song.module == null and sess.song.sw_module != null and sess.proj_path != null) {
+                    openSaveAsDuet(sess, dlg, cfg);
+                } else if (sess.song.module == null and sess.song.sw_module != null) {
                     // the .swm editor's SAVE AS — a new .swm file
                     const def = if (sess.swm_path) |sp| std.fs.path.stem(sp) else "untitled";
                     dlg.openForSave(.swm, sessFileMode(sess), cfg, def, sessSwmExt(sess));
@@ -23611,6 +23648,8 @@ fn runSession(
                                 } else if (dlg.ctx == .wav) {
                                     // XXXI: the wav sheet's [WRITE WAV...]
                                     applySheetWrite(allocator, sess, &st, dlg.pickedPath());
+                                } else if (dlg.lone) {
+                                    saveAsDuet(allocator, sess, &st, &dlg);
                                 } else {
                                     // SAVE picked a target — no graph rebuild
                                     applySave(allocator, sess, &st, dlg.pickedPath());
@@ -23646,6 +23685,14 @@ fn runSession(
                             player_inst = sess.eng.player;
                             sw_player = sess.eng.sw_player;
                         }
+                        continue;
+                    }
+                    // THE NOTE AFTER A SAVE (XXXIV.2h) waits until it is read
+                    if (st.note) |*n| {
+                        if (k.event != .Press) continue;
+                        const act = n.key(movyToFormKey(k) orelse continue) orelse continue;
+                        st.note = null;
+                        if (act == .save_as_duet) openSaveAsDuet(sess, &dlg, &cfg);
                         continue;
                     }
                     // THE SAVE REPORT (VIII.5): modal, and FIRST — it
@@ -26286,16 +26333,16 @@ fn runSession(
                 0.45,
             );
         }
-        if (st.ask) |*q| {
-            const r = q.rect(cols, rows);
-            frame.shadeRect(
-                @as(i32, @intCast(r.x0)) - 2,
-                @as(i32, @intCast(r.y0 * 2)) - 2,
-                @intCast(r.w + 4),
-                @intCast(r.h * 2 + 4),
-                0.45,
-            );
-        }
+        for ([_]?question.Question.Rect{
+            if (st.note) |*n| n.rect(cols, rows) else null,
+            if (st.ask) |*q| q.rect(cols, rows) else null,
+        }) |box| if (box) |r| frame.shadeRect(
+            @as(i32, @intCast(r.x0)) - 2,
+            @as(i32, @intCast(r.y0 * 2)) - 2,
+            @intCast(r.w + 4),
+            @intCast(r.h * 2 + 4),
+            0.45,
+        );
         frame.composite();
 
         // ---- undo: the gesture ends when the cursor leaves (ONE
@@ -26316,6 +26363,7 @@ fn runSession(
             dlg.draw(&canvas, &st);
         }
         canvas_mod.keys_grounds = .{ null, null };
+        if (st.note) |*n| n.draw(&canvas);
         if (st.ask) |*q| q.draw(&canvas);
         // D3 THE COMMIT FLASH, over the finished page (0 once it decayed)
         canvas.flashRun(
