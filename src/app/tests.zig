@@ -7,6 +7,7 @@
 
 test {
     _ = @import("undo.zig"); // THE UNDO STORE — scopes, gestures, no branches
+    _ = @import("stepland.zig"); // XXXIV.2d3 WHAT A STEP WRITES — one line per thing, a gesture over several is linked
     _ = @import("swland.zig"); // XXXIV.2 A SID INSTRUMENT LANDS — import, IMPORT ALL, ^D, LOAD: one group, one ^Z
     _ = @import("seqland.zig"); // XXXIV.2b AN ORDERLIST EDIT LANDS — one track's or a whole row, and which history ^Z takes
     _ = @import("wavsheet.zig"); // XXXI THE WAV SHEET — addresses, names

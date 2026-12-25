@@ -12,10 +12,11 @@
 //!    here costs nothing. That is what makes a landing ALL OR NOTHING.
 //! 2. `commit` stores it and CANNOT fail. It runs inside the
 //!    device-stopped cycle; the caller owns that cycle.
-//! 3. `record` pushes it as ONE GROUP: the chord table first, then a slot
-//!    each. Undo walks a group backwards, so the instruments leave before
-//!    the chords they name, and a redo publishes the chords first — the
-//!    order an import has always kept (main.zig's `applyImport`).
+//! 3. `record` pushes it as ONE GESTURE: the chord table's part first, then
+//!    a slot each, every one in its own line (XXXIV.2d3). Undo walks a
+//!    gesture backwards, so the instruments leave before the chords they
+//!    name, and a redo publishes the chords first — the order an import has
+//!    always kept (main.zig's `applyImport`).
 //!
 //! `restore` and `setChords` are the undo road's half. All of it is
 //! movy-free over a `*Song`, so the tests below drive the code the
@@ -74,7 +75,6 @@ fn pack(gpa: std.mem.Allocator, kind: undo.RackKind, at: usize, inst: *const Ins
     const d = undo.RackDel{
         .kind = kind,
         .at = @intCast(at),
-        .cells_on = true, // a landing never touches the song's cells
         .name = inst.nameTrim(),
         .file = label,
         .obj = std.mem.asBytes(inst),
@@ -189,33 +189,28 @@ pub const Landing = struct {
         }
     }
 
-    /// One `^Z` for the whole of it, in THE RACK's history. `what` is
-    /// what the history calls it (`.rack_import`, `.rack_dup`,
-    /// `.rack_set`). A landed slot's OWN history goes: it edited the
-    /// object that was here, and on the list `^Z` reads it first
-    /// (GOTCHAS § Undo).
+    /// One `^Z` for the whole of it. `what` is what the history calls it
+    /// (`.rack_import`, `.rack_dup`, `.rack_set`). It is a step in the line
+    /// of every slot it filled, on top of what was done there before:
+    /// `^Z` walks back through it (XXXIV.2d3).
     ///
     /// Whoever calls this sets no sticky `sess.dirty`: the store's
     /// save point has it, and `^Z` puts the `*` out again.
     pub fn record(self: *const Landing, store: *undo.Store, what: undo.Addr, run: u64) void {
         store.closeRun();
-        store.beginGroup();
+        store.beginGesture(.rack);
         if (self.chords) |*c|
-            store.push(.rack, .chords_all, .{ .blob = c.was.bytes() }, .{ .blob = c.now.bytes() }, run);
-        for (self.slots.items) |sl| {
-            store.clearScope(.{ .swi = .{ .bank = if (self.kind == .swi) .pool else .swm, .idx = @intCast(sl.at) } });
-            store.closeRun(); // a record per slot, never folded
-            store.push(.rack, what, .{ .blob = sl.before }, .{ .blob = sl.after }, run);
-        }
+            store.push(.swm_chords, .chords_all, .{ .blob = c.was.bytes() }, .{ .blob = c.now.bytes() }, run);
+        for (self.slots.items) |sl|
+            store.push(undo.slotScope(self.kind, sl.at), what, .{ .blob = sl.before }, .{ .blob = sl.after }, run);
         store.endGroup();
         store.closeRun();
     }
 };
 
 /// A TABLE LANDS (XXXIV.3c): `now` over the live instrument, with the chord
-/// table it needs (null = the one there is), as ONE GROUP in `scope` — the
-/// slot's own history, because that is what `^Z` reads with the cursor in its
-/// table. LIVE, as every edit of a table is: the chords first, then the
+/// table it needs (null = the one there is), as ONE GESTURE: a step in the
+/// line of the slot (`scope`), linked to one in the chord table's. LIVE, as every edit of a table is: the chords first, then the
 /// instrument that names one of them. `chordsFit` was asked already.
 pub fn putTable(
     s: *Song,
@@ -229,7 +224,7 @@ pub fn putTable(
     store.closeRun(); // never folded into a digit typed just before
     store.beginGroup();
     if (chords) |c| {
-        store.push(scope, .chords_all, .{ .blob = chordsOf(s) }, .{ .blob = c }, run);
+        store.push(.swm_chords, .chords_all, .{ .blob = chordsOf(s) }, .{ .blob = c }, run);
         _ = setChords(s, c);
     }
     const was = slot.*;
@@ -311,21 +306,11 @@ fn tune(at: []const usize, arps: []const u8, chords: []const u8) !*swmod.SwModul
     return sm;
 }
 
-/// What the session does with a `.rack` group: main.zig's
-/// `applyUndoRecord` arms, over the same two functions.
+/// `^Z` on the list, on a slot without steps of its own.
 fn walk(s: *Song, store: *undo.Store, dir: undo.Dir) !void {
-    const recs = store.step(.rack, dir) orelse return error.TestUnexpectedResult;
-    for (0..recs.len) |i| {
-        const rec = recs[if (dir == .undo) recs.len - 1 - i else i];
-        const v = if (dir == .undo) rec.before else rec.after;
-        switch (rec.addr) {
-            .chords_all => try t.expect(setChords(s, v.blob)),
-            else => {
-                const d = undo.RackDel.unpack(v.blob).?;
-                try t.expect(restore(s.gpa, s, &d));
-            },
-        }
-    }
+    const step = store.take(store.lastOf(.rack, dir) orelse return error.TestUnexpectedResult, dir).?;
+    try t.expect(step.what.whole);
+    try t.expect(@import("stepland.zig").putAll(s, store, step));
 }
 
 const CH = [_]u8{ 0x00, 0x04, 0x07, 0x7F, 0x00, 0x03, 0x07, 0x7E }; // two chords
@@ -362,7 +347,7 @@ test "IMPORT ALL into an empty tune: its own numbers, its chord table whole, one
         try landed.check(s, src);
         if (!swm) try t.expectEqualStrings("src.swm", s.swi_pool.names[2]);
         // a press, not four: the chords and the three slots are one step
-        try t.expectEqual(@as(usize, 1), store.steps(.rack, .undo));
+        try t.expectEqual(@as(usize, 1), store.stepsOf(.rack, .undo));
         try t.expect(!store.isClean());
 
         try walk(s, &store, .undo);
@@ -416,7 +401,7 @@ test "IMPORT ALL beside instruments and chords: what is here stays, and comes ba
     try t.expectEqual(@as(usize, 11), chordsOf(s).len);
 }
 
-test "a landing over an occupied slot: ^Z brings the old one back, and its field history is gone" {
+test "a landing over an occupied slot: ^Z brings the old one back, and the next one its last edit" {
     for ([_]bool{ true, false }) |swm| {
         const s = try Song.create(t.allocator);
         defer s.destroy();
@@ -427,17 +412,24 @@ test "a landing over an occupied slot: ^Z brings the old one back, and its field
         var store = undo.Store.init(t.allocator);
         defer store.deinit();
         const own = undo.Scope{ .swi = .{ .bank = if (swm) .swm else .pool, .idx = 4 } };
-        store.push(own, .{ .ins_byte = 3 }, .{ .byte = 1 }, .{ .byte = 2 }, 0);
+        const slot = @constCast(&bankOf(s)[4]);
+        const first = slot.*;
+        store.push(own, .{ .ins_byte = 3 }, .{ .byte = slot.data[3] }, .{ .byte = 0x5A }, 0);
+        slot.data[3] = 0x5A;
 
         var l = Landing.init(s.gpa, s);
         defer l.deinit();
         try l.add(s, 4, swinst.defaultInstrument(), "new.swi");
         l.commit(s);
         l.record(&store, .rack_set, 0);
-        try t.expectEqual(@as(usize, 0), store.depth(own, .undo));
+        try t.expectEqual(@as(usize, 2), store.steps(own, .undo));
         try walk(s, &store, .undo);
-        try t.expectEqualStrings("OLD", bankOf(s)[4].nameTrim());
+        try t.expectEqualStrings("OLD", slot.nameTrim());
+        try t.expectEqual(@as(u8, 0x5A), slot.data[3]);
         if (!swm) try t.expectEqualStrings("old.swi", s.swi_pool.names[4]);
+        try t.expect(@import("stepland.zig").putAll(s, &store, store.take(own, .undo).?));
+        try t.expectEqualDeep(first, slot.*);
+        try t.expect(store.isClean());
     }
 }
 
@@ -502,7 +494,7 @@ test "XXXIV.3: a pasted instrument and its chord, new, used and left behind - on
             // the slot the cursor was on, and not its namesake on the other list
             try t.expectEqualDeep(if (kind == .swi) p.inst else pool, s.swi_pool.insts[4]);
             try t.expectEqualDeep(if (kind == .swi) bank else p.inst, s.sw_module.?.instruments[4]);
-            try t.expectEqual(@as(usize, 1), store.steps(.rack, .undo));
+            try t.expectEqual(@as(usize, 1), store.stepsOf(.rack, .undo));
             try walk(s, &store, .undo);
             try t.expectEqualSlices(u8, case[0], chordsOf(s));
             try t.expectEqualDeep(pool, s.swi_pool.insts[4]);
@@ -563,18 +555,9 @@ test "XXXIV.3c: a WF/ARP table brings its chord: the one that is here, a free nu
         // one press for the chord and the table, and the digit stays
         try t.expectEqual(@as(usize, 2), store.steps(scope, .undo));
         for ([_]undo.Dir{ .undo, .redo, .undo }) |dir| {
-            const recs = store.step(scope, dir).?;
-            try t.expectEqual(@as(usize, if (p.chords != null) 2 else 1), recs.len);
-            // main.zig's `.swi` arms, over the same two stores
-            for (0..recs.len) |i| {
-                const rec = recs[if (dir == .undo) recs.len - 1 - i else i];
-                const v = if (dir == .undo) rec.before else rec.after;
-                switch (rec.addr) {
-                    .chords_all => try t.expect(setChords(s, v.blob)),
-                    .ins_whole => @memcpy(std.mem.asBytes(slot), v.blob),
-                    else => return error.TestUnexpectedResult,
-                }
-            }
+            const step = store.take(scope, dir).?;
+            try t.expectEqual(@as(usize, if (p.chords != null) 2 else 1), step.what.things);
+            try t.expect(@import("stepland.zig").putAll(s, &store, step));
             try t.expectEqualDeep(if (dir == .undo) was else now, slot.*);
             try t.expectEqualSlices(u8, if (dir == .undo) c.here else c.after, chordsOf(s));
         }

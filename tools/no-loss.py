@@ -484,12 +484,12 @@ def both(home):
     d.keys(pair).see(r"CO-PLAY: pick the SID module")
     d.keys("a . s w m enter").see(r"CO-PLAY: a\.swm added")
     d.keys("f4").pump(0.1)
-    d.keys("^z").see(r"undo INSTRUMENT LIST")  # ... and S01 is back, beside the module
+    d.keys("^z").see(r"undo S01 DELETE")  # ... and S01 is back, beside the module
     d.keys("^s").pump(0.2)
     d.keys("bksp p enter").see(r"NOT SAVED: a project holds a module or S## instruments, not both")
     x.same(was)
     d.keys("f4").pump(0.1)
-    d.keys("^y").see(r"redo INSTRUMENT LIST")
+    d.keys("^y").see(r"redo S01 DELETE")
     d.keys("^s").pump(0.2)
     d.keys("bksp p enter").see(r"SAVED p\.zon \+ p\.it \+ p\.swm")
     d.quit()

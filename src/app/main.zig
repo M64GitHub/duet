@@ -197,6 +197,7 @@ const opspick = @import("ui/opspick.zig"); // ... and the ops picker, ^P on the 
 const pageops = @import("ui/pageops.zig"); // ... and on SONG, SWM SONG and the mixers (XXXIV.2b)
 const clipfile = @import("clipfile.zig"); // XXXIV.3 ONE CLIPBOARD: the folder every DUET shares
 const clipitem = @import("clipitem.zig"); // ... and what an item holds, as bytes
+const stepland = @import("stepland.zig"); // XXXIV.2d3 WHAT A STEP WRITES — and the verbs that make one
 const swland = @import("swland.zig"); // a SID instrument lands: import, IMPORT ALL, ^D, LOAD (XXXIV.2)
 const seqland = @import("seqland.zig"); // XXXIV.2b an orderlist edit lands, one track's or a whole row
 const swiedit = @import("ui/swiedit.zig");
@@ -3911,7 +3912,7 @@ fn bounceWriteWav(sess: *Session, st: *hud.State) void {
 /// [WRITE P##]: the device-stopped liturgy, then an appendSampleAt
 /// BIRTH — c5speed 48000, 16-bit, stereo or the MONO fold, the LOOP
 /// knob's whole-length loop. The confirm dance already happened in
-/// the reducer; stale per-slot undo dies with the occupant.
+/// the reducer.
 fn bounceWriteSlot(
     allocator: std.mem.Allocator,
     sess: *Session,
@@ -3942,6 +3943,12 @@ fn bounceWriteSlot(
     const nm = std.mem.trim(u8, bs.nameSlice(), " ");
     var fnbuf: [32]u8 = undefined;
     const fname = std.fmt.bufPrint(&fnbuf, "{s}.wav", .{nm[0..@min(nm.len, 27)]}) catch "bounce.wav";
+    var slots = stepland.Slots{ .gpa = allocator };
+    defer slots.deinit();
+    slots.keep(sess.song, .sample, bs.slot - 1) catch {
+        bs.setMessage("out of memory");
+        return;
+    };
 
     sess.eng.stop();
     if (audio_ok.*) audio.stop();
@@ -3952,6 +3959,7 @@ fn bounceWriteSlot(
         m.samples[n - 1].loop_begin = 0;
         m.samples[n - 1].loop_end = m.samples[n - 1].length;
     }
+    if (n == 0) slots.giveBack(sess.song); // the slot is what it was
     graphBuild(sess);
     if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
         audio_ok.* = false;
@@ -3961,9 +3969,7 @@ fn bounceWriteSlot(
         bs.setMessage("the write failed - the slot is unchanged");
         return;
     }
-    // the displaced occupant's per-slot undo is history now
-    sess.undo.clearScope(.{ .sample = @intCast(n - 1) });
-    sess.dirty = true;
+    slots.record(sess.song, &sess.undo, .rack_set, undoRun(st)); // over what stood there
     st.dirty = true;
     const ni: usize = n - 1;
     bs.ctx.occ[ni / 64] |= @as(u64, 1) << @intCast(ni % 64);
@@ -4712,9 +4718,8 @@ fn pcmAudition(
 /// [SAVE]: the device-stopped liturgy, then DIRECT field stores into
 /// the live slot (never appendSampleAt — that births a default struct
 /// and would wipe vol/pan/vib/name), and ONE whole-struct undo record.
-/// The push itself leaves the save point, so no sess.dirty and
-/// no clearScope here (II.4 — bounceWriteSlot does both only because
-/// it records nothing). The popup STAYS OPEN on the saved state.
+/// The push itself leaves the save point, so no sess.dirty here (II.4).
+/// The popup STAYS OPEN on the saved state.
 fn pcmSave(
     sess: *Session,
     st: *hud.State,
@@ -7235,10 +7240,8 @@ fn blockBegin(
     }
     const m = sess.song.module orelse return false;
     if (st.pattern_idx >= m.patterns.len) return false;
-    m.materializePattern(st.pattern_idx) catch {
-        st.setStatus("out of memory - the pattern could not be created");
-        return false;
-    };
+    // an untouched slot stays one until the block changes something: its
+    // silence reads like any pattern, and the copy is what gives it cells
     const pat = &m.patterns[st.pattern_idx];
     const copy = m.arena.allocator().alloc(itf.Cell, pat.cells.len) catch {
         st.setStatus("out of memory - the block op did not run");
@@ -7252,78 +7255,33 @@ fn blockBegin(
 /// Publish the copy and record the gesture. False = the verb changed
 /// nothing.
 fn blockCommit(sess: *Session, st: *hud.State, buf: *BlockBuf, op: undo.BlockOp) bool {
-    // ONE RECORD PER PHRASE, ONE GROUP PER GESTURE, in the `.patterns`
-    // scope: a block on the SWM grid spans phrases the way a block on
-    // the IT grid spans channels, so the target IS the table — VIII.5's
-    // own argument, and the reason that scope exists. The rows go back
-    // one at a time through the store function every SW edit uses
-    // (support bytes first, note LAST), because the transport is reading
-    // this phrase while we write it.
+    // A STEP IN EVERY PHRASE'S OWN LINE, ONE GESTURE over them (XXXIV.2d3)
     if (buf.doc == .sw) {
         const sm = sess.song.sw_module orelse return false;
-        var bbuf: [swmod.ROWS_CAP * 4]u8 = undefined;
-        var abuf: [swmod.ROWS_CAP * 4]u8 = undefined;
-        var changed: usize = 0;
+        var changed = false;
         sess.undo.closeRun();
-        sess.undo.beginGroup();
+        sess.undo.beginGesture(.block);
         for (0..buf.ncols) |i| {
-            if (buf.home[i] != i or buf.len[i] == 0) continue;
-            const p = buf.pidx[i];
-            if (p >= sm.patterns.len) continue;
-            const pat = &sm.patterns[p];
-            const n = @min(buf.len[i], pat.len());
-            var any = false;
-            for (0..n) |r| {
-                if (!std.meta.eql(pat.rows_data[r], patsel.swRow(buf.rows[i][r]))) {
-                    any = true;
-                    break;
-                }
-            }
-            if (!any) continue;
-            const before = packSwRows(pat.rows_data, &bbuf);
-            for (0..n) |r| writeSwRow(pat, r, patsel.swRow(buf.rows[i][r]));
-            const after = packSwRows(pat.rows_data, &abuf);
-            sess.undo.push(
-                .patterns,
-                .{ .sw_block = .{ .pat = @intCast(p), .op = op } },
-                .{ .blob = before },
-                .{ .blob = after },
-                undoRun(st),
-            );
-            changed += 1;
+            if (buf.home[i] != i or buf.len[i] == 0 or buf.pidx[i] >= sm.patterns.len) continue;
+            var rows: [swmod.ROWS_CAP]swmod.Row = undefined;
+            for (buf.rows[i][0..buf.len[i]], rows[0..buf.len[i]]) |c, *r| r.* = patsel.swRow(c);
+            if (stepland.blockRows(sess.song, &sess.undo, buf.pidx[i], rows[0..buf.len[i]], op, undoRun(st))) changed = true;
         }
         sess.undo.endGroup();
         sess.undo.closeRun();
-        if (changed == 0) return false;
+        if (!changed) return false;
         sess.swm_dirty = true;
         st.dirty = true;
         return true;
     }
     const m = sess.song.module orelse return false;
-    const pat = &m.patterns[st.pattern_idx];
-    const cells = buf.cells;
     // A VERB THAT CHANGED NOTHING OWES NO RECORD. Transposing a block
     // with no notes in it, reversing an empty one, pasting a clip that
     // lands entirely past the end — all of them used to leave an undo
     // step that undid nothing, which is the same lie as counting a roll
     // sixty-three times. The copy is already made and the arena cannot
     // take it back; a wasted 24 KB is the cheaper mistake.
-    if (std.mem.eql(u8, std.mem.sliceAsBytes(cells), std.mem.sliceAsBytes(pat.cells)))
-        return false;
-    const before = pat.*;
-    // SAME LENGTH as the block it replaces, so the publish is a pointer
-    // swap the audio thread cannot read into trouble (materialize's own
-    // rule, and the reason no op here may resize).
-    pat.* = .{ .rows = before.rows, .cells = cells };
-    sess.undo.closeRun(); // its own gesture, both sides
-    sess.undo.push(
-        .{ .it_pattern = @intCast(st.pattern_idx) },
-        .{ .pat_block = .{ .pat = @intCast(st.pattern_idx), .op = op } },
-        .{ .pat_geo = .{ .rows = before.rows, .cells = before.cells } },
-        .{ .pat_geo = .{ .rows = pat.rows, .cells = pat.cells } },
-        undoRun(st),
-    );
-    sess.undo.closeRun();
+    if (!stepland.blockCells(sess.song, &sess.undo, st.pattern_idx, buf.cells, op, undoRun(st))) return false;
     st.dirty = true;
     // ... and the header's count with it (s114): a paste into an empty
     // slot MAKES that pattern part of the song, and this publish is the
@@ -11202,8 +11160,7 @@ fn swiTarget(sess: *Session, st: *const hud.State) ?*swinst.SwInstrument {
 fn swiMarkDirty(sess: *Session, st: *hud.State) void {
     const i = st.ins_sel - st.sidBase();
     if (i >= sess.song.swi_pool.insts.len) sess.swm_dirty = true;
-    sess.dirty = true;
-    st.dirty = true;
+    st.dirty = true; // the `*` is the record's (II.4): a sticky flag would outlive its `^Z`
 }
 
 /// Publish one editor write into the live instrument. A single-byte
@@ -12312,18 +12269,6 @@ fn duskTableImage(p: *const duskm.Patch, tb: duskm.Table, buf: []u8) []const u8 
     return buf[0 .. clock.len + steps.len];
 }
 
-fn duskTableRestore(p: *duskm.Patch, tb: duskm.Table, img: []const u8) void {
-    const clock = std.mem.asBytes(p.clockOf(tb));
-    const steps: []u8 = switch (tb) {
-        .morph => std.mem.sliceAsBytes(p.morph_steps[0..]),
-        .pitch => std.mem.sliceAsBytes(p.pitch_steps[0..]),
-        .filter => std.mem.sliceAsBytes(p.filter_steps[0..]),
-    };
-    if (img.len != clock.len + steps.len) return;
-    @memcpy(clock, img[0..clock.len]);
-    @memcpy(steps, img[clock.len..]);
-}
-
 fn duskStepImage(p: *const duskm.Patch, tb: duskm.Table, row: u8) []const u8 {
     if (row >= duskm.TABLE_LEN) return "";
     return switch (tb) {
@@ -12331,17 +12276,6 @@ fn duskStepImage(p: *const duskm.Patch, tb: duskm.Table, row: u8) []const u8 {
         .pitch => std.mem.asBytes(&p.pitch_steps[row]),
         .filter => std.mem.asBytes(&p.filter_steps[row]),
     };
-}
-
-fn duskStepRestore(p: *duskm.Patch, tb: duskm.Table, row: u8, img: []const u8) void {
-    if (row >= duskm.TABLE_LEN) return;
-    const dst: []u8 = switch (tb) {
-        .morph => std.mem.asBytes(&p.morph_steps[row]),
-        .pitch => std.mem.asBytes(&p.pitch_steps[row]),
-        .filter => std.mem.asBytes(&p.filter_steps[row]),
-    };
-    if (img.len != dst.len) return;
-    @memcpy(dst, img);
 }
 
 /// A table's whole image — the clock followed by its steps — for the
@@ -12361,19 +12295,6 @@ fn dustTableImage(p: *const dustm.Patch, tb: dustm.Table, buf: []u8) []const u8 
     return buf[0 .. clock.len + steps.len];
 }
 
-fn dustTableRestore(p: *dustm.Patch, tb: dustm.Table, img: []const u8) void {
-    const clock = std.mem.asBytes(p.clockOf(tb));
-    const steps: []u8 = switch (tb) {
-        .wave => std.mem.sliceAsBytes(p.wave[0..]),
-        .pitch => std.mem.sliceAsBytes(p.pitch[0..]),
-        .pulse => std.mem.sliceAsBytes(p.pulse[0..]),
-        .filter => std.mem.sliceAsBytes(p.filter[0..]),
-    };
-    if (img.len != clock.len + steps.len) return;
-    @memcpy(clock, img[0..clock.len]);
-    @memcpy(steps, img[clock.len..]);
-}
-
 /// One step's own bytes, for the step records.
 fn dustStepImage(p: *const dustm.Patch, tb: dustm.Table, row: u8) []const u8 {
     if (row >= dustm.TABLE_LEN) return "";
@@ -12383,18 +12304,6 @@ fn dustStepImage(p: *const dustm.Patch, tb: dustm.Table, row: u8) []const u8 {
         .pulse => std.mem.asBytes(&p.pulse[row]),
         .filter => std.mem.asBytes(&p.filter[row]),
     };
-}
-
-fn dustStepRestore(p: *dustm.Patch, tb: dustm.Table, row: u8, img: []const u8) void {
-    if (row >= dustm.TABLE_LEN) return;
-    const dst: []u8 = switch (tb) {
-        .wave => std.mem.asBytes(&p.wave[row]),
-        .pitch => std.mem.asBytes(&p.pitch[row]),
-        .pulse => std.mem.asBytes(&p.pulse[row]),
-        .filter => std.mem.asBytes(&p.filter[row]),
-    };
-    if (img.len != dst.len) return;
-    @memcpy(dst, img);
 }
 
 /// Publish one edit into the live patch, and record it. The write is a
@@ -12476,7 +12385,7 @@ fn dustApply(sess: *Session, st: *hud.State, out: *const dustm.Patch, what: dust
                 .{ .blob = after_buf[0..a.len] },
                 undoRun(st),
             );
-            dustStepRestore(live, sp.tab, sp.row, a);
+            stepland.dustStepRestore(live, sp.tab, sp.row, a);
         },
         .table => |tb| {
             const b = dustTableImage(live, tb, &before_buf);
@@ -12488,7 +12397,7 @@ fn dustApply(sess: *Session, st: *hud.State, out: *const dustm.Patch, what: dust
                 .{ .blob = a },
                 undoRun(st),
             );
-            dustTableRestore(live, tb, a);
+            stepland.dustTableRestore(live, tb, a);
         },
         // XIII.c — one whole modulator per record. Each of the three is
         // a small fixed struct the audio thread reads field by field, so
@@ -12816,7 +12725,6 @@ fn duskApply(sess: *Session, st: *hud.State, out: *const duskm.Patch, what: dusk
                 undoRun(st),
             );
             duskedit.store(live, f, duskedit.value(out, f));
-            sess.dirty = true;
             st.dirty = true;
             return duskedit.structural(f);
         },
@@ -12836,7 +12744,6 @@ fn duskApply(sess: *Session, st: *hud.State, out: *const duskm.Patch, what: dusk
                 undoRun(st),
             );
             live.clockOf(tb).* = out.clockAt(tb).*;
-            sess.dirty = true;
             st.dirty = true;
             return false;
         },
@@ -12852,8 +12759,7 @@ fn duskApply(sess: *Session, st: *hud.State, out: *const duskm.Patch, what: dusk
                 .{ .blob = after_buf[0..a.len] },
                 undoRun(st),
             );
-            duskStepRestore(live, sp.tab, sp.row, a);
-            sess.dirty = true;
+            stepland.duskStepRestore(live, sp.tab, sp.row, a);
             st.dirty = true;
             return false;
         },
@@ -12867,8 +12773,7 @@ fn duskApply(sess: *Session, st: *hud.State, out: *const duskm.Patch, what: dusk
                 .{ .blob = a },
                 undoRun(st),
             );
-            duskTableRestore(live, tb, a);
-            sess.dirty = true;
+            stepland.duskTableRestore(live, tb, a);
             st.dirty = true;
             return false;
         },
@@ -12890,7 +12795,6 @@ fn duskApply(sess: *Session, st: *hud.State, out: *const duskm.Patch, what: dusk
                 undoRun(st),
             );
             live.lfos[i] = out.lfos[i];
-            sess.dirty = true;
             st.dirty = true;
             return false;
         },
@@ -12908,7 +12812,6 @@ fn duskApply(sess: *Session, st: *hud.State, out: *const duskm.Patch, what: dusk
                 undoRun(st),
             );
             live.mod_envs[i] = out.mod_envs[i];
-            sess.dirty = true;
             st.dirty = true;
             return false;
         },
@@ -12926,7 +12829,6 @@ fn duskApply(sess: *Session, st: *hud.State, out: *const duskm.Patch, what: dusk
                 undoRun(st),
             );
             live.routes[i] = out.routes[i];
-            sess.dirty = true;
             st.dirty = true;
             return false;
         },
@@ -12949,7 +12851,6 @@ fn duskApply(sess: *Session, st: *hud.State, out: *const duskm.Patch, what: dusk
                 undoRun(st),
             );
             lb.* = ob.*;
-            sess.dirty = true;
             st.dirty = true;
             return false;
         },
@@ -13197,6 +13098,12 @@ fn itiSeedCommit(
         const cut = raw[0..@min(raw.len, 25)];
         break :blk if (itf.nameIsBlank(cut)) "" else cut;
     };
+    var slots = stepland.Slots{ .gpa = sess.song.gpa };
+    defer slots.deinit();
+    slots.keep(sess.song, .instrument, m.firstBlankInstrument() orelse return) catch {
+        st.setStatusImportant("+I##: out of memory");
+        return;
+    };
     sess.eng.stop();
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
@@ -13213,7 +13120,7 @@ fn itiSeedCommit(
     };
     st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
     if (n == 0) return;
-    sess.dirty = true;
+    slots.record(sess.song, &sess.undo, .rack_new, undoRun(st));
     st.dirty = true;
     st.selectSlot(n - 1);
     st.noteInsSelection();
@@ -13246,8 +13153,11 @@ fn seedInstruments(
     sess.eng.stop();
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
+    var slots = stepland.Slots{ .gpa = sess.song.gpa };
+    defer slots.deinit();
     var made: usize = 0;
     for (m.samples[0..m.sampleCount()], 0..) |*s, i| {
+        slots.keep(sess.song, .instrument, m.firstBlankInstrument() orelse break) catch break;
         _ = m.appendInstrument(s.name, @intCast(i + 1)) catch break;
         made += 1;
     }
@@ -13257,7 +13167,7 @@ fn seedInstruments(
     };
     st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
     if (made == 0) return;
-    sess.dirty = true;
+    slots.record(sess.song, &sess.undo, .rack_new, undoRun(st));
     st.dirty = true;
     // the rack grew `made` I## rows ABOVE the cursor: keep it naming
     // the same thing it named before the seed
@@ -13277,6 +13187,12 @@ fn itiDuplicate(
     var buf: [96]u8 = undefined;
     const idx = st.itiSelIdx() orelse return;
     const m = sess.song.module orelse return;
+    var slots = stepland.Slots{ .gpa = sess.song.gpa };
+    defer slots.deinit();
+    if (m.firstBlankInstrument()) |to| slots.keep(sess.song, .instrument, to) catch {
+        st.setStatusImportant("COPY: out of memory");
+        return;
+    };
     sess.eng.stop();
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
@@ -13293,7 +13209,7 @@ fn itiDuplicate(
     };
     st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
     if (n == 0) return;
-    sess.dirty = true;
+    slots.record(sess.song, &sess.undo, .rack_dup, undoRun(st));
     st.dirty = true;
     st.selectSlot(n - 1);
     st.noteInsSelection();
@@ -13305,26 +13221,10 @@ fn itiDuplicate(
     }) catch "instrument copied");
 }
 
-/// The channels a synth family's columns occupy — DUST's four at
-/// 48..51, DUSK's eight at 40..47 — as the mask `collectCellRefs`
-/// walks: a patch's CLEAR+NOTES reaches exactly the cells whose ins
-/// byte names it on its own family's columns (s123).
-fn synthChanMask(kind: undo.RackKind) u64 {
-    const span: struct { lo: usize, n: usize } = switch (kind) {
-        .dust => .{ .lo = sidrig.DUST_BASE, .n = sidrig.MAX_DUST },
-        .dusk => .{ .lo = sidrig.DUSK_BASE, .n = sidrig.MAX_DUSK },
-        else => return 0,
-    };
-    var mask: u64 = 0;
-    for (span.lo..span.lo + span.n) |c| mask |= @as(u64, 1) << @intCast(c);
-    return mask;
-}
-
 /// ^D on a D##/K## row (s123): the patch, verbatim, into the next slot
 /// still holding the DEFAULT patch — searched downward from the cursor
-/// and then from the top. The slot it lands in is recorded like a LOAD
-/// over an occupied slot (`rack_set`: the default before, the copy
-/// after), so ^Z puts the default back. The bank is read live by the
+/// and then from the top. It is a step in the line of the slot it lands in
+/// (the default before, the copy after), so ^Z puts the default back. The bank is read live by the
 /// audio thread, so the write runs inside the device-stopped cycle —
 /// which is also what rebuilds a K##'s frame memory (its wavetable
 /// travels with the sample number the copy carries).
@@ -13366,8 +13266,12 @@ fn patchDuplicate(
         return;
     };
     // the record's near side: the default the slot holds now
-    const before = collectRackDel(allocator, sess, kind, to, false);
-    defer if (before) |b| allocator.free(b);
+    var slots = stepland.Slots{ .gpa = allocator };
+    defer slots.deinit();
+    slots.keep(sess.song, kind, to) catch {
+        st.setStatusImportant("COPY: out of memory");
+        return;
+    };
 
     sess.eng.stop();
     if (audio_ok.*) audio.stop();
@@ -13382,17 +13286,9 @@ fn patchDuplicate(
         audio_ok.* = false;
     };
     st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
-    sess.dirty = true;
-    st.dirty = true;
     // ... and the far side, once the slot holds the copy
-    if (before) |b| {
-        if (collectRackDel(allocator, sess, kind, to, false)) |after| {
-            defer allocator.free(after);
-            sess.undo.closeRun();
-            sess.undo.push(.rack, .rack_set, .{ .blob = b }, .{ .blob = after }, undoRun(st));
-            sess.undo.closeRun();
-        }
-    }
+    slots.record(sess.song, &sess.undo, .rack_dup, undoRun(st));
+    st.dirty = true;
     // the copy is the selection, its editor open on the NAME (the I##
     // road's own tail, one bank over)
     st.selectSlot(st.secBase(if (kind == .dust) .dust else .dusk) + to);
@@ -13410,9 +13306,6 @@ fn patchDuplicate(
         },
         else => "",
     };
-    // (^Z reads the LIST's history from the rack focus — `undoScopeFor`
-    // hands an empty slot down to `.rack` only there — so the receipt
-    // names the road)
     insTextBegin(sess, st);
     st.setStatus(std.fmt.bufPrint(&buf, "{c}{X:0>2} COPY of {s} - name it; on the list, ^Z takes it back", .{
         letter, to + 1, nm,
@@ -13441,6 +13334,12 @@ fn smpDuplicate(
         st.setStatus("COPY: this slot carries no PCM");
         return;
     }
+    var slots = stepland.Slots{ .gpa = sess.song.gpa };
+    defer slots.deinit();
+    if (m.firstBlankSample()) |to| slots.keep(sess.song, .sample, to) catch {
+        st.setStatusImportant("COPY: out of memory");
+        return;
+    };
 
     sess.eng.stop();
     if (audio_ok.*) audio.stop();
@@ -13458,7 +13357,7 @@ fn smpDuplicate(
     };
     st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
     if (n == 0) return;
-    sess.dirty = true;
+    slots.record(sess.song, &sess.undo, .rack_dup, undoRun(st));
     st.dirty = true;
     st.selectSlot(st.itInsCount() + n - 1);
     st.noteInsSelection();
@@ -13498,17 +13397,9 @@ const InsSlot = struct {
         return std.fmt.bufPrint(buf, "{c}{X:0>2}", .{ c, self.idx + 1 }) catch "?";
     }
 
-    /// The slot's own undo history (the editor's field edits).
+    /// The line its steps stand in.
     fn scope(self: InsSlot) undo.Scope {
-        const i: u8 = @intCast(self.idx);
-        return switch (self.kind) {
-            .sample => .{ .sample = i },
-            .instrument => .{ .it_instrument = i },
-            .swi => .{ .swi = .{ .bank = .pool, .idx = i } },
-            .swm_inst => .{ .swi = .{ .bank = .swm, .idx = i } },
-            .dust => .{ .dust = i },
-            .dusk => .{ .dusk = i },
-        };
+        return undo.slotScope(self.kind, self.idx);
     }
 };
 
@@ -13608,7 +13499,7 @@ fn insCopy(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) void {
 /// DECIDE, THEN MOVE (applyImportPatch's shape): every refusal is said
 /// before the device stops. The landing is the device-stopped liturgy —
 /// the slots are read live by the audio thread, a K##'s frame memory is
-/// rebuilt on the way back up — and the record is ONE GROUP of
+/// rebuilt on the way back up — and the record is ONE GESTURE of
 /// `.rack_paste`: the target first, then each P## it filled.
 fn insPaste(
     allocator: std.mem.Allocator,
@@ -13697,33 +13588,18 @@ fn insPasteHeld(
     const was = was_buf[0..was_len];
 
     // ---- the record's near side: the target, then each P## it fills
-    var befores: std.ArrayList([]u8) = .{};
-    defer {
-        for (befores.items) |b| allocator.free(b);
-        befores.deinit(allocator);
-    }
-    {
-        const b0 = collectRackDel(allocator, sess, here.kind, t, false) orelse {
-            st.setStatusImportant("PASTE: out of memory");
-            return;
+    var slots = stepland.Slots{ .gpa = allocator };
+    defer slots.deinit();
+    const kept = blk: {
+        slots.keep(sess.song, here.kind, t) catch break :blk false;
+        for (plan.land[0..plan.n]) |l| if (l.fresh) {
+            slots.keep(sess.song, .sample, l.num - 1) catch break :blk false;
         };
-        befores.append(allocator, b0) catch {
-            allocator.free(b0);
-            st.setStatusImportant("PASTE: out of memory");
-            return;
-        };
-        for (plan.land[0..plan.n]) |l| {
-            if (!l.fresh) continue;
-            const b = collectRackDel(allocator, sess, .sample, l.num - 1, false) orelse {
-                st.setStatusImportant("PASTE: out of memory");
-                return;
-            };
-            befores.append(allocator, b) catch {
-                allocator.free(b);
-                st.setStatusImportant("PASTE: out of memory");
-                return;
-            };
-        }
+        break :blk true;
+    };
+    if (!kept) {
+        st.setStatusImportant("PASTE: out of memory");
+        return;
     }
 
     // ---- THE LANDING, inside the device-stopped cycle
@@ -13753,14 +13629,7 @@ fn insPasteHeld(
         .dust => sess.song.dust_bank[t] = held.dust,
         .dusk => sess.song.dusk_bank[t] = landed_dusk,
     };
-    if (failed) {
-        // land nothing at all: the slots it filled go back to blank
-        if (sess.song.module) |m| {
-            for (plan.land[0..plan.n]) |l| {
-                if (l.fresh) m.clearSample(l.num - 1) catch {};
-            }
-        }
-    }
+    if (failed) slots.giveBack(sess.song); // land nothing at all
     graphBuild(sess);
     if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
         audio_ok.* = false;
@@ -13772,36 +13641,13 @@ fn insPasteHeld(
         return;
     }
 
-    // ---- the far side, and the record. The slots' OWN histories go:
-    // they edited the objects that were here, and on the list ^Z reads a
-    // slot's own history before the rack's (`undoScopeFor`) — left in
-    // place, the next ^Z would replay an old field edit onto the paste.
-    sess.undo.clearScope(here.scope());
-    for (plan.land[0..plan.n]) |l| {
-        if (l.fresh) sess.undo.clearScope(.{ .sample = @intCast(l.num - 1) });
-    }
-    sess.undo.closeRun();
-    sess.undo.beginGroup();
-    if (collectRackDel(allocator, sess, here.kind, t, false)) |a0| {
-        defer allocator.free(a0);
-        sess.undo.push(.rack, .rack_paste, .{ .blob = befores.items[0] }, .{ .blob = a0 }, undoRun(st));
-    }
-    var k: usize = 1;
-    for (plan.land[0..plan.n]) |l| {
-        if (!l.fresh) continue;
-        defer k += 1;
-        const a = collectRackDel(allocator, sess, .sample, l.num - 1, false) orelse continue;
-        defer allocator.free(a);
-        sess.undo.closeRun(); // one record per slot, never folded
-        sess.undo.push(.rack, .rack_paste, .{ .blob = befores.items[k] }, .{ .blob = a }, undoRun(st));
-    }
-    sess.undo.endGroup();
-    sess.undo.closeRun();
+    // ---- the far side, and the record: a step in the line of the slot, on
+    // top of what was done there before, and one in every P## it filled
+    slots.record(sess.song, &sess.undo, .rack_paste, undoRun(st));
     // the star: the undo store carries it (II.4 — no sticky beside a push)
     st.dirty = true;
 
-    // the cursor goes back to the LIST, on the slot: one ^Z from there
-    // takes the paste back (the rack's history answers only there)
+    // the cursor goes back to the LIST, on the slot
     st.text_edit = false;
     st.ins_focus = .rack;
     st.noteInsSelection();
@@ -14058,421 +13904,9 @@ fn chordPaste(sess: *Session, st: *hud.State, head: *const clipfile.Header) void
 }
 
 // ===================================================== THE RACK DELETE
-// (II.3). One mutation body serves the live BKSP, redo, and — inverted
-// — undo, so the history can never drift from the verb (M14's "undo
-// does not get its own store path", applied to the cross-scope class).
-//
-// THE RENUMBERING IS THE POINT: the 1-based slot number IS what
-// references store — PCM cells' ins bytes (sample mode), instrument-
-// mode cells (I##), SD cells (S##), every note map's sample field. The
-// package records the object VERBATIM (arena pointers stay valid — the
-// arena never frees), the slot, and the COORDINATES of every reference
-// the delete emptied, because a restored 0 is ambiguous. The same pass
-// renumbers the undo RECORDS (M14 rule 3) and renames the per-slot
-// scope KEYS, so a slot's history follows its object.
-
-/// Bit ch set = that pattern channel is bound to a SID voice (its ins
-/// byte speaks the .swi pool, not the sample/instrument list).
-fn sidChanMask(sess: *const Session) u64 {
-    var mask: u64 = 0;
-    for (sess.song.sid_channels[0..sess.song.sid_chan_count]) |c| {
-        if (c < 64) mask |= @as(u64, 1) << @intCast(c);
-    }
-    return mask;
-}
-
-/// Snapshot everything a delete owes the history, BEFORE any mutation.
-/// Returns the packed blob (caller frees; the store dupes it).
-fn collectRackDel(
-    allocator: std.mem.Allocator,
-    sess: *Session,
-    kind: undo.RackKind,
-    idx: usize,
-    with_notes: bool,
-) ?[]u8 {
-    var cells: std.ArrayList(u8) = .{};
-    defer cells.deinit(allocator);
-    var maps: std.ArrayList(u8) = .{};
-    defer maps.deinit(allocator);
-    const gone: u8 = @intCast(idx + 1);
-
-    // M27: plain CLEAR touches NOTHING but the slot, so it collects no
-    // coordinates at all — the package is the object and its number.
-    // CLEAR+NOTES is the verb that reaches into the song.
-    var d = undo.RackDel{ .kind = kind, .at = @intCast(idx), .with_notes = with_notes };
-    var obj_buf: [4096]u8 = undefined;
-    comptime std.debug.assert(@sizeOf(itf.Sample) <= obj_buf.len);
-    comptime std.debug.assert(@sizeOf(itf.Instrument) <= obj_buf.len);
-    comptime std.debug.assert(@sizeOf(swinst.SwInstrument) <= obj_buf.len);
-    comptime std.debug.assert(@sizeOf(dustm.Patch) <= obj_buf.len); // 1964 (s123)
-    comptime std.debug.assert(@sizeOf(duskm.Patch) <= obj_buf.len); // 1588
-    switch (kind) {
-        .sample => {
-            const m = sess.song.module orelse return null;
-            if (idx >= m.samples.len) return null;
-            d.cells_on = !m.flags.instruments;
-            d.name = m.samples[idx].name;
-            const bytes = std.mem.asBytes(&m.samples[idx]);
-            @memcpy(obj_buf[0..bytes.len], bytes);
-            d.obj = obj_buf[0..bytes.len];
-            if (with_notes) {
-                if (d.cells_on)
-                    collectCellRefs(allocator, m, ~sidChanMask(sess), 0xFF, gone, &cells) catch return null;
-                for (m.instruments, 0..) |*ins, ii| {
-                    for (&ins.note_map, 0..) |*e, key| {
-                        if (e.sample != gone) continue;
-                        appendCoord(allocator, &maps, @intCast(ii), @intCast(key)) catch return null;
-                    }
-                }
-            }
-        },
-        .instrument => {
-            const m = sess.song.module orelse return null;
-            if (idx >= m.instruments.len) return null;
-            d.cells_on = m.flags.instruments;
-            d.name = m.instruments[idx].name;
-            const bytes = std.mem.asBytes(&m.instruments[idx]);
-            if (bytes.len > obj_buf.len) return null;
-            @memcpy(obj_buf[0..bytes.len], bytes);
-            d.obj = obj_buf[0..bytes.len];
-            if (with_notes and d.cells_on)
-                collectCellRefs(allocator, m, ~sidChanMask(sess), 0xFF, gone, &cells) catch return null;
-        },
-        .swi => {
-            if (idx >= sess.song.swi_pool.insts.len) return null;
-            d.cells_on = true;
-            // the name the RACK shows (the instrument's own), not the
-            // pool's file basename — receipts speak the list's language;
-            // the basename rides along for the pool-slot restore
-            d.name = sess.song.swi_pool.insts[idx].nameTrim();
-            d.file = sess.song.swi_pool.names[idx];
-            const bytes = std.mem.asBytes(&sess.song.swi_pool.insts[idx]);
-            if (bytes.len > obj_buf.len) return null;
-            @memcpy(obj_buf[0..bytes.len], bytes);
-            d.obj = obj_buf[0..bytes.len];
-            if (with_notes) {
-                if (sess.song.module) |m|
-                    collectCellRefs(allocator, m, sidChanMask(sess), 0x3E, gone, &cells) catch return null;
-            }
-        },
-        // W## (IV.1): the references are the SWM's OWN pattern rows —
-        // the coordinate triple is (pattern, row, 0), not an IT cell
-        .swm_inst => {
-            const sm = sess.song.sw_module orelse return null;
-            if (idx >= sm.instruments.len) return null;
-            d.cells_on = true;
-            d.name = sm.instruments[idx].nameTrim();
-            const bytes = std.mem.asBytes(&sm.instruments[idx]);
-            if (bytes.len > obj_buf.len) return null;
-            @memcpy(obj_buf[0..bytes.len], bytes);
-            d.obj = obj_buf[0..bytes.len];
-            if (with_notes) collectSwmRowRefs(allocator, sm, gone, &cells) catch return null;
-        },
-        // the patch banks (s123): the struct verbatim, and CLEAR+NOTES
-        // reaches the cells whose ins byte names the slot on the
-        // family's OWN columns (a D## number on a DUSK column is a K##)
-        .dust => {
-            if (idx >= dustm.PATCHES) return null;
-            d.cells_on = true;
-            d.name = sess.song.dust_bank[idx].nameTrim();
-            const bytes = std.mem.asBytes(&sess.song.dust_bank[idx]);
-            @memcpy(obj_buf[0..bytes.len], bytes);
-            d.obj = obj_buf[0..bytes.len];
-            if (with_notes) {
-                if (sess.song.module) |m|
-                    collectCellRefs(allocator, m, synthChanMask(.dust), 0xFF, gone, &cells) catch return null;
-            }
-        },
-        .dusk => {
-            if (idx >= duskm.PATCHES) return null;
-            d.cells_on = true;
-            d.name = sess.song.dusk_bank[idx].nameTrim();
-            const bytes = std.mem.asBytes(&sess.song.dusk_bank[idx]);
-            @memcpy(obj_buf[0..bytes.len], bytes);
-            d.obj = obj_buf[0..bytes.len];
-            if (with_notes) {
-                if (sess.song.module) |m|
-                    collectCellRefs(allocator, m, synthChanMask(.dusk), 0xFF, gone, &cells) catch return null;
-            }
-        },
-    }
-    d.cells = cells.items;
-    d.maps = maps.items;
-    return d.pack(allocator) catch null;
-}
-
-fn appendCoord(allocator: std.mem.Allocator, out: *std.ArrayList(u8), a: u16, b: u16) !void {
-    var buf: [6]u8 = undefined;
-    std.mem.writeInt(u16, buf[0..2], a, .little);
-    std.mem.writeInt(u16, buf[2..4], b, .little);
-    std.mem.writeInt(u16, buf[4..6], 0, .little);
-    try out.appendSlice(allocator, &buf);
-}
-
-/// Every SWM pattern row whose ins byte == gone, as (pattern, row, 0)
-/// coordinates. The namespace rule is built in: a W## number is
-/// $01-$3E — $3F legato and $40+ small-FX only LOOK like references.
-/// Coordinates only; nothing mutates here.
-fn collectSwmRowRefs(
-    allocator: std.mem.Allocator,
-    sm: *const swmod.SwModule,
-    gone: u8,
-    out: *std.ArrayList(u8),
-) !void {
-    if (gone == 0 or gone > 0x3E) return;
-    for (sm.patterns, 0..) |*pat, pi| {
-        if (!pat.live()) continue; // M27: the shared silence names nothing
-        for (pat.rows_data, 0..) |r, ri| {
-            if (r.ins != gone) continue;
-            // M27: the ROW's own bytes ride along — CLEAR+NOTES wipes
-            // the whole row and only these can bring it back
-            var buf: [undo.RackDel.CELL_ENT]u8 = @splat(0);
-            std.mem.writeInt(u16, buf[0..2], @intCast(pi), .little);
-            std.mem.writeInt(u16, buf[2..4], @intCast(ri), .little);
-            buf[6] = r.note;
-            buf[7] = r.ins;
-            buf[10] = r.fx;
-            buf[11] = r.val;
-            try out.appendSlice(allocator, &buf);
-        }
-    }
-}
-
-/// Every cell on a masked channel whose ins byte == gone (and inside
-/// the namespace's byte range — SD columns cap at $3E, legato/FX
-/// beyond). Coordinates only; nothing mutates here.
-fn collectCellRefs(
-    allocator: std.mem.Allocator,
-    m: *const itf.Module,
-    chan_mask: u64,
-    max_ins: u8,
-    gone: u8,
-    out: *std.ArrayList(u8),
-) !void {
-    for (m.patterns, 0..) |*pat, pi| {
-        if (!pat.live()) continue; // M27: the shared silence names nothing
-        var r: usize = 0;
-        while (r < pat.rows) : (r += 1) {
-            var ch: usize = 0;
-            while (ch < itf.MAX_CHANNELS) : (ch += 1) {
-                if ((chan_mask >> @intCast(ch)) & 1 == 0) continue;
-                const cell = pat.at(r, ch);
-                if (cell.ins != gone or cell.ins > max_ins) continue;
-                // M27: the CELL's own bytes ride along — CLEAR+NOTES
-                // wipes note, volume and effect too, and only these can
-                // bring them back
-                var buf: [undo.RackDel.CELL_ENT]u8 = undefined;
-                std.mem.writeInt(u16, buf[0..2], @intCast(pi), .little);
-                std.mem.writeInt(u16, buf[2..4], @intCast(r), .little);
-                std.mem.writeInt(u16, buf[4..6], @intCast(ch), .little);
-                buf[6] = cell.note;
-                buf[7] = cell.ins;
-                buf[8] = @intFromEnum(cell.volcmd);
-                buf[9] = cell.volparam;
-                buf[10] = cell.fx;
-                buf[11] = cell.fxparam;
-                try out.appendSlice(allocator, &buf);
-            }
-        }
-    }
-}
-
-/// THE CLEAR DIRECTION (the live verb and every redo) — M27.
-///
-/// This function used to be the hardest one in the file: remove the
-/// object, SHIFT every reference above the hole, and drag the undo
-/// records and scope keys through the same renumbering. Under THE SLOT
-/// LAW none of that exists. The slot goes back to blank and stays where
-/// it is, so every typed number in the song still means what it meant —
-/// which is the whole reason m64 asked for the block:
-///
-///   "Users work weeks on a song. They memorize which instrument is
-///    which. When we DELETE an instrument we renumber - BAD UX."
-///
-/// CLEAR+NOTES (m64's second verb) is the only part that touches
-/// anything else: it wipes the WHOLE cell — note, volume and effect —
-/// wherever the slot was used, which is strictly more than the old
-/// DELETE ever did (that only zeroed the `ins` byte). Runs with the
-/// graph torn down: the audio thread reads sample PCM and instrument
-/// bytes straight out of these slots.
-fn rackDelApply(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, d: *const undo.RackDel) usize {
-    switch (d.kind) {
-        .sample => {
-            const m = sess.song.module orelse return 0;
-            if (d.with_notes) {
-                clearCoordCells(m, d);
-                var i: usize = 0;
-                while (i < d.nMaps()) : (i += 1) {
-                    const c = d.mapAt(i);
-                    if (c.a < m.instruments.len and c.b < 120)
-                        m.instruments[c.a].note_map[c.b].sample = 0;
-                }
-            }
-            m.clearSample(d.at) catch {};
-            sess.undo.clearScope(.{ .sample = d.at });
-        },
-        .instrument => {
-            const m = sess.song.module orelse return 0;
-            if (d.with_notes) clearCoordCells(m, d);
-            m.clearInstrument(d.at) catch {};
-            sess.undo.clearScope(.{ .it_instrument = d.at });
-        },
-        .swi => {
-            if (sess.song.module) |m| {
-                if (d.with_notes) clearCoordCells(m, d);
-            }
-            sess.song.swi_pool.clear(allocator, d.at);
-            sess.undo.clearScope(.{ .swi = .{ .bank = .pool, .idx = d.at } });
-        },
-        .swm_inst => {
-            const sm = sess.song.sw_module orelse return 0;
-            if (d.with_notes) clearSwmCoordRows(sm, d);
-            if (d.at < sm.instruments.len)
-                sm.instruments[d.at] = swinst.blankInstrument();
-            sess.undo.clearScope(.{ .swi = .{ .bank = .swm, .idx = d.at } });
-            sess.swm_dirty = true;
-        },
-        // a patch slot is never empty: CLEARED means the default patch
-        // is back (s123), and the slot's own edit history goes with it
-        .dust => {
-            if (sess.song.module) |m| if (d.with_notes) clearCoordCells(m, d);
-            if (d.at < dustm.PATCHES) sess.song.dust_bank[d.at] = dustm.defaultPatch();
-            sess.undo.clearScope(.{ .dust = d.at });
-        },
-        .dusk => {
-            if (sess.song.module) |m| if (d.with_notes) clearCoordCells(m, d);
-            if (d.at < duskm.PATCHES) sess.song.dusk_bank[d.at] = duskm.defaultPatch();
-            sess.undo.clearScope(.{ .dusk = d.at });
-        },
-    }
-    st.dirty = true;
-    st.ins_focus = .rack;
-    st.last_pcm_sel = null;
-    st.last_sid_sel = null;
-    return d.nCells();
-}
-
-/// The UNDO direction: put the object back at its slot — verbatim, and
-/// nowhere else, because nothing moved — and restore the cells
-/// CLEAR+NOTES took. Runs with the graph torn down. The restored
-/// object's own edit history died with the clear (documented: the
-/// record lives in THE RACK, the slot starts fresh).
-fn rackDelRevert(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, d: *const undo.RackDel) void {
-    const slot: u8 = @intCast(d.at + 1);
-    switch (d.kind) {
-        .sample => {
-            const m = sess.song.module orelse return;
-            if (d.obj.len != @sizeOf(itf.Sample)) return;
-            m.setSample(d.at, std.mem.bytesToValue(itf.Sample, d.obj[0..@sizeOf(itf.Sample)])) catch return;
-            restoreCoordCells(m, d);
-            var i: usize = 0;
-            while (i < d.nMaps()) : (i += 1) {
-                const c = d.mapAt(i);
-                if (c.a < m.instruments.len and c.b < 120)
-                    m.instruments[c.a].note_map[c.b].sample = slot;
-            }
-            st.selectSlot(st.itInsCount() + d.at);
-        },
-        .instrument => {
-            const m = sess.song.module orelse return;
-            if (d.obj.len != @sizeOf(itf.Instrument)) return;
-            m.setInstrument(d.at, std.mem.bytesToValue(itf.Instrument, d.obj[0..@sizeOf(itf.Instrument)])) catch return;
-            restoreCoordCells(m, d);
-            st.selectSlot(d.at);
-        },
-        .swi => {
-            if (!swland.restore(allocator, sess.song, d)) return;
-            if (sess.song.module) |m| restoreCoordCells(m, d);
-            st.selectSlot(st.sidBase() + d.at);
-        },
-        .swm_inst => {
-            if (!swland.restore(allocator, sess.song, d)) return;
-            restoreSwmCoordRows(sess.song.sw_module.?, d);
-            sess.swm_dirty = true;
-            st.selectSlot(st.sidBase() + sess.song.swi_pool.insts.len + d.at);
-        },
-        .dust => {
-            if (d.obj.len != @sizeOf(dustm.Patch) or d.at >= dustm.PATCHES) return;
-            sess.song.dust_bank[d.at] = std.mem.bytesToValue(dustm.Patch, d.obj[0..@sizeOf(dustm.Patch)]);
-            if (sess.song.module) |m| restoreCoordCells(m, d);
-            if (st.secExists(.dust)) st.selectSlot(st.secBase(.dust) + d.at);
-        },
-        .dusk => {
-            if (d.obj.len != @sizeOf(duskm.Patch) or d.at >= duskm.PATCHES) return;
-            sess.song.dusk_bank[d.at] = std.mem.bytesToValue(duskm.Patch, d.obj[0..@sizeOf(duskm.Patch)]);
-            if (sess.song.module) |m| restoreCoordCells(m, d);
-            if (st.secExists(.dusk)) st.selectSlot(st.secBase(.dusk) + d.at);
-        },
-    }
-    st.dirty = true;
-    st.ins_focus = .rack;
-    st.last_pcm_sel = null;
-    st.last_sid_sel = null;
-}
-
-/// CLEAR+NOTES: wipe the WHOLE cell at every recorded coordinate —
-/// note, instrument, volume and effect. m64's verb, and strictly more
-/// than the old DELETE, which only ever zeroed the `ins` byte.
-fn clearCoordCells(m: *itf.Module, d: *const undo.RackDel) void {
-    var i: usize = 0;
-    while (i < d.nCells()) : (i += 1) {
-        const c = d.cellAt(i);
-        if (c.a >= m.patterns.len) continue;
-        const pat = &m.patterns[c.a];
-        if (!pat.live() or c.b >= pat.rows or c.c >= itf.MAX_CHANNELS) continue;
-        pat.cells[@as(usize, c.b) * itf.MAX_CHANNELS + c.c] = .{};
-    }
-}
-
-/// ... and put every one of them back from the bytes the record kept.
-fn restoreCoordCells(m: *itf.Module, d: *const undo.RackDel) void {
-    var i: usize = 0;
-    while (i < d.nCells()) : (i += 1) {
-        const c = d.cellAt(i);
-        if (c.a >= m.patterns.len) continue;
-        m.materializePattern(c.a) catch continue;
-        const pat = &m.patterns[c.a];
-        if (c.b >= pat.rows or c.c >= itf.MAX_CHANNELS) continue;
-        const b = d.cellBytesAt(i);
-        writeCell(pat, c.b, c.c, .{
-            .note = b[0],
-            .ins = b[1],
-            .volcmd = std.meta.intToEnum(itf.VolCmd, b[2]) catch .none,
-            .volparam = b[3],
-            .fx = b[4],
-            .fxparam = b[5],
-        });
-    }
-}
-
-/// Write ins = 0 at every recorded SWM row coordinate (IV.1). Runs
-/// with the graph torn down — plain stores, no live-publish dance.
-fn clearSwmCoordRows(sm: *swmod.SwModule, d: *const undo.RackDel) void {
-    var i: usize = 0;
-    while (i < d.nCells()) : (i += 1) {
-        const c = d.cellAt(i);
-        if (c.a >= sm.patterns.len) continue;
-        if (!sm.materializePattern(c.a)) continue;
-        const pat = &sm.patterns[c.a];
-        if (c.b >= pat.len()) continue;
-        pat.rows_data[c.b] = .{};
-    }
-}
-
-/// ... and put every one of them back from the bytes the record kept
-/// (the CLEAR+NOTES payload: note, ins, fx, val).
-fn restoreSwmCoordRows(sm: *swmod.SwModule, d: *const undo.RackDel) void {
-    var i: usize = 0;
-    while (i < d.nCells()) : (i += 1) {
-        const c = d.cellAt(i);
-        if (c.a >= sm.patterns.len) continue;
-        if (!sm.materializePattern(c.a)) continue;
-        const pat = &sm.patterns[c.a];
-        if (c.b >= pat.len()) continue;
-        const b = d.cellBytesAt(i);
-        writeSwRow(pat, c.b, .{ .note = b[0], .ins = b[1], .fx = b[4], .val = b[5] });
-    }
-}
+// (II.3). What it does to the song is `stepland.clearSlot`, and it is a step
+// in the slot's own line (XXXIV.2d3); this is the device-stopped cycle around
+// it, and the receipt.
 
 /// CLEAR (and m64's CLEAR+NOTES) on whatever slot the rack cursor
 /// names — the one road BKSP/DEL and the detail pane's own buttons
@@ -14488,7 +13922,7 @@ fn rackClearVerb(
     // THE PATCH LISTS (s123): CLEAR puts the DEFAULT patch back (THREE
     // SAWS / AFTERGLOW) and CLEAR+NOTES wipes the cells naming the slot
     // on the family's own columns — the pair every other list has, the
-    // same `.rack` record, the same ^Z. They sit outside insCount(), so
+    // same step, the same ^Z. They sit outside insCount(), so
     // they answer BEFORE the guard below (s122's silent BKSP).
     if (st.dustSelIdx()) |i| {
         if (sess.song.dust_bank[i].isBlank()) {
@@ -14611,33 +14045,37 @@ fn rackDeleteVerb(
     with_notes: bool,
 ) void {
     var buf: [128]u8 = undefined;
-    const pkg = collectRackDel(allocator, sess, kind, idx, with_notes) orelse {
-        st.setStatus("CLEAR: nothing to clear here");
-        return;
-    };
-    defer allocator.free(pkg);
-    const d = undo.RackDel.unpack(pkg) orelse return;
+    const slot = InsSlot{ .fam = undefined, .kind = kind, .idx = idx };
+    var sb: [4]u8 = undefined;
+    const at = slot.text(&sb);
+    // the name goes with the slot, and the receipt still says it
+    var nb: [48]u8 = undefined;
+    const raw = clipSlotName(sess, slot);
+    const nm = nb[0..@min(raw.len, nb.len)];
+    @memcpy(nm, raw[0..nm.len]);
 
     sess.eng.stop();
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
-    const shifted = rackDelApply(allocator, sess, st, &d);
+    const cleared = stepland.clearSlot(allocator, sess.song, &sess.undo, kind, idx, with_notes, undoRun(st));
     graphBuild(sess);
     if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
         audio_ok.* = false;
     };
     st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
     syncRackMirrors(sess, st);
+    const refs = cleared orelse {
+        st.setStatus("CLEAR: out of memory - nothing was cleared");
+        return;
+    };
+    if (sess.song.sw_module != null) sess.swm_dirty = true;
+    st.dirty = true;
+    st.ins_focus = .rack;
+    st.last_pcm_sel = null;
+    st.last_sid_sel = null;
 
-    sess.undo.closeRun();
-    sess.undo.push(.rack, .rack_del, .{ .blob = pkg }, .none, undoRun(st));
-    sess.undo.closeRun();
-
-    _ = shifted;
-    var sb: [4]u8 = undefined;
     // M27's receipt says the thing that changed about this verb: the
     // slot is EMPTY, not gone, and no other number moved.
-    const refs = d.nCells() + d.nMaps();
     // a patch slot's receipt names what stands there now — the default
     // patch, since the slot is never empty (s123)
     const dd = dustm.defaultPatch();
@@ -14650,19 +14088,19 @@ fn rackDeleteVerb(
     const line: ?[]const u8 = if (back) |dflt|
         (if (with_notes)
             std.fmt.bufPrint(&buf, "CLEARED {s} \"{s}\" + {d} note(s) - back to {s} - ^Z takes it back", .{
-                d.slotText(&sb), d.name, refs, dflt,
+                at, nm, refs, dflt,
             })
         else
             std.fmt.bufPrint(&buf, "CLEARED {s} \"{s}\" - back to {s}, no other number moved - ^Z takes it back", .{
-                d.slotText(&sb), d.name, dflt,
+                at, nm, dflt,
             })) catch null
     else if (with_notes)
         std.fmt.bufPrint(&buf, "CLEARED {s} \"{s}\" + {d} note(s) - no other slot moved - ^Z takes it back", .{
-            d.slotText(&sb), d.name, refs,
+            at, nm, refs,
         }) catch null
     else
         std.fmt.bufPrint(&buf, "CLEARED {s} \"{s}\" - the slot stays, no other number moved - ^Z takes it back", .{
-            d.slotText(&sb), d.name,
+            at, nm,
         }) catch null;
     st.setStatus(line orelse "CLEARED - ^Z takes it back");
 }
@@ -14833,7 +14271,6 @@ fn insTextBegin(sess: *Session, st: *hud.State) void {
 /// deletes only while open, and the arrows wait for ENTER. Printables
 /// are the editor chain's (`insTextOpen` gates it). true = consumed.
 fn insTextKey(
-    allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
     audio_ok: *bool,
@@ -14870,7 +14307,7 @@ fn insTextKey(
             st.text_edit = false;
             if (undoScope(st)) |sc| {
                 if (sess.undo.stampOf(sc) != st.text_stamp) {
-                    undoStep(allocator, sess, st, audio_ok, .undo);
+                    undoStep(sess, st, audio_ok, .undo);
                     sess.undo.dropRedo(sc);
                 }
             }
@@ -15289,34 +14726,6 @@ fn swTarget(st: *const hud.State, sess: *const Session, track: usize) EditTarget
     return .{ .sw_cell = .{ .track = track, .row = row } };
 }
 
-/// THE ONE PLACE A PATTERN CELL IS STORED. Support bytes land FIRST
-/// and the note byte LAST: the audio thread reads pattern memory live
-/// (no locks by design), so a torn cell can only ever be the OLD note
-/// with new support bytes — never a new note missing them.
-///
-/// It is a function so that UNDO restores through it too (session 23).
-/// An undo that writes state less carefully than the edit that made it
-/// is a new class of bug; one function is how that stays impossible.
-fn writeCell(pat: *itf.Pattern, row: usize, chan: usize, c: itf.Cell) void {
-    const cp = &pat.cells[row * itf.MAX_CHANNELS + chan];
-    cp.ins = c.ins;
-    cp.volcmd = c.volcmd;
-    cp.volparam = c.volparam;
-    cp.fx = c.fx;
-    cp.fxparam = c.fxparam;
-    cp.note = c.note;
-}
-
-/// The same discipline for an SWM row (fixed 4-byte structs the audio
-/// thread reads live): support bytes first, note byte LAST.
-fn writeSwRow(pat: *swmod.Pattern, row: usize, r: swmod.Row) void {
-    const cp = &pat.rows_data[row];
-    cp.ins = r.ins;
-    cp.fx = r.fx;
-    cp.val = r.val;
-    cp.note = r.note;
-}
-
 /// THE SCOPE IS THE TARGET, NOT THE PAGE (internal_docs/DESIGN.md — the undo
 /// model). Sibling of editTarget(): the same cursor, one question
 /// later. editTarget asks WHAT a keystroke would edit; this asks whose
@@ -15368,9 +14777,8 @@ fn undoScope(st: *const hud.State) ?undo.Scope {
             if (st.duskSelIdx()) |i| return .{ .dusk = @intCast(i) };
             // what the rack cursor NAMES decides, exactly as it decides
             // which of the three editors the keys reach. An empty rack
-            // names THE RACK — the delete history's home (II.3), which a
-            // slot with no history of its own reaches too
-            // (`undoScopeFor`).
+            // names THE RACK, whose last gesture a slot with no steps of
+            // its own reaches too (`undoScopeFor`).
             if (st.ins_sel >= st.insCount()) return .rack;
             if (st.itiSelIdx()) |i| return .{ .it_instrument = @intCast(i) };
             if (st.smpSelIdx()) |i| return .{ .sample = @intCast(i) };
@@ -15419,13 +14827,12 @@ fn undoScope(st: *const hud.State) ?undo.Scope {
     }
 }
 
-/// II.3's one refinement over `undoScope`: on the RACK, a slot with no
-/// history of its own yields to THE RACK's (the delete history) — so
-/// ^Z right after a delete takes it back from exactly where the delete
-/// left you, while a slot that HAS history keeps the per-target rule
-/// (the settled "edit S01, edit S02, come back" headline). `dir` picks
-/// which side must be non-empty; the popup passes null and asks about
-/// the whole stack.
+/// WHOSE STEP `^Z` TAKES: the line of the thing under the cursor. One without
+/// a step in that direction hands the key to the last gesture ITS LIST made
+/// (`listHere`), if that is still the last step on all its things — so `^Z`
+/// right after a CLEAR takes it back from any empty slot, while a slot that
+/// has steps keeps its own turn (the settled "edit S01, edit S02, come back"
+/// headline). `dir` null = the line itself, which is what `^U` lists.
 fn undoScopeFor(sess: *const Session, st: *const hud.State, dir: ?undo.Dir) ?undo.Scope {
     const scope = undoScope(st) orelse return null;
     // XXXIV.2b: a whole orderlist row repeated is the ROWS' history, one
@@ -15437,45 +14844,18 @@ fn undoScopeFor(sess: *const Session, st: *const hud.State, dir: ?undo.Dir) ?und
         const p = seqland.pick(&sess.undo, sm, at.sub, at.trk, d);
         return if (p == .step) p.step else scope;
     }
-    if (scope == .rack or scope == .patterns) return scope;
-    // VIII.5, the rack fallthrough's twin one namespace over: CLEAR ALL
-    // empties patterns from a popup, so its record lives in the TABLE's
-    // scope. A pattern with no history of its own hands `^Z` down to it
-    // — otherwise the one gesture the user is most likely to regret is
-    // the one key that cannot reach it.
-    if (st.page() == .pattern) {
-        const here = if (dir) |d|
-            sess.undo.depth(scope, d)
-        else
-            sess.undo.view(scope).recs.len;
-        const table = if (dir) |d|
-            sess.undo.depth(.patterns, d)
-        else
-            sess.undo.view(.patterns).recs.len;
-        if (table == 0) return scope;
-        // ... and XII.4 widened it: a BLOCK OP on the SW side is a table
-        // gesture too (it edits phrases, which are the table's), so the
-        // table is no longer only reachable from a pattern with no
-        // history of its own — it wins whenever it is the NEWER of the
-        // two. ^Z takes back what the hand did last, which is the only
-        // thing anyone means by it.
-        if (here == 0) return .patterns;
-        return if (sess.undo.stampOf(.patterns) > sess.undo.stampOf(scope))
-            .patterns
-        else
-            scope;
-    }
-    if (st.page() != .instruments or st.ins_focus != .rack) return scope;
-    const here_empty = if (dir) |d|
-        sess.undo.depth(scope, d) == 0
-    else
-        sess.undo.view(scope).recs.len == 0;
-    if (!here_empty) return scope;
-    const rack_has = if (dir) |d|
-        sess.undo.depth(.rack, d) > 0
-    else
-        sess.undo.view(.rack).recs.len > 0;
-    return if (rack_has) .rack else scope;
+    const d = dir orelse return scope;
+    if (sess.undo.depth(scope, d) > 0) return scope;
+    return sess.undo.lastOf(listHere(st) orelse return scope, d) orelse scope;
+}
+
+/// The list the cursor is in, as `Store.lastOf` asks for it: the pattern
+/// table on the grid, the instrument lists on theirs (not inside an editor),
+/// and in the save report the button it has.
+fn listHere(st: *const hud.State) ?undo.List {
+    if (st.save_popup) return .clear_all;
+    if (st.page() == .pattern) return .patterns;
+    return if (st.page() == .instruments and st.ins_focus == .rack) .rack else null;
 }
 
 /// The cursor fingerprint an undo gesture rides on: while it is
@@ -15555,16 +14935,15 @@ fn applyCellWrite(
     hold: ?u64,
 ) void {
     const m = sess.song.module orelse return;
-    // M27: the first keystroke in a slot PAYS FOR IT. Until then the
-    // pattern borrows the shared silence, which is read-only, so this
-    // is not an optimization — it is the road off .rodata.
-    m.materializePattern(st.pattern_idx) catch {
+    const pat = &m.patterns[st.pattern_idx];
+    // RECORD IN THE APPLY FUNCTION, NEVER IN THE REDUCER: the routers
+    // run patedit.key a second time as a DRY PROBE (patternCharCaptured)
+    // to ask whether a field would consume a key, and a push in there
+    // would log edits nobody typed.
+    stepland.typeCell(sess.song, &sess.undo, st.pattern_idx, row, st.cursor_chan, w.cell, undoRun(st)) catch {
         st.setStatus("out of memory - the pattern could not be created");
         return;
     };
-    const pat = &m.patterns[st.pattern_idx];
-    const before = pat.at(row, st.cursor_chan);
-    writeCell(pat, row, st.cursor_chan, w.cell);
     // ... and THE HEADER'S COUNT IS A MIRROR (s114). `pat_used` is
     // `patternCount()`, refreshed in syncPattern — and this is the one
     // road that moves that number without changing `pattern_idx`, so
@@ -15575,17 +14954,6 @@ fn applyCellWrite(
     // on the CONTENT, in both directions (clearing the last cell of the
     // last pattern takes it back down).
     st.pat_used = m.patternCount();
-    // RECORD IN THE APPLY FUNCTION, NEVER IN THE REDUCER: the routers
-    // run patedit.key a second time as a DRY PROBE (patternCharCaptured)
-    // to ask whether a field would consume a key, and a push in there
-    // would log edits nobody typed.
-    sess.undo.push(
-        .{ .it_pattern = @intCast(st.pattern_idx) },
-        .{ .cell = .{ .row = @intCast(row), .chan = @intCast(st.cursor_chan) } },
-        .{ .cell = before },
-        .{ .cell = w.cell },
-        undoRun(st),
-    );
     st.dirty = true;
     if (w.advance > 0) {
         // POLY: the cursor advances on the GRID's row axis, because
@@ -15648,21 +15016,12 @@ fn applySwCellWrite(
     const sm = sess.song.sw_module orelse return;
     const pidx = st.swm_ptns[@min(track, swmod.MAX_TRACKS - 1)];
     if (pidx >= sm.patterns.len) return;
-    if (!sm.materializePattern(pidx)) {
-        st.setStatus("out of memory - the phrase could not be created");
-        return;
-    }
     const pat = &sm.patterns[pidx];
     if (row >= pat.len()) return;
-    const before = pat.rows_data[row];
-    writeSwRow(pat, row, w.row);
-    sess.undo.push(
-        .{ .swm_pattern = @intCast(pidx) },
-        .{ .swrow = @intCast(row) },
-        .{ .swrow = before },
-        .{ .swrow = w.row },
-        undoRun(st),
-    );
+    stepland.typeRow(sess.song, &sess.undo, pidx, row, w.row, undoRun(st)) catch {
+        st.setStatus("out of memory - the phrase could not be created");
+        return;
+    };
     sess.swm_dirty = true;
     st.dirty = true;
     if (w.advance > 0) {
@@ -15676,13 +15035,12 @@ fn applySwCellWrite(
     if (w.preview) |swn| previewSwEntry(sess, st, jam_hold, swn, hold);
 }
 
-/// Put one record back — `before` going backwards, `after` going
-/// forwards. It writes through the SAME store helpers the editor uses,
-/// which is the whole reason they are functions, and it moves the
-/// cursor to the address it touched: an undo you cannot see is an undo
-/// you cannot trust.
+/// Put one record of the SONG screens, the mixers and the tempo pane back —
+/// they are alone on their things, one line each. It writes through the SAME
+/// store helpers the editor uses, and it moves the cursor to the address it
+/// touched: an undo you cannot see is an undo you cannot trust. Patterns,
+/// slots and chords are `stepland.put`'s, and `undoFollow` is their cursor.
 fn applyUndoRecord(
-    allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
     scope: undo.Scope,
@@ -15691,205 +15049,6 @@ fn applyUndoRecord(
 ) void {
     const v = if (dir == .undo) rec.before else rec.after;
     switch (scope) {
-        // THE RACK (II.3): a delete goes back — or comes back — through
-        // the SAME body the live verb used. The CALLER holds the graph
-        // torn down (groupNeedsCycle) and refreshes the rack mirrors.
-        .rack => {
-            // XVII — a DELETE has nothing on the far side, so both
-            // directions read `before` and the ADDRESS says which way to
-            // read it; an OVERWRITE has a slot state on each side, so
-            // the direction picks the side and both are a restore.
-            switch (rec.addr) {
-                .rack_del => {
-                    const bytes = switch (rec.before) {
-                        .blob => |b| b,
-                        else => return,
-                    };
-                    const d = undo.RackDel.unpack(bytes) orelse return;
-                    if (dir == .undo)
-                        rackDelRevert(allocator, sess, st, &d)
-                    else
-                        _ = rackDelApply(allocator, sess, st, &d);
-                },
-                // XXXII: a PASTE is an overwrite too, and since XXXIV.2 so
-                // are an IMPORT and a DUPLICATE — the same restore
-                .rack_set, .rack_paste, .rack_import, .rack_dup => {
-                    const bytes = switch (v) {
-                        .blob => |b| b,
-                        else => return,
-                    };
-                    const d = undo.RackDel.unpack(bytes) orelse return;
-                    rackDelRevert(allocator, sess, st, &d);
-                },
-                // the chords an import brought, in the same group (XXXIV.2)
-                .chords_all => restoreChords(sess, st, v),
-                else => return,
-            }
-        },
-        .it_pattern => |p| {
-            const m = sess.song.module orelse return;
-            if (p >= m.patterns.len) return;
-            // M27: a REDO can be the first thing to write here (the edit
-            // it replays may have been undone past a reload), so the
-            // restore road pays for the slot exactly like the edit did.
-            m.materializePattern(p) catch return;
-            const pat = &m.patterns[p];
-            switch (rec.addr) {
-                .cell => |c| {
-                    const cell = switch (v) {
-                        .cell => |cv| cv,
-                        else => return,
-                    };
-                    if (c.row >= pat.rows or c.chan >= itf.MAX_CHANNELS) return;
-                    writeCell(pat, c.row, c.chan, cell);
-                    // ... and the header's mirror moves back with it
-                    // (s114): the two snapshot classes below reach
-                    // syncPattern, which recomputes the count; the cell
-                    // class never leaves the pattern it is standing in,
-                    // so it refreshes the one number by hand — exactly
-                    // as the edit road does.
-                    st.pat_used = m.patternCount();
-                    st.cursor_row = @min(c.row, if (st.n_rows > 0) st.n_rows - 1 else 0);
-                    st.cursor_chan = c.chan;
-                    st.cursor_field = patedit.clampIdx(
-                        st.cursor_field,
-                        st.colKindOf(c.chan),
-                        st.col_view.fieldCap(),
-                    );
-                },
-                // the snapshot class (II.2): restore the OLD geometry
-                // verbatim — the arena still holds the cells. The
-                // CALLER runs this inside the device-stopped cycle
-                // (undoApplyGroup); a bare store here would move the
-                // pointer under the audio thread's feet.
-                .pat_len => {
-                    const g = switch (v) {
-                        .pat_geo => |g| g,
-                        else => return,
-                    };
-                    if (g.rows == 0 or g.cells.len < @as(usize, g.rows) * itf.MAX_CHANNELS) return;
-                    pat.* = .{ .rows = g.rows, .cells = g.cells };
-                    syncPattern(st);
-                },
-                // THE MARK's ops (XII) ride the same snapshot road —
-                // one record for the whole block, restored by the same
-                // pointer swap. Nothing here had to learn a new way to
-                // write a pattern, which is why the op is in the ADDR
-                // and not in a second mechanism.
-                .pat_block => {
-                    const g = switch (v) {
-                        .pat_geo => |g| g,
-                        else => return,
-                    };
-                    if (g.rows == 0 or g.cells.len < @as(usize, g.rows) * itf.MAX_CHANNELS) return;
-                    pat.* = .{ .rows = g.rows, .cells = g.cells };
-                    syncPattern(st);
-                },
-                else => return,
-            }
-        },
-        .swm_pattern => |p| {
-            const sm = sess.song.sw_module orelse return;
-            if (p >= sm.patterns.len) return;
-            if (!sm.materializePattern(p)) return; // M27, the restore road
-            const pat = &sm.patterns[p];
-            switch (rec.addr) {
-                .swrow => |row| {
-                    const val = switch (v) {
-                        .swrow => |rv| rv,
-                        else => return,
-                    };
-                    if (row >= pat.len()) return;
-                    writeSwRow(pat, row, val);
-                    st.cursor_row = @min(row, if (st.n_rows > 0) st.n_rows - 1 else 0);
-                },
-                // II.2: whole content + length, LIVE — setPatternRows
-                // holds the setSeq publish discipline, and a shrink's
-                // dropped rows ride the blob back in
-                .swm_pat_len => {
-                    const bytes = switch (v) {
-                        .blob => |b| b,
-                        else => return,
-                    };
-                    var rows_buf: [swmod.ROWS_CAP]swmod.Row = undefined;
-                    const rows = unpackSwRows(bytes, &rows_buf) orelse return;
-                    if (!sm.setPatternRows(p, rows)) return;
-                    syncPattern(st);
-                },
-                else => return,
-            }
-            sess.swm_dirty = true;
-        },
-        .swi => {
-            const slot = swiTarget(sess, st) orelse return;
-            switch (rec.addr) {
-                // one byte is one store — the audio thread can only read
-                // the old value or the new one
-                .ins_byte => |off| {
-                    if (off >= swinst.MAX_SIZE) return;
-                    slot.data[off] = switch (v) {
-                        .byte => |b| b,
-                        else => return,
-                    };
-                },
-                // the whole value, the way a structural edit publishes
-                // it: worst case one frame of a shifted table, which is
-                // what SID-Wizard's own editor does under its IRQ player
-                .ins_whole => {
-                    const bytes = switch (v) {
-                        .blob => |b| b,
-                        else => return,
-                    };
-                    if (bytes.len != @sizeOf(swinst.SwInstrument)) return;
-                    @memcpy(std.mem.asBytes(slot), bytes);
-                    swiedit.refocus(&st.swi_ed, slot);
-                },
-                // the chord a pasted WF/ARP table brought, in the same group
-                .chords_all => restoreChords(sess, st, v),
-                else => return,
-            }
-            swiMarkDirty(sess, st);
-        },
-        .sample => |i| {
-            const m = sess.song.module orelse return;
-            if (i >= m.samples.len) return;
-            const smp = &m.samples[i];
-            switch (rec.addr) {
-                .smp_field => |fi| {
-                    const n_fields = @typeInfo(smpedit.Field).@"enum".fields.len;
-                    if (fi >= n_fields) return;
-                    const f: smpedit.Field = @enumFromInt(fi);
-                    smpedit.store(smp, f, switch (v) {
-                        .word => |w| w,
-                        else => return,
-                    });
-                },
-                .smp_name => {
-                    const bytes = switch (v) {
-                        .blob => |b| b,
-                        else => return,
-                    };
-                    // a restored name needs bytes that outlive the record
-                    smp.name = m.arena.allocator().dupe(u8, bytes) catch return;
-                    smpedit.refocus(&st.smp_ed, smp);
-                },
-                // M40: the whole struct back, verbatim — the blob's
-                // name/PCM pointers aim into the arena, which never
-                // frees. The CALLER holds the graph torn down
-                // (groupNeedsCycle): this memcpy moves the PCM pointer
-                // the voices walk.
-                .smp_data => {
-                    const bytes = switch (v) {
-                        .blob => |b| b,
-                        else => return,
-                    };
-                    if (bytes.len != @sizeOf(itf.Sample)) return;
-                    @memcpy(std.mem.asBytes(smp), bytes);
-                    smpedit.refocus(&st.smp_ed, smp);
-                },
-                else => return,
-            }
-        },
         // THE MIXER (M17): the room's knobs and the per-voice mutes.
         .mixer => {
             switch (rec.addr) {
@@ -16128,375 +15287,6 @@ fn applyUndoRecord(
             st.seq_pos = @min(st.seq_pos, swmsongview.rowCount(sm, sub) -| 1);
             sess.swm_dirty = true;
         },
-        // THE I## EDITOR (I.2b): scalars through insedit.store — the
-        // same single stores the editor makes — the name through the
-        // arena, the map row-wise or whole. The map records walk the
-        // cursor to what they touched, so ^Z is visible.
-        .it_instrument => |i| {
-            const m = sess.song.module orelse return;
-            if (i >= m.instruments.len) return;
-            const ins = &m.instruments[i];
-            switch (rec.addr) {
-                .ii_field => |fi| {
-                    const n_fields = @typeInfo(insedit.Field).@"enum".fields.len;
-                    if (fi >= n_fields) return;
-                    const f: insedit.Field = @enumFromInt(fi);
-                    insedit.store(ins, f, @bitCast(switch (v) {
-                        .word => |w| w,
-                        else => return,
-                    }));
-                },
-                .ii_name => {
-                    const bytes = switch (v) {
-                        .blob => |b| b,
-                        else => return,
-                    };
-                    ins.name = m.arena.allocator().dupe(u8, bytes) catch return;
-                    insedit.refocus(&st.iti_ed, ins);
-                },
-                .ii_map => |row| {
-                    const w = switch (v) {
-                        .word => |x| x,
-                        else => return,
-                    };
-                    if (row >= 120) return;
-                    ins.note_map[row] = .{
-                        .note = @intCast(@min(w >> 8, 119)),
-                        .sample = @intCast(w & 0xFF),
-                    };
-                    st.iti_ed.sub = .map;
-                    st.iti_ed.map_row = row;
-                },
-                .ii_map_all => {
-                    const bytes = switch (v) {
-                        .blob => |b| b,
-                        else => return,
-                    };
-                    if (bytes.len != @sizeOf(@TypeOf(ins.note_map))) return;
-                    @memcpy(std.mem.sliceAsBytes(ins.note_map[0..]), bytes);
-                    st.iti_ed.sub = .map;
-                },
-                .ii_env => |which| {
-                    const bytes = switch (v) {
-                        .blob => |b| b,
-                        else => return,
-                    };
-                    const env = itf.Envelope.unpack(bytes) orelse return;
-                    const dst: *itf.Envelope = switch (which) {
-                        0 => &ins.vol_env,
-                        1 => &ins.pan_env,
-                        2 => &ins.pitch_env,
-                        else => return,
-                    };
-                    // the same ordered live-store path the edit used
-                    envedit.storeSafe(dst, env);
-                    st.iti_ed.sub = switch (which) {
-                        0 => .vol,
-                        1 => .pan,
-                        else => .pitch,
-                    };
-                    envedit.clampCursor(&st.iti_ed.env, dst);
-                },
-                else => return,
-            }
-        },
-        // DUST (XIII.b): every class goes back through the SAME store
-        // the edit used, into the LIVE patch the audio thread reads —
-        // and the cursor follows what moved, so `^Z` is visible.
-        .dust => |di| {
-            if (di >= dustm.PATCHES) return;
-            const patch = &sess.song.dust_bank[di];
-            // walk the rack to the patch this record belongs to
-            if (st.secExists(.dust)) st.selectSlot(st.secBase(.dust) + di);
-            switch (rec.addr) {
-                .du_field => |fi| {
-                    const n_fields = @typeInfo(dustedit.Field).@"enum".fields.len;
-                    if (fi >= n_fields) return;
-                    const f: dustedit.Field = @enumFromInt(fi);
-                    dustedit.store(patch, f, @bitCast(switch (v) {
-                        .word => |w| w,
-                        else => return,
-                    }));
-                    st.dust_ed.face = .voice;
-                    st.dust_ed.cur = dustedit.indexOf(f);
-                },
-                .du_rate => {
-                    dustedit.store(patch, .grain_hz, @bitCast(switch (v) {
-                        .word => |w| w,
-                        else => return,
-                    }));
-                    st.dust_ed.face = .voice;
-                    st.dust_ed.cur = dustedit.indexOf(.grain_hz);
-                },
-                .du_name => {
-                    const bytes = switch (v) {
-                        .blob => |b| b,
-                        else => return,
-                    };
-                    patch.setName(bytes);
-                    st.dust_ed.name_len = @intCast(patch.nameTrim().len);
-                },
-                .du_clock => |tbi| {
-                    const bytes = switch (v) {
-                        .blob => |b| b,
-                        else => return,
-                    };
-                    if (tbi >= dustm.TABLES) return;
-                    const tb: dustm.Table = @enumFromInt(@as(u2, @intCast(tbi)));
-                    const dst = std.mem.asBytes(patch.clockOf(tb));
-                    if (bytes.len != dst.len) return;
-                    @memcpy(dst, bytes);
-                    st.dust_ed.face = .tables;
-                    st.dust_ed.tab = tb;
-                    st.dust_ed.zone = .head;
-                },
-                .du_step => |sp| {
-                    const bytes = switch (v) {
-                        .blob => |b| b,
-                        else => return,
-                    };
-                    if (sp.tab >= dustm.TABLES) return;
-                    const tb: dustm.Table = @enumFromInt(@as(u2, @intCast(sp.tab)));
-                    dustStepRestore(patch, tb, sp.row, bytes);
-                    st.dust_ed.face = .tables;
-                    st.dust_ed.tab = tb;
-                    st.dust_ed.zone = .steps;
-                    st.dust_ed.row = sp.row;
-                },
-                .du_table => |tbi| {
-                    const bytes = switch (v) {
-                        .blob => |b| b,
-                        else => return,
-                    };
-                    if (tbi >= dustm.TABLES) return;
-                    const tb: dustm.Table = @enumFromInt(@as(u2, @intCast(tbi)));
-                    dustTableRestore(patch, tb, bytes);
-                    st.dust_ed.face = .tables;
-                    st.dust_ed.tab = tb;
-                    st.dust_ed.zone = .steps;
-                    st.dust_ed.row = @min(st.dust_ed.row, dustedit.appendRow(patch, tb));
-                },
-                // XIII.c: the three modulators, each restored whole into
-                // the LIVE patch — and the cursor walks to what moved,
-                // so `^Z` is something you can SEE as well as hear.
-                .du_lfo => |i| {
-                    const bytes = switch (v) {
-                        .blob => |b| b,
-                        else => return,
-                    };
-                    if (i >= dustm.LFOS) return;
-                    const dst = std.mem.asBytes(&patch.lfos[i]);
-                    if (bytes.len != dst.len) return;
-                    @memcpy(dst, bytes);
-                    st.dust_ed.face = .mod;
-                    st.dust_ed.zone = .steps;
-                    st.dust_ed.mod_row = dustedit.modRowOf(.lfo, i);
-                },
-                .du_env => |i| {
-                    const bytes = switch (v) {
-                        .blob => |b| b,
-                        else => return,
-                    };
-                    if (i >= dustm.MOD_ENVS) return;
-                    const dst = std.mem.asBytes(&patch.mod_envs[i]);
-                    if (bytes.len != dst.len) return;
-                    @memcpy(dst, bytes);
-                    st.dust_ed.face = .mod;
-                    st.dust_ed.zone = .steps;
-                    st.dust_ed.mod_row = dustedit.modRowOf(.env, i);
-                },
-                .du_route => |i| {
-                    const bytes = switch (v) {
-                        .blob => |b| b,
-                        else => return,
-                    };
-                    if (i >= dustm.MOD_ROUTES) return;
-                    const dst = std.mem.asBytes(&patch.routes[i]);
-                    if (bytes.len != dst.len) return;
-                    @memcpy(dst, bytes);
-                    st.dust_ed.face = .mod;
-                    st.dust_ed.zone = .steps;
-                    st.dust_ed.mod_row = dustedit.modRowOf(.route, i);
-                },
-                // XIII.e — a binding, restored whole, with the cursor
-                // walking to the row that moved (the same rule: `^Z` is
-                // something you can SEE as well as hear).
-                .du_bind => |i| {
-                    const bytes = switch (v) {
-                        .blob => |b| b,
-                        else => return,
-                    };
-                    if (i >= dustedit.MACRO_ROWS) return;
-                    const dst = std.mem.asBytes(dustedit.bindOf(patch, i));
-                    if (bytes.len != dst.len) return;
-                    @memcpy(dst, bytes);
-                    st.dust_ed.face = .macro;
-                    st.dust_ed.zone = .steps;
-                    st.dust_ed.mac_row = i;
-                },
-                // XXX.2b — the FM section, restored whole; the face comes
-                // up (the cursor stays where it was on it)
-                .du_fm => {
-                    const bytes = switch (v) {
-                        .blob => |b| b,
-                        else => return,
-                    };
-                    const dst = std.mem.asBytes(&patch.fm);
-                    if (bytes.len != dst.len) return;
-                    @memcpy(dst, bytes);
-                    st.dust_ed.face = .fm;
-                    st.dust_ed.zone = .steps;
-                    dustedit.clamp(&st.dust_ed, patch);
-                },
-                else => return,
-            }
-            st.dirty = true;
-        },
-        // DUSK (XIV): the D## shape one bank over — the `du_*` classes
-        // are SCOPE-RELATIVE, so a `du_field` ordinal here is a
-        // `duskedit.Field`. A structural field's frame rebuild is the
-        // CALLER's (duskGroupNeedsCycle holds the graph torn down).
-        .dusk => |ki| {
-            if (ki >= duskm.PATCHES) return;
-            const patch = &sess.song.dusk_bank[ki];
-            if (st.secExists(.dusk)) st.selectSlot(st.secBase(.dusk) + ki);
-            switch (rec.addr) {
-                .du_field => |fi| {
-                    const n_fields = @typeInfo(duskedit.Field).@"enum".fields.len;
-                    if (fi >= n_fields) return;
-                    const f: duskedit.Field = @enumFromInt(fi);
-                    duskedit.store(patch, f, @bitCast(switch (v) {
-                        .word => |w| w,
-                        else => return,
-                    }));
-                    st.dusk_ed.face = .voice;
-                    st.dusk_ed.zone = .fields;
-                    st.dusk_ed.cur = duskedit.indexOf(f);
-                },
-                .du_name => {
-                    const bytes = switch (v) {
-                        .blob => |b| b,
-                        else => return,
-                    };
-                    patch.setName(bytes);
-                    st.dusk_ed.name_len = @intCast(patch.nameTrim().len);
-                },
-                // XIV.b — the tables, restored whole into the LIVE bank
-                // (the per-instance scanners re-read it every span, so
-                // no cycle follows); the cursor walks to what moved.
-                // the tag is u2, NOT u1: XIV.c's third table outgrew the
-                // narrower cast and a FILTER-table `^Z` would have been
-                // safety-checked illegal behaviour (found in XIV.d's
-                // review of these arms; the cast now matches the enum)
-                .du_clock => |tbi| {
-                    const bytes = switch (v) {
-                        .blob => |b| b,
-                        else => return,
-                    };
-                    if (tbi >= duskm.TABLES) return;
-                    const tb: duskm.Table = @enumFromInt(@as(u2, @intCast(tbi)));
-                    const dst = std.mem.asBytes(patch.clockOf(tb));
-                    if (bytes.len != dst.len) return;
-                    @memcpy(dst, bytes);
-                    st.dusk_ed.face = .tables;
-                    st.dusk_ed.tab = tb;
-                    st.dusk_ed.zone = .head;
-                },
-                .du_step => |sp| {
-                    const bytes = switch (v) {
-                        .blob => |b| b,
-                        else => return,
-                    };
-                    if (sp.tab >= duskm.TABLES) return;
-                    const tb: duskm.Table = @enumFromInt(@as(u2, @intCast(sp.tab)));
-                    duskStepRestore(patch, tb, sp.row, bytes);
-                    st.dusk_ed.face = .tables;
-                    st.dusk_ed.tab = tb;
-                    st.dusk_ed.zone = .fields;
-                    st.dusk_ed.row = sp.row;
-                },
-                .du_table => |tbi| {
-                    const bytes = switch (v) {
-                        .blob => |b| b,
-                        else => return,
-                    };
-                    if (tbi >= duskm.TABLES) return;
-                    const tb: duskm.Table = @enumFromInt(@as(u2, @intCast(tbi)));
-                    duskTableRestore(patch, tb, bytes);
-                    st.dusk_ed.face = .tables;
-                    st.dusk_ed.tab = tb;
-                    st.dusk_ed.zone = .fields;
-                    st.dusk_ed.row = @min(st.dusk_ed.row, duskedit.appendRow(patch, tb));
-                },
-                // XIV.d — the three modulators, each restored whole into
-                // the LIVE bank, the cursor walking to what moved (`^Z`
-                // is something you can SEE as well as hear — XIII.c).
-                .du_lfo => |i| {
-                    const bytes = switch (v) {
-                        .blob => |b| b,
-                        else => return,
-                    };
-                    if (i >= duskm.LFOS) return;
-                    const dst = std.mem.asBytes(&patch.lfos[i]);
-                    if (bytes.len != dst.len) return;
-                    @memcpy(dst, bytes);
-                    st.dusk_ed.face = .mod;
-                    st.dusk_ed.zone = .fields;
-                    st.dusk_ed.mod_row = duskedit.modRowOf(.lfo, i);
-                },
-                .du_env => |i| {
-                    const bytes = switch (v) {
-                        .blob => |b| b,
-                        else => return,
-                    };
-                    if (i >= duskm.MOD_ENVS) return;
-                    const dst = std.mem.asBytes(&patch.mod_envs[i]);
-                    if (bytes.len != dst.len) return;
-                    @memcpy(dst, bytes);
-                    st.dusk_ed.face = .mod;
-                    st.dusk_ed.zone = .fields;
-                    st.dusk_ed.mod_row = duskedit.modRowOf(.env, i);
-                },
-                .du_route => |i| {
-                    const bytes = switch (v) {
-                        .blob => |b| b,
-                        else => return,
-                    };
-                    if (i >= duskm.MOD_ROUTES) return;
-                    const dst = std.mem.asBytes(&patch.routes[i]);
-                    if (bytes.len != dst.len) return;
-                    @memcpy(dst, bytes);
-                    st.dusk_ed.face = .mod;
-                    st.dusk_ed.zone = .fields;
-                    st.dusk_ed.mod_row = duskedit.modRowOf(.route, i);
-                },
-                // XIV.f — a binding, restored whole, the cursor walking
-                // to the row that moved (dust's arm one bank over).
-                .du_bind => |i| {
-                    const bytes = switch (v) {
-                        .blob => |b| b,
-                        else => return,
-                    };
-                    if (i >= duskedit.MACRO_ROWS) return;
-                    const dst = std.mem.asBytes(duskedit.bindOf(patch, i));
-                    if (bytes.len != dst.len) return;
-                    @memcpy(dst, bytes);
-                    st.dusk_ed.face = .macro;
-                    st.dusk_ed.zone = .fields;
-                    st.dusk_ed.mac_row = i;
-                },
-                else => return,
-            }
-            st.dirty = true;
-        },
-        // THE CHORD TABLE (IV.4): the whole packed table both ways,
-        // published into the ACTIVE home (module or session, s37) —
-        // LIVE, the chips re-read the buffer every frame. The cursor
-        // follows: clamp the chord row into the restored table.
-        .swm_chords => {
-            if (rec.addr != .chords_all) return;
-            restoreChords(sess, st, v);
-        },
         // THE TEMPO TABLE (s80): the chords' shape one table over —
         // whole blobs for the programs, the 2-byte pair per subtune —
         // both LIVE through setTempoTable/setSubtuneTempo plus the
@@ -16527,88 +15317,32 @@ fn applyUndoRecord(
                 else => return,
             }
         },
-        // THE SAVE REPORT's CLEAR ALL (VIII.5): the scope is the whole
-        // TABLE, so the addr names the pattern and one group carries
-        // every one the button emptied. Both halves reuse the LENGTH
-        // records' own apply — a clear IS a geometry swap, which is why
-        // nothing here had to learn a new way to write a pattern.
-        .patterns => switch (rec.addr) {
-            .pat_clear => |idx| {
-                const m = sess.song.module orelse return;
-                if (idx >= m.patterns.len) return;
-                const g = switch (v) {
-                    .pat_geo => |g| g,
-                    else => return,
-                };
-                if (g.rows == 0 or g.cells.len < @as(usize, g.rows) * itf.MAX_CHANNELS) return;
-                m.patterns[idx] = .{ .rows = g.rows, .cells = g.cells };
-                syncPattern(st);
-            },
-            .sw_pat_clear => |idx| {
-                const sm = sess.song.sw_module orelse return;
-                if (idx >= sm.patterns.len) return;
-                const bytes = switch (v) {
-                    .blob => |b| b,
-                    else => return,
-                };
-                var rows_buf: [swmod.ROWS_CAP]swmod.Row = undefined;
-                const rows = unpackSwRows(bytes, &rows_buf) orelse return;
-                if (!sm.setPatternRows(idx, rows)) return;
-                sess.swm_dirty = true;
-                syncPattern(st);
-            },
-            // XII.4 — a block verb on the SW side, one record per phrase
-            // it touched. No op here ever RESIZES a phrase, so the rows
-            // go back one at a time through the store function every SW
-            // edit uses (support bytes first, note LAST): the transport
-            // may be playing this phrase while the undo lands.
-            .sw_block => |idx| {
-                const sm = sess.song.sw_module orelse return;
-                if (idx.pat >= sm.patterns.len) return;
-                const bytes = switch (v) {
-                    .blob => |b| b,
-                    else => return,
-                };
-                var rows_buf: [swmod.ROWS_CAP]swmod.Row = undefined;
-                const rows = unpackSwRows(bytes, &rows_buf) orelse return;
-                if (!sm.materializePattern(idx.pat)) return;
-                const pat = &sm.patterns[idx.pat];
-                if (rows.len == pat.len()) {
-                    for (rows, 0..) |r, i| writeSwRow(pat, i, r);
-                } else if (!sm.setPatternRows(idx.pat, rows)) return;
-                sess.swm_dirty = true;
-                syncPattern(st);
-            },
-            else => return,
-        },
-        // the rest record nothing yet (step 7) — an empty stack can
-        // never hand us one of their records
+        // `stepland` writes the rest, or nothing records there
         else => {},
     }
 }
 
-/// ^Z / ^Y. Undo acts on THE SCOPE UNDER THE CURSOR and on nothing
-/// else, so an empty one is a safe no-op — which only works if it says
-/// where the history actually is. Carries the graph context because a
-/// structural record (II.2) applies inside the device-stopped cycle;
+/// ^Z / ^Y: the last step of THE THING UNDER THE CURSOR (`undoScopeFor`) —
+/// the whole gesture when it is the last on all its things, else only the
+/// part here, and the line says so. An empty one is a safe no-op, which only
+/// works if it says where the history actually is. Carries the graph context
+/// because a structural record (II.2) applies inside the device-stopped cycle;
 /// callers refresh their player mirrors after.
 fn undoStep(
-    allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
     audio_ok: *bool,
     dir: undo.Dir,
 ) void {
     var nbuf: [32]u8 = undefined;
-    var buf: [96]u8 = undefined;
+    var buf: [120]u8 = undefined;
     const verb = if (dir == .undo) "undo" else "redo";
     const scope = undoScopeFor(sess, st, dir) orelse {
         st.setStatus(std.fmt.bufPrint(&buf, "nothing to {s} here", .{verb}) catch "nothing to undo");
         return;
     };
     if (seqHeld(sess, st, dir, &buf)) |why| return st.setStatus(why);
-    sess.undo.closeRun(); // undo is itself "another verb"
-    const recs = sess.undo.step(scope, dir) orelse {
+    const step = sess.undo.take(scope, dir) orelse {
         var ebuf: [32]u8 = undefined;
         const here = undo.scopeName(scope, &nbuf);
         st.setStatus(if (sess.undo.elsewhere(scope, dir)) |e|
@@ -16619,38 +15353,53 @@ fn undoStep(
             std.fmt.bufPrint(&buf, "nothing to {s} in {s}", .{ verb, here }) catch "nothing to undo");
         return;
     };
+    const addr = step.own().addr;
     // no dirty flags here (II.4): the store knows where the save stood,
     // and setting the sticky would keep the `*` lit on the very undo
     // that walks back to it
-    applyUndoGroupCycled(allocator, sess, st, audio_ok, scope, recs, dir);
+    if (!applyUndoTake(sess, st, audio_ok, step)) {
+        st.setStatusImportant(std.fmt.bufPrint(&buf, "{s}: out of memory - a part of it was not written", .{verb}) catch verb);
+        return;
+    }
     var abuf: [24]u8 = undefined;
-    const last = recs[recs.len - 1];
-    if (last.addr == .seq_row) {
-        const n = @popCount(last.addr.seq_row.trks);
+    if (addr == .seq_row) {
+        const n = @popCount(addr.seq_row.trks);
         st.setStatus(std.fmt.bufPrint(&buf, "{s} ROW {X:0>2} repeated on {d} track{s}  ({d} more)", .{
-            verb, last.addr.seq_row.row, n, @as([]const u8, if (n == 1) "" else "s"), seqSteps(sess, st, dir),
+            verb, addr.seq_row.row, n, @as([]const u8, if (n == 1) "" else "s"), undoLeft(sess, st, dir),
         }) catch verb);
         return;
     }
-    // PRESSES left, not records
-    const left = if (scope == .swm_seq) seqSteps(sess, st, dir) else sess.undo.steps(scope, dir);
-    st.setStatus(std.fmt.bufPrint(&buf, "{s} {s} {s}  ({d} more)", .{
+    const name = undo.scopeName(scope, &nbuf);
+    const did = undo.verbOf(addr) orelse hud.undoWhereIn(scope, addr, &abuf);
+    if (!step.what.whole) {
+        var hbuf: [64]u8 = undefined;
+        st.setStatusImportant(std.fmt.bufPrint(&buf, "{s} {s} in {s} only - {s}", .{
+            verb, did, name, if (step.what.hold) |h| undo.holdText(h, scope, dir, &hbuf) else "the rest of it is out of reach",
+        }) catch verb);
+        return;
+    }
+    var obuf: [24]u8 = undefined;
+    const others = step.what.things - 1;
+    st.setStatus(std.fmt.bufPrint(&buf, "{s} {s}{s} {s}  ({d} more)", .{
         verb,
-        undo.scopeName(scope, &nbuf),
-        // a GROUP is named by its LAST store — smpedit lands the loop
-        // window first and the switch that arms it last, and the switch
-        // is what the user thinks they did
-        hud.undoWhereIn(scope, last.addr, &abuf),
-        left,
+        name,
+        if (others == 0) @as([]const u8, "") else std.fmt.bufPrint(&obuf, " + {d} other{s}", .{
+            others, if (others == 1) @as([]const u8, "") else "s",
+        }) catch "",
+        did,
+        undoLeft(sess, st, dir),
     }) catch verb);
 }
 
-/// How many presses are left on the matrix's track: its own steps and the
-/// rows', because `^Z` there takes from both.
-fn seqSteps(sess: *const Session, st: *const hud.State, dir: undo.Dir) usize {
+/// How many PRESSES are left here, not records: this thing's own, and with
+/// none of those the ones its list has. On the matrix a track's own steps and
+/// the rows', because `^Z` there takes from both.
+fn undoLeft(sess: *Session, st: *const hud.State, dir: undo.Dir) usize {
     const scope = undoScope(st) orelse return 0;
-    if (scope != .swm_seq) return 0;
-    return sess.undo.steps(scope, dir) + sess.undo.steps(seqland.rowScope(scope.swm_seq.sub), dir);
+    const own = sess.undo.steps(scope, dir);
+    if (scope == .swm_seq) return own + sess.undo.steps(seqland.rowScope(scope.swm_seq.sub), dir);
+    if (own > 0) return own;
+    return sess.undo.stepsOf(listHere(st) orelse return 0, dir);
 }
 
 /// On the SWM matrix, why no step of either history may go now: another
@@ -16677,101 +15426,210 @@ fn seqHeld(sess: *const Session, st: *const hud.State, dir: undo.Dir, buf: []u8)
     };
 }
 
-/// One GROUP through applyUndoRecord — a group goes back the way it
-/// came, so undo walks it in reverse (the smpedit loop-switch order).
-/// undoStep applies one; the popup's ENTER-to-travel applies a run.
-fn applyUndoGroup(
-    allocator: std.mem.Allocator,
-    sess: *Session,
-    st: *hud.State,
-    scope: undo.Scope,
-    recs: []const undo.Record,
-    dir: undo.Dir,
-) void {
-    if (dir == .undo) {
-        var i = recs.len;
-        while (i > 0) {
-            i -= 1;
-            applyUndoRecord(allocator, sess, st, scope, recs[i], dir);
-        }
-    } else {
-        for (recs) |r| applyUndoRecord(allocator, sess, st, scope, r, dir);
+/// A step that was taken, into the song: all its parts in their order, in ONE
+/// device-stopped cycle when one of them moves something the audio thread
+/// walks — the same stop → teardown → store → rebuild shape the edit itself
+/// used. Then the cursor goes where the part that was asked went. False = a
+/// part could not be written. Callers must refresh their player_inst/sw_player
+/// loop mirrors after this returns.
+fn applyUndoTake(sess: *Session, st: *hud.State, audio_ok: *bool, step: undo.Take) bool {
+    var it = step;
+    if (!stepland.owns(step.scope)) {
+        while (it.next()) |x| applyUndoRecord(sess, st, x.scope, x.rec.*, step.dir);
+        return true;
     }
+    var cycle = false;
+    var rows = false;
+    while (it.next()) |x| {
+        if (stepland.needsCycle(x.scope, x.rec)) cycle = true;
+        if (x.scope == .it_pattern or x.scope == .swm_pattern) rows = true;
+        if (x.scope == .swm_pattern or (x.scope == .swi and x.scope.swi.bank == .swm)) sess.swm_dirty = true;
+        if (x.scope == .swm_chords and sess.song.sw_module != null) sess.swm_dirty = true;
+    }
+    if (cycle) {
+        sess.eng.stop();
+        if (audio_ok.*) audio.stop();
+        sess.eng.teardown();
+    }
+    const ok = stepland.putAll(sess.song, &sess.undo, step);
+    if (cycle) {
+        graphBuild(sess);
+        if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
+            audio_ok.* = false;
+        };
+        st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+        syncRackMirrors(sess, st);
+    }
+    // what is under the cursor may have changed, whichever part did it
+    if (rows) syncPattern(st);
+    if (st.page() == .instruments) insTextRefocus(sess, st);
+    const cv = chordedit.view(activeChords(sess), st.chord_ed.chord);
+    st.chord_ed.row = @min(st.chord_ed.row, cv.entries.len);
+    if (!ok) return false; // a line is gone, and the step with it
+    it = step;
+    while (it.next()) |x| if (std.meta.eql(x.scope, step.scope)) undoFollow(sess, st, x.scope, x.rec);
+    return true;
 }
 
-/// Does this group hold a STRUCTURAL record — one whose apply moves a
-/// pointer the audio thread walks? (The snapshot class, II.2/II.3.
-/// The SWM length record is NOT here: capacity-backing made its apply
-/// live.)
-fn groupNeedsCycle(recs: []const undo.Record) bool {
-    for (recs) |r| {
-        if (r.addr == .pat_len or r.addr == .rack_del) return true;
-        if (r.addr == .rack_set) return true; // XVII, rack_del's argument
-        if (r.addr == .rack_paste) return true; // XXXII, the same restore
-        if (r.addr == .rack_import or r.addr == .rack_dup) return true; // XXXIV.2, and again
-        if (r.addr == .pat_clear) return true; // VIII.5, the same swap
-        if (r.addr == .pat_block) return true; // XII, the same swap again
-        if (r.addr == .smp_data) return true; // M40, the PCM pointer swap
-    }
-    return false;
-}
-
-/// XIV — does this DUSK-scoped group move the FRAME MEMORY's inputs?
-/// A restored `sample`/`frame_len` needs the sets rebuilt, which only
-/// the device-stopped cycle may do (the same reason the edit itself
-/// cycled).
-fn duskGroupNeedsCycle(recs: []const undo.Record) bool {
-    for (recs) |r| {
-        switch (r.addr) {
-            .du_field => |fi| {
-                const n = @typeInfo(duskedit.Field).@"enum".fields.len;
-                if (fi < n and duskedit.structural(@enumFromInt(fi))) return true;
-            },
+/// THE CURSOR GOES TO WHAT CAME BACK, inside the thing the hand is on: an undo
+/// you cannot see is an undo you cannot trust. The other things of a gesture
+/// move no cursor.
+fn undoFollow(sess: *Session, st: *hud.State, scope: undo.Scope, rec: *const undo.Record) void {
+    switch (rec.addr) {
+        .rack_del, .rack_set, .rack_paste, .rack_import, .rack_dup, .rack_new => {
+            // inside the editor it stays there, unless the slot is empty now
+            const here = insSlotHere(sess, st);
+            if (st.ins_focus == .editor and here != null and std.meta.eql(here.?.scope(), scope) and
+                !slotIsBlank(sess, here.?)) return;
+            switch (scope) {
+                .sample => |i| st.selectSlot(st.itInsCount() + i),
+                .it_instrument => |i| st.selectSlot(i),
+                .swi => |x| st.selectSlot(st.sidBase() + x.idx + if (x.bank == .swm) sess.song.swi_pool.insts.len else 0),
+                .dust => |i| if (st.secExists(.dust)) st.selectSlot(st.secBase(.dust) + i),
+                .dusk => |i| if (st.secExists(.dusk)) st.selectSlot(st.secBase(.dusk) + i),
+                else => {},
+            }
+            st.text_edit = false;
+            st.ins_focus = .rack;
+            st.last_pcm_sel = null;
+            st.last_sid_sel = null;
+        },
+        .cell => |c| {
+            st.cursor_row = @min(c.row, st.n_rows -| 1);
+            st.cursor_chan = c.chan;
+            st.cursor_field = patedit.clampIdx(st.cursor_field, st.colKindOf(c.chan), st.col_view.fieldCap());
+        },
+        .swrow => |row| st.cursor_row = @min(row, st.n_rows -| 1),
+        // the map records walk to what they touched, the envelopes to theirs
+        .ii_map => |row| {
+            st.iti_ed.sub = .map;
+            st.iti_ed.map_row = row;
+        },
+        .ii_map_all => st.iti_ed.sub = .map,
+        .ii_env => |which| {
+            st.iti_ed.sub = switch (which) {
+                0 => .vol,
+                1 => .pan,
+                else => .pitch,
+            };
+            insTextRefocus(sess, st); // the node cursor, inside what came back
+        },
+        else => switch (scope) {
+            .dust => |i| dustFollow(sess, st, i, rec.addr),
+            .dusk => |i| duskFollow(sess, st, i, rec.addr),
             else => {},
-        }
+        },
     }
-    return false;
 }
 
-/// applyUndoGroup, wrapped in the device-stopped cycle when the group
-/// needs one — the same stop → teardown → store → rebuild shape the
-/// edit itself used (applyPatternLength). Callers must refresh their
-/// player_inst/sw_player loop mirrors after this returns.
-fn applyUndoGroupCycled(
-    allocator: std.mem.Allocator,
-    sess: *Session,
-    st: *hud.State,
-    audio_ok: *bool,
-    scope: undo.Scope,
-    recs: []const undo.Record,
-    dir: undo.Dir,
-) void {
-    const dusk_cycle = scope == .dusk and duskGroupNeedsCycle(recs);
-    if (!groupNeedsCycle(recs) and !dusk_cycle) {
-        applyUndoGroup(allocator, sess, st, scope, recs, dir);
-        return;
-    }
-    sess.eng.stop();
-    if (audio_ok.*) audio.stop();
-    sess.eng.teardown();
-    applyUndoGroup(allocator, sess, st, scope, recs, dir);
-    graphBuild(sess);
-    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
-        audio_ok.* = false;
+fn slotIsBlank(sess: *const Session, s: InsSlot) bool {
+    return switch (s.kind) {
+        .sample => sess.song.module.?.samples[s.idx].isBlank(),
+        .instrument => sess.song.module.?.instruments[s.idx].isBlank(),
+        .swi => sess.song.swi_pool.insts[s.idx].isBlank(),
+        .swm_inst => sess.song.sw_module.?.instruments[s.idx].isBlank(),
+        .dust => sess.song.dust_bank[s.idx].isBlank(),
+        .dusk => sess.song.dusk_bank[s.idx].isBlank(),
     };
-    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
-    // a rack delete moved the pool slices — the live view follows
-    syncRackMirrors(sess, st);
+}
+
+/// A D## patch: the face, the table and the row that moved come up.
+fn dustFollow(sess: *Session, st: *hud.State, i: usize, addr: undo.Addr) void {
+    const patch = &sess.song.dust_bank[i];
+    if (st.secExists(.dust)) st.selectSlot(st.secBase(.dust) + i);
+    const ed = &st.dust_ed;
+    switch (addr) {
+        .du_field => |f| {
+            ed.face = .voice;
+            ed.cur = dustedit.indexOf(@enumFromInt(f));
+        },
+        .du_rate => {
+            ed.face = .voice;
+            ed.cur = dustedit.indexOf(.grain_hz);
+        },
+        .du_clock => |tb| {
+            ed.face = .tables;
+            ed.tab = @enumFromInt(@as(u2, @intCast(tb)));
+            ed.zone = .head;
+        },
+        .du_step, .du_table => {
+            const tab: dustm.Table = @enumFromInt(@as(u2, @intCast(if (addr == .du_step) addr.du_step.tab else addr.du_table)));
+            ed.face = .tables;
+            ed.tab = tab;
+            ed.zone = .steps;
+            ed.row = if (addr == .du_step) addr.du_step.row else @min(ed.row, dustedit.appendRow(patch, tab));
+        },
+        inline .du_lfo, .du_env, .du_route => |k, tag| {
+            ed.face = .mod;
+            ed.zone = .steps;
+            ed.mod_row = dustedit.modRowOf(switch (tag) {
+                .du_lfo => .lfo,
+                .du_env => .env,
+                else => .route,
+            }, k);
+        },
+        .du_bind => |k| {
+            ed.face = .macro;
+            ed.zone = .steps;
+            ed.mac_row = k;
+        },
+        // XXX.2b: the face comes up, the cursor stays where it was on it
+        .du_fm => {
+            ed.face = .fm;
+            ed.zone = .steps;
+            dustedit.clamp(ed, patch);
+        },
+        else => {}, // the name
+    }
+}
+
+/// ... and a K##, the same shape one bank over.
+fn duskFollow(sess: *Session, st: *hud.State, i: usize, addr: undo.Addr) void {
+    const patch = &sess.song.dusk_bank[i];
+    if (st.secExists(.dusk)) st.selectSlot(st.secBase(.dusk) + i);
+    const ed = &st.dusk_ed;
+    switch (addr) {
+        .du_field => |f| {
+            ed.face = .voice;
+            ed.zone = .fields;
+            ed.cur = duskedit.indexOf(@enumFromInt(f));
+        },
+        .du_clock => |tb| {
+            ed.face = .tables;
+            ed.tab = @enumFromInt(@as(u2, @intCast(tb)));
+            ed.zone = .head;
+        },
+        .du_step, .du_table => {
+            const tab: duskm.Table = @enumFromInt(@as(u2, @intCast(if (addr == .du_step) addr.du_step.tab else addr.du_table)));
+            ed.face = .tables;
+            ed.tab = tab;
+            ed.zone = .fields;
+            ed.row = if (addr == .du_step) addr.du_step.row else @min(ed.row, duskedit.appendRow(patch, tab));
+        },
+        inline .du_lfo, .du_env, .du_route => |k, tag| {
+            ed.face = .mod;
+            ed.zone = .fields;
+            ed.mod_row = duskedit.modRowOf(switch (tag) {
+                .du_lfo => .lfo,
+                .du_env => .env,
+                else => .route,
+            }, k);
+        },
+        .du_bind => |k| {
+            ed.face = .macro;
+            ed.zone = .fields;
+            ed.mac_row = k;
+        },
+        else => {},
+    }
 }
 
 /// ENTER in the ^U popup (II.1): travel the HEAD to the selected entry.
 /// Pointing at a DONE entry undoes it (and everything newer); pointing
 /// at an UNDONE one redoes it (and everything older) — "I undid three
-/// too far" is three lines up, one ENTER. Groups stay atomic: the walk
-/// uses the same step() the keys use, so it can overshoot a mid-group
-/// target to the group's own boundary and never split one.
+/// too far" is three lines up, one ENTER. It takes the steps the keys would
+/// take, one after the other: a linked gesture whole, or its part here.
 fn undoTravel(
-    allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
     audio_ok: *bool,
@@ -16779,13 +15637,12 @@ fn undoTravel(
 ) void {
     // the same resolution the popup shows (dir null: whole-stack)
     const scope = undoScopeFor(sess, st, null) orelse return;
-    sess.undo.closeRun();
     const v0 = sess.undo.view(scope);
     if (v0.recs.len == 0) return;
     const idx = @min(rec_idx, v0.recs.len - 1);
     const dir: undo.Dir = if (idx < v0.cursor) .undo else .redo;
-    var moved: usize = 0; // records travelled (the popup counts records)
     var steps: usize = 0; // presses it would have been
+    var parts: usize = 0; // ... of which only the part here went
     var held = false;
     while (true) {
         const cursor = sess.undo.view(scope).cursor;
@@ -16802,10 +15659,10 @@ fn undoTravel(
             held = true;
             break;
         };
-        const recs = sess.undo.step(scope, dir) orelse break;
-        applyUndoGroupCycled(allocator, sess, st, audio_ok, scope, recs, dir);
-        moved += recs.len;
+        const step = sess.undo.take(scope, dir) orelse break;
         steps += 1;
+        parts += @intFromBool(!step.what.whole);
+        if (!applyUndoTake(sess, st, audio_ok, step)) return st.setStatusImportant("travel: out of memory - a part was not written");
     }
     var buf: [96]u8 = undefined;
     var nbuf: [32]u8 = undefined;
@@ -16817,13 +15674,15 @@ fn undoTravel(
             }) catch "travelled"));
         return;
     }
-    st.setStatus((if (moved == 0)
+    var pbuf: [40]u8 = undefined;
+    st.setStatus((if (steps == 0)
         std.fmt.bufPrint(&buf, "already there", .{})
     else
-        std.fmt.bufPrint(&buf, "travel: {s} {d} step(s) in {s}", .{
+        std.fmt.bufPrint(&buf, "travel: {s} {d} step(s) in {s}{s}", .{
             if (dir == .undo) "undid" else "redid",
             steps,
             undo.scopeName(scope, &nbuf),
+            if (parts == 0) @as([]const u8, "") else std.fmt.bufPrint(&pbuf, " - {d} of them here only", .{parts}) catch "",
         })) catch "travelled");
 }
 
@@ -16914,11 +15773,23 @@ fn syncUndoView(sess: *Session, st: *hud.State) void {
         st.chord_seed_sel = st.ins_sel;
         st.seedChordSel();
     }
-    // the popup shows what ^Z would act on — the same fall-through
+    // the popup lists the line of the thing under the cursor. With no steps
+    // in it, what ^Z takes is its list's last gesture: that one gets a line
+    st.undo_list_len = 0;
     const scope = undoScopeFor(sess, st, null) orelse {
         st.undo_view = .{};
         st.undo_name_len = 0;
         return;
+    };
+    if (st.undo_popup and sess.undo.view(scope).recs.len == 0) if (listHere(st)) |list| {
+        if (sess.undo.lastOf(list, .undo)) |at| {
+            const v = sess.undo.view(at);
+            var lbuf: [32]u8 = undefined;
+            const text = std.fmt.bufPrint(&st.undo_list_buf, "{s} {s}", .{
+                undo.scopeName(at, &lbuf), undo.verbOf(v.recs[v.cursor - 1].addr) orelse "",
+            }) catch "";
+            st.undo_list_len = text.len;
+        }
     };
     st.undo_view = sess.undo.view(scope);
     var nbuf: [24]u8 = undefined;
@@ -19077,6 +17948,12 @@ fn applyImportSample(
         }) catch "IMPORT REFUSED: every P## slot holds a sample");
         return;
     }
+    var slots = stepland.Slots{ .gpa = sess.song.gpa };
+    defer slots.deinit();
+    slots.keep(sess.song, .sample, m.firstBlankSample().?) catch {
+        st.setStatusImportant("IMPORT: out of memory");
+        return;
+    };
 
     sess.eng.stop();
     if (audio_ok.*) audio.stop();
@@ -19095,7 +17972,7 @@ fn applyImportSample(
     st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
     if (n == 0) return;
 
-    sess.dirty = true; // imports are STICKY (the II.4 list)
+    slots.record(sess.song, &sess.undo, .rack_import, undoRun(st));
     st.dirty = true;
     st.landOnSlot(st.itInsCount() + n - 1);
     st.noteInsSelection(); // the next typed note stamps the newcomer
@@ -19211,6 +18088,19 @@ fn applyImportPatch(
         .none, .reuse => {},
     }
 
+    // the patch, then the P## its wavetable goes to: one step
+    var slots = stepland.Slots{ .gpa = sess.song.gpa };
+    defer slots.deinit();
+    const kept = blk: {
+        slots.keep(sess.song, if (ref.fam == .dust) .dust else .dusk, dest) catch break :blk false;
+        if (act == .bring) slots.keep(sess.song, .sample, sess.song.module.?.firstBlankSample().?) catch break :blk false;
+        break :blk true;
+    };
+    if (!kept) {
+        st.setStatusImportant("IMPORT: out of memory - nothing landed");
+        return;
+    }
+
     sess.eng.stop();
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
@@ -19247,7 +18137,7 @@ fn applyImportPatch(
         return;
     }
 
-    sess.dirty = true; // imports are STICKY (the II.4 list)
+    slots.record(sess.song, &sess.undo, .rack_import, undoRun(st));
     st.dirty = true;
     // the landed patch is the selection, editor open — the sample
     // road's own tail, one bank over. The gate above is what makes
@@ -19593,6 +18483,9 @@ fn applyOpen(
         },
         .swm => if (adding) {
             sess.song.sw_module = new_swm;
+            // the chord table on screen is the module's now (`swland.chordsOf`),
+            // and the steps were the project's own
+            sess.undo.clearScope(.swm_chords);
             sess.swm_path = allocator.dupe(u8, path) catch null;
             sess.coplay_guest = .swm;
             sess.swm_dirty = false; // fresh rows from disk
@@ -19629,16 +18522,17 @@ fn applyOpen(
             defer pcm.deinit(allocator);
             const stem = base[0 .. base.len - 4]; // ".wav" matched above
             // THE PER-SLOT LOAD (VIII.3b): into the slot the button
-            // was pressed on, else the first blank one
-            imported = sess.song.module.?.appendSampleAt(
-                slotDest(sess, st, .smp),
-                stem,
-                base,
-                pcm.rate,
-                pcm.channels,
-                pcm.frames,
-            ) catch 0;
-            if (imported > 0) sess.dirty = true;
+            // was pressed on, else the first blank one — and a step in its
+            // line, over whatever stood there
+            const m = sess.song.module.?;
+            var slots = stepland.Slots{ .gpa = allocator };
+            defer slots.deinit();
+            if (slotDest(sess, st, .smp) orelse m.firstBlankSample()) |to| {
+                if (slots.keep(sess.song, .sample, to)) |_| {
+                    imported = m.appendSampleAt(to, stem, base, pcm.rate, pcm.channels, pcm.frames) catch 0;
+                } else |_| {}
+            }
+            if (imported > 0) slots.record(sess.song, &sess.undo, .rack_set, undoRun(st)) else slots.giveBack(sess.song);
             imp_rate = pcm.rate;
             imp_stereo = pcm.channels == 2;
         },
@@ -20646,21 +19540,12 @@ fn stripSwExt(path: []const u8) []const u8 {
 /// Nothing is destroyed — the columns keep their bytes, they just change
 /// address, and the grid draws them in the same place either way (the
 /// SD block is always right of the PCM columns). Callers own the
-/// device-stopped window. Returns cells moved, or null if the home is
-/// occupied (impossible for a free-form rig, checked anyway).
-fn migrateChipHome(m: *itf.Module, r: *sidrig.Rig, chip: usize) ?usize {
+/// device-stopped window, and asked `homeIsFree` for every chip before the
+/// first one moved. Returns cells moved.
+fn migrateChipHome(m: *itf.Module, r: *sidrig.Rig, chip: usize) usize {
     const home = sidrig.homeChans(chip);
     const from = r.chips[chip].chans;
     if (std.mem.eql(u8, &from, &home)) return 0;
-    for (m.patterns) |*pat| {
-        if (!pat.live()) continue; // M27
-        for (home) |ch| {
-            var row: usize = 0;
-            while (row < pat.rows) : (row += 1) {
-                if (!pat.at(row, ch).isEmpty()) return null;
-            }
-        }
-    }
     var moved: usize = 0;
     for (m.patterns) |*pat| {
         if (!pat.live()) continue; // M27
@@ -20678,6 +19563,30 @@ fn migrateChipHome(m: *itf.Module, r: *sidrig.Rig, chip: usize) ?usize {
     }
     r.chips[chip].chans = home;
     return moved;
+}
+
+/// Is there room at home for these chips (a bit each), moved in this order?
+/// A column an earlier one of them leaves is free for the next.
+fn homeIsFree(m: *const itf.Module, r: *const sidrig.Rig, chips: u8) bool {
+    var left: u64 = 0;
+    for (r.chips, 0..) |c, ci| {
+        const home = sidrig.homeChans(ci);
+        if (chips >> @intCast(ci) & 1 == 0 or std.mem.eql(u8, &c.chans, &home)) continue;
+        for (home) |ch| {
+            if (left >> @intCast(ch) & 1 == 0 and m.channelHasCells(ch)) return false;
+        }
+        for (c.chans) |ch| if (ch < itf.MAX_CHANNELS) {
+            left |= @as(u64, 1) << @intCast(ch);
+        };
+    }
+    return true;
+}
+
+/// Cells changed their columns: a step made before that names the old one, so
+/// the lines of the IT patterns go (XXXIV.2d3). What the receipt says of it.
+fn dropPatternSteps(sess: *Session, moved: usize) []const u8 {
+    if (moved == 0 or sess.undo.clearKind(.it_pattern) == 0) return "same place on screen";
+    return "the patterns' undo starts over";
 }
 
 /// IT CHANNELS: how many PCM columns the grid shows and the player feeds.
@@ -20714,37 +19623,43 @@ fn setItCols(
         // free-form voices in the way: move them home and try again
         error.ChannelCollision => {
             const m = sess.song.module orelse return;
-            if (audio_ok.*) audio.stop(); // the cells are about to move
+            // DECIDE, THEN MOVE: every refusal comes before the first cell
+            var hits: u8 = 0;
+            var there = new;
             for (new.chips, 0..) |c, ci| {
                 if (c.model == null) continue;
-                var hit = false;
-                for (c.chans) |ch| {
-                    if (ch < want and ch < itf.MAX_CHANNELS) hit = true;
-                }
-                if (!hit) continue;
-                if (migrateChipHome(m, &new, ci)) |n| {
-                    moved += n;
-                    homed += 1;
-                } else {
-                    st.setStatus("IT CHANNELS: cannot move SID columns home - " ++
-                        "CH53-CH64 already hold pattern data");
-                    return;
-                }
+                for (c.chans) |ch| if (ch < want and ch < itf.MAX_CHANNELS) {
+                    hits |= @as(u8, 1) << @intCast(ci);
+                    there.chips[ci].chans = sidrig.homeChans(ci);
+                };
             }
-            new.setItChannels(want) catch {
+            if (!homeIsFree(m, &new, hits)) {
+                st.setStatus("IT CHANNELS: cannot move SID columns home - " ++
+                    "CH53-CH64 already hold pattern data");
+                return;
+            }
+            there.setItChannels(want) catch {
                 st.setStatus(std.fmt.bufPrint(&buf, "IT CHANNELS refused: 1-{d} " ++
                     "with a chip live", .{new.itCap()}) catch "refused");
                 return;
             };
+            if (audio_ok.*) audio.stop(); // `applyRig` starts it again
+            for (0..new.chips.len) |ci| {
+                if (hits >> @intCast(ci) & 1 == 0) continue;
+                moved += migrateChipHome(m, &new, ci);
+                homed += 1;
+            }
+            new = there;
         },
         else => return,
     }
     if (new.it_channels == before and homed == 0) return;
+    const undone = dropPatternSteps(sess, moved);
     applyRig(sess, st, audio_ok, new);
     if (homed > 0) {
         st.setStatus(std.fmt.bufPrint(&buf, "IT CHANNELS {d} - {d} SID chip{s} moved to " ++
-            "CH53+ ({d} cells), same place on screen", .{
-            new.it_channels, homed, @as([]const u8, if (homed == 1) "" else "s"), moved,
+            "CH53+ ({d} cells), {s}", .{
+            new.it_channels, homed, @as([]const u8, if (homed == 1) "" else "s"), moved, undone,
         }) catch "moved home");
     } else if (new.it_channels < before) {
         // ... and how many of the parked ones STILL SOUND. The count is
@@ -21030,25 +19945,27 @@ fn moveRigHome(
     var new = sess.song.rig;
     var moved: usize = 0;
     var homed: usize = 0;
-    if (audio_ok.*) audio.stop(); // the cells are about to move
+    var away: u8 = 0;
     for (new.chips, 0..) |c, ci| {
-        if (c.model == null) continue;
-        if (std.mem.eql(u8, &c.chans, &sidrig.homeChans(ci))) continue;
-        if (migrateChipHome(m, &new, ci)) |n| {
-            moved += n;
-            homed += 1;
-        } else {
-            st.setStatus("MOVE SIDS HOME: refused - CH53-CH64 already hold pattern data");
-            if (audio_ok.*) audio.start(SAMPLE_RATE) catch {};
-            return;
-        }
+        if (c.model != null and !std.mem.eql(u8, &c.chans, &sidrig.homeChans(ci))) away |= @as(u8, 1) << @intCast(ci);
     }
+    if (!homeIsFree(m, &new, away)) {
+        st.setStatus("MOVE SIDS HOME: refused - CH53-CH64 already hold pattern data");
+        return;
+    }
+    if (audio_ok.*) audio.stop(); // the cells are about to move
+    for (0..new.chips.len) |ci| {
+        if (away >> @intCast(ci) & 1 == 0) continue;
+        moved += migrateChipHome(m, &new, ci);
+        homed += 1;
+    }
+    const undone = dropPatternSteps(sess, moved);
     applyRig(sess, st, audio_ok, new);
     sess.dirty = true;
     st.dirty = true;
     st.setStatus(std.fmt.bufPrint(&buf, "MOVE SIDS HOME: {d} chip{s} now on CH53+ " ++
-        "({d} cells travelled), same place on screen", .{
-        homed, @as([]const u8, if (homed == 1) "" else "s"), moved,
+        "({d} cells travelled), {s}", .{
+        homed, @as([]const u8, if (homed == 1) "" else "s"), moved, undone,
     }) catch "moved home");
 }
 
@@ -21169,29 +20086,14 @@ fn applyPatternLength(
         st.setStatus("PATTERN LENGTH: pattern not materialized yet");
         return;
     }
-    const before = m.patterns[st.pattern_idx]; // {rows, cells} by value
     sess.eng.stop();
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
-    m.resizePattern(st.pattern_idx, rows) catch {};
+    _ = stepland.lengthCells(sess.song, &sess.undo, st.pattern_idx, rows, undoRun(st));
     graphBuild(sess);
     if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
         audio_ok.* = false;
     };
-    const after = m.patterns[st.pattern_idx];
-    if (after.rows != before.rows) {
-        // its own gesture both ways: the popup does not move the
-        // cursor, so without the closeRun pair two resizes would fold
-        sess.undo.closeRun();
-        sess.undo.push(
-            .{ .it_pattern = @intCast(st.pattern_idx) },
-            .pat_len,
-            .{ .pat_geo = .{ .rows = before.rows, .cells = before.cells } },
-            .{ .pat_geo = .{ .rows = after.rows, .cells = after.cells } },
-            undoRun(st),
-        );
-        sess.undo.closeRun();
-    }
     st.dirty = true;
     syncPattern(st);
     st.setStatus(std.fmt.bufPrint(&buf, "PAT {X:0>2} = {X} rows", .{
@@ -21234,25 +20136,12 @@ fn applySwPatternLength(sess: *Session, st: *hud.State, trk: usize, new_rows: u1
             return;
         }
     }
-    var bbuf: [swmod.ROWS_CAP * 4]u8 = undefined;
-    var abuf: [swmod.ROWS_CAP * 4]u8 = undefined;
-    const before = packSwRows(p.rows_data, &bbuf);
-    if (!sm.setPatternLen(pidx, new_rows)) {
+    if (!stepland.lengthRows(sess.song, &sess.undo, pidx, new_rows, undoRun(st))) {
         st.setStatus(std.fmt.bufPrint(&buf, "{s}: phrase {X:0>2} is read-only (foreign size)", .{
             label, pidx + 1,
         }) catch "PHRASE LENGTH: read-only");
         return;
     }
-    const after = packSwRows(p.rows_data, &abuf);
-    sess.undo.closeRun();
-    sess.undo.push(
-        .{ .swm_pattern = @intCast(pidx) },
-        .swm_pat_len,
-        .{ .blob = before },
-        .{ .blob = after },
-        undoRun(st),
-    );
-    sess.undo.closeRun();
     sess.swm_dirty = true;
     st.dirty = true;
     syncPattern(st);
@@ -21279,35 +20168,6 @@ fn applySwPatternLength(sess: *Session, st: *hud.State, trk: usize, new_rows: u1
         std.fmt.bufPrint(&buf, "{s}: phrase {X:0>2} = {X} rows", .{
             label, pidx + 1, new_rows,
         }) catch "LENGTH SET");
-}
-
-/// An SWM pattern's rows as an undo blob: 4 explicit bytes a row (an
-/// auto struct's layout is not a serialization format).
-fn packSwRows(rows: []const swmod.Row, buf: *[swmod.ROWS_CAP * 4]u8) []const u8 {
-    // `usize` said out loud: `@min` with a small constant answers in the
-    // smallest type that holds it, a u8 here, and `n * 4` wrapped from 64
-    // rows on - an empty blob, and a ^Z that restored nothing (s182)
-    const n: usize = @min(rows.len, swmod.ROWS_CAP);
-    for (rows[0..n], 0..) |r, i| {
-        buf[i * 4 + 0] = r.note;
-        buf[i * 4 + 1] = r.ins;
-        buf[i * 4 + 2] = r.fx;
-        buf[i * 4 + 3] = r.val;
-    }
-    return buf[0 .. n * 4];
-}
-
-fn unpackSwRows(bytes: []const u8, out: *[swmod.ROWS_CAP]swmod.Row) ?[]const swmod.Row {
-    if (bytes.len % 4 != 0) return null;
-    const n = bytes.len / 4;
-    if (n == 0 or n > swmod.ROWS_CAP) return null;
-    for (0..n) |i| out[i] = .{
-        .note = bytes[i * 4 + 0],
-        .ins = bytes[i * 4 + 1],
-        .fx = bytes[i * 4 + 2],
-        .val = bytes[i * 4 + 3],
-    };
-    return out[0..n];
 }
 
 /// F10 / ^S / the SAVE button: save to the session's project path, or
@@ -21906,53 +20766,12 @@ fn clearAllUnplaced(
     const r = st.save_report;
     if (!r.any()) return;
     const bytes = r.bytes;
-    var cleared: usize = 0;
 
     sess.eng.stop();
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
-
-    sess.undo.closeRun();
-    sess.undo.beginGroup();
-    if (sess.song.module) |m| {
-        for (m.patterns, 0..) |*pat, i| {
-            if (!savereport.itUnplaced(m, i)) continue;
-            const before = pat.*; // {rows, cells}, the arena keeps them
-            pat.* = .{ .rows = 64, .cells = itf.emptyCells(64) };
-            sess.undo.push(
-                .patterns,
-                .{ .pat_clear = @intCast(i) },
-                .{ .pat_geo = .{ .rows = before.rows, .cells = before.cells } },
-                .{ .pat_geo = .{ .rows = pat.rows, .cells = pat.cells } },
-                undoRun(st),
-            );
-            cleared += 1;
-        }
-    }
-    if (sess.song.sw_module) |sm| {
-        var zero: [swmod.ROWS_CAP]swmod.Row = @splat(.{});
-        const dpl: usize = @max(@as(usize, sm.header.default_pattern_len), 1);
-        var bbuf: [swmod.ROWS_CAP * 4]u8 = undefined;
-        var abuf: [swmod.ROWS_CAP * 4]u8 = undefined;
-        for (0..sm.patterns.len) |i| {
-            if (!savereport.swUnplaced(sm, i)) continue;
-            const before = packSwRows(sm.patterns[i].rows_data, &bbuf);
-            if (!sm.setPatternRows(i, zero[0..dpl])) continue;
-            const after = packSwRows(sm.patterns[i].rows_data, &abuf);
-            sess.undo.push(
-                .patterns,
-                .{ .sw_pat_clear = @intCast(i) },
-                .{ .blob = before },
-                .{ .blob = after },
-                undoRun(st),
-            );
-            cleared += 1;
-        }
-        sess.swm_dirty = true;
-    }
-    sess.undo.endGroup();
-    sess.undo.closeRun();
-
+    const cleared = stepland.clearUnplaced(sess.song, &sess.undo, undoRun(st));
+    if (sess.song.sw_module != null) sess.swm_dirty = true;
     graphBuild(sess);
     if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
         audio_ok.* = false;
@@ -23721,15 +22540,15 @@ fn runSession(
                         st.save_confirm_until = 0; // any other key disarms
                         // ^Z/^Y reach THROUGH the modal, because the
                         // receipt face promises them by name — and
-                        // `undoScope` hands them the `.patterns` stack
-                        // while this popup stands, so they take back the
-                        // button and nothing else. The report refreshes
+                        // `listHere` answers CLEAR ALL while this popup
+                        // stands, so they take back the button and
+                        // nothing else. The report refreshes
                         // after, or it would describe a world that just
                         // changed under it.
                         if (movyToInKey(k)) |ik| {
                             if (km.action(ik)) |act| switch (act) {
                                 .undo, .redo => {
-                                    undoStep(allocator, sess, &st, &audio_ok, if (act == .undo) .undo else .redo);
+                                    undoStep(sess, &st, &audio_ok, if (act == .undo) .undo else .redo);
                                     player_inst = sess.eng.player;
                                     sw_player = sess.eng.sw_player;
                                     st.save_report = savereport.build(allocator, sess.song.module, sess.song.sw_module);
@@ -23998,14 +22817,14 @@ fn runSession(
                             // ENTER travels the HEAD to the line (II.1);
                             // the popup STAYS — watching it move is the point
                             .Enter => if (n > 0) {
-                                undoTravel(allocator, sess, &st, &audio_ok, n - 1 - st.undo_sel);
+                                undoTravel(sess, &st, &audio_ok, n - 1 - st.undo_sel);
                                 player_inst = sess.eng.player;
                                 sw_player = sess.eng.sw_player;
                             },
                             else => if (movyToInKey(k)) |ik| {
                                 if (km.action(ik)) |act| switch (act) {
                                     .undo, .redo => {
-                                        undoStep(allocator, sess, &st, &audio_ok, if (act == .undo) .undo else .redo);
+                                        undoStep(sess, &st, &audio_ok, if (act == .undo) .undo else .redo);
                                         player_inst = sess.eng.player;
                                         sw_player = sess.eng.sw_player;
                                     },
@@ -24393,7 +23212,7 @@ fn runSession(
                     // on answers ENTER / ESC / BKSP / the arrows first —
                     // ESC here takes the typing back, not the focus
                     if (st.page() == .instruments and st.ins_focus == .editor and
-                        insTextKey(allocator, sess, &st, &audio_ok, k)) continue;
+                        insTextKey(sess, &st, &audio_ok, k)) continue;
                     // XVIII THE SCOPE takes ESC before anything else on
                     // the page does — the ESC-ambush rule (what you SEE
                     // is what the key does) and the panel is the layer
@@ -25000,7 +23819,7 @@ fn runSession(
                                 st.setStatus("PATTERN LENGTH: the IT grid, or the cursor on an SW column");
                             },
                             .undo, .redo => {
-                                undoStep(allocator, sess, &st, &audio_ok, if (act == .undo) .undo else .redo);
+                                undoStep(sess, &st, &audio_ok, if (act == .undo) .undo else .redo);
                                 player_inst = sess.eng.player;
                                 sw_player = sess.eng.sw_player;
                             },

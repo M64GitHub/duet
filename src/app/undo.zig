@@ -25,12 +25,21 @@
 //!   is ONE undo, a note entry is one (it auto-advances), five
 //!   Shift+Ups are one. No timers: deterministic, therefore testable.
 //! - **NO BRANCHES.** A new edit truncates the redo tail, per scope.
+//! - **EVERY THING HAS ONE LINE OF STEPS (XXXIV.2d3).** A thing is a phrase,
+//!   an IT pattern, an instrument slot, the chord table; all that is ever
+//!   done to it stands in ITS line, in order, so the last step always fits
+//!   what is there. A gesture over several things (a block over two tracks,
+//!   CLEAR+NOTES, a paste that brings samples) puts a part into each line,
+//!   LINKED: `take` moves the whole of it when it is the last step on all of
+//!   them, and else only the part here, and says why (`Hold`).
 //!
-//! Bounded on purpose: CAP_SCOPES stacks, LRU-evicted whole, each
-//! holding CAP_RECORDS records (~16 KB a stack, allocated on first
-//! use). Losing the oldest history is what every bounded undo does;
-//! losing it silently in the MIDDLE is not, which is why an allocation
-//! failure clears the whole scope instead of leaving a hole.
+//! A line holds CAP_RECORDS records and then forgets its oldest STEP.
+//! There is no bound on the number of lines: throwing one out for another
+//! would leave a thing whose steps are gone while a linked part of them
+//! stands elsewhere, and one line costs memory only once it has a step.
+//! Losing the oldest step is what every bounded undo does; losing one
+//! silently in the MIDDLE is not, which is why an allocation failure clears
+//! the whole line instead of leaving a hole.
 
 const std = @import("std");
 const duet = @import("duet"); // THE LIBRARY (XXI.c) — every engine name comes through the module
@@ -41,7 +50,6 @@ const dustm = duet.sid.dust; // DUST (XIII.c) — a route reads back
 const duskm = duet.sid.dusk; // DUSK (XIV.f) — its routes/binds read back in ITS enums
 
 pub const CAP_RECORDS: usize = 256;
-pub const CAP_SCOPES: usize = 64;
 
 // ---------------------------------------------------------------- scope
 
@@ -67,13 +75,11 @@ pub const Scope = union(enum) {
     /// record stands in none of them. `seqland.pick` says which of the two
     /// histories `^Z` takes a step from.
     swm_rows: u8,
-    /// THE RACK as a LIST (II.3) — the delete verbs' home. One stack
-    /// for every rack delete, ON PURPOSE: strict LIFO means each
-    /// delete package unwinds in exactly the world it was made in
-    /// (no package ever needs renumbering by a later delete). The
-    /// cursor reaches it from any slot on the list with no history of
-    /// its own (main.zig's rule), and from an empty rack. An import, a
-    /// duplicate and a loaded `.swi` record here too.
+    /// THE RACK as a LIST: the name of the place when no slot is under the
+    /// cursor. **IT HOLDS NO RECORDS** (XXXIV.2d3): a clear, a paste, a load
+    /// or an import is a step in the line of the slot it wrote, marked
+    /// `By.rack`, and `Store.lastOf` finds the last one for a slot that has
+    /// no steps of its own.
     rack,
     project, // the cockpit
     /// THE MIXER (M17) — one scope for the whole console, exactly as
@@ -91,15 +97,9 @@ pub const Scope = union(enum) {
     /// document. The pair records live here too, because "the tune's
     /// tempo" is one target however it is expressed.
     swm_tempo,
-    /// THE PATTERN TABLE AS ONE TARGET (VIII.5). The SAVE REPORT's
-    /// CLEAR ALL empties every unplaced pattern in one gesture, and a
-    /// gesture is one step — but the patterns it touches live in a
-    /// dozen `.it_pattern`/`.swm_pattern` scopes, so the record cannot
-    /// go in any of them without splitting one press into twelve `^Z`s.
-    /// It goes HERE instead, as one group, exactly as II.3 gave the
-    /// rack's deletes a list-level scope of their own. `^Z` reaches it
-    /// from the report popup directly, and from a pattern whose own
-    /// stack is empty (`undoScopeFor`, the rack fallthrough's twin).
+    /// THE PATTERN TABLE, as a name: what the save report's CLEAR ALL is
+    /// about. It holds no records either (XXXIV.2d3): each pattern the verb
+    /// emptied has its part in its own line.
     patterns,
     /// A DUST PATCH (XIII.b) — one scope per D##, the `.swi`/`.sample`
     /// shape: a patch is a slot, and thirty-two of them are thirty-two
@@ -217,12 +217,13 @@ pub const Addr = union(enum) {
     /// capacity-backed since II.2, so the apply is LIVE (setSeq's
     /// discipline), no cycle.
     swm_pat_len,
-    /// A rack DELETE (II.3, `.rack` scope): `before` is a `.blob`
-    /// holding a packed `RackDel` — the object verbatim, its slot, and
-    /// the coordinates of every reference the delete emptied — and
+    /// A slot CLEARED (II.3, in the slot's own line): `before` is a `.blob`
+    /// holding a packed `RackDel` — the object verbatim and its slot — and
     /// `after` is `.none`. STRUCTURAL (the apply tears the graph down).
+    /// CLEAR+NOTES links a whole-pattern record in every pattern it emptied
+    /// cells in, and an `ii_map_all` in every I## it took keys from.
     rack_del,
-    /// A slot OVERWRITTEN (XVII.A1, `.rack` scope): both sides are a
+    /// A slot OVERWRITTEN (XVII.A1, in its own line): both sides are a
     /// packed `RackDel`, `before` what the slot held and `after` what it
     /// holds now — so LOAD and IMPORT are undoable on a slot that was
     /// already occupied, which is the one gesture in the rack that used
@@ -240,10 +241,13 @@ pub const Addr = union(enum) {
     /// XXXIV.2 — an IMPORT and a DUPLICATE of a SID-Wizard instrument:
     /// `rack_set`'s package and apply again, under the names of what they
     /// were. An import that brings chords, and IMPORT ALL with every slot
-    /// it fills, is ONE GROUP led by a `chords_all` in this same scope —
-    /// the table is part of the gesture, and one `^Z` takes both.
+    /// it fills, is ONE GESTURE led by a `chords_all` in the chord table's
+    /// line, and one `^Z` takes all of it.
     rack_import,
     rack_dup,
+    /// An I## made from a sample (+I##, and the SOUNDS switch's one per
+    /// sample): the same package and apply.
+    rack_new,
     /// THE SAMPLE SURGERY's save (M40, `.sample` scope): the whole
     /// `itf.Sample` struct verbatim as a blob BOTH ways — the arena
     /// never frees, so the old PCM pointer inside stays valid and a
@@ -251,10 +255,8 @@ pub const Addr = union(enum) {
     /// edit road). STRUCTURAL: the apply swaps the pointer the audio
     /// thread's voices walk, so it rides the device-stopped cycle.
     smp_data,
-    /// The WHOLE packed chord table (IV.4, `.swm_chords` scope — or
-    /// `.rack`, when an import brought chords with it, or `.swi`, when a
-    /// pasted WF/ARP table did), as a blob both
-    /// ways — every structural chord edit moves the bases,
+    /// The WHOLE packed chord table (IV.4, `.swm_chords` scope), as a blob
+    /// both ways — every structural chord edit moves the bases,
     /// so there is no patch smaller than the table, and at ≤ 255
     /// bytes the table is small. LIVE (setChords, no cycle).
     chords_all,
@@ -265,9 +267,8 @@ pub const Addr = union(enum) {
     /// One subtune's funktempo pair (s80, same scope); the u8 is the
     /// subtune, the values are 2-byte blobs.
     tempo_pair: u8,
-    // ---- THE SAVE REPORT's CLEAR ALL (VIII.5, `.patterns` scope) -----
-    /// One IT pattern the verb emptied; the u16 is its number, because
-    /// the scope names the TABLE rather than one pattern. The value is
+    // ---- THE SAVE REPORT's CLEAR ALL (VIII.5) ------------------------
+    /// One IT pattern the verb emptied, and its number. The value is
     /// `pat_len`'s own `.pat_geo` — the arena never frees, so the
     /// cleared cells are still there and "restore" is two words and no
     /// copy. STRUCTURAL, same as `pat_len`.
@@ -288,10 +289,8 @@ pub const Addr = union(enum) {
     /// row) because SW patterns are capacity-backed and a copy is the
     /// only thing that can be put back.
     ///
-    /// It rides the `.patterns` scope even when it touched ONE phrase:
-    /// a block on the SWM grid spans phrases the way a block on the IT
-    /// grid spans channels, so the target of the gesture IS the table
-    /// (VIII.5's own argument). One group per gesture.
+    /// Each stands in its phrase's own line, and a block over several is
+    /// one linked gesture (XXXIV.2d3).
     sw_block: struct { pat: u16, op: BlockOp },
     // ---- DUST (XIII.b) ----------------------------------------------
     /// One VOICE-face scalar (`@intFromEnum(dustedit.Field)`); the value
@@ -356,6 +355,8 @@ pub const BlockOp = enum {
     roll_up,
     roll_down,
     interp,
+    /// Not a key on the grid: what CLEAR+NOTES did to this pattern.
+    notes,
 
     pub fn name(self: BlockOp) []const u8 {
         return switch (self) {
@@ -373,6 +374,7 @@ pub const BlockOp = enum {
             .roll_up => "ROLLED UP",
             .roll_down => "ROLLED DOWN",
             .interp => "INTERPOLATED",
+            .notes => "CLEAR+NOTES",
         };
     }
 };
@@ -385,141 +387,74 @@ pub const BlockOp = enum {
 /// a patch slot is never empty, so "cleared" means "at its default".
 pub const RackKind = enum(u8) { sample, instrument, swi, swm_inst, dust, dusk };
 
-/// II.3's delete package — everything a rack delete owes the history.
-/// `pack` writes explicit little-endian bytes; `unpack` returns views
-/// INTO the blob (records outlive nothing — the store owns the bytes).
-/// The object bytes are the struct VERBATIM (in-process only: arena
+/// A SLOT, PACKED: what stood in it, whole — one side of every record that
+/// clears or fills one. `pack` writes explicit little-endian bytes; `unpack`
+/// returns views INTO the blob (records outlive nothing — the store owns the
+/// bytes). The object bytes are the struct VERBATIM (in-process only: arena
 /// pointers inside stay valid because the arena never frees, and file
-/// operations clear every scope).
+/// operations clear every line).
 pub const RackDel = struct {
     kind: RackKind,
-    at: u16, // 0-based slot the object left
-    /// Did pattern cells participate? Recorded, not derived: the SOUNDS
-    /// mode can flip between the clear and its undo, and the ins
-    /// column's namespace flips with it — the undo must mirror what
-    /// HAPPENED, not what the current mode would do.
-    cells_on: bool = false,
-    /// M27, m64's verb: CLEAR+NOTES wiped every cell that used this
-    /// slot. Plain CLEAR touches nothing but the slot, so its package
-    /// carries no coordinates at all and its undo is one assignment.
-    with_notes: bool = false,
-    name: []const u8 = "", // display name at delete time (the popup line)
+    at: u16, // 0-based slot
+    name: []const u8 = "", // what it was called then (the popup line)
     obj: []const u8 = "", // raw struct bytes
     /// swi only: the slot's ORIGIN LABEL, so a restore puts back where
     /// the instrument came from as well as what it was. (The `path` and
     /// `dirty` fields that sat beside it went with block XVII — a pool
     /// slot has no file behind it to remember.)
     file: []const u8 = "",
-    /// n*CELL_ENT: (pat u16, row u16, chan u16) + the CELL's six bytes.
-    /// M27 made the payload necessary — the old delete only zeroed the
-    /// `ins` byte, which `at + 1` could restore on its own, while
-    /// CLEAR+NOTES wipes note, volume and effect and nothing but the
-    /// bytes themselves can bring those back.
-    cells: []const u8 = "",
-    maps: []const u8 = "", // n*6: (ins u16, key u16, 0) emptied
 
-    pub const Coord = struct { a: u16, b: u16, c: u16 };
-    /// three u16 coordinates + note, ins, volcmd, volparam, fx, fxparam
-    pub const CELL_ENT: usize = 6 + 6;
+    const HEAD = 9;
 
-    pub fn nCells(self: *const RackDel) usize {
-        return self.cells.len / CELL_ENT;
-    }
-
-    /// The six cell bytes recorded at `i` (note, ins, volcmd, volparam,
-    /// fx, fxparam) — what CLEAR+NOTES took away.
-    pub fn cellBytesAt(self: *const RackDel, i: usize) []const u8 {
-        return self.cells[i * CELL_ENT + 6 ..][0..6];
-    }
-    pub fn nMaps(self: *const RackDel) usize {
-        return self.maps.len / 6;
-    }
-    pub fn cellAt(self: *const RackDel, i: usize) Coord {
-        return coordAtStride(self.cells, i, CELL_ENT);
-    }
-    pub fn mapAt(self: *const RackDel, i: usize) Coord {
-        return coordAt(self.maps, i);
-    }
-    fn coordAt(bytes: []const u8, i: usize) Coord {
-        return coordAtStride(bytes, i, 6);
-    }
-    fn coordAtStride(bytes: []const u8, i: usize, stride: usize) Coord {
-        const o = i * stride;
-        return .{
-            .a = std.mem.readInt(u16, bytes[o..][0..2], .little),
-            .b = std.mem.readInt(u16, bytes[o + 2 ..][0..2], .little),
-            .c = std.mem.readInt(u16, bytes[o + 4 ..][0..2], .little),
-        };
-    }
-
-    /// The slot's rack label at delete time ("P05" / "I03" / "S02") —
-    /// hex since VII.2, the number the rack itself shows.
+    /// The slot's rack label ("P05" / "I03" / "S02") — hex since VII.2, the
+    /// number the rack itself shows.
     pub fn slotText(self: *const RackDel, buf: []u8) []const u8 {
-        const c: u8 = switch (self.kind) {
-            .sample => 'P',
-            .instrument => 'I',
-            .swi => 'S',
-            .swm_inst => 'W',
-            .dust => 'D',
-            .dusk => 'K',
-        };
-        return std.fmt.bufPrint(buf, "{c}{X:0>2}", .{ c, self.at + 1 }) catch "?";
+        return scopeName(slotScope(self.kind, self.at), buf);
     }
 
     pub fn pack(self: *const RackDel, gpa: std.mem.Allocator) ![]u8 {
-        var out: std.ArrayList(u8) = .{};
-        errdefer out.deinit(gpa);
-        try out.append(gpa, @intFromEnum(self.kind));
-        try appendInt(&out, gpa, self.at);
-        try out.append(gpa, @intFromBool(self.cells_on));
-        try out.append(gpa, @intFromBool(self.with_notes));
-        try appendInt(&out, gpa, @as(u16, @intCast(self.name.len)));
-        try appendInt(&out, gpa, @as(u16, @intCast(self.obj.len)));
-        try appendInt(&out, gpa, @as(u16, @intCast(self.file.len)));
-        try appendInt(&out, gpa, @as(u32, @intCast(self.cells.len)));
-        try appendInt(&out, gpa, @as(u32, @intCast(self.maps.len)));
-        try out.appendSlice(gpa, self.name);
-        try out.appendSlice(gpa, self.obj);
-        try out.appendSlice(gpa, self.file);
-        try out.appendSlice(gpa, self.cells);
-        try out.appendSlice(gpa, self.maps);
-        return out.toOwnedSlice(gpa);
-    }
-
-    fn appendInt(out: *std.ArrayList(u8), gpa: std.mem.Allocator, v: anytype) !void {
-        var b: [@sizeOf(@TypeOf(v))]u8 = undefined;
-        std.mem.writeInt(@TypeOf(v), &b, v, .little);
-        try out.appendSlice(gpa, &b);
+        const out = try gpa.alloc(u8, HEAD + self.name.len + self.obj.len + self.file.len);
+        out[0] = @intFromEnum(self.kind);
+        std.mem.writeInt(u16, out[1..3], self.at, .little);
+        std.mem.writeInt(u16, out[3..5], @intCast(self.name.len), .little);
+        std.mem.writeInt(u16, out[5..7], @intCast(self.obj.len), .little);
+        std.mem.writeInt(u16, out[7..9], @intCast(self.file.len), .little);
+        var o: usize = HEAD;
+        for ([_][]const u8{ self.name, self.obj, self.file }) |part| {
+            @memcpy(out[o..][0..part.len], part);
+            o += part.len;
+        }
+        return out;
     }
 
     pub fn unpack(bytes: []const u8) ?RackDel {
-        if (bytes.len < 19) return null; // the fixed header
-        var d = RackDel{
+        if (bytes.len < HEAD) return null;
+        const name_len: usize = std.mem.readInt(u16, bytes[3..5], .little);
+        const obj_len: usize = std.mem.readInt(u16, bytes[5..7], .little);
+        const file_len: usize = std.mem.readInt(u16, bytes[7..9], .little);
+        if (bytes.len < HEAD + name_len + obj_len + file_len) return null;
+        return .{
             .kind = std.meta.intToEnum(RackKind, bytes[0]) catch return null,
             .at = std.mem.readInt(u16, bytes[1..3], .little),
-            .cells_on = bytes[3] != 0,
-            .with_notes = bytes[4] != 0,
+            .name = bytes[HEAD..][0..name_len],
+            .obj = bytes[HEAD + name_len ..][0..obj_len],
+            .file = bytes[HEAD + name_len + obj_len ..][0..file_len],
         };
-        const name_len = std.mem.readInt(u16, bytes[5..7], .little);
-        const obj_len = std.mem.readInt(u16, bytes[7..9], .little);
-        const file_len = std.mem.readInt(u16, bytes[9..11], .little);
-        const cells_len = std.mem.readInt(u32, bytes[11..15], .little);
-        const maps_len = std.mem.readInt(u32, bytes[15..19], .little);
-        var o: usize = 19;
-        const total = @as(usize, name_len) + obj_len + file_len + cells_len + maps_len;
-        if (bytes.len < o + total) return null;
-        d.name = bytes[o..][0..name_len];
-        o += name_len;
-        d.obj = bytes[o..][0..obj_len];
-        o += obj_len;
-        d.file = bytes[o..][0..file_len];
-        o += file_len;
-        d.cells = bytes[o..][0..cells_len];
-        o += cells_len;
-        d.maps = bytes[o..][0..maps_len];
-        return d;
     }
 };
+
+/// The line a slot's steps stand in.
+pub fn slotScope(kind: RackKind, at: usize) Scope {
+    const i: u16 = @intCast(at);
+    return switch (kind) {
+        .sample => .{ .sample = i },
+        .instrument => .{ .it_instrument = i },
+        .swi => .{ .swi = .{ .bank = .pool, .idx = i } },
+        .swm_inst => .{ .swi = .{ .bank = .swm, .idx = i } },
+        .dust => .{ .dust = i },
+        .dusk => .{ .dusk = i },
+    };
+}
 
 /// The unit's whole value. Anything bigger than a scalar rides a blob
 /// the store owns and frees (whole instruments, a scope snapshot).
@@ -556,12 +491,109 @@ pub const Record = struct {
     addr: Addr,
     before: Value,
     after: Value,
-    /// Records sharing a group undo together (a compound op). Every
-    /// plain edit gets its own.
+    /// THE GESTURE it is a part of: records sharing a group go back
+    /// together, over as many lines as they stand in. Every plain edit has
+    /// its own. The number rises, so it also says which was made first.
     group: u32 = 0,
+    /// Its place in the gesture (what goes in first), how many records the
+    /// gesture has over ALL its lines, and how many lines that is. A part
+    /// that is gone still counts, so a gesture that lost one is never whole.
+    at: u16 = 0,
+    of: u16 = 1,
+    things: u16 = 1,
+    by: By = .hand,
+};
+
+/// WHO MADE THE GESTURE.
+pub const By = enum {
+    hand, // an edit of the thing itself
+    rack, // the instrument lists: clear, load, paste, import, duplicate
+    block, // a block verb on the SWM grid
+    clear_all, // the save report's button
+};
+
+/// A LIST ON SCREEN. A slot or a phrase without steps hands `^Z` to the last
+/// gesture its list made (`Store.lastOf`).
+pub const List = enum {
+    rack,
+    patterns,
+    clear_all, // the save report: its button and nothing else
+
+    fn made(self: List, by: By) bool {
+        return switch (by) {
+            .hand => false,
+            .rack => self == .rack,
+            .block => self == .patterns,
+            .clear_all => self != .rack,
+        };
+    }
 };
 
 pub const Dir = enum { undo, redo };
+
+/// WHY ONLY A PART OF A GESTURE GOES: what stands in the way of the rest.
+pub const Hold = struct {
+    scope: Scope,
+    why: Why,
+    /// How many more of its things are held.
+    others: usize = 0,
+
+    pub const Why = enum {
+        /// undo: something newer stands on it there; redo: something older
+        /// has to be redone there first
+        covered,
+        /// it has gone that way there already
+        apart,
+        /// redo: a new edit there dropped it
+        changed,
+        /// the line there has forgotten it (256 steps, or dropped)
+        gone,
+    };
+};
+
+/// What `take` would do with the next step of a line.
+pub const Next = struct {
+    group: u32,
+    /// The whole gesture goes. false = only the part in this line.
+    whole: bool,
+    /// How many things move with it.
+    things: usize = 1,
+    hold: ?Hold = null,
+};
+
+/// A STEP TAKEN: its cursors have moved, and the caller writes what `next`
+/// hands it, in that order — an undo walks a gesture backwards, which is the
+/// correct inverse of an ordered write. Valid until the next push.
+pub const Take = struct {
+    store: *const Store,
+    dir: Dir,
+    /// The line that was asked, and what of the gesture moved.
+    scope: Scope,
+    what: Next,
+    of: usize,
+    k: usize = 0,
+
+    pub const Item = struct { scope: Scope, rec: *const Record };
+
+    pub fn next(self: *Take) ?Item {
+        while (self.k < self.of) {
+            const at = if (self.dir == .redo) self.k else self.of - 1 - self.k;
+            self.k += 1;
+            for (self.store.stacks.items) |st|
+                for (st.recs.items[st.took[0]..st.took[1]]) |*r|
+                    if (r.at == at) return .{ .scope = st.scope, .rec = r };
+        }
+        return null;
+    }
+
+    /// The part in the line that was asked, by its LAST store: smpedit lands
+    /// a loop window first and the switch that arms it last, and the switch
+    /// is what the user thinks they did.
+    pub fn own(self: *const Take) *const Record {
+        const st = self.store.findConst(self.scope).?;
+        return &st.recs.items[st.took[1] - 1];
+    }
+};
 
 /// Where the history lives when it does not live here (Store.elsewhere).
 pub const Elsewhere = struct { scope: Scope, n: usize };
@@ -578,27 +610,68 @@ pub const View = struct {
 
 const Stack = struct {
     scope: Scope,
-    stamp: u64 = 0, // LRU
-    recs: [CAP_RECORDS]Record = undefined,
-    len: usize = 0,
+    stamp: u64 = 0, // when the hand was last here
+    recs: std.ArrayList(Record) = .{},
     cursor: usize = 0,
     /// Where the cursor stood at the last save. A history born after it
     /// stood at its beginning. Says nothing once `Store.lost` is set.
     saved: usize = 0,
     open: bool = false, // the top record is still taking keystrokes
     run: u64 = 0, // the caller's cursor fingerprint for that run
+    /// The records the last `take` moved.
+    took: [2]usize = .{ 0, 0 },
+    /// Its last step could not be written: `dropDoubted` ends the line.
+    doubted: bool = false,
+    /// Where the cursor was while `stepsOf` counts.
+    back: usize = 0,
+
+    /// The step that is next in this direction, as a range.
+    fn tip(self: *const Stack, dir: Dir) ?[2]usize {
+        const r = self.recs.items;
+        switch (dir) {
+            .undo => {
+                if (self.cursor == 0) return null;
+                var i = self.cursor;
+                while (i > 0 and r[i - 1].group == r[self.cursor - 1].group) i -= 1;
+                return .{ i, self.cursor };
+            },
+            .redo => {
+                if (self.cursor >= r.len) return null;
+                var i = self.cursor;
+                while (i < r.len and r[i].group == r[self.cursor].group) i += 1;
+                return .{ self.cursor, i };
+            },
+        }
+    }
+
+    fn move(self: *Stack, dir: Dir) ?[]const Record {
+        const at = self.tip(dir) orelse return null;
+        self.cursor = if (dir == .undo) at[0] else at[1];
+        self.took = at;
+        self.open = false;
+        return self.recs.items[at[0]..at[1]];
+    }
 };
+
+/// A part of a linked gesture that left its line, so that the parts which
+/// stay can say where it was.
+const Lost = struct { group: u32, scope: Scope, why: Hold.Why };
 
 pub const Store = struct {
     gpa: std.mem.Allocator,
-    stacks: [CAP_SCOPES]?*Stack = @splat(null),
+    /// One line per thing, in the order they got their first step.
+    stacks: std.ArrayList(*Stack) = .{},
+    lost_parts: std.ArrayList(Lost) = .{},
     clock: u64 = 0,
     group_seq: u32 = 0,
     /// The cursor fingerprint the open gesture belongs to (noteCursor).
     open_run: u64 = 0,
     /// While set, pushes share one group id — a compound edit whose
-    /// stores must go back TOGETHER (smpedit's ordered multi-store).
+    /// stores must go back TOGETHER.
     group_hold: bool = false,
+    group_by: By = .hand,
+    /// Records the held gesture has made, those that could not be kept too.
+    group_n: u16 = 0,
     /// Bytes held in record blobs — a budget the snapshot classes will
     /// want; zero while only patches are recorded.
     blob_bytes: usize = 0,
@@ -611,7 +684,7 @@ pub const Store = struct {
     /// of them: an undo in one would hide an edit in another.
     ///
     /// `lost` = one of them can never stand there again (a new edit below
-    /// the place, its redo dropped, its oldest record gone, the history
+    /// the place, its redo dropped, its oldest step gone, the history
     /// itself gone while it stood elsewhere), or an edit landed without a
     /// record. Unsaved until the next save, whatever is undone.
     lost: bool = false,
@@ -621,13 +694,17 @@ pub const Store = struct {
     }
 
     pub fn deinit(self: *Store) void {
-        for (&self.stacks) |*slot| {
-            if (slot.*) |st| {
-                self.freeRange(st, 0, st.len);
-                self.gpa.destroy(st);
-            }
-            slot.* = null;
-        }
+        for (self.stacks.items) |st| self.destroy(st);
+        self.stacks.deinit(self.gpa);
+        self.lost_parts.deinit(self.gpa);
+        self.stacks = .{};
+        self.lost_parts = .{};
+    }
+
+    fn destroy(self: *Store, st: *Stack) void {
+        self.freeRange(st, 0, st.recs.items.len);
+        st.recs.deinit(self.gpa);
+        self.gpa.destroy(st);
     }
 
     // ------------------------------------------------------------ push
@@ -645,85 +722,149 @@ pub const Store = struct {
         after: Value,
         run: u64,
     ) void {
-        const st = self.stackFor(scope) orelse {
-            self.lost = true; // the edit applied, and nothing remembers it
-            return;
-        };
-        st.stamp = self.tick();
         self.edits +%= 1;
         self.open_run = run; // the gesture noteCursor will watch
+        self.record(scope, addr, before, after, run) catch self.unrecorded(scope);
+    }
+
+    fn record(self: *Store, scope: Scope, addr: Addr, before: Value, after: Value, run: u64) !void {
+        const st = try self.stackFor(scope);
+        st.stamp = self.tick();
+        const len = st.recs.items.len;
 
         // fold into the open run?
-        if (st.open and st.run == run and st.len > 0 and st.cursor == st.len and
-            std.meta.eql(st.recs[st.len - 1].addr, addr))
+        if (st.open and st.run == run and len > 0 and st.cursor == len and
+            std.meta.eql(st.recs.items[len - 1].addr, addr))
         {
-            const top = &st.recs[st.len - 1];
-            const taken = self.take(after) catch {
-                // the edit APPLIED but its record is gone: no undo can
-                // walk back over it
-                self.lost = true;
-                self.clearScope(scope);
-                return;
-            };
+            const top = &st.recs.items[len - 1];
+            const taken = try self.take_(after);
             self.release(&top.after);
             top.after = taken;
             return;
         }
 
         self.closeRun();
-        const b = self.take(before) catch {
-            self.lost = true;
-            self.clearScope(scope);
-            return;
-        };
-        const a = self.take(after) catch {
-            var tmp = b;
-            self.release(&tmp);
-            self.lost = true;
-            self.clearScope(scope);
-            return;
-        };
-        // NO BRANCHES: a new edit drops whatever was undone
+        // NO BRANCHES: a new edit drops whatever was undone, here and
+        // nowhere else
         self.cutFrom(st, st.cursor);
-        if (st.len == CAP_RECORDS) {
-            // the save stood under the oldest record: out of reach now
-            if (st.saved == 0) self.lost = true;
-            st.saved -|= 1;
-            self.freeRange(st, 0, 1);
-            std.mem.copyForwards(Record, st.recs[0 .. CAP_RECORDS - 1], st.recs[1..CAP_RECORDS]);
-            st.len -= 1;
-            st.cursor -|= 1;
+        try st.recs.ensureUnusedCapacity(self.gpa, 1);
+        var b = try self.take_(before);
+        const a = self.take_(after) catch |err| {
+            self.release(&b);
+            return err;
+        };
+        if (!self.group_hold) {
+            self.group_seq +%= 1;
+            self.group_n = 0;
         }
-        if (!self.group_hold) self.group_seq +%= 1;
-        st.recs[st.len] = .{ .addr = addr, .before = b, .after = a, .group = self.group_seq };
-        st.len += 1;
-        st.cursor = st.len;
+        while (st.recs.items.len >= CAP_RECORDS) if (!self.dropOldest(st)) break;
+        st.recs.appendAssumeCapacity(.{
+            .addr = addr,
+            .before = b,
+            .after = a,
+            .group = self.group_seq,
+            .at = self.group_n,
+            .by = if (self.group_hold) self.group_by else .hand,
+        });
+        self.group_n +|= 1;
+        st.cursor = st.recs.items.len;
         st.open = true;
         st.run = run;
     }
 
-    /// Ops that must undo TOGETHER: every push until endGroup shares one
-    /// group id, and step() hands the whole run back at once. Undo
-    /// applies it in reverse — which is the correct inverse of an
-    /// ordered write (smpedit lands a loop window before the switch that
-    /// arms it, so the switch must come off before the window moves).
+    /// A full line forgets its oldest STEP, whole: half a step would undo
+    /// half an edit. Never the gesture that is being made (false).
+    fn dropOldest(self: *Store, st: *Stack) bool {
+        const r = st.recs.items;
+        const g = r[0].group;
+        if (self.group_hold and g == self.group_seq) return false;
+        var n: usize = 0;
+        while (n < r.len and r[n].group == g) n += 1;
+        // the save stood under it: out of reach now
+        if (st.saved < n) self.lost = true;
+        self.mourn(st, 0, n, .gone);
+        st.saved -|= n;
+        st.cursor -|= n;
+        self.freeRange(st, 0, n);
+        st.recs.replaceRangeAssumeCapacity(0, n, &.{});
+        return true;
+    }
+
+    /// An edit LANDED on this thing and nothing remembers it: its steps no
+    /// longer fit what is there, so they go, and no undo leads back to the
+    /// save. A gesture it was a part of is never whole again.
+    pub fn unrecorded(self: *Store, scope: Scope) void {
+        if (self.group_hold) self.group_n +|= 1;
+        self.clearScope(scope);
+        self.lost = true;
+    }
+
+    /// A step of this line was taken and could not be written (no memory):
+    /// said while the step is being walked, so the line goes after it.
+    pub fn doubt(self: *Store, scope: Scope) void {
+        if (self.find(scope)) |st| st.doubted = true;
+    }
+
+    pub fn dropDoubted(self: *Store) usize {
+        var n: usize = 0;
+        var i = self.stacks.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (!self.stacks.items[i].doubted) continue;
+            self.forget(i);
+            self.lost = true;
+            n += 1;
+        }
+        return n;
+    }
+
+    /// Ops that must undo TOGETHER: every push until endGroup is a part of
+    /// one gesture, whatever lines they stand in, and `take` hands all of it
+    /// back at once. Undo applies it in reverse — which is the correct
+    /// inverse of an ordered write (smpedit lands a loop window before the
+    /// switch that arms it, so the switch must come off before the window
+    /// moves).
     pub fn beginGroup(self: *Store) void {
+        self.beginGesture(.hand);
+    }
+
+    /// ... and which list makes it.
+    pub fn beginGesture(self: *Store, by: By) void {
         if (self.group_hold) return;
         self.group_seq +%= 1;
+        self.group_n = 0;
+        self.group_by = by;
         self.group_hold = true;
     }
 
     pub fn endGroup(self: *Store) void {
+        if (!self.group_hold) return;
         self.group_hold = false;
+        // every part learns how many there are; they are the last records
+        // of their lines, nothing else was pushed since
+        var things: u16 = 0;
+        for (self.stacks.items) |st| things += @intFromBool(self.madeNow(st) > 0);
+        for (self.stacks.items) |st| {
+            const r = st.recs.items;
+            for (r[r.len - self.madeNow(st) ..]) |*x| {
+                x.of = self.group_n;
+                x.things = things;
+            }
+        }
+    }
+
+    fn madeNow(self: *const Store, st: *const Stack) usize {
+        const r = st.recs.items;
+        var n: usize = 0;
+        while (n < r.len and r[r.len - 1 - n].group == self.group_seq) n += 1;
+        return n;
     }
 
     /// End the open gesture: the next edit starts a new record even on
     /// the same cell. Called for any cursor move, any other verb, the
     /// popup, and undo/redo themselves.
     pub fn closeRun(self: *Store) void {
-        for (self.stacks) |slot| {
-            if (slot) |st| st.open = false;
-        }
+        for (self.stacks.items) |st| st.open = false;
     }
 
     /// Forget what the scope could REDO — the cancelled-edit road (s166:
@@ -744,46 +885,137 @@ pub const Store = struct {
     /// Drop every record from `from` on (the cursor is at or below it),
     /// and with them the way back to a save that stood above it.
     fn cutFrom(self: *Store, st: *Stack, from: usize) void {
-        if (from >= st.len) return;
+        if (from >= st.recs.items.len) return;
         if (st.saved > from) self.lost = true;
-        self.freeRange(st, from, st.len);
-        st.len = from;
+        self.mourn(st, from, st.recs.items.len, .changed);
+        self.freeRange(st, from, st.recs.items.len);
+        st.recs.shrinkRetainingCapacity(from);
+    }
+
+    /// These parts leave their line. The rest of their gesture knows that one
+    /// is missing without this (`Record.of`); with it, it can say which.
+    fn mourn(self: *Store, st: *const Stack, from: usize, to: usize, why: Hold.Why) void {
+        var last: ?u32 = null;
+        for (st.recs.items[from..to]) |r| {
+            if (r.things < 2 or last == r.group) continue;
+            last = r.group;
+            self.lost_parts.append(self.gpa, .{ .group = r.group, .scope = st.scope, .why = why }) catch return;
+        }
     }
 
     // ------------------------------------------------------------ walk
 
-    /// The next group to apply, oldest-first as stored. UNDO hands back
+    /// The next step of ONE line, oldest-first as stored. UNDO hands back
     /// the group below the cursor (apply it in REVERSE, writing
     /// `before`); REDO hands back the group at the cursor (apply it
-    /// forward, writing `after`). The cursor moves here, so the caller
-    /// applies what it is given and nothing else. null = nothing to do.
+    /// forward, writing `after`). null = nothing to do.
     ///
-    /// The slice points into the stack and stays valid until the next
-    /// push — apply it before recording anything new.
+    /// It knows nothing of the other lines a gesture stands in: `take` is
+    /// the road the keys use.
     pub fn step(self: *Store, scope: Scope, dir: Dir) ?[]const Record {
         const st = self.find(scope) orelse return null;
         st.stamp = self.tick();
-        st.open = false;
-        switch (dir) {
-            .undo => {
-                if (st.cursor == 0) return null;
-                const g = st.recs[st.cursor - 1].group;
-                var i = st.cursor;
-                while (i > 0 and st.recs[i - 1].group == g) i -= 1;
-                const out = st.recs[i..st.cursor];
-                st.cursor = i;
-                return out;
-            },
-            .redo => {
-                if (st.cursor >= st.len) return null;
-                const g = st.recs[st.cursor].group;
-                var i = st.cursor;
-                while (i < st.len and st.recs[i].group == g) i += 1;
-                const out = st.recs[st.cursor..i];
-                st.cursor = i;
-                return out;
-            },
+        return st.move(dir);
+    }
+
+    /// WHAT THE NEXT `^Z` (or `^Y`) HERE IS: the whole gesture when it is the
+    /// next step on ALL its things, else only the part in this line, with
+    /// the reason. null = this line has nothing in that direction.
+    pub fn next(self: *const Store, scope: Scope, dir: Dir) ?Next {
+        const own = self.findConst(scope) orelse return null;
+        const at = own.tip(dir) orelse return null;
+        const rec = own.recs.items[at[0]];
+        var out = Next{ .group = rec.group, .whole = true };
+        if (rec.of == at[1] - at[0]) return out; // all of it stands here
+
+        var found: usize = 0;
+        var things: usize = 0;
+        for (self.stacks.items) |st| {
+            const r = st.recs.items;
+            if (st.tip(dir)) |x| if (r[x[0]].group == rec.group) {
+                found += x[1] - x[0];
+                things += 1;
+                continue;
+            };
+            for (r, 0..) |x, i| if (x.group == rec.group) {
+                const waiting = (i < st.cursor) == (dir == .undo);
+                hold(&out, st.scope, if (waiting) .covered else .apart);
+                break;
+            };
         }
+        for (self.lost_parts.items) |p| {
+            if (p.group == rec.group and !std.meta.eql(p.scope, scope)) hold(&out, p.scope, p.why);
+        }
+        // the count is the judge, the names are for the message
+        out.whole = out.hold == null and found == rec.of;
+        if (out.whole) out.things = things;
+        return out;
+    }
+
+    fn hold(out: *Next, scope: Scope, why: Hold.Why) void {
+        if (out.hold) |*h| h.others += 1 else out.hold = .{ .scope = scope, .why = why };
+    }
+
+    /// TAKE IT: move the cursor of every line that `next` names. The caller
+    /// writes what comes back and nothing else.
+    pub fn take(self: *Store, scope: Scope, dir: Dir) ?Take {
+        const what = self.next(scope, dir) orelse return null;
+        self.closeRun();
+        const own = self.find(scope).?;
+        for (self.stacks.items) |st| {
+            st.took = .{ 0, 0 };
+            if (st == own) continue;
+            const x = st.tip(dir) orelse continue;
+            if (!what.whole or st.recs.items[x[0]].group != what.group) continue;
+            st.stamp = self.tick();
+            _ = st.move(dir);
+        }
+        own.stamp = self.tick(); // the newest of them: the hand is here
+        const recs = own.move(dir).?;
+        return .{ .store = self, .dir = dir, .scope = scope, .what = what, .of = recs[0].of };
+    }
+
+    /// THE LAST GESTURE A LIST MADE that stands (forwards: the first one that
+    /// was taken back), as the line of its first slot or pattern. null =
+    /// there is none, or it is not the next step on all its things.
+    pub fn lastOf(self: *const Store, list: List, dir: Dir) ?Scope {
+        var best: ?Record = null;
+        var at: Scope = undefined;
+        for (self.stacks.items) |st| {
+            const r = st.recs.items;
+            for (if (dir == .undo) r[0..st.cursor] else r[st.cursor..]) |x| {
+                // the chords an import brought are not what the list shows
+                if (!list.made(x.by) or x.addr == .chords_all) continue;
+                if (best) |b| {
+                    if (x.group == b.group) {
+                        if (x.at > b.at) continue;
+                    } else if ((x.group > b.group) != (dir == .undo)) continue;
+                }
+                best = x;
+                at = st.scope;
+            }
+        }
+        const b = best orelse return null;
+        const n = self.next(at, dir) orelse return null;
+        return if (n.group == b.group and n.whole) at else null;
+    }
+
+    /// How many presses `lastOf` has left, one after the other.
+    pub fn stepsOf(self: *Store, list: List, dir: Dir) usize {
+        // walk them, and put every cursor back: a `take` moves nothing else
+        for (self.stacks.items) |st| st.back = st.cursor;
+        defer for (self.stacks.items) |st| {
+            st.cursor = st.back;
+        };
+        var n: usize = 0;
+        while (self.lastOf(list, dir)) |scope| : (n += 1) {
+            const g = self.next(scope, dir).?.group;
+            for (self.stacks.items) |st| {
+                const x = st.tip(dir) orelse continue;
+                if (st.recs.items[x[0]].group == g) st.cursor = if (dir == .undo) x[0] else x[1];
+            }
+        }
+        return n;
     }
 
     // ------------------------------------------------ save point (II.4)
@@ -793,9 +1025,7 @@ pub const Store = struct {
     /// keystroke folding across a save would move the document without
     /// moving any cursor.
     pub fn markSaved(self: *Store) void {
-        for (self.stacks) |slot| {
-            if (slot) |st| st.saved = st.cursor;
-        }
+        for (self.stacks.items) |st| st.saved = st.cursor;
         self.lost = false;
         self.closeRun();
     }
@@ -805,10 +1035,7 @@ pub const Store = struct {
     /// (imports, structural ops without records), OR'd in by the caller.
     pub fn isClean(self: *const Store) bool {
         if (self.lost) return false;
-        for (self.stacks) |slot| {
-            const st = slot orelse continue;
-            if (st.cursor != st.saved) return false;
-        }
+        for (self.stacks.items) |st| if (st.cursor != st.saved) return false;
         return true;
     }
 
@@ -818,7 +1045,7 @@ pub const Store = struct {
         const st = self.findConst(scope) orelse return 0;
         return switch (dir) {
             .undo => st.cursor,
-            .redo => st.len - st.cursor,
+            .redo => st.recs.items.len - st.cursor,
         };
     }
 
@@ -827,21 +1054,20 @@ pub const Store = struct {
     /// "(3 more)" in the status line means.
     pub fn steps(self: *const Store, scope: Scope, dir: Dir) usize {
         const st = self.findConst(scope) orelse return 0;
+        const r = st.recs.items;
         const from: usize = if (dir == .undo) 0 else st.cursor;
-        const to: usize = if (dir == .undo) st.cursor else st.len;
+        const to: usize = if (dir == .undo) st.cursor else r.len;
         var n: usize = 0;
         var i = from;
         while (i < to) : (i += 1) {
-            if (i == from or st.recs[i].group != st.recs[i - 1].group) n += 1;
+            if (i == from or r[i].group != r[i - 1].group) n += 1;
         }
         return n;
     }
 
-    /// WHEN this scope was last written or walked — the same LRU tick
-    /// `elsewhere` ranks by, exposed because ^Z sometimes has to choose
-    /// between two stacks that both hold something (XII.4: a block op on
-    /// the SW side is a `.patterns` gesture, while the cell the cursor
-    /// stands on keeps its own phrase's stack). 0 = never touched.
+    /// WHEN this scope was last written or walked — the same tick
+    /// `elsewhere` ranks by. The open text field asks it whether anything
+    /// was typed (s166). 0 = never touched.
     pub fn stampOf(self: *const Store, scope: Scope) u64 {
         const st = self.findConst(scope) orelse return 0;
         return st.stamp;
@@ -850,7 +1076,7 @@ pub const Store = struct {
     /// The scope's history for the popup. Never allocates.
     pub fn view(self: *const Store, scope: Scope) View {
         const st = self.findConst(scope) orelse return .{ .scope = scope };
-        return .{ .recs = st.recs[0..st.len], .cursor = st.cursor, .scope = scope };
+        return .{ .recs = st.recs.items, .cursor = st.cursor, .scope = scope };
     }
 
     /// The most recently touched OTHER scope that still has history.
@@ -859,24 +1085,13 @@ pub const Store = struct {
     /// safe no-op reads as a broken key.
     pub fn elsewhere(self: *const Store, not: Scope, dir: Dir) ?Elsewhere {
         var best: ?*const Stack = null;
-        for (self.stacks) |slot| {
-            const st = slot orelse continue;
+        for (self.stacks.items) |st| {
             if (std.meta.eql(st.scope, not)) continue;
-            const n = switch (dir) {
-                .undo => st.cursor,
-                .redo => st.len - st.cursor,
-            };
-            if (n == 0) continue;
+            if (self.depth(st.scope, dir) == 0) continue;
             if (best == null or st.stamp > best.?.stamp) best = st;
         }
         const b = best orelse return null;
-        return .{
-            .scope = b.scope,
-            .n = switch (dir) {
-                .undo => b.cursor,
-                .redo => b.len - b.cursor,
-            },
-        };
+        return .{ .scope = b.scope, .n = self.depth(b.scope, dir) };
     }
 
     /// The cursor moved: end any open gesture, so the next keystroke on
@@ -892,33 +1107,34 @@ pub const Store = struct {
     // ----------------------------------------------------------- clear
 
     pub fn clearScope(self: *Store, scope: Scope) void {
-        for (&self.stacks) |*slot| {
-            const st = slot.* orelse continue;
+        for (self.stacks.items, 0..) |st, i| {
             if (!std.meta.eql(st.scope, scope)) continue;
-            self.forget(slot);
+            self.forget(i);
             return;
         }
     }
 
     /// One history goes, whole. Standing where it stood at the save it
     /// changes nothing; standing elsewhere it was the only way back.
-    fn forget(self: *Store, slot: *?*Stack) void {
-        const st = slot.* orelse return;
+    fn forget(self: *Store, i: usize) void {
+        const st = self.stacks.orderedRemove(i);
         if (st.cursor != st.saved) self.lost = true;
-        self.freeRange(st, 0, st.len);
-        self.gpa.destroy(st);
-        slot.* = null;
+        self.mourn(st, 0, st.recs.items.len, .gone);
+        self.destroy(st);
     }
 
-    /// Every scope of one kind — what a verb that RENUMBERS a namespace
-    /// owes the history when it cannot carry it along (see the contract
-    /// in internal_docs/DESIGN.md).
-    pub fn clearKind(self: *Store, tag: std.meta.Tag(Scope)) void {
-        for (&self.stacks) |*slot| {
-            const st = slot.* orelse continue;
-            if (st.scope != tag) continue;
-            self.forget(slot);
+    /// Every scope of one kind — what a verb that rewrites a whole namespace
+    /// owes the history when it cannot carry it along. How many had steps.
+    pub fn clearKind(self: *Store, tag: std.meta.Tag(Scope)) usize {
+        var n: usize = 0;
+        var i = self.stacks.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (self.stacks.items[i].scope != tag) continue;
+            n += @intFromBool(self.stacks.items[i].recs.items.len > 0);
+            self.forget(i);
         }
+        return n;
     }
 
     /// A new document: nothing that came before means anything now —
@@ -943,49 +1159,28 @@ pub const Store = struct {
     }
 
     fn find(self: *Store, scope: Scope) ?*Stack {
-        for (self.stacks) |slot| {
-            const st = slot orelse continue;
-            if (std.meta.eql(st.scope, scope)) return st;
-        }
+        for (self.stacks.items) |st| if (std.meta.eql(st.scope, scope)) return st;
         return null;
     }
 
     fn findConst(self: *const Store, scope: Scope) ?*const Stack {
-        for (self.stacks) |slot| {
-            const st = slot orelse continue;
-            if (std.meta.eql(st.scope, scope)) return st;
-        }
+        for (self.stacks.items) |st| if (std.meta.eql(st.scope, scope)) return st;
         return null;
     }
 
-    /// The scope's stack, created on first edit; when all CAP_SCOPES are
-    /// live the least recently touched one goes.
-    fn stackFor(self: *Store, scope: Scope) ?*Stack {
+    /// The thing's line, created on its first step.
+    fn stackFor(self: *Store, scope: Scope) !*Stack {
         if (self.find(scope)) |st| return st;
-        var free: ?usize = null;
-        var oldest: usize = 0;
-        var oldest_stamp: u64 = std.math.maxInt(u64);
-        for (self.stacks, 0..) |slot, i| {
-            if (slot) |st| {
-                if (st.stamp < oldest_stamp) {
-                    oldest_stamp = st.stamp;
-                    oldest = i;
-                }
-            } else if (free == null) free = i;
-        }
-        const idx = free orelse blk: {
-            self.forget(&self.stacks[oldest]);
-            break :blk oldest;
-        };
-        const st = self.gpa.create(Stack) catch return null;
+        try self.stacks.ensureUnusedCapacity(self.gpa, 1);
+        const st = try self.gpa.create(Stack);
         st.* = .{ .scope = scope };
-        self.stacks[idx] = st;
+        self.stacks.appendAssumeCapacity(st);
         return st;
     }
 
     /// Blobs belong to the store: a pushed one is copied in, and freed
     /// with the record that held it.
-    fn take(self: *Store, v: Value) !Value {
+    fn take_(self: *Store, v: Value) !Value {
         return switch (v) {
             .blob => |b| blk: {
                 const copy = try self.gpa.dupe(u8, b);
@@ -1008,10 +1203,9 @@ pub const Store = struct {
     }
 
     fn freeRange(self: *Store, st: *Stack, from: usize, to: usize) void {
-        var i = from;
-        while (i < to) : (i += 1) {
-            self.release(&st.recs[i].before);
-            self.release(&st.recs[i].after);
+        for (st.recs.items[from..to]) |*r| {
+            self.release(&r.before);
+            self.release(&r.after);
         }
     }
 };
@@ -1336,6 +1530,7 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
         .rack_paste => "PASTE",
         .rack_import => "IMPORT",
         .rack_dup => "DUPLICATE",
+        .rack_new => "NEW",
         .chords_all => "CHORDS",
         .tempo_all => "PROGRAMS",
         .tempo_pair => |s| std.fmt.bufPrint(buf, "SUBT {d}", .{s + 1}) catch "SUBTUNE",
@@ -1345,6 +1540,40 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
         .pat_block => |b| std.fmt.bufPrint(buf, "PAT {X:0>2}", .{b.pat}) catch "PATTERN",
         .sw_block => |b| std.fmt.bufPrint(buf, "PHRASE {X:0>2}", .{b.pat + 1}) catch "PHRASE",
     };
+}
+
+/// WHAT A STEP DID, in one word, where the line is named beside it: the verb
+/// of a block, a clear, a paste. null = the address says it better.
+pub fn verbOf(addr: Addr) ?[]const u8 {
+    return switch (addr) {
+        inline .pat_block, .sw_block => |b| b.op.name(),
+        .pat_clear, .sw_pat_clear => "CLEAR ALL",
+        .rack_del, .rack_set, .rack_paste, .rack_import, .rack_dup, .rack_new, .chords_all, .ii_map_all => addrText(addr, &.{}),
+        else => null,
+    };
+}
+
+/// A thing's name beside another: only the number when both are phrases, or
+/// both patterns ("2A" next to "SW PHRASE 2B").
+pub fn besideName(scope: Scope, by: Scope, buf: []u8) []const u8 {
+    const name = scopeName(scope, buf);
+    const same = std.meta.activeTag(scope) == std.meta.activeTag(by);
+    return if (same and (scope == .swm_pattern or scope == .it_pattern)) name[name.len - 2 ..] else name;
+}
+
+/// WHY ONLY A PART WENT, by name: "2A was changed after it".
+pub fn holdText(h: Hold, beside: Scope, dir: Dir, buf: []u8) []const u8 {
+    var nb: [32]u8 = undefined;
+    var ob: [24]u8 = undefined;
+    const others: []const u8 = if (h.others == 0) "" else std.fmt.bufPrint(&ob, " (and {d} more)", .{h.others}) catch "";
+    return std.fmt.bufPrint(buf, "{s}{s} {s}", .{
+        besideName(h.scope, beside, &nb), others, switch (h.why) {
+            .covered => if (dir == .undo) "was changed after it" else @as([]const u8, "has older steps to redo"),
+            .apart => if (dir == .undo) "has undone it already" else "has redone it already",
+            .changed => "was changed since",
+            .gone => "has forgotten it",
+        },
+    }) catch "the rest was changed";
 }
 
 /// One history line: where, from what, to what. The same text feeds the
@@ -1595,9 +1824,13 @@ pub fn describeIn(scope: ?Scope, rec: Record, buf: []u8) []const u8 {
             }) catch where;
         },
         // the snapshot class (II.2): the line is the two lengths
-        .pat_len => std.fmt.bufPrint(buf, "{s}  {X} > {X} rows", .{
-            where, valGeo(rec.before).rows, valGeo(rec.after).rows,
-        }) catch where,
+        // ... or the slot's first keystroke, which is what gave it cells
+        .pat_len => if (valGeo(rec.before).rows == valGeo(rec.after).rows)
+            "NEW PATTERN"
+        else
+            std.fmt.bufPrint(buf, "{s}  {X} > {X} rows", .{
+                where, valGeo(rec.before).rows, valGeo(rec.after).rows,
+            }) catch where,
         .swm_pat_len => std.fmt.bufPrint(buf, "{s}  {X} > {X} rows", .{
             where, valText(rec.before).len / 4, valText(rec.after).len / 4,
         }) catch where,
@@ -1612,11 +1845,8 @@ pub fn describeIn(scope: ?Scope, rec: Record, buf: []u8) []const u8 {
         // XII: the VERB, because one snapshot record stands for a whole
         // gesture and "which one" is the only thing the geometry cannot
         // say for itself
-        .pat_block => |pb| std.fmt.bufPrint(buf, "{s}  BLOCK {s}", .{
-            where, pb.op.name(),
-        }) catch where,
-        .sw_block => |sb| std.fmt.bufPrint(buf, "{s}  BLOCK {s}", .{
-            where, sb.op.name(),
+        inline .pat_block, .sw_block => |pb| std.fmt.bufPrint(buf, "{s}  {s}{s}", .{
+            where, if (pb.op == .notes) "" else @as([]const u8, "BLOCK "), pb.op.name(),
         }) catch where,
         // a chord edit reads as the table's two sizes — the popup line
         // names the CHORD via the scope column beside it
@@ -1637,25 +1867,18 @@ pub fn describeIn(scope: ?Scope, rec: Record, buf: []u8) []const u8 {
                 pairDiffText(valText(rec.after), &b2),
             }) catch where;
         },
-        // a delete's line names the slot, the sound, and what it took
-        // with it — the popup is the receipt's long form
+        // a clear's line names the slot and the sound that stood there
         .rack_del => blk: {
             const d = RackDel.unpack(valText(rec.before)) orelse
                 break :blk std.fmt.bufPrint(buf, "{s}", .{where}) catch where;
             var sb: [4]u8 = undefined;
-            const refs = d.nCells() + d.nMaps();
-            break :blk (if (refs > 0)
-                std.fmt.bufPrint(buf, "{s} {s} \"{s}\"  ({d} refs emptied)", .{
-                    where, d.slotText(&sb), d.name, refs,
-                })
-            else
-                std.fmt.bufPrint(buf, "{s} {s} \"{s}\"", .{
-                    where, d.slotText(&sb), d.name,
-                })) catch where;
+            break :blk std.fmt.bufPrint(buf, "{s} {s} \"{s}\"", .{
+                where, d.slotText(&sb), d.name,
+            }) catch where;
         },
         // ... and an overwrite's names BOTH sounds, because what makes
         // it worth a record is the one that was standing there
-        .rack_set, .rack_paste, .rack_import, .rack_dup => blk: {
+        .rack_set, .rack_paste, .rack_import, .rack_dup, .rack_new => blk: {
             const to = RackDel.unpack(valText(rec.after)) orelse
                 break :blk std.fmt.bufPrint(buf, "{s}", .{where}) catch where;
             var sb: [4]u8 = undefined;
@@ -2084,19 +2307,13 @@ test "the ring drops the OLDEST record, never the newest" {
     try t.expectEqual(last + 1, valCell(u[0].after).note);
 }
 
-test "LRU: the 65th scope evicts the least recently touched" {
+test "XXXIV.2d3: no line is thrown out for another, and one costs nothing until it has a step" {
     var s = Store.init(t.allocator);
     defer s.deinit();
-    var i: u16 = 0;
-    while (i < CAP_SCOPES) : (i += 1)
-        s.push(.{ .it_pattern = i }, A0, cellV(0, 0), cellV(49, 0), 1);
-    // touch scope 0 so it is no longer the oldest
-    _ = s.depth(.{ .it_pattern = 0 }, .undo);
-    s.push(.{ .it_pattern = 0 }, A0, cellV(49, 0), cellV(50, 0), 2);
-    s.push(.{ .it_pattern = 999 }, A0, cellV(0, 0), cellV(49, 0), 1);
-    try t.expectEqual(@as(usize, 0), s.depth(.{ .it_pattern = 1 }, .undo)); // evicted
-    try t.expectEqual(@as(usize, 2), s.depth(.{ .it_pattern = 0 }, .undo)); // kept
-    try t.expectEqual(@as(usize, 1), s.depth(.{ .it_pattern = 999 }, .undo));
+    for (0..300) |i| _ = s.depth(.{ .it_pattern = @intCast(i) }, .undo);
+    try t.expectEqual(@as(usize, 0), s.stacks.items.len);
+    for (0..300) |i| s.push(.{ .it_pattern = @intCast(i) }, A0, cellV(0, 0), cellV(49, 0), 1);
+    for (0..300) |i| try t.expectEqual(@as(usize, 1), s.steps(.{ .it_pattern = @intCast(i) }, .undo));
 }
 
 test "groups undo together" {
@@ -2107,7 +2324,7 @@ test "groups undo together" {
     s.push(P0, .{ .cell = .{ .row = 1, .chan = 0 } }, cellV(0, 0), cellV(50, 0), 2);
     s.push(P0, .{ .cell = .{ .row = 2, .chan = 0 } }, cellV(0, 0), cellV(51, 0), 3);
     const st = s.find(P0).?;
-    st.recs[2].group = st.recs[1].group;
+    st.recs.items[2].group = st.recs.items[1].group;
     const u = s.step(P0, .undo).?;
     try t.expectEqual(@as(usize, 2), u.len);
     try t.expectEqual(@as(usize, 1), s.depth(P0, .undo));
@@ -2198,7 +2415,7 @@ test "clearKind drops one namespace, clearAll drops everything" {
     s.push(P0, A0, cellV(0, 0), cellV(49, 0), 1);
     s.push(.{ .sample = 0 }, .{ .smp_field = 1 }, .{ .word = 0 }, .{ .word = 9 }, 1);
     s.push(.{ .sample = 1 }, .{ .smp_field = 1 }, .{ .word = 0 }, .{ .word = 9 }, 1);
-    s.clearKind(.sample);
+    try t.expectEqual(@as(usize, 2), s.clearKind(.sample));
     try t.expectEqual(@as(usize, 0), s.depth(.{ .sample = 0 }, .undo));
     try t.expectEqual(@as(usize, 0), s.depth(.{ .sample = 1 }, .undo));
     try t.expectEqual(@as(usize, 1), s.depth(P0, .undo));
@@ -2638,27 +2855,6 @@ test "XXXIV.2c: the 257th record takes the save with it only if it stood at the 
     }
 }
 
-test "XXXIV.2c: the 65th history pushes one out, and that counts only if it had moved" {
-    for ([_]bool{ false, true }) |moved| {
-        var s = Store.init(t.allocator);
-        defer s.deinit();
-        for (0..CAP_SCOPES) |i| edit(&s, .{ .it_pattern = @intCast(i) }, 1);
-        s.markSaved();
-        if (moved) { // pattern 00 leaves the save, and the others are used after it
-            _ = s.step(P0, .undo);
-            for (1..CAP_SCOPES) |i| {
-                _ = s.step(.{ .it_pattern = @intCast(i) }, .undo);
-                _ = s.step(.{ .it_pattern = @intCast(i) }, .redo);
-            }
-        }
-        const new = Scope{ .it_pattern = 999 };
-        edit(&s, new, 1);
-        try t.expectEqual(@as(usize, 0), s.view(P0).recs.len); // it went
-        _ = s.step(new, .undo);
-        try t.expectEqual(!moved, s.isClean());
-    }
-}
-
 test "XXXIV.2c: a history cleared at the save changes nothing, away from it the song is unsaved" {
     for ([_]bool{ false, true }) |kind| for ([_]bool{ false, true }) |moved| {
         var s = Store.init(t.allocator);
@@ -2666,7 +2862,7 @@ test "XXXIV.2c: a history cleared at the save changes nothing, away from it the 
         edit(&s, P0, 1);
         s.markSaved();
         if (moved) edit(&s, P0, 2);
-        if (kind) s.clearKind(.it_pattern) else s.clearScope(P0);
+        if (kind) _ = s.clearKind(.it_pattern) else s.clearScope(P0);
         try t.expectEqual(!moved, s.isClean());
         // the slot's next history begins where the old one stood
         edit(&s, P0, 5);
@@ -2718,7 +2914,7 @@ test "XXXIV.2c: an edit whose record could not be kept is unsaved until the next
 /// every history stands at the same place in both.
 const Beside = struct {
     const CELLS = 4;
-    const Doc = [CAP_SCOPES + 8][CELLS]u32;
+    const Doc = [72][CELLS]u32;
     s: Store,
     doc: Doc = @splat(@splat(0)),
     fresh: u32 = 0,
@@ -2753,10 +2949,9 @@ test "XXXIV.2c: edits, ^Z, ^Y, saves and lost histories at random - clean means 
     var clean: usize = 0; // it said yes ...
     var home: usize = 0; // ... after a walk that ended where the save stood
     var full: usize = 0;
-    var evicted: usize = 0;
 
-    // few histories that are walked a lot, then more than there is room for
-    for ([_]usize{ 2, 5, CAP_SCOPES + 8 }) |n| for (0..4) |round| {
+    // few histories that are walked a lot, then many
+    for ([_]usize{ 2, 5, 72 }) |n| for (0..4) |round| {
         var b = Beside{ .s = Store.init(t.allocator) };
         defer b.s.deinit();
         var saved = b.doc;
@@ -2789,12 +2984,6 @@ test "XXXIV.2c: edits, ^Z, ^Y, saves and lost histories at random - clean means 
                 },
                 else => |what| {
                     const many: usize = if (what == 11) 3 else 1;
-                    var there: usize = 0;
-                    for (b.s.stacks) |x| there += @intFromBool(x != null);
-                    if (b.s.find(Beside.scopeAt(at)) == null and there == CAP_SCOPES) {
-                        dropped = true;
-                        evicted += 1;
-                    }
                     if (v.cursor + many > CAP_RECORDS) {
                         dropped = true;
                         full += 1;
@@ -2815,7 +3004,278 @@ test "XXXIV.2c: edits, ^Z, ^Y, saves and lost histories at random - clean means 
     try t.expect(clean > 1000);
     try t.expect(home > 300);
     try t.expect(full > 100);
-    try t.expect(evicted > 100);
+}
+
+// ------------------------------------------ one gesture over several things
+
+/// A slot, two phrases: the gesture CLEAR+NOTES makes.
+fn overThree(s: *Store, n: u8) void {
+    s.closeRun();
+    s.beginGesture(.rack);
+    for ([_]Scope{ .{ .dust = 0 }, P0, PB }) |scope| s.push(scope, A0, cellV(n, 0), cellV(n + 1, 0), 0);
+    s.endGroup();
+}
+
+test "XXXIV.2d3: a gesture over three things is one step from any of them, in order" {
+    var s = Store.init(t.allocator);
+    defer s.deinit();
+    overThree(&s, 1);
+    for ([_]Scope{ .{ .dust = 0 }, P0, PB }) |scope| {
+        try t.expectEqual(@as(usize, 1), s.steps(scope, .undo));
+        var u = s.take(scope, .undo).?;
+        try t.expect(u.what.whole and u.what.hold == null);
+        try t.expectEqual(@as(usize, 3), u.what.things);
+        // back the other way round: what went in last comes out first
+        for ([_]Scope{ PB, P0, .{ .dust = 0 } }) |x| try t.expectEqual(x, u.next().?.scope);
+        try t.expectEqual(@as(?Take.Item, null), u.next());
+        try t.expect(s.isClean());
+        try t.expectEqual(@as(?Take, null), s.take(scope, .undo));
+        var r = s.take(scope, .redo).?;
+        for ([_]Scope{ .{ .dust = 0 }, P0, PB }) |x| try t.expectEqual(x, r.next().?.scope);
+        try t.expect(!s.isClean());
+    }
+}
+
+test "XXXIV.2d3: something newer on one of them, and only the part here goes; the reason has its name" {
+    var s = Store.init(t.allocator);
+    defer s.deinit();
+    var buf: [64]u8 = undefined;
+    overThree(&s, 1);
+    edit(&s, P0, 9);
+    const n = s.next(PB, .undo).?;
+    try t.expect(!n.whole);
+    try t.expectEqual(Hold{ .scope = P0, .why = .covered }, n.hold.?);
+    try t.expectEqualStrings("00 was changed after it", holdText(n.hold.?, PB, .undo, &buf));
+    try t.expectEqualStrings("PATTERN 00 was changed after it", holdText(n.hold.?, .{ .dust = 0 }, .undo, &buf));
+    var u = s.take(PB, .undo).?;
+    try t.expectEqual(PB, u.next().?.scope);
+    try t.expectEqual(@as(?Take.Item, null), u.next()); // the part here, and nothing else
+    try t.expectEqual(@as(usize, 1), s.depth(.{ .dust = 0 }, .undo));
+    // on the slot: pattern 01 has gone back already, 00 is covered still
+    const m = s.next(.{ .dust = 0 }, .undo).?.hold.?;
+    try t.expectEqual(@as(usize, 1), m.others);
+    // forward again from there: it stands in the other two, so only this part
+    try t.expectEqual(Hold.Why.apart, s.next(PB, .redo).?.hold.?.why);
+    _ = s.take(PB, .redo).?;
+    // and with the newer edit undone the gesture is whole once more
+    _ = s.take(P0, .undo).?;
+    try t.expect(s.take(P0, .undo).?.what.whole);
+    try t.expect(s.isClean());
+    // forward, a new edit on one of them has dropped its part
+    edit(&s, P0, 20);
+    try t.expectEqual(Hold{ .scope = P0, .why = .changed }, s.next(PB, .redo).?.hold.?);
+    try t.expect(!s.take(PB, .redo).?.what.whole);
+}
+
+test "XXXIV.2d3: older steps to redo first hold a gesture forwards" {
+    var s = Store.init(t.allocator);
+    defer s.deinit();
+    edit(&s, P0, 5);
+    overThree(&s, 1);
+    _ = s.take(PB, .undo).?;
+    _ = s.take(P0, .undo).?;
+    var buf: [64]u8 = undefined;
+    try t.expectEqualStrings("00 has older steps to redo", holdText(s.next(PB, .redo).?.hold.?, PB, .redo, &buf));
+}
+
+test "XXXIV.2d3: a part that left a full line, or was never kept: never whole again" {
+    var s = Store.init(t.allocator);
+    defer s.deinit();
+    overThree(&s, 1);
+    for (0..CAP_RECORDS - 1) |_| edit(&s, P0, 9);
+    for (0..CAP_RECORDS - 1) |_| _ = s.step(P0, .undo).?;
+    try t.expect(s.next(PB, .undo).?.whole); // 256 steps: it is still there
+    for (0..CAP_RECORDS) |_| _ = s.step(P0, .redo);
+    edit(&s, P0, 9);
+    while (s.step(P0, .undo) != null) {}
+    try t.expectEqual(Hold{ .scope = P0, .why = .gone }, s.next(PB, .undo).?.hold.?);
+    try t.expect(!s.take(PB, .undo).?.what.whole);
+
+    // an edit of the gesture that could not be recorded counts as a part of it
+    s.beginGesture(.rack);
+    s.push(P0, A0, cellV(1, 0), cellV(2, 0), 0);
+    s.unrecorded(.{ .dust = 7 });
+    s.endGroup();
+    const n = s.next(P0, .undo).?;
+    try t.expect(!n.whole and n.hold == null);
+    try t.expect(!s.isClean());
+}
+
+test "XXXIV.2d3: a full line forgets a whole step, never half of one" {
+    var s = Store.init(t.allocator);
+    defer s.deinit();
+    s.beginGroup();
+    for (0..3) |r| s.push(P0, .{ .cell = .{ .row = @intCast(r), .chan = 0 } }, cellV(0, 0), cellV(9, 0), 0);
+    s.endGroup();
+    for (0..CAP_RECORDS - 3) |_| edit(&s, P0, 1);
+    try t.expectEqual(CAP_RECORDS - 2, s.steps(P0, .undo));
+    edit(&s, P0, 1);
+    try t.expectEqual(CAP_RECORDS - 2, s.depth(P0, .undo)); // all three went for one
+    try t.expectEqual(CAP_RECORDS - 2, s.steps(P0, .undo));
+}
+
+test "XXXIV.2d3: the last gesture of a list, for a thing without steps" {
+    var s = Store.init(t.allocator);
+    defer s.deinit();
+    const D0 = Scope{ .dust = 0 };
+    try t.expectEqual(@as(?Scope, null), s.lastOf(.rack, .undo));
+    overThree(&s, 1);
+    s.beginGesture(.rack);
+    s.push(.swm_chords, .chords_all, .{ .blob = "a" }, .{ .blob = "b" }, 0);
+    s.push(.{ .dust = 3 }, A0, cellV(0, 0), cellV(1, 0), 0);
+    s.endGroup();
+    edit(&s, .{ .dust = 9 }, 1); // the hand's own edits are no gesture of the list
+    try t.expectEqual(@as(?Scope, null), s.lastOf(.patterns, .undo));
+    // the newest, by the line of its slot and not of the chords it brought
+    try t.expectEqual(Scope{ .dust = 3 }, s.lastOf(.rack, .undo).?);
+    try t.expectEqual(@as(usize, 2), s.stepsOf(.rack, .undo));
+    try t.expectEqual(@as(usize, 1), s.depth(D0, .undo)); // counting moved nothing
+    _ = s.take(s.lastOf(.rack, .undo).?, .undo).?;
+    try t.expectEqual(D0, s.lastOf(.rack, .undo).?);
+    // something newer on one of its things: it is not offered
+    edit(&s, PB, 7);
+    try t.expectEqual(@as(?Scope, null), s.lastOf(.rack, .undo));
+    try t.expectEqual(@as(usize, 0), s.stepsOf(.rack, .undo));
+    _ = s.take(PB, .undo).?;
+    _ = s.take(s.lastOf(.rack, .undo).?, .undo).?;
+    // forwards the one that was made first comes first
+    try t.expectEqual(D0, s.lastOf(.rack, .redo).?);
+    try t.expectEqual(@as(usize, 2), s.stepsOf(.rack, .redo));
+}
+
+/// What the linked random test knows beside the store: every gesture as the
+/// numbers it wrote, and per line the gestures in the order they were made.
+const Linked = struct {
+    const LINES = 6;
+    const Doc = [LINES]u32;
+    const Part = struct { was: u32, now: u32 };
+    const Step = struct { parts: [LINES]?Part, whole: bool = true };
+    s: Store,
+    doc: Doc = @splat(0),
+    fresh: u32 = 0,
+    log: std.ArrayList(Step) = .{},
+    line: [LINES]std.ArrayList(usize) = @splat(.{}),
+    at: [LINES]usize = @splat(0),
+    forgot: [LINES]bool = @splat(false), // its oldest step is gone
+
+    fn deinit(self: *Linked) void {
+        self.s.deinit();
+        self.log.deinit(t.allocator);
+        for (&self.line) |*l| l.deinit(t.allocator);
+    }
+    fn scopeAt(i: usize) Scope {
+        return .{ .it_pattern = @intCast(i) };
+    }
+    /// A gesture over the lines set in `mask`.
+    fn make(self: *Linked, mask: u8) !void {
+        var step = Step{ .parts = @splat(null) };
+        self.s.closeRun();
+        self.s.beginGesture(.rack);
+        for (0..LINES) |i| {
+            if (mask >> @intCast(i) & 1 == 0) continue;
+            self.fresh += 1;
+            step.parts[i] = .{ .was = self.doc[i], .now = self.fresh };
+            self.s.push(scopeAt(i), A0, .{ .word = self.doc[i] }, .{ .word = self.fresh }, 0);
+            self.doc[i] = self.fresh;
+            const l = &self.line[i];
+            for (l.items[self.at[i]..]) |g| self.log.items[g].whole = false; // its undone part here is gone
+            l.shrinkRetainingCapacity(self.at[i]);
+            if (l.items.len == CAP_RECORDS) {
+                self.log.items[l.orderedRemove(0)].whole = false;
+                self.at[i] -= 1;
+                self.forgot[i] = true;
+            }
+            try l.append(t.allocator, self.log.items.len);
+            self.at[i] += 1;
+        }
+        self.s.endGroup();
+        try self.log.append(t.allocator, step);
+    }
+    fn tipOf(self: *const Linked, i: usize, dir: Dir) ?usize {
+        const l = self.line[i].items;
+        if (dir == .undo) return if (self.at[i] > 0) l[self.at[i] - 1] else null;
+        return if (self.at[i] < l.len) l[self.at[i]] else null;
+    }
+    /// Does the whole gesture stand next on every line it has?
+    fn ready(self: *const Linked, g: usize, dir: Dir) bool {
+        const st = &self.log.items[g];
+        for (st.parts, 0..) |p, i| if (p != null and self.tipOf(i, dir) != g) return false;
+        return st.whole;
+    }
+    fn walk(self: *Linked, i: usize, dir: Dir) !?bool {
+        const g = self.tipOf(i, dir) orelse {
+            try t.expectEqual(@as(?Take, null), self.s.take(scopeAt(i), dir));
+            return null;
+        };
+        const whole = self.ready(g, dir);
+        var u = self.s.take(scopeAt(i), dir).?;
+        try t.expectEqual(whole, u.what.whole);
+        try t.expectEqual(whole, u.what.hold == null);
+        var n: usize = 0;
+        while (u.next()) |x| : (n += 1) {
+            const at = x.scope.it_pattern;
+            const p = self.log.items[g].parts[at].?;
+            // it fits what is there, and it is the step that was made
+            try t.expectEqual(if (dir == .undo) p.now else p.was, self.doc[at]);
+            try t.expectEqual((if (dir == .undo) x.rec.before else x.rec.after).word, if (dir == .undo) p.was else p.now);
+            self.doc[at] = if (dir == .undo) p.was else p.now;
+            if (dir == .undo) self.at[at] -= 1 else self.at[at] += 1;
+        }
+        try t.expectEqual(n, u.what.things);
+        return whole;
+    }
+};
+
+test "XXXIV.2d3: linked gestures, ^Z, ^Y and saves at random - a step always fits, clean is the saved song" {
+    var prng = std.Random.DefaultPrng.init(0x2D3_1983);
+    const rnd = prng.random();
+    var total: usize = 0;
+    var whole: usize = 0; // linked, and all of it went
+    var part: usize = 0;
+    var clean: usize = 0;
+    var full: usize = 0;
+    for (0..24) |round| {
+        var b = Linked{ .s = Store.init(t.allocator) };
+        defer b.deinit();
+        var saved = b.doc;
+        for (0..1500) |_| {
+            total += 1;
+            // every third round is a hand that stays, so that a line fills up
+            const stays = round % 3 == 0;
+            const i = if (stays and rnd.uintLessThan(u8, 5) > 0) 0 else rnd.uintLessThan(usize, Linked.LINES);
+            const walks = !stays or rnd.uintLessThan(u8, 12) == 0;
+            switch (rnd.uintLessThan(u8, 20)) {
+                0 => if (rnd.uintLessThan(u8, 4) == 0) {
+                    b.s.markSaved();
+                    saved = b.doc;
+                },
+                1...6 => |k| if (walks) for (0..k) |_| if (try b.walk(i, .undo)) |w| {
+                    if (w) whole += 1 else part += 1;
+                },
+                15...18 => |k| for (0..k - 13) |_| if (try b.walk(i, .redo)) |w| {
+                    if (w) whole += 1 else part += 1;
+                },
+                19 => if (walks) for (&b.at, 0..) |*at, k| { // towards the save, line by line
+                    const st = b.s.find(Linked.scopeAt(k)) orelse continue;
+                    while (at.* > st.saved) _ = try b.walk(k, .undo);
+                    while (at.* < st.saved) _ = (try b.walk(k, .redo)) orelse break;
+                },
+                else => {
+                    full += @intFromBool(b.line[i].items.len == CAP_RECORDS and b.at[i] == CAP_RECORDS);
+                    try b.make(@as(u8, 1) << @intCast(i) | if (rnd.boolean()) rnd.uintLessThan(u8, 1 << Linked.LINES) else 0);
+                },
+            }
+            // every number is new, so equal numbers are the same place
+            const same = std.meta.eql(b.doc, saved);
+            try t.expectEqual(same, b.s.isClean());
+            clean += @intFromBool(same);
+        }
+        // all of it back is where the lines begin
+        for (0..Linked.LINES) |k| while (try b.walk(k, .undo) != null) {};
+        for (b.doc, b.forgot) |v, f| if (!f) try t.expectEqual(@as(u32, 0), v);
+    }
+    // it was where it hurts
+    try t.expect(total == 36000 and whole > 3000 and part > 3000 and clean > 1000 and full > 300);
 }
 
 // M27 KILLED THE RENUMBER PASSES, and with them their three tests
@@ -2829,18 +3289,7 @@ test "XXXIV.2c: edits, ^Z, ^Y, saves and lost histories at random - clean means 
 // session.**
 
 test "RackDel: pack/unpack round trip, views into the blob" {
-    // 2 entries at CELL_ENT: (pat, row, chan) + the six cell bytes
-    const cells = [_]u8{
-        1, 0, 2, 0, 3, 0, 61, 5, 1, 40, 0, 0,
-        9, 0, 8, 0, 7, 0, 49, 6, 0, 0,  1, 8,
-    };
-    const d = RackDel{
-        .kind = .sample,
-        .at = 4,
-        .name = "kick",
-        .obj = "OBJBYTES",
-        .cells = &cells,
-    };
+    const d = RackDel{ .kind = .sample, .at = 4, .name = "kick", .obj = "OBJBYTES", .file = "kick.wav" };
     const bytes = try d.pack(t.allocator);
     defer t.allocator.free(bytes);
     const u = RackDel.unpack(bytes).?;
@@ -2848,44 +3297,30 @@ test "RackDel: pack/unpack round trip, views into the blob" {
     try t.expectEqual(@as(u16, 4), u.at);
     try t.expectEqualStrings("kick", u.name);
     try t.expectEqualStrings("OBJBYTES", u.obj);
-    try t.expectEqual(@as(usize, 2), u.nCells());
-    try t.expectEqual(RackDel.Coord{ .a = 9, .b = 8, .c = 7 }, u.cellAt(1));
-    try t.expectEqual(@as(usize, 0), u.nMaps());
+    try t.expectEqualStrings("kick.wav", u.file);
+    try t.expectEqual(@as(?RackDel, null), RackDel.unpack(bytes[0 .. bytes.len - 1]));
     var buf: [96]u8 = undefined;
     const rec = Record{ .addr = .rack_del, .before = .{ .blob = bytes }, .after = .none };
-    try t.expectEqualStrings("DELETE P05 \"kick\"  (2 refs emptied)", describe(rec, &buf));
+    try t.expectEqualStrings("DELETE P05 \"kick\"", describe(rec, &buf));
 }
 
-test "XII.4: an SW block op is one group in the TABLE, naming its phrase" {
+test "XII.4: an SW block op is one gesture, naming each phrase and the verb" {
     var s = Store.init(t.allocator);
     defer s.deinit();
     const rows = [_]u8{0} ** (16 * 4);
-    // one gesture, two phrases — the shape a block over two SWM tracks
-    // makes: one group, so ^Z takes both back at once
-    s.beginGroup();
-    s.push(.patterns, .{ .sw_block = .{ .pat = 4, .op = .transpose } }, .{ .blob = &rows }, .{ .blob = &rows }, 1);
-    s.push(.patterns, .{ .sw_block = .{ .pat = 9, .op = .transpose } }, .{ .blob = &rows }, .{ .blob = &rows }, 1);
+    // one gesture, two phrases — the shape a block over two SWM tracks makes
+    s.beginGesture(.block);
+    for ([_]u16{ 4, 9 }) |p|
+        s.push(.{ .swm_pattern = p }, .{ .sw_block = .{ .pat = p, .op = .transpose } }, .{ .blob = &rows }, .{ .blob = &rows }, 1);
     s.endGroup();
-    try std.testing.expectEqual(@as(usize, 1), s.steps(.patterns, .undo));
-    const u = s.step(.patterns, .undo).?;
-    try std.testing.expectEqual(@as(usize, 2), u.len);
+    var u = s.take(.{ .swm_pattern = 9 }, .redo) orelse s.take(.{ .swm_pattern = 9 }, .undo).?;
+    try t.expectEqual(@as(usize, 2), u.what.things);
+    try t.expectEqualStrings("TRANSPOSED", verbOf(u.own().addr).?);
     var buf: [80]u8 = undefined;
     // 1-BASED, the phrase convention — and the VERB, because a snapshot
     // record stands for a whole gesture
-    try t.expectEqualStrings("PHRASE 05  BLOCK TRANSPOSED", describe(u[0], &buf));
-    try t.expectEqualStrings("PHRASE 0A  BLOCK TRANSPOSED", describe(u[1], &buf));
-}
-
-test "XII.4: stampOf ranks the stacks by when the hand last touched them" {
-    var s = Store.init(t.allocator);
-    defer s.deinit();
-    s.push(.{ .swm_pattern = 3 }, .{ .swrow = 0 }, .{ .swrow = .{} }, .{ .swrow = .{ .note = 1 } }, 1);
-    try t.expect(s.stampOf(.{ .swm_pattern = 3 }) > s.stampOf(.patterns));
-    const rows = [_]u8{0} ** 4;
-    s.push(.patterns, .{ .sw_block = .{ .pat = 3, .op = .clear } }, .{ .blob = &rows }, .{ .blob = &rows }, 2);
-    // the table is the newer of the two now — which is what ^Z follows
-    try t.expect(s.stampOf(.patterns) > s.stampOf(.{ .swm_pattern = 3 }));
-    try t.expectEqual(@as(u64, 0), s.stampOf(.{ .it_pattern = 7 })); // never touched
+    try t.expectEqualStrings("PHRASE 0A  BLOCK TRANSPOSED", describe(u.next().?.rec.*, &buf));
+    try t.expectEqualStrings("PHRASE 05  BLOCK TRANSPOSED", describe(u.next().?.rec.*, &buf));
 }
 
 test "describe: an swm_pat_len blob pair reads as the two lengths" {

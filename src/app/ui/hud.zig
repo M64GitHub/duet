@@ -650,6 +650,9 @@ pub const State = struct {
     undo_view: undo.View = .{},
     undo_name_buf: [24]u8 = @splat(' '),
     undo_name_len: usize = 0,
+    /// The gesture ^Z takes here when this thing has no steps: its list's last.
+    undo_list_buf: [48]u8 = @splat(' '),
+    undo_list_len: usize = 0,
     // (VII.2 retired `undo_sd`: it existed only to say "this scope's ins
     // column is hex", and now every ins column is)
     /// NEW SWM… (s59, X.7): the cockpit's SW-format picker. One button
@@ -3942,6 +3945,10 @@ pub fn drawUndoPopup(c: *TextCanvas, st: *const State) void {
     const v = st.undo_view;
     if (v.recs.len == 0) {
         c.putStr(x0 + 3, y0 + 2, "no edits recorded here yet", theme.text_dim, theme.bg);
+        if (st.undo_list_len > 0) {
+            c.putStr(x0 + 3, y0 + 4, "^Z takes back the last step of the list:", theme.text_dim, theme.bg);
+            c.putStr(x0 + 3, y0 + 5, st.undo_list_buf[0..@min(st.undo_list_len, w - 6)], theme.text, theme.bg);
+        }
     }
     // newest first: entry i of the list is record recs.len-1-i
     var line: usize = 0;
@@ -3969,7 +3976,16 @@ pub fn drawUndoPopup(c: *TextCanvas, st: *const State) void {
         // the selection is TEXT ('>'), not a colour — dumps must see it
         if (sel) c.putStr(x0 + 1, y0 + 2 + line, ">", theme.accent_hot, theme.bg);
         c.putStr(x0 + 2, y0 + 2 + line, num, if (sel) theme.accent_hot else theme.text_dim, theme.bg);
-        c.putStr(x0 + 6, y0 + 2 + line, text, fg, theme.bg);
+        // a gesture over several things says over how many, at the right
+        const rec = v.recs[idx];
+        var room: usize = w - 8;
+        if (rec.things > 1) {
+            var gbuf: [16]u8 = undefined;
+            const more = std.fmt.bufPrint(&gbuf, "{d} things", .{rec.things}) catch "";
+            room -= more.len + 1;
+            c.putStr(x0 + w - 2 - more.len, y0 + 2 + line, more, theme.text_dim, theme.bg);
+        }
+        c.putStr(x0 + 6, y0 + 2 + line, text[0..@min(text.len, room)], fg, theme.bg);
         line += 1;
     }
     // everything on screen is still in the future: HEAD is below it
