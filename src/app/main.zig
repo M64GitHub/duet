@@ -19439,6 +19439,10 @@ fn applyOpen(
             "a module brings its own");
         return;
     }
+    if (adding and kind == .swm and sess.song.swi_pool.count() > 0) {
+        st.setStatusImportant(BANK_OR_MODULE);
+        return;
+    }
 
     // ---- validate first (old session untouched on failure)
     var new_mod: ?*itf.Module = null;
@@ -20232,6 +20236,11 @@ fn printExportNotes(stats: *const swexport.Stats, tempo: u8, r: ?sidrig.Rig) voi
     }
 }
 
+/// A project holds a module or S## instruments, never both: the container
+/// refuses the pair when it is read (`ProjectBothSwmAndSwi`), so nothing may
+/// write it (s184b). Asked where they would meet ...
+const BANK_OR_MODULE = "CO-PLAY: a module brings its own instruments - clear the S## list first";
+
 /// SAVE from the cockpit / F10: write both files, then ADOPT the
 /// result — the freshly written .zon is loaded back as the session's
 /// project (the reader validates the writer immediately), paths and
@@ -20255,6 +20264,12 @@ fn applySave(
         st.setStatus("SAVE: path too long");
         return;
     };
+    // ... and here: a `^Z` can bring an S## back beside the module
+    if (sess.song.sw_module != null and sess.song.swi_pool.count() > 0) {
+        st.setStatusImportant("NOT SAVED: a project holds a module or S## instruments, not both - clear the S## list");
+        toRead(st);
+        return;
+    }
     // XVII.A2 — THE MODULE IS ADOPTED, not written back. It goes beside
     // the `.zon` under the project's own name; the file it was opened
     // from is left exactly as it was. `adopted` names that file when
@@ -23025,6 +23040,8 @@ fn projNav(
                     // the dialog has been navigated
                     st.setStatus("CO-PLAY: switch this project's own SID chips off first - " ++
                         "the SIDS table on the PROJECT page does it");
+                } else if (sess.song.swi_pool.count() > 0) {
+                    st.setStatusImportant(BANK_OR_MODULE);
                 } else if (sess.song.module == null) {
                     st.setStatus("CO-PLAY needs a song first - NEW IT, or OPEN one");
                 } else {

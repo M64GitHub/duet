@@ -470,6 +470,33 @@ def piped(home):
     return f"{n} writers: /dev/stdout, a file behind it, a named pipe"
 
 
+def both(home):
+    """A project holds a module or S## instruments: the pair is never written."""
+    pair = TOP + "down " * 3 + "right " * 4 + "enter"
+    x = Box(home)
+    put(x.dir, "s", OLD["it"])
+    put(x.dir, "a", OLD["swm"])
+    shutil.copyfile(os.path.join(pd.ROOT, CORPUS, "swi", "agogo.swi"), x.path("agogo.swi"))
+    was = tree(x.dir)
+    d = x.duet("s.it", "agogo.swi")
+    d.keys(pair).see(r"CO-PLAY: a module brings its own instruments - clear the S## list first")
+    d.keys("f4 f4 bksp").see(r"CLEARED S01")
+    d.keys(pair).see(r"CO-PLAY: pick the SID module")
+    d.keys("a . s w m enter").see(r"CO-PLAY: a\.swm added")
+    d.keys("f4").pump(0.1)
+    d.keys("^z").see(r"undo INSTRUMENT LIST")  # ... and S01 is back, beside the module
+    d.keys("^s").pump(0.2)
+    d.keys("bksp p enter").see(r"NOT SAVED: a project holds a module or S## instruments, not both")
+    x.same(was)
+    d.keys("f4").pump(0.1)
+    d.keys("^y").see(r"redo INSTRUMENT LIST")
+    d.keys("^s").pump(0.2)
+    d.keys("bksp p enter").see(r"SAVED p\.zon \+ p\.it \+ p\.swm")
+    d.quit()
+    x.duet("p.zon").see(r"\[CO\]", 1)
+    return "at the pairing, and after a ^Z"
+
+
 def texts(home):
     """A text output lands in a file as it does in a pipe, behind what stands there."""
     x = Box(home)
@@ -897,6 +924,7 @@ CASES |= {
     "save link": (linked,),
     "save pipe": (piped,),
     "save text": (texts,),
+    "save both": (both,),
     "save kill": (killed,),
 }
 CASES |= {f"chip {f.__name__[5:]}": (f,) for f in (
