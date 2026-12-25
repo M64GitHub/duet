@@ -14138,15 +14138,6 @@ fn syncRackMirrors(sess: *Session, st: *hud.State) void {
     st.syncRackSel();
 }
 
-/// Is this pattern channel bound to a SID voice? (Its ins column speaks
-/// the .swi pool, not the sample list.)
-fn isSidChannel(sess: *const Session, ch: usize) bool {
-    for (sess.song.sid_channels[0..sess.song.sid_chan_count]) |c| {
-        if (c == ch) return true;
-    }
-    return false;
-}
-
 /// One chip's voice envelope (engine atomic) as 0..1 — pulse/flash
 /// source. Chip 0 for the SWM transport, which owns SID 0 alone.
 fn envLevel(engine: *sid_eng.SidEngine, chip: usize, v: usize) f32 {

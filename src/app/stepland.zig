@@ -703,16 +703,8 @@ pub fn clearSlot(gpa: std.mem.Allocator, s: *Song, store: *Store, kind: Kind, at
     const gone: u8 = @intCast(at + 1);
     if (kind == .swm_inst) return clearRowsOf(s, store, gone, run);
     const m = s.module orelse return 0;
-    // the ins byte names a slot of THIS list only on some columns, and an
-    // SD column's says legato and small effects from $3F up
-    var n: usize = switch (kind) {
-        .sample => if (m.flags.instruments) 0 else clearCellsOf(m, store, ~sidChans(s), 0xFF, gone, run),
-        .instrument => if (m.flags.instruments) clearCellsOf(m, store, ~sidChans(s), 0xFF, gone, run) else 0,
-        .swi => clearCellsOf(m, store, sidChans(s), 0x3E, gone, run),
-        .dust => clearCellsOf(m, store, chans(sidrig.DUST_BASE, sidrig.MAX_DUST), 0xFF, gone, run),
-        .dusk => clearCellsOf(m, store, chans(sidrig.DUSK_BASE, sidrig.MAX_DUSK), 0xFF, gone, run),
-        .swm_inst => unreachable,
-    };
+    // an SD column's ins byte says legato and small effects from $3F up
+    var n = clearCellsOf(m, store, columnsOf(s, kind), if (kind == .swi) 0x3E else 0xFF, gone, run);
     if (kind != .sample) return n;
     for (m.instruments, 0..) |*ins, i| {
         const map = ins.note_map;
@@ -734,17 +726,32 @@ pub fn clearSlot(gpa: std.mem.Allocator, s: *Song, store: *Store, kind: Kind, at
     return n;
 }
 
-/// The channels bound to a SID voice: their ins byte speaks the S## pool.
-fn sidChans(s: *const Song) u64 {
-    var mask: u64 = 0;
-    for (s.sid_channels[0..s.sid_chan_count]) |c| if (c < 64) {
-        mask |= @as(u64, 1) << @intCast(c);
+/// WHOSE NUMBER IS IT? The channels where the ins byte of a cell names a slot
+/// of this list. The PCM columns end where the rig says; past them stand the
+/// synths' columns and the chips', the parked ones' too, which keep their notes
+/// for the day they are switched on again.
+fn columnsOf(s: *const Song, kind: Kind) u64 {
+    const m = s.module orelse return 0;
+    const cap = s.rig.itCap();
+    var sid: u64 = 0;
+    for (s.rig.chips) |c| for (c.chans) |ch| {
+        if (ch < itf.MAX_CHANNELS and (c.model != null or ch >= cap)) sid |= chans(ch, 1);
     };
-    return mask;
+    return switch (kind) {
+        .sample, .instrument => if (m.flags.instruments == (kind == .instrument)) chansBelow(cap) & ~sid else 0,
+        .swi => sid,
+        .dust => if (sidrig.DUST_BASE >= cap) chans(sidrig.DUST_BASE, sidrig.MAX_DUST) & ~sid else 0,
+        .dusk => if (sidrig.DUSK_BASE >= cap) chans(sidrig.DUSK_BASE, sidrig.MAX_DUSK) & ~sid else 0,
+        .swm_inst => 0, // the module's own phrases: `clearRowsOf`
+    };
 }
 
 fn chans(from: usize, n: usize) u64 {
     return ((@as(u64, 1) << @intCast(n)) - 1) << @intCast(from);
+}
+
+fn chansBelow(n: usize) u64 {
+    return if (n >= 64) std.math.maxInt(u64) else chans(0, n);
 }
 
 /// Every cell on these channels that names `gone`, emptied, a record for each
@@ -889,8 +896,9 @@ fn bed() !*Song {
     s.module = m;
     try m.materializePattern(1);
     s.sw_module = try swmod.createTemplate(t.allocator, 1);
-    s.sid_channels = .{ 60, 61, 62 };
-    s.sid_chan_count = 3;
+    var rig = s.rig;
+    rig.chips[0] = .{ .model = .mos8580, .chans = .{ 60, 61, 62 } };
+    s.setRig(rig);
     return s;
 }
 
@@ -1371,4 +1379,51 @@ test "XXXIV.2d3: a part that cannot be written ends its line, and the song is un
     try t.expectEqual(@as(usize, 0), store.view(gone).recs.len);
     try t.expectEqual(@as(usize, 1), store.depth(.swm_chords, .redo));
     try t.expect(!store.isClean());
+}
+
+test "s185c: CLEAR + NOTES takes the notes of its own list, on every column of it and no other" {
+    const s = try Song.create(t.allocator);
+    defer s.destroy();
+    s.module = try itf.Module.createSeeded(t.allocator, "x");
+    const m = s.module.?;
+    var store = Store.init(t.allocator);
+    defer store.deinit();
+    const dust = sidrig.DUST_BASE;
+    const dusk = sidrig.DUSK_BASE;
+    const sid = [2]usize{ sidrig.homeChans(0)[0], sidrig.homeChans(1)[0] };
+    const Case = struct { chips: usize, dust: bool, dusk: bool, kind: Kind, ins_mode: bool = false, takes: []const usize };
+    for ([_]Case{
+        // everything on: each list has columns of its own
+        .{ .chips = 2, .dust = true, .dusk = true, .kind = .sample, .takes = &.{0} },
+        .{ .chips = 2, .dust = true, .dusk = true, .kind = .instrument, .ins_mode = true, .takes = &.{0} },
+        .{ .chips = 2, .dust = true, .dusk = true, .kind = .swi, .takes = &.{ sid[0], sid[1] } },
+        .{ .chips = 2, .dust = true, .dusk = true, .kind = .dust, .takes = &.{dust} },
+        .{ .chips = 2, .dust = true, .dusk = true, .kind = .dusk, .takes = &.{dusk} },
+        // SID 2 parked: its column keeps its notes, and they are S## notes still
+        .{ .chips = 1, .dust = false, .dusk = false, .kind = .swi, .takes = &.{ sid[0], sid[1] } },
+        // no synth on: 41 and 49 are sample channels like any other
+        .{ .chips = 1, .dust = false, .dusk = false, .kind = .sample, .takes = &.{ 0, dust, dusk } },
+        // ... and with no chip on, all 64 are
+        .{ .chips = 0, .dust = false, .dusk = false, .kind = .sample, .takes = &.{ 0, dust, dusk, sid[0], sid[1] } },
+        // the list that is not in use names nothing
+        .{ .chips = 0, .dust = false, .dusk = false, .kind = .instrument, .takes = &.{} },
+        .{ .chips = 0, .dust = false, .dusk = false, .kind = .sample, .ins_mode = true, .takes = &.{} },
+    }) |c| {
+        var rig = sidrig.Rig.init();
+        for (0..2) |i| {
+            rig.chips[i].chans = sidrig.homeChans(i);
+            if (i < c.chips) rig.chips[i].model = .mos8580;
+        }
+        rig.dust[0].on = c.dust;
+        rig.dusk[0].on = c.dusk;
+        s.setRig(rig);
+        m.flags.instruments = c.ins_mode;
+        const all = [_]usize{ 0, dust, dusk, sid[0], sid[1] };
+        for (all) |ch| try typeCell(s, &store, 0, 0, ch, .{ .note = 60, .ins = 5 }, 1);
+        try t.expectEqual(c.takes.len, clearSlot(t.allocator, s, &store, c.kind, 4, true, 1).?);
+        for (all) |ch| {
+            const gone = std.mem.indexOfScalar(usize, c.takes, ch) != null;
+            try t.expectEqual(@as(u8, if (gone) 0 else 5), m.patterns[0].cells[ch].ins);
+        }
+    }
 }
