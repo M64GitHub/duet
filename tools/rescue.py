@@ -117,7 +117,8 @@ def box_of(d):
 
 
 def offered(d, *names):
-    want(settle(lambda: box_of(d) and all(n in box_of(d) for n in names)), f"no offer of {names}; the box: {box_of(d) or None}")
+    # ... whole: the box is read while it is being drawn
+    want(settle(lambda: re.match("╰.*NOT NOW", box_of(d).split("\n")[-1]) and all(n in box_of(d) for n in names)), f"no offer of {names}; the box: {box_of(d) or None}")
     return box_of(d)
 
 

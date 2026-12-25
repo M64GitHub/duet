@@ -926,6 +926,8 @@ fn drawInstruments(
     y += 2;
     sec(p, lx, y, "ONLY IN THAT LIST");
     y += 1;
+    fixed(p, lx, y, "MOVE TO", "another number, they swap");
+    y += 1;
     fixed(p, lx, y, "IMPORT", "parts -> next free slot");
     y += 1;
     if (sw) {

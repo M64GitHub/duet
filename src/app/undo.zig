@@ -111,6 +111,9 @@ pub const Scope = union(enum) {
     /// The `du_*` addr classes are SCOPE-RELATIVE: under this scope a
     /// `du_field` ordinal is a `duskedit.Field`.
     dusk: u16,
+    /// WHICH PATCH A SYNTH SLOT PLAYS (`rig.dust[i].patch`): one line a slot,
+    /// under its row on the PROJECT page. Only MOVE TO writes it.
+    synth: struct { bank: enum { dust, dusk }, slot: u8 },
 };
 
 /// Which unit inside the scope the record names. The scope says WHICH
@@ -248,6 +251,13 @@ pub const Addr = union(enum) {
     /// An I## made from a sample (+I##, and the SOUNDS switch's one per
     /// sample): the same package and apply.
     rack_new,
+    /// XXXIV.4 MOVE TO: two slots changed places, both 0-based. One in each
+    /// of the two lines, `rack_set`'s package and apply. What else names a
+    /// moved slot has a part in its own line (`stepland.moveSlot`), and
+    /// `By.move` says of all of them what they are.
+    rack_move: struct { from: u16, to: u16 },
+    /// ... the patch a DUST or DUSK slot plays, 0-based, as a `.byte`.
+    synth_patch,
     /// THE SAMPLE SURGERY's save (M40, `.sample` scope): the whole
     /// `itf.Sample` struct verbatim as a blob BOTH ways — the arena
     /// never frees, so the old PCM pointer inside stays valid and a
@@ -355,8 +365,15 @@ pub const BlockOp = enum {
     roll_up,
     roll_down,
     interp,
-    /// Not a key on the grid: what CLEAR+NOTES did to this pattern.
+    /// Not a key on the grid: what CLEAR+NOTES did to this pattern ...
     notes,
+    /// ... and a MOVE TO: the numbers of the two slots changed places.
+    move,
+
+    /// A verb of the grid acts on a block; these two on the whole pattern.
+    pub fn onBlock(self: BlockOp) bool {
+        return self != .notes and self != .move;
+    }
 
     pub fn name(self: BlockOp) []const u8 {
         return switch (self) {
@@ -375,6 +392,7 @@ pub const BlockOp = enum {
             .roll_down => "ROLLED DOWN",
             .interp => "INTERPOLATED",
             .notes => "CLEAR+NOTES",
+            .move => "MOVE",
         };
     }
 };
@@ -508,6 +526,7 @@ pub const Record = struct {
 pub const By = enum {
     hand, // an edit of the thing itself
     rack, // the instrument lists: clear, load, paste, import, duplicate
+    move, // ... and MOVE TO, whose parts all go by that name
     block, // a block verb on the SWM grid
     clear_all, // the save report's button
 };
@@ -522,7 +541,7 @@ pub const List = enum {
     fn made(self: List, by: By) bool {
         return switch (by) {
             .hand => false,
-            .rack => self == .rack,
+            .rack, .move => self == .rack,
             .block => self == .patterns,
             .clear_all => self != .rack,
         };
@@ -1230,6 +1249,9 @@ pub fn scopeName(scope: Scope, buf: []u8) []const u8 {
         .dust => |i| std.fmt.bufPrint(buf, "D{X:0>2}", .{i + 1}) catch "DUST PATCH",
         // ... and DUSK's (XIV)
         .dusk => |i| std.fmt.bufPrint(buf, "K{X:0>2}", .{i + 1}) catch "DUSK PATCH",
+        .synth => |s| std.fmt.bufPrint(buf, "{s}{d}", .{
+            @as([]const u8, if (s.bank == .dust) "DUST" else "DUSK"), s.slot + 1,
+        }) catch "SYNTH SLOT",
         .orders => "ORDERLIST",
         .channels => "CHANNELS",
         // chip:voice, the matrix's own column headers; the subtune only
@@ -1531,6 +1553,8 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
         .rack_import => "IMPORT",
         .rack_dup => "DUPLICATE",
         .rack_new => "NEW",
+        .rack_move => "MOVE",
+        .synth_patch => "PATCH",
         .chords_all => "CHORDS",
         .tempo_all => "PROGRAMS",
         .tempo_pair => |s| std.fmt.bufPrint(buf, "SUBT {d}", .{s + 1}) catch "SUBTUNE",
@@ -1544,11 +1568,12 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
 
 /// WHAT A STEP DID, in one word, where the line is named beside it: the verb
 /// of a block, a clear, a paste. null = the address says it better.
-pub fn verbOf(addr: Addr) ?[]const u8 {
-    return switch (addr) {
+pub fn verbOf(rec: *const Record) ?[]const u8 {
+    if (rec.by == .move) return "MOVE";
+    return switch (rec.addr) {
         inline .pat_block, .sw_block => |b| b.op.name(),
         .pat_clear, .sw_pat_clear => "CLEAR ALL",
-        .rack_del, .rack_set, .rack_paste, .rack_import, .rack_dup, .rack_new, .chords_all, .ii_map_all => addrText(addr, &.{}),
+        .rack_del, .rack_set, .rack_paste, .rack_import, .rack_dup, .rack_new, .rack_move, .chords_all, .ii_map_all => addrText(rec.addr, &.{}),
         else => null,
     };
 }
@@ -1588,6 +1613,12 @@ pub fn describe(rec: Record, buf: []u8) []const u8 {
 pub fn describeIn(scope: ?Scope, rec: Record, buf: []u8) []const u8 {
     var w: [16]u8 = undefined;
     const where = addrTextIn(scope, rec.addr, &w);
+    // what followed a moved sample: an I##'s map, a K##'s wavetable
+    if (rec.by == .move) switch (rec.addr) {
+        .ii_map_all => return "MOVE  SAMPLE MAP",
+        .du_field => return std.fmt.bufPrint(buf, "MOVE  P{X:0>2} > P{X:0>2}", .{ wordOf(rec.before), wordOf(rec.after) }) catch "MOVE",
+        else => {},
+    };
     var a: [14]u8 = undefined;
     var b: [14]u8 = undefined;
     return switch (rec.addr) {
@@ -1846,7 +1877,7 @@ pub fn describeIn(scope: ?Scope, rec: Record, buf: []u8) []const u8 {
         // gesture and "which one" is the only thing the geometry cannot
         // say for itself
         inline .pat_block, .sw_block => |pb| std.fmt.bufPrint(buf, "{s}  {s}{s}", .{
-            where, if (pb.op == .notes) "" else @as([]const u8, "BLOCK "), pb.op.name(),
+            where, if (pb.op.onBlock()) @as([]const u8, "BLOCK ") else "", pb.op.name(),
         }) catch where,
         // a chord edit reads as the table's two sizes — the popup line
         // names the CHORD via the scope column beside it
@@ -1892,6 +1923,25 @@ pub fn describeIn(scope: ?Scope, rec: Record, buf: []u8) []const u8 {
                 std.fmt.bufPrint(buf, "{s} {s} \"{s}\"", .{
                     where, to.slotText(&sb), to.name,
                 })) catch where;
+        },
+        .synth_patch => blk: {
+            const c: u8 = if (scope != null and scope.? == .synth and scope.?.synth.bank == .dusk) 'K' else 'D';
+            break :blk std.fmt.bufPrint(buf, "MOVE  {c}{X:0>2} > {c}{X:0>2}", .{
+                c, @as(u16, valByte(rec.before)) + 1, c, @as(u16, valByte(rec.after)) + 1,
+            }) catch where;
+        },
+        // the same sentence in both lines: who went where
+        .rack_move => |m| blk: {
+            const was = RackDel.unpack(valText(rec.before)) orelse break :blk where;
+            const now = RackDel.unpack(valText(rec.after)) orelse break :blk where;
+            var fb: [4]u8 = undefined;
+            var tb: [4]u8 = undefined;
+            break :blk std.fmt.bufPrint(buf, "{s} {s} > {s} \"{s}\"", .{
+                where,
+                scopeName(slotScope(was.kind, m.from), &fb),
+                scopeName(slotScope(was.kind, m.to), &tb),
+                if (was.at == m.from) was.name else now.name,
+            }) catch where;
         },
     };
 }
@@ -3315,12 +3365,43 @@ test "XII.4: an SW block op is one gesture, naming each phrase and the verb" {
     s.endGroup();
     var u = s.take(.{ .swm_pattern = 9 }, .redo) orelse s.take(.{ .swm_pattern = 9 }, .undo).?;
     try t.expectEqual(@as(usize, 2), u.what.things);
-    try t.expectEqualStrings("TRANSPOSED", verbOf(u.own().addr).?);
+    try t.expectEqualStrings("TRANSPOSED", verbOf(u.own()).?);
     var buf: [80]u8 = undefined;
     // 1-BASED, the phrase convention — and the VERB, because a snapshot
     // record stands for a whole gesture
     try t.expectEqualStrings("PHRASE 0A  BLOCK TRANSPOSED", describe(u.next().?.rec.*, &buf));
     try t.expectEqualStrings("PHRASE 05  BLOCK TRANSPOSED", describe(u.next().?.rec.*, &buf));
+}
+
+test "XXXIV.4: every part of a MOVE says so, and both slots say who went where" {
+    const gpa = t.allocator;
+    var blobs: [4][]u8 = undefined;
+    for (&blobs, [_]RackDel{
+        .{ .kind = .swm_inst, .at = 2, .name = "pad" },
+        .{ .kind = .swm_inst, .at = 2, .name = "kick" },
+        .{ .kind = .swm_inst, .at = 4, .name = "kick" },
+        .{ .kind = .swm_inst, .at = 4, .name = "pad" },
+    }) |*b, d| b.* = try d.pack(gpa);
+    defer for (blobs) |b| gpa.free(b);
+    const what = Addr{ .rack_move = .{ .from = 2, .to = 4 } };
+    const dusk = Scope{ .synth = .{ .bank = .dusk, .slot = 2 } };
+    const rows = [_]u8{0} ** 8;
+    for ([_]struct { ?Scope, Addr, Value, Value, []const u8 }{
+        .{ null, what, .{ .blob = blobs[0] }, .{ .blob = blobs[1] }, "MOVE W03 > W05 \"pad\"" },
+        .{ null, what, .{ .blob = blobs[2] }, .{ .blob = blobs[3] }, "MOVE W03 > W05 \"pad\"" },
+        .{ dusk, .synth_patch, .{ .byte = 0 }, .{ .byte = 31 }, "MOVE  K01 > K20" },
+        .{ .{ .synth = .{ .bank = .dust, .slot = 0 } }, .synth_patch, .{ .byte = 0 }, .{ .byte = 8 }, "MOVE  D01 > D09" },
+        .{ .{ .dusk = 0 }, .{ .du_field = 1 }, .{ .word = 1 }, .{ .word = 0x1F }, "MOVE  P01 > P1F" },
+        .{ .{ .it_instrument = 0 }, .ii_map_all, .{ .blob = &rows }, .{ .blob = &rows }, "MOVE  SAMPLE MAP" },
+        .{ .{ .swm_pattern = 4 }, .{ .sw_block = .{ .pat = 4, .op = .move } }, .{ .blob = &rows }, .{ .blob = &rows }, "PHRASE 05  MOVE" },
+    }) |c| {
+        const rec = Record{ .addr = c[1], .before = c[2], .after = c[3], .by = .move };
+        var buf: [96]u8 = undefined;
+        try t.expectEqualStrings(c[4], describeIn(c[0], rec, &buf));
+        try t.expectEqualStrings("MOVE", verbOf(&rec).?);
+    }
+    var nb: [16]u8 = undefined;
+    try t.expectEqualStrings("DUSK3", scopeName(dusk, &nb));
 }
 
 test "describe: an swm_pat_len blob pair reads as the two lengths" {

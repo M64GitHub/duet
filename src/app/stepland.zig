@@ -297,7 +297,7 @@ pub const Slots = struct {
 /// Does this module write the scope's records?
 pub fn owns(scope: undo.Scope) bool {
     return switch (scope) {
-        .it_pattern, .swm_pattern, .swi, .sample, .it_instrument, .dust, .dusk, .swm_chords => true,
+        .it_pattern, .swm_pattern, .swi, .sample, .it_instrument, .dust, .dusk, .synth, .swm_chords => true,
         else => false,
     };
 }
@@ -309,7 +309,7 @@ pub fn owns(scope: undo.Scope) bool {
 pub fn needsCycle(scope: undo.Scope, rec: *const undo.Record) bool {
     return switch (rec.addr) {
         .pat_len => rec.before.pat_geo.rows != rec.after.pat_geo.rows,
-        .rack_del, .rack_set, .rack_paste, .rack_import, .rack_dup, .rack_new, .pat_clear, .pat_block, .smp_data => true,
+        .rack_del, .rack_set, .rack_paste, .rack_import, .rack_dup, .rack_new, .rack_move, .synth_patch, .pat_clear, .pat_block, .smp_data => true,
         // XIV: a K##'s sample or frame length moves the frame memory's inputs
         .du_field => |f| scope == .dusk and f < @typeInfo(duskedit.Field).@"enum".fields.len and
             duskedit.structural(@enumFromInt(f)),
@@ -330,7 +330,7 @@ pub fn put(s: *Song, scope: undo.Scope, rec: *const undo.Record, dir: undo.Dir) 
             return true;
         },
         // everything that fills a slot has a slot on each side
-        .rack_set, .rack_paste, .rack_import, .rack_dup, .rack_new => {
+        .rack_set, .rack_paste, .rack_import, .rack_dup, .rack_new, .rack_move => {
             const d = undo.RackDel.unpack(v.blob) orelse return false;
             return putSlot(s, &d);
         },
@@ -419,6 +419,10 @@ pub fn put(s: *Song, scope: undo.Scope, rec: *const undo.Record, dir: undo.Dir) 
         .dusk => |i| {
             if (i >= duskm.PATCHES) return false;
             return putDusk(&s.dusk_bank[i], rec.addr, v);
+        },
+        .synth => |x| {
+            if (rec.addr != .synth_patch) return false;
+            (synthPatch(s, x.bank == .dusk, x.slot) orelse return false).* = v.byte;
         },
         .swm_chords => {
             if (rec.addr != .chords_all) return false;
@@ -726,6 +730,210 @@ pub fn clearSlot(gpa: std.mem.Allocator, s: *Song, store: *Store, kind: Kind, at
     return n;
 }
 
+// ---------------------------------------------------------------- MOVE TO
+
+/// MOVE TO (XXXIV.4): two slots change places, and what names one of them
+/// inside the song names the other: an I##'s map and a K##'s wavetable for a
+/// P##, the patch a synth slot plays for a D## and a K##. The patterns do only
+/// `with_patterns`. One gesture: the two slots, what follows them, each
+/// pattern. Graph torn down. An error = nothing has moved.
+pub fn moveSlot(gpa: std.mem.Allocator, s: *Song, store: *Store, kind: Kind, from: usize, to: usize, with_patterns: bool, run: u64) error{ OutOfMemory, BadSlot }!void {
+    if (from == to or @max(from, to) >= lastNumber(kind)) return error.BadSlot;
+    const x: u8 = @intCast(from + 1);
+    const y: u8 = @intCast(to + 1);
+
+    // ---- ALL THE MEMORY FIRST: from here on nothing can fail
+    const here = try packSlot(gpa, s, kind, from);
+    defer gpa.free(here);
+    const there = try packSlot(gpa, s, kind, to);
+    defer gpa.free(there);
+    const here_now = try packedAs(gpa, there, from);
+    defer gpa.free(here_now);
+    const there_now = try packedAs(gpa, here, to);
+    defer gpa.free(there_now);
+    var cells = std.ArrayList(NewCells){};
+    defer cells.deinit(gpa);
+    if (with_patterns) if (s.module) |m| {
+        try swappedCells(gpa, m, columnsOf(s, kind), x, y, &cells);
+    };
+
+    // ---- the two slots
+    switch (kind) {
+        .sample => std.mem.swap(itf.Sample, &s.module.?.samples[from], &s.module.?.samples[to]),
+        .instrument => std.mem.swap(itf.Instrument, &s.module.?.instruments[from], &s.module.?.instruments[to]),
+        .swi => {
+            std.mem.swap(swinst.SwInstrument, &s.swi_pool.insts[from], &s.swi_pool.insts[to]);
+            std.mem.swap([]const u8, &s.swi_pool.names[from], &s.swi_pool.names[to]);
+        },
+        .swm_inst => std.mem.swap(swinst.SwInstrument, &s.sw_module.?.instruments[from], &s.sw_module.?.instruments[to]),
+        .dust => std.mem.swap(dustm.Patch, &s.dust_bank[from], &s.dust_bank[to]),
+        .dusk => std.mem.swap(duskm.Patch, &s.dusk_bank[from], &s.dusk_bank[to]),
+    }
+    store.closeRun();
+    store.beginGesture(.move);
+    defer store.closeRun();
+    defer store.endGroup();
+    const what = undo.Addr{ .rack_move = .{ .from = @intCast(from), .to = @intCast(to) } };
+    store.push(undo.slotScope(kind, from), what, .{ .blob = here }, .{ .blob = here_now }, run);
+    store.push(undo.slotScope(kind, to), what, .{ .blob = there }, .{ .blob = there_now }, run);
+
+    // ---- what names them inside the song
+    switch (kind) {
+        .sample => {
+            for (s.module.?.instruments, 0..) |*ins, i| {
+                const map = ins.note_map;
+                for (&ins.note_map) |*e| e.sample = swapped(e.sample, x, y);
+                if (std.meta.eql(map, ins.note_map)) continue;
+                store.push(
+                    .{ .it_instrument = @intCast(i) },
+                    .ii_map_all,
+                    .{ .blob = std.mem.sliceAsBytes(map[0..]) },
+                    .{ .blob = std.mem.sliceAsBytes(ins.note_map[0..]) },
+                    run,
+                );
+            }
+            for (&s.dusk_bank, 0..) |*p, i| {
+                const old = p.sample;
+                p.sample = swapped(old, x, y);
+                if (p.sample == old) continue;
+                store.push(
+                    .{ .dusk = @intCast(i) },
+                    .{ .du_field = @intFromEnum(duskedit.Field.sample) },
+                    .{ .word = old },
+                    .{ .word = p.sample },
+                    run,
+                );
+            }
+        },
+        .dust, .dusk => for (0..@max(sidrig.MAX_DUST, sidrig.MAX_DUSK)) |i| {
+            if (!synthOn(s, kind == .dusk, i)) continue; // a parked one is in no file
+            const p = synthPatch(s, kind == .dusk, i).?;
+            const old = p.*;
+            p.* = swapped(old, x - 1, y - 1);
+            if (p.* == old) continue;
+            store.push(
+                .{ .synth = .{ .bank = if (kind == .dusk) .dusk else .dust, .slot = @intCast(i) } },
+                .synth_patch,
+                .{ .byte = old },
+                .{ .byte = p.* },
+                run,
+            );
+        },
+        else => {},
+    }
+
+    // ---- the patterns
+    for (cells.items) |c| _ = blockCells(s, store, c.pat, c.cells, .move, run);
+    if (with_patterns and kind == .swm_inst) for (s.sw_module.?.patterns, 0..) |*pat, p| {
+        if (!pat.live() or pat.len() > swmod.ROWS_CAP) continue;
+        var rows: [swmod.ROWS_CAP]swmod.Row = undefined;
+        for (pat.rows_data, rows[0..pat.len()]) |r, *new| {
+            new.* = r;
+            new.ins = swapped(r.ins, x, y);
+        }
+        _ = blockRows(s, store, p, rows[0..pat.len()], .move, run);
+    };
+}
+
+/// How far a list's numbers go in a cell: in a SID one $3F is legato, and
+/// from $40 on stand the small effects.
+pub fn lastNumber(kind: Kind) usize {
+    return if (kind == .swi or kind == .swm_inst) 0x3E else 0xFF;
+}
+
+fn swapped(v: u8, a: u8, b: u8) u8 {
+    return if (v == a) b else if (v == b) a else v;
+}
+
+/// The same package, for another slot.
+fn packedAs(gpa: std.mem.Allocator, blob: []const u8, at: usize) ![]u8 {
+    var d = undo.RackDel.unpack(blob).?;
+    d.at = @intCast(at);
+    return d.pack(gpa);
+}
+
+const NewCells = struct { pat: usize, cells: []itf.Cell };
+
+/// Every pattern where one of the two numbers stands on these columns, with a
+/// copy of its cells that has them swapped. The copies are the module's own: a
+/// pattern keeps the one it gets.
+fn swappedCells(gpa: std.mem.Allocator, m: *itf.Module, mask: u64, x: u8, y: u8, out: *std.ArrayList(NewCells)) !void {
+    for (m.patterns, 0..) |*pat, p| {
+        if (!pat.live()) continue;
+        for (pat.cells, 0..) |c, i| {
+            if ((c.ins == x or c.ins == y) and mask >> @intCast(i % itf.MAX_CHANNELS) & 1 != 0) break;
+        } else continue;
+        try out.ensureUnusedCapacity(gpa, 1);
+        const cells = try m.arena.allocator().dupe(itf.Cell, pat.cells);
+        for (cells, 0..) |*c, i| {
+            if (mask >> @intCast(i % itf.MAX_CHANNELS) & 1 != 0) c.ins = swapped(c.ins, x, y);
+        }
+        out.appendAssumeCapacity(.{ .pat = p, .cells = cells });
+    }
+}
+
+/// How many notes name a slot, and in how many patterns.
+pub const Notes = struct { n: usize = 0, patterns: usize = 0 };
+
+pub fn notesOf(s: *const Song, kind: Kind, at: usize) Notes {
+    var out = Notes{};
+    if (at >= lastNumber(kind)) return out;
+    const num: u8 = @intCast(at + 1);
+    if (kind == .swm_inst) {
+        for ((s.sw_module orelse return out).patterns) |*pat| {
+            if (!pat.live()) continue;
+            const before = out.n;
+            for (pat.rows_data) |r| out.n += @intFromBool(r.ins == num);
+            out.patterns += @intFromBool(out.n > before);
+        }
+        return out;
+    }
+    const mask = columnsOf(s, kind);
+    if (mask == 0) return out;
+    for (s.module.?.patterns) |*pat| {
+        if (!pat.live()) continue;
+        const before = out.n;
+        for (pat.cells, 0..) |c, i| out.n += @intFromBool(c.ins == num and mask >> @intCast(i % itf.MAX_CHANNELS) & 1 != 0);
+        out.patterns += @intFromBool(out.n > before);
+    }
+    return out;
+}
+
+/// What follows by itself when these two change places.
+pub const Follow = struct { ins: usize = 0, dusk: usize = 0, slots: usize = 0 };
+
+pub fn followOf(s: *Song, kind: Kind, a: usize, b: usize) Follow {
+    var out = Follow{};
+    switch (kind) {
+        .sample => {
+            for ((s.module orelse return out).instruments) |*ins| for (ins.note_map) |e| {
+                if (e.sample != a + 1 and e.sample != b + 1) continue;
+                out.ins += 1;
+                break;
+            };
+            for (&s.dusk_bank) |*p| out.dusk += @intFromBool(p.sample == a + 1 or p.sample == b + 1);
+        },
+        .dust, .dusk => for (0..@max(sidrig.MAX_DUST, sidrig.MAX_DUSK)) |i| {
+            if (!synthOn(s, kind == .dusk, i)) continue;
+            const p = synthPatch(s, kind == .dusk, i).?.*;
+            out.slots += @intFromBool(p == a or p == b);
+        },
+        else => {},
+    }
+    return out;
+}
+
+/// The patch a DUST or DUSK slot plays, 0-based.
+fn synthPatch(s: *Song, dusk: bool, slot: usize) ?*u8 {
+    if (dusk) return if (slot < sidrig.MAX_DUSK) &s.rig.dusk[slot].patch else null;
+    return if (slot < sidrig.MAX_DUST) &s.rig.dust[slot].patch else null;
+}
+
+fn synthOn(s: *const Song, dusk: bool, slot: usize) bool {
+    if (dusk) return slot < sidrig.MAX_DUSK and s.rig.dusk[slot].on;
+    return slot < sidrig.MAX_DUST and s.rig.dust[slot].on;
+}
+
 /// WHOSE NUMBER IS IT? The channels where the ins byte of a cell names a slot
 /// of this list. The PCM columns end where the rig says; past them stand the
 /// synths' columns and the chips', the parked ones' too, which keep their notes
@@ -806,16 +1014,18 @@ const t = std.testing;
 /// What the random test writes to: every kind of thing, a few of each, so that
 /// a gesture often meets a thing that has steps already.
 const THINGS = [_]undo.Scope{
-    .{ .swm_pattern = 0 },                    .{ .swm_pattern = 1 },                    .{ .swm_pattern = 5 },
-    .{ .swm_pattern = 9 },                    .{ .it_pattern = 0 },                     .{ .it_pattern = 1 },
-    .{ .it_pattern = 6 },                     .{ .sample = 0 },                         .{ .sample = 1 },
-    .{ .sample = 2 },                         .{ .it_instrument = 0 },                  .{ .it_instrument = 1 },
-    .{ .swi = .{ .bank = .swm, .idx = 0 } },  .{ .swi = .{ .bank = .swm, .idx = 1 } },  .{ .swi = .{ .bank = .swm, .idx = 2 } },
-    .{ .swi = .{ .bank = .pool, .idx = 0 } }, .{ .swi = .{ .bank = .pool, .idx = 1 } }, .{ .dust = 0 },
-    .{ .dust = 1 },                           .{ .dusk = 0 },                           .{ .dusk = 1 },
-    .swm_chords,
+    .{ .swm_pattern = 0 },                    .{ .swm_pattern = 1 },                       .{ .swm_pattern = 5 },
+    .{ .swm_pattern = 9 },                    .{ .it_pattern = 0 },                        .{ .it_pattern = 1 },
+    .{ .it_pattern = 6 },                     .{ .sample = 0 },                            .{ .sample = 1 },
+    .{ .sample = 2 },                         .{ .it_instrument = 0 },                     .{ .it_instrument = 1 },
+    .{ .swi = .{ .bank = .swm, .idx = 0 } },  .{ .swi = .{ .bank = .swm, .idx = 1 } },     .{ .swi = .{ .bank = .swm, .idx = 2 } },
+    .{ .swi = .{ .bank = .pool, .idx = 0 } }, .{ .swi = .{ .bank = .pool, .idx = 1 } },    .{ .dust = 0 },
+    .{ .dust = 1 },                           .{ .dusk = 0 },                              .{ .dusk = 1 },
+    .swm_chords,                              .{ .synth = .{ .bank = .dust, .slot = 0 } }, .{ .synth = .{ .bank = .dusk, .slot = 7 } },
 };
 const N = THINGS.len;
+/// ... of them the slots.
+const SLOTS = THINGS[7..21];
 
 fn thing(scope: undo.Scope) usize {
     for (THINGS, 0..) |x, i| if (std.meta.eql(x, scope)) return i;
@@ -871,6 +1081,7 @@ fn contentOf(s: *Song, scope: undo.Scope) u64 {
         .dust => |i| feed(&h, s.dust_bank[i]),
         .dusk => |i| feed(&h, s.dusk_bank[i]),
         .swm_chords => feed(&h, swland.chordsOf(s)),
+        .synth => |x| feed(&h, synthPatch(s, x.bank == .dusk, x.slot).?.*),
         else => unreachable,
     }
     return h.final();
@@ -898,6 +1109,8 @@ fn bed() !*Song {
     s.sw_module = try swmod.createTemplate(t.allocator, 1);
     var rig = s.rig;
     rig.chips[0] = .{ .model = .mos8580, .chans = .{ 60, 61, 62 } };
+    rig.dust[0].on = true;
+    rig.dusk[7] = .{ .on = true, .patch = 1 };
     s.setRig(rig);
     return s;
 }
@@ -1030,7 +1243,7 @@ const Model = struct {
         // the cursor stays for a second keystroke now and then
         const stays = m.below(4) == 0;
         if (!stays) store.closeRun();
-        const what = m.below(if (stays) 6 else 24);
+        const what = m.below(if (stays) 6 else 28);
         if (!stays) m.run = m.below(1 << 30);
         const run = m.run;
         switch (what) {
@@ -1069,7 +1282,7 @@ const Model = struct {
             10 => return lengthRows(s, store, PHRASES[m.below(4)], ([_]usize{ 8, 16, 32, 64 })[m.below(4)], run),
             11 => return clearUnplaced(s, store, run) > 0,
             12, 13 => { // CLEAR, and with its notes
-                const x = slotOf(THINGS[7 + m.below(N - 8)]).?;
+                const x = slotOf(SLOTS[m.below(SLOTS.len)]).?;
                 mod.flags.instruments = m.rnd.boolean(); // whose numbers the cells hold
                 defer mod.flags.instruments = false;
                 return clearSlot(t.allocator, s, store, x.kind, x.at, m.below(3) > 0, run) != null;
@@ -1148,6 +1361,21 @@ const Model = struct {
                     store.push(.{ .sample = @intCast(at) }, .{ .smp_field = @intFromEnum(f) }, .{ .word = smpedit.value(smp, f) }, .{ .word = v }, run);
                     smpedit.store(smp, f, v);
                 }
+            },
+            23, 24, 25 => { // MOVE TO, the patterns with it or not
+                const x = slotOf(SLOTS[m.below(SLOTS.len)]).?;
+                const n: usize = if (x.kind == .sample or x.kind == .swm_inst) 3 else 2;
+                const to = (x.at + 1 + m.below(n - 1)) % n;
+                mod.flags.instruments = m.rnd.boolean();
+                defer mod.flags.instruments = false;
+                try moveSlot(t.allocator, s, store, x.kind, x.at, to, m.rnd.boolean(), run);
+            },
+            26 => { // a K## that plays a sample, so that it follows one
+                const at = m.below(2);
+                const p = &s.dusk_bank[at];
+                const v: u8 = if (p.sample == 0) @intCast(1 + m.below(3)) else 0;
+                store.push(.{ .dusk = @intCast(at) }, .{ .du_field = @intFromEnum(duskedit.Field.sample) }, .{ .word = p.sample }, .{ .word = v }, run);
+                p.sample = v;
             },
             else => { // a knob of an I##, a D## or a K##
                 const at: u16 = @intCast(m.below(2));
@@ -1426,4 +1654,287 @@ test "s185c: CLEAR + NOTES takes the notes of its own list, on every column of i
             try t.expectEqual(@as(u8, if (gone) 0 else 5), m.patterns[0].cells[ch].ins);
         }
     }
+}
+
+/// A song where every list has something, and every kind of column says every
+/// number that matters: 2 and 5 (and 7, which nobody moves), and the three
+/// around where a SID number ends.
+fn moveBed() !*Song {
+    const s = try bed();
+    errdefer s.destroy();
+    var rig = s.rig;
+    rig.chips[1].chans = sidrig.homeChans(1); // parked: its notes stay S## notes
+    rig.dust[0].patch = 1;
+    rig.dust[2] = .{ .on = true, .patch = 4 };
+    rig.dust[3].patch = 1; // parked
+    rig.dusk[7].patch = 1;
+    s.setRig(rig);
+    const m = s.module.?;
+    const sm = s.sw_module.?;
+    if (!sm.materializePattern(0)) return error.OutOfMemory;
+    _ = try m.appendSampleAt(1, "two", "2.wav", 8000, 1, &.{ 1, 2 });
+    var ins = itf.blankInstrument();
+    ins.name = "ins2";
+    for (&ins.note_map, 0..) |*e, k| e.sample = ([_]u8{ 2, 5, 7 })[k % 3];
+    try m.setInstrument(1, ins);
+    var sw = swinst.defaultInstrument();
+    sw.name = "sw-two  ".*;
+    sm.instruments[1] = sw;
+    try s.swi_pool.set(s.gpa, 1, sw, "two.swi");
+    s.dust_bank[1].setName("DTWO");
+    s.dusk_bank[1].setName("KTWO");
+    s.dusk_bank[3].sample = 2;
+    s.dusk_bank[4].sample = 7;
+    for ([_]u8{ 2, 5, 7, 0x3E, 0x3F, 0x40, 0 }, 0..) |n, row| {
+        for (MOVE_COLS) |c| writeCell(&m.patterns[1], row, c, .{ .note = 60, .ins = n });
+        writeSwRow(&sm.patterns[0], row, .{ .note = 40, .ins = n });
+    }
+    return s;
+}
+
+const MOVE_COLS = [_]usize{ 0, sidrig.DUSK_BASE, sidrig.DUST_BASE, sidrig.homeChans(1)[0], 60 };
+
+/// All of it, the bytes of both files and what only a `.zon` holds.
+fn wholeOf(s: *Song) !u64 {
+    var h = std.hash.Wyhash.init(2);
+    const f = try files(s);
+    defer freeFiles(f);
+    for (f) |x| h.update(x);
+    for (s.swi_pool.insts, s.swi_pool.names) |x, n| {
+        feed(&h, x);
+        feed(&h, n);
+    }
+    for (s.dust_bank) |x| feed(&h, x);
+    for (s.dusk_bank) |x| feed(&h, x);
+    for (s.rig.dust) |x| feed(&h, x.patch);
+    for (s.rig.dusk) |x| feed(&h, x.patch);
+    for (s.module.?.instruments) |x| feed(&h, x);
+    return h.final();
+}
+
+test "XXXIV.4: MOVE TO on every list: what names the two follows, the patterns only when asked, and back is the same song" {
+    const Case = struct { kind: Kind, ins_mode: bool, col: ?usize };
+    for ([_]Case{
+        .{ .kind = .sample, .ins_mode = false, .col = 0 },
+        .{ .kind = .sample, .ins_mode = true, .col = null }, // the notes say I##
+        .{ .kind = .instrument, .ins_mode = true, .col = 0 },
+        .{ .kind = .swi, .ins_mode = false, .col = 60 },
+        .{ .kind = .swm_inst, .ins_mode = false, .col = null },
+        .{ .kind = .dust, .ins_mode = false, .col = sidrig.DUST_BASE },
+        .{ .kind = .dusk, .ins_mode = false, .col = sidrig.DUSK_BASE },
+    }) |c| for ([_]bool{ false, true }) |taken| for ([_]bool{ false, true }) |patterns| {
+        const s = try moveBed();
+        defer s.destroy();
+        const m = s.module.?;
+        m.flags.instruments = c.ins_mode;
+        const sm = s.sw_module.?;
+        var store = Store.init(t.allocator);
+        defer store.deinit();
+        if (taken) { // 05 holds something, too
+            _ = try m.appendSampleAt(4, "five", "5.wav", 9000, 1, &.{ 5, 6, 7 });
+            m.instruments[4].name = "ins5";
+            sm.instruments[4] = sm.instruments[1];
+            sm.instruments[4].data[9] ^= 0x55;
+            try s.swi_pool.set(s.gpa, 4, sm.instruments[4], "five.swi");
+            s.dust_bank[4].setName("DFIVE");
+            s.dusk_bank[4].setName("KFIVE");
+        }
+        const two = undo.slotScope(c.kind, 1);
+        const five = undo.slotScope(c.kind, 4);
+        const first = try wholeOf(s);
+        const was = [2]u64{ contentOf(s, two), contentOf(s, five) };
+        const cells = try t.allocator.dupe(itf.Cell, m.patterns[1].cells);
+        defer t.allocator.free(cells);
+
+        const says = notesOf(s, c.kind, 1);
+        const named: usize = if (c.col == null and c.kind != .swm_inst) 0 else if (c.kind == .swi) 2 else 1;
+        try t.expectEqual(Notes{ .n = named, .patterns = @min(named, 1) }, says);
+
+        try moveSlot(t.allocator, s, &store, c.kind, 1, 4, patterns, 1);
+        const moved = try wholeOf(s);
+        try t.expect(moved != first);
+        // the two changed places, whole
+        try t.expectEqual(was[1], contentOf(s, two));
+        try t.expectEqual(was[0], contentOf(s, five));
+        // the patterns: this list's columns when asked, no other cell, no other byte
+        for (cells, m.patterns[1].cells, 0..) |a, b, i| {
+            const ch = i % itf.MAX_CHANNELS;
+            const own = if (c.col) |col| ch == col or (c.kind == .swi and ch == sidrig.homeChans(1)[0]) else false;
+            var want = a;
+            if (patterns and own) want.ins = swapped(a.ins, 2, 5);
+            try t.expect(std.meta.eql(want, b));
+        }
+        for ([_]u8{ 2, 5, 7, 0x3E, 0x3F, 0x40, 0 }, 0..) |n, row| {
+            const want = if (patterns and c.kind == .swm_inst) swapped(n, 2, 5) else n;
+            try t.expectEqual(want, sm.patterns[0].rows_data[row].ins);
+        }
+        // inside the song, asked or not
+        for (m.instruments[if (c.kind == .instrument) 4 else 1].note_map, 0..) |e, k| {
+            const n = ([_]u8{ 2, 5, 7 })[k % 3];
+            try t.expectEqual(if (c.kind == .sample) swapped(n, 2, 5) else n, e.sample);
+        }
+        if (c.kind != .dusk) {
+            try t.expectEqual(@as(u8, if (c.kind == .sample) 5 else 2), s.dusk_bank[3].sample);
+            try t.expectEqual(@as(u8, 7), s.dusk_bank[4].sample);
+        }
+        const d = c.kind == .dust;
+        for ([_]u8{ if (d) 4 else 1, 0, if (d) 1 else 4, 1 }, s.rig.dust) |want, x| try t.expectEqual(want, x.patch); // the last is parked
+        try t.expectEqual(@as(u8, if (c.kind == .dusk) 4 else 1), s.rig.dusk[7].patch);
+        try t.expectEqual(@as(usize, switch (c.kind) {
+            .dust => 2,
+            .dusk => 1,
+            else => 0,
+        }), followOf(s, c.kind, 1, 4).slots);
+
+        // ^Z from either slot, ^Y, and moved back by hand
+        for ([_]undo.Scope{ two, five }) |at| {
+            const u = store.take(at, .undo).?;
+            try t.expect(u.what.whole);
+            try t.expectEqualStrings("MOVE", undo.verbOf(u.own()).?);
+            try t.expect(putAll(s, &store, u));
+            try t.expectEqual(first, try wholeOf(s));
+            try t.expect(store.isClean());
+            try t.expect(putAll(s, &store, store.take(at, .redo).?));
+            try t.expectEqual(moved, try wholeOf(s));
+        }
+        try moveSlot(t.allocator, s, &store, c.kind, 4, 1, patterns, 2);
+        try t.expectEqual(first, try wholeOf(s));
+    };
+}
+
+test "XXXIV.4: a SID number ends at $3E, a sample's does not; no slot past the end moves" {
+    const s = try moveBed();
+    defer s.destroy();
+    const m = s.module.?;
+    var store = Store.init(t.allocator);
+    defer store.deinit();
+    // a P## may stand on $3F and $40: they are numbers there, and legato on the SID columns
+    try moveSlot(t.allocator, s, &store, .sample, 0x3E, 0x3F, true, 1);
+    try t.expectEqual(@as(u8, 0x40), m.patterns[1].at(4, 0).ins);
+    try t.expectEqual(@as(u8, 0x3F), m.patterns[1].at(5, 0).ins);
+    try t.expectEqual(@as(u8, 0x3F), m.patterns[1].at(4, 60).ins);
+    try t.expectEqual(@as(u8, 0x3F), s.sw_module.?.patterns[0].rows_data[4].ins);
+    const now = try wholeOf(s);
+    for ([_]struct { Kind, usize, usize }{
+        .{ .swi, 0, 36 },   .{ .swi, 0x3E, 0 }, .{ .swm_inst, 0, 36 }, .{ .swm_inst, 1, 0x3F },
+        .{ .dust, 0, 32 },  .{ .dusk, 40, 0 },  .{ .sample, 0, 255 },  .{ .instrument, 255, 0 },
+        .{ .sample, 3, 3 },
+    }) |c| {
+        const n = store.edits;
+        try t.expectError(error.BadSlot, moveSlot(t.allocator, s, &store, c[0], c[1], c[2], true, 1));
+        try t.expectEqual(n, store.edits);
+    }
+    try t.expectEqual(now, try wholeOf(s));
+}
+
+test "XXXIV.4: a foreign module's bank can be longer than the numbers: no move onto legato" {
+    const s = try moveBed();
+    defer s.destroy();
+    const sm = s.sw_module.?;
+    const long = try swmod.allocInstBank(sm.allocator, 1, 70);
+    @memcpy(long[0..sm.instruments.len], sm.instruments);
+    sm.allocator.free(sm.instruments);
+    sm.instruments = long;
+    var store = Store.init(t.allocator);
+    defer store.deinit();
+    const first = try wholeOf(s);
+    try t.expectError(error.BadSlot, moveSlot(t.allocator, s, &store, .swm_inst, 1, 0x3E, true, 1)); // W3F
+    try t.expectError(error.BadSlot, moveSlot(t.allocator, s, &store, .swm_inst, 0x40, 1, true, 1));
+    try t.expectEqual(Notes{}, notesOf(s, .swm_inst, 0x3E)); // a $3F on a row names nobody
+    try t.expectEqual(first, try wholeOf(s));
+    try moveSlot(t.allocator, s, &store, .swm_inst, 1, 0x3D, true, 1); // W3E is the last one
+    for ([_]u8{ 0x3E, 5, 7, 2, 0x3F, 0x40, 0 }, 0..) |want, row|
+        try t.expectEqual(want, sm.patterns[0].rows_data[row].ins);
+}
+
+test "XXXIV.4: no memory: nothing has moved, and there is no step" {
+    for ([_]Kind{ .sample, .instrument, .swi, .swm_inst, .dust, .dusk }) |kind| {
+        var done = false;
+        for (0..64) |k| {
+            const s = try moveBed();
+            defer s.destroy();
+            s.module.?.flags.instruments = kind == .instrument;
+            const first = try wholeOf(s);
+            var store = Store.init(t.allocator);
+            defer store.deinit();
+            // the module's arena fails with it: that is where the new cells come from
+            var fail = std.testing.FailingAllocator.init(t.allocator, .{ .fail_index = k });
+            const arena = &s.module.?.arena;
+            const own = arena.child_allocator;
+            arena.child_allocator = fail.allocator();
+            defer arena.child_allocator = own;
+            moveSlot(fail.allocator(), s, &store, kind, 1, 4, true, 1) catch |err| {
+                try t.expectEqual(error.OutOfMemory, err);
+                try t.expectEqual(first, try wholeOf(s));
+                try t.expectEqual(@as(u64, 0), store.edits);
+                continue;
+            };
+            try t.expect(k >= 4); // the four packages, and the cells
+            done = true;
+            break;
+        }
+        try t.expect(done);
+    }
+}
+
+test "XXXIV.4: a P## that goes back alone: its I## stays on the number until its own part is taken" {
+    const s = try moveBed();
+    defer s.destroy();
+    const m = s.module.?;
+    m.flags.instruments = true;
+    _ = try m.appendSampleAt(4, "five", "5.wav", 9000, 1, &.{ 5, 6, 7 });
+    const first = try wholeOf(s);
+    var store = Store.init(t.allocator);
+    defer store.deinit();
+    const p2 = undo.Scope{ .sample = 1 };
+    const p5 = undo.Scope{ .sample = 4 };
+    const ins2 = undo.Scope{ .it_instrument = 1 };
+    const k4 = undo.Scope{ .dusk = 3 };
+    try moveSlot(t.allocator, s, &store, .sample, 1, 4, false, 1);
+    // P02 gets a newer step
+    store.push(p2, .{ .smp_field = @intFromEnum(smpedit.Field.c5speed) }, .{ .word = m.samples[1].c5speed }, .{ .word = 5000 }, 2);
+    smpedit.store(&m.samples[1], .c5speed, 5000);
+    store.closeRun();
+
+    const u = store.take(p5, .undo).?;
+    try t.expect(!u.what.whole);
+    try t.expectEqual(undo.Hold{ .scope = p2, .why = .covered }, u.what.hold.?);
+    try t.expect(putAll(s, &store, u));
+    // "five" stands in both, "two" in neither, and I02 still says 05
+    try t.expectEqualStrings("five", m.samples[4].name);
+    try t.expectEqualStrings("five", m.samples[1].name);
+    try t.expectEqual(@as(u8, 5), m.instruments[1].note_map[0].sample);
+    try t.expectEqual(@as(u8, 5), s.dusk_bank[3].sample);
+    // P02: its own step, then its part: "two" is back, and I02 does not play it yet
+    for (0..2) |_| try t.expect(putAll(s, &store, store.take(p2, .undo).?));
+    try t.expectEqualStrings("two", m.samples[1].name);
+    try t.expectEqual(@as(u8, 5), m.instruments[1].note_map[0].sample);
+    // ... until ^Z on I02 and on K04 take theirs
+    for ([_]undo.Scope{ ins2, k4 }) |at| {
+        const x = store.take(at, .undo).?;
+        try t.expect(!x.what.whole);
+        try t.expectEqualStrings("MOVE", undo.verbOf(x.own()).?);
+        try t.expect(putAll(s, &store, x));
+    }
+    try t.expectEqual(first, try wholeOf(s));
+}
+
+test "XXXIV.4: two moves one after the other, undone in any order the lines allow: the synth slot is back on its patch" {
+    // DUST1 plays D02: D02 > D05, then D05 > D07, and D01 > D09 beside it
+    const s = try moveBed();
+    defer s.destroy();
+    const first = try wholeOf(s);
+    var store = Store.init(t.allocator);
+    defer store.deinit();
+    try moveSlot(t.allocator, s, &store, .dust, 1, 4, false, 1);
+    try moveSlot(t.allocator, s, &store, .dust, 4, 6, false, 1);
+    try moveSlot(t.allocator, s, &store, .dust, 0, 8, false, 1);
+    try t.expectEqual(@as(u8, 6), s.rig.dust[0].patch);
+    const slot = undo.Scope{ .synth = .{ .bank = .dust, .slot = 0 } };
+    // D02's part first, alone; then whatever each line has
+    try t.expect(!store.next(.{ .dust = 1 }, .undo).?.whole);
+    for ([_]undo.Scope{ .{ .dust = 1 }, .{ .dust = 6 }, slot, .{ .dust = 4 }, .{ .dust = 8 }, .{ .synth = .{ .bank = .dust, .slot = 2 } } }) |at|
+        while (store.take(at, .undo)) |u| try t.expect(putAll(s, &store, u));
+    try t.expectEqual(first, try wholeOf(s));
+    try t.expect(store.isClean());
 }

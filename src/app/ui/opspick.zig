@@ -89,6 +89,7 @@ pub const Slot = enum {
     import,
     import_all,
     duplicate,
+    move,
     load,
     save,
     clear,
@@ -279,6 +280,7 @@ pub const SLOT_ROWS = [_]Entry{
     .{ .op = .{ .slot = .import }, .name = "IMPORT...", .desc = "pick parts out of another file, one at a time" },
     .{ .op = .{ .slot = .import_all }, .on = SW, .name = "IMPORT ALL...", .desc = "every instrument of another tune, on its own number if free" },
     .{ .op = .{ .slot = .duplicate }, .name = "DUPLICATE", .key = "^D", .desc = "a second one of it in an empty slot" },
+    .{ .op = .{ .slot = .move }, .name = "MOVE TO...", .desc = "another number for it - it swaps places with what is there" },
     .{ .op = .{ .slot = .load }, .on = Lists.initOne(.sample), .name = "LOAD .WAV...", .desc = "a sound file into THIS slot" },
     .{ .op = .{ .slot = .load }, .on = SW, .name = "LOAD .SWI...", .desc = "an instrument file into THIS slot" },
     .{ .op = .{ .slot = .save }, .on = Lists.initOne(.sample), .name = "SAVE AS .WAV", .act = .export_sample, .desc = "this sample as a file, beside the song" },
@@ -582,12 +584,12 @@ fn offered(on: List, part: ?Part, out: *[SLOT_ROWS.len]Slot) []const Slot {
 
 test "XXXIV.2: which rows each instrument list offers, in the trial's order" {
     var b: [SLOT_ROWS.len]Slot = undefined;
-    const sw = [_]Slot{ .copy, .paste, .history, .import, .import_all, .duplicate, .load, .save, .clear, .clear_notes, .sheet, .osc };
+    const sw = [_]Slot{ .copy, .paste, .history, .import, .import_all, .duplicate, .move, .load, .save, .clear, .clear_notes, .sheet, .osc };
     try t.expectEqualSlices(Slot, &sw, offered(.swi, null, &b));
     try t.expectEqualSlices(Slot, &sw, offered(.swm_inst, null, &b));
-    try t.expectEqualSlices(Slot, &.{ .copy, .paste, .history, .edit, .import, .duplicate, .load, .save, .clear, .clear_notes, .sheet, .osc }, offered(.sample, null, &b));
-    try t.expectEqualSlices(Slot, &.{ .copy, .paste, .history, .new_ins, .import, .duplicate, .clear, .clear_notes, .sheet, .osc }, offered(.instrument, null, &b));
-    const synth = [_]Slot{ .copy, .paste, .history, .import, .duplicate, .clear, .clear_notes, .sheet, .osc };
+    try t.expectEqualSlices(Slot, &.{ .copy, .paste, .history, .edit, .import, .duplicate, .move, .load, .save, .clear, .clear_notes, .sheet, .osc }, offered(.sample, null, &b));
+    try t.expectEqualSlices(Slot, &.{ .copy, .paste, .history, .new_ins, .import, .duplicate, .move, .clear, .clear_notes, .sheet, .osc }, offered(.instrument, null, &b));
+    const synth = [_]Slot{ .copy, .paste, .history, .import, .duplicate, .move, .clear, .clear_notes, .sheet, .osc };
     try t.expectEqualSlices(Slot, &synth, offered(.dust, null, &b));
     try t.expectEqualSlices(Slot, &synth, offered(.dusk, null, &b));
 
@@ -610,8 +612,8 @@ test "XXXIV.3c: in a table its own COPY and PASTE stand first, with the keys" {
     var b: [SLOT_ROWS.len]Slot = undefined;
     for ([_]List{ .swi, .swm_inst }) |l| for (std.enums.values(Part)) |p| {
         try t.expectEqualSlices(Slot, &.{
-            .part_copy, .part_paste, .history, .copy,        .paste, .import, .import_all, .duplicate,
-            .load,      .save,       .clear,   .clear_notes, .sheet, .osc,
+            .part_copy, .part_paste, .history, .copy,  .paste,       .import, .import_all, .duplicate,
+            .move,      .load,       .save,    .clear, .clear_notes, .sheet,  .osc,
         }, offered(l, p, &b));
         const st = State{ .on = l, .part = p };
         try t.expect(st.count() + 5 <= 22); // whole in an 80x24 window

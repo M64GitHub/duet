@@ -97,6 +97,7 @@ const sheetview = @import("ui/sheetview.zig"); // XXXI THE WAV SHEET
 const sheetedit = @import("ui/sheetedit.zig");
 const pcmedit = @import("ui/pcmedit.zig");
 const question = @import("ui/question.zig");
+const slotmove = @import("ui/slotmove.zig"); // XXXIV.4 MOVE TO ...
 const rescue = @import("rescue.zig"); // XXXIV.2g THE RESCUE COPY
 const rescueask = @import("ui/rescueask.zig"); // ... and the offer to open it
 const pcmview = @import("ui/pcmview.zig");
@@ -8668,6 +8669,7 @@ fn slotOpsRun(
         .import => return dlg.openFor(.import, st.fileMode(), st.synthArms(), cfg),
         .import_all => return dlg.openForWhole(cfg),
         .duplicate => return slotDuplicate(allocator, sess, st, audio_ok),
+        .move => return moveOpen(sess, st),
         .edit => .edit,
         .load => .load,
         .save => .save,
@@ -13998,6 +14000,127 @@ fn slotDest(sess: *const Session, st: *const hud.State, sec: hud.RackSec) ?usize
     return if (off < st.secSlots(sec)) off else null;
 }
 
+// ========================================================== MOVE TO ...
+// (XXXIV.4) `^P` on an instrument: it gets another number, and what stands
+// there takes its place. ui/slotmove.zig is the popup, `stepland.moveSlot`
+// what it does to the song; here is what stands where, and the
+// device-stopped cycle around it.
+
+fn moveOpen(sess: *const Session, st: *hud.State) void {
+    const h = insSlotHere(sess, st) orelse return;
+    var b: [4]u8 = undefined;
+    const slots: usize = switch (h.kind) {
+        .sample => sess.song.module.?.samples.len,
+        .instrument => sess.song.module.?.instruments.len,
+        .swi => sess.song.swi_pool.insts.len,
+        .swm_inst => sess.song.sw_module.?.instruments.len,
+        .dust => dustm.PATCHES,
+        .dusk => duskm.PATCHES,
+    };
+    const last = @min(slots, stepland.lastNumber(h.kind));
+    if (h.idx >= last) return st.setStatus("MOVE: no note can name this slot");
+    // a P## in a song with instruments: the patterns say I##, never P##
+    const in_patterns = h.kind != .sample or !sess.song.module.?.flags.instruments;
+    st.move = .init(h.text(&b)[0], @intCast(h.idx + 1), @intCast(last), in_patterns, st.frame_no);
+}
+
+/// What the popup says of the number that stands in it, once for each.
+fn moveLook(sess: *Session, st: *hud.State) void {
+    const m = if (st.move) |*x| x else return;
+    if (m.looked == m.to and m.to != 0) return;
+    const h = insSlotHere(sess, st) orelse return;
+    m.looked = m.to;
+    m.look = .{ .name = slotLabel(sess, h) };
+    if (!m.ok()) return;
+    var there = h;
+    there.idx = m.to - 1;
+    m.look.there = slotLabel(sess, there);
+    m.look.there_blank = slotIsBlank(sess, there);
+    if (m.in_patterns) {
+        m.look.out = stepland.notesOf(sess.song, h.kind, h.idx);
+        m.look.in = stepland.notesOf(sess.song, h.kind, there.idx);
+    }
+    m.look.follow = stepland.followOf(sess.song, h.kind, h.idx, there.idx);
+}
+
+fn slotLabel(sess: *const Session, s: InsSlot) []const u8 {
+    return std.mem.trim(u8, clipSlotName(sess, s), " \x00");
+}
+
+/// ENTER in the popup. The hand goes with the instrument: the cursor stands on
+/// it at its new number, in the list or in its editor, and the next note says
+/// that number.
+fn moveApply(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, audio_ok: *bool) void {
+    moveLook(sess, st);
+    const m = st.move orelse return;
+    st.move = null;
+    const h = insSlotHere(sess, st) orelse return;
+    var there = h;
+    there.idx = m.to - 1;
+    const synth = h.kind == .dust or h.kind == .dusk;
+    const f = m.look.follow;
+    const named = f.ins + f.dusk + f.slots > 0 or (m.patterns and m.look.out.n + m.look.in.n > 0);
+    if (slotIsBlank(sess, h) and m.look.there_blank and !named) return st.setStatus(if (synth)
+        "MOVE: both hold the default patch - nothing to move"
+    else
+        "MOVE: both slots are empty - nothing to move");
+    // the receipt's names, before they change places, too
+    var fb: [2][32]u8 = undefined;
+    const nm = fb[0][0..@min(m.look.name.len, 20)];
+    @memcpy(nm, m.look.name[0..nm.len]);
+    const other = fb[1][0..@min(m.look.there.len, 20)];
+    @memcpy(other, m.look.there[0..other.len]);
+
+    sess.eng.stop();
+    if (audio_ok.*) audio.stop();
+    sess.eng.teardown();
+    const done = stepland.moveSlot(allocator, sess.song, &sess.undo, h.kind, h.idx, there.idx, m.patterns, undoRun(st));
+    graphBuild(sess);
+    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
+        audio_ok.* = false;
+    };
+    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+    syncRackMirrors(sess, st);
+    syncRigToState(st, sess); // a synth slot's own patch
+    done catch |err| return st.setStatusImportant(if (err == error.OutOfMemory)
+        "MOVE: out of memory - nothing has moved"
+    else
+        "MOVE: no such slot - nothing has moved");
+    if (h.kind == .swm_inst) sess.swm_dirty = true;
+    st.dirty = true;
+    st.selectSlot(st.ins_sel - h.idx + there.idx);
+    st.noteInsSelection();
+    st.chord_seed_sel = st.ins_sel; // the same instrument: its chord stays up
+    insTextRefocus(sess, st);
+
+    var buf: [200]u8 = undefined;
+    var ob: [4]u8 = undefined;
+    var tb: [4]u8 = undefined;
+    const was = h.text(&ob);
+    const now = there.text(&tb);
+    const notes: []const u8 = if (!m.in_patterns)
+        "its I## and K## follow"
+    else if (m.patterns)
+        "the patterns went with it"
+    else
+        "the patterns stay";
+    // the roads an S## comes in by say it, and so does the chip that costs slots
+    if (h.kind == .swi and poolOverCap(sess)) {
+        const chips = exportChipCount(sess.song.rig);
+        return st.setStatusImportant(std.fmt.bufPrint(&buf, "{s} is {s} now, {s} - pool is {d}, over a {d}SID SID-Wizard's cap of {d}: EXPORT WILL REFUSE", .{
+            was, now, notes, sess.song.swi_pool.count(), chips, swexport.instCap(chips),
+        }) catch "MOVED - the pool is over the export cap");
+    }
+    // two sentences of one shape: this is that now, and that is this
+    const back: [2][]const u8 = if (!m.look.there_blank)
+        .{ if (other.len > 0) other else "the other one", was }
+    else
+        .{ was, if (synth) "the default patch" else "empty" };
+    st.setStatus(std.fmt.bufPrint(&buf, "{s}{s}{s} is {s} now, {s} is {s} - {s} - ^Z takes it back", .{
+        was, @as([]const u8, if (nm.len > 0) " " else ""), nm, now, back[0], back[1], notes,
+    }) catch "MOVED - ^Z takes it back");
+}
+
 /// THE SLOT'S VERBS, fired from the detail pane's own button row
 /// (VIII.3b, m64: *"the user chooses a sample by number and THERE can
 /// do: CLEAR, LOAD SAMPLE, SAVE"*). ONE road for all four slot kinds,
@@ -14828,6 +14951,14 @@ fn undoScope(st: *const hud.State) ?undo.Scope {
         // the SAME target: sends and units are room knobs, and a
         // second scope would split one console across two histories.
         .mixer, .mixer_fx => return .mixer,
+        // XXXIV.4: a DUST or DUSK row, the patch that slot plays
+        .project => {
+            if (st.proj_form.widgets.len == 0) return null;
+            const id = st.proj_form.focused().id;
+            if (projview.widSyn(id)) |i| return .{ .synth = .{ .bank = .dust, .slot = @intCast(i) } };
+            if (projview.widDusk(id)) |i| return .{ .synth = .{ .bank = .dusk, .slot = @intCast(i) } };
+            return null;
+        },
         else => return null,
     }
 }
@@ -15358,7 +15489,8 @@ fn undoStep(
             std.fmt.bufPrint(&buf, "nothing to {s} in {s}", .{ verb, here }) catch "nothing to undo");
         return;
     };
-    const addr = step.own().addr;
+    const own = step.own();
+    const addr = own.addr;
     // no dirty flags here (II.4): the store knows where the save stood,
     // and setting the sticky would keep the `*` lit on the very undo
     // that walks back to it
@@ -15375,7 +15507,7 @@ fn undoStep(
         return;
     }
     const name = undo.scopeName(scope, &nbuf);
-    const did = undo.verbOf(addr) orelse hud.undoWhereIn(scope, addr, &abuf);
+    const did = undo.verbOf(own) orelse hud.undoWhereIn(scope, addr, &abuf);
     if (!step.what.whole) {
         var hbuf: [64]u8 = undefined;
         st.setStatusImportant(std.fmt.bufPrint(&buf, "{s} {s} in {s} only - {s}", .{
@@ -15445,7 +15577,9 @@ fn applyUndoTake(sess: *Session, st: *hud.State, audio_ok: *bool, step: undo.Tak
     }
     var cycle = false;
     var rows = false;
+    var rig = false;
     while (it.next()) |x| {
+        if (x.scope == .synth) rig = true;
         if (stepland.needsCycle(x.scope, x.rec)) cycle = true;
         if (x.scope == .it_pattern or x.scope == .swm_pattern) rows = true;
         if (x.scope == .swm_pattern or (x.scope == .swi and x.scope.swi.bank == .swm)) sess.swm_dirty = true;
@@ -15465,6 +15599,8 @@ fn applyUndoTake(sess: *Session, st: *hud.State, audio_ok: *bool, step: undo.Tak
         st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
         syncRackMirrors(sess, st);
     }
+    if (rig) syncRigToState(st, sess);
+    const at = if (ok) undoHand(sess, st, step) else step.scope;
     // what is under the cursor may have changed, whichever part did it
     if (rows) syncPattern(st);
     if (st.page() == .instruments) insTextRefocus(sess, st);
@@ -15472,8 +15608,44 @@ fn applyUndoTake(sess: *Session, st: *hud.State, audio_ok: *bool, step: undo.Tak
     st.chord_ed.row = @min(st.chord_ed.row, cv.entries.len);
     if (!ok) return false; // a line is gone, and the step with it
     it = step;
-    while (it.next()) |x| if (std.meta.eql(x.scope, step.scope)) undoFollow(sess, st, x.scope, x.rec);
+    while (it.next()) |x| if (std.meta.eql(x.scope, step.scope)) undoFollow(sess, st, at, x.rec);
     return true;
+}
+
+/// A MOVE taken back or done again, whole: the hand goes with the instrument,
+/// from the number it leaves to the one it gets, as it did when it was moved.
+/// The thing the cursor follows then: that slot, when a slot was asked.
+fn undoHand(sess: *const Session, st: *hud.State, step: undo.Take) undo.Scope {
+    if (!step.what.whole) return step.scope;
+    var it = step;
+    const m, const kind = while (it.next()) |x| {
+        if (x.rec.addr != .rack_move) continue;
+        break .{ x.rec.addr.rack_move, undo.RackDel.unpack(x.rec.before.blob).?.kind };
+    } else return step.scope;
+    const left = undo.slotScope(kind, if (step.dir == .undo) m.to else m.from);
+    const now = undo.slotScope(kind, if (step.dir == .undo) m.from else m.to);
+    if (rackIndex(sess, st, left)) |l| if (rackIndex(sess, st, now)) |n| {
+        if (st.ins_sel == l) {
+            st.selectSlot(n);
+            st.chord_seed_sel = n;
+        }
+        for ([_]*?usize{ &st.last_pcm_sel, &st.last_sid_sel, &st.last_swm_sel }) |sel| if (sel.* == l) {
+            sel.* = n;
+        };
+    };
+    return if (step.own().addr == .rack_move) now else step.scope;
+}
+
+/// Where a slot stands in the rack; null = its list is not there.
+fn rackIndex(sess: *const Session, st: *const hud.State, scope: undo.Scope) ?usize {
+    return switch (scope) {
+        .sample => |i| st.itInsCount() + i,
+        .it_instrument => |i| i,
+        .swi => |x| st.sidBase() + x.idx + if (x.bank == .swm) sess.song.swi_pool.insts.len else 0,
+        .dust => |i| if (st.secExists(.dust)) st.secBase(.dust) + i else null,
+        .dusk => |i| if (st.secExists(.dusk)) st.secBase(.dusk) + i else null,
+        else => null,
+    };
 }
 
 /// THE CURSOR GOES TO WHAT CAME BACK, inside the thing the hand is on: an undo
@@ -15481,19 +15653,12 @@ fn applyUndoTake(sess: *Session, st: *hud.State, audio_ok: *bool, step: undo.Tak
 /// move no cursor.
 fn undoFollow(sess: *Session, st: *hud.State, scope: undo.Scope, rec: *const undo.Record) void {
     switch (rec.addr) {
-        .rack_del, .rack_set, .rack_paste, .rack_import, .rack_dup, .rack_new => {
+        .rack_del, .rack_set, .rack_paste, .rack_import, .rack_dup, .rack_new, .rack_move => {
             // inside the editor it stays there, unless the slot is empty now
             const here = insSlotHere(sess, st);
             if (st.ins_focus == .editor and here != null and std.meta.eql(here.?.scope(), scope) and
                 !slotIsBlank(sess, here.?)) return;
-            switch (scope) {
-                .sample => |i| st.selectSlot(st.itInsCount() + i),
-                .it_instrument => |i| st.selectSlot(i),
-                .swi => |x| st.selectSlot(st.sidBase() + x.idx + if (x.bank == .swm) sess.song.swi_pool.insts.len else 0),
-                .dust => |i| if (st.secExists(.dust)) st.selectSlot(st.secBase(.dust) + i),
-                .dusk => |i| if (st.secExists(.dusk)) st.selectSlot(st.secBase(.dusk) + i),
-                else => {},
-            }
+            if (rackIndex(sess, st, scope)) |i| st.selectSlot(i);
             st.text_edit = false;
             st.ins_focus = .rack;
             st.last_pcm_sel = null;
@@ -15669,6 +15834,9 @@ fn undoTravel(
         parts += @intFromBool(!step.what.whole);
         if (!applyUndoTake(sess, st, audio_ok, step)) return st.setStatusImportant("travel: out of memory - a part was not written");
     }
+    // a MOVE on the way took the cursor to the instrument's other number: the
+    // list that is up stays this line's
+    if (st.page() == .instruments) if (rackIndex(sess, st, scope)) |i| st.selectSlot(i);
     var buf: [96]u8 = undefined;
     var nbuf: [32]u8 = undefined;
     if (held) {
@@ -15791,7 +15959,7 @@ fn syncUndoView(sess: *Session, st: *hud.State) void {
             const v = sess.undo.view(at);
             var lbuf: [32]u8 = undefined;
             const text = std.fmt.bufPrint(&st.undo_list_buf, "{s} {s}", .{
-                undo.scopeName(at, &lbuf), undo.verbOf(v.recs[v.cursor - 1].addr) orelse "",
+                undo.scopeName(at, &lbuf), undo.verbOf(&v.recs[v.cursor - 1]) orelse "",
             }) catch "";
             st.undo_list_len = text.len;
         }
@@ -22709,6 +22877,13 @@ fn runSession(
                         if (act == .save_as_duet) openSaveAsDuet(sess, &dlg, &cfg);
                         continue;
                     }
+                    // MOVE TO ... (XXXIV.4): only the arrows may be held
+                    if (st.move) |*m| {
+                        const fk = movyToFormKey(k) orelse continue;
+                        if (k.event == .Release or (k.event == .Repeat and fk != .up and fk != .down and fk != .adjust)) continue;
+                        if (m.key(fk, st.frame_no) != null) st.move = null;
+                        continue;
+                    }
                     // THE SAVE REPORT (VIII.5): modal, and FIRST — it
                     // arrives on top of whatever the save was pressed
                     // from, so the keys under it must stay covered.
@@ -24448,6 +24623,13 @@ fn runSession(
             if (st.page() == .instruments) pageTransitions(sess, &st, .pattern);
         };
 
+        if (st.ask == null and st.offerUp() == null) if (st.move) |*m| if (m.tick(st.frame_no) != null) {
+            moveApply(allocator, sess, &st, &audio_ok);
+            player_inst = sess.eng.player;
+            sw_player = sess.eng.sw_player;
+        };
+        moveLook(sess, &st);
+
         // an audition that found every preview slot busy retries while
         // the cut fades the previous one out (a couple of ticks)
         if (aud.pending)
@@ -25356,6 +25538,7 @@ fn runSession(
             );
         }
         for ([_]?question.Question.Rect{
+            if (st.move) |*m| m.rect(cols, rows) else null,
             if (st.note) |*n| n.rect(cols, rows) else null,
             if (st.offerUp()) |o| o.rect(cols, rows) else null,
             if (st.ask) |*q| q.rect(cols, rows) else null,
@@ -25386,6 +25569,7 @@ fn runSession(
             dlg.draw(&canvas, &st);
         }
         canvas_mod.keys_grounds = .{ null, null };
+        if (st.move) |*m| m.draw(&canvas);
         if (st.note) |*n| n.draw(&canvas);
         if (st.offerUp()) |o| o.draw(&canvas);
         if (st.ask) |*q| q.draw(&canvas);
