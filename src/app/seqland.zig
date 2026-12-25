@@ -105,10 +105,12 @@ pub fn decide(seq: []const u8, pos: usize, act: seqedit.Action, out: *[CAP]u8) V
             new = swmod.encodeEntry(e, &enc);
         },
         .insert => |e| new = swmod.encodeEntry(e, &enc),
-        .insert_after => |e| {
+        // AFTER the entry, both of them: a jump to it keeps meaning it, so
+        // the loop plays the new one too
+        .insert_after, .repeat => |e| {
             at += @min(s.len, seq.len - s.at);
             new = swmod.encodeEntry(e, &enc);
-            cursor_to = row + 1;
+            if (act == .insert_after) cursor_to = row + 1;
         },
         .delete => old_len = s.len,
         else => return .nothing,
@@ -470,7 +472,18 @@ test "XXXIV.2b: a loop to the row plays both, before it stays, after it follows"
         defer b.deinit();
         _ = b.row(1);
         try b.lists(&.{&.{ 1, 2, 2, 3, 0xFF, j[1] }});
+        // ... and so does `n`, on its own track (m64, s185)
+        try t_.expect(b.walk(0, .undo) == .step);
+        try b.key(0, 1, .insert);
+        try b.lists(&.{ &.{ 1, 2, 2, 3, 0xFF, j[1] }, &.{ 5, 0xFE }, &.{ 6, 0xFE } });
+        try t_.expect(b.walk(0, .undo) == .step);
+        try b.lists(&.{&.{ 1, 2, 3, 0xFF, j[0] }});
     }
+    // the case he met: the top row of a tune that loops as a whole
+    var b = try Bench.init(1, &.{ &.{ 1, 2, 0xFF, 0 }, &.{ 5, 0xFE }, &.{ 6, 0xFE } });
+    defer b.deinit();
+    for (0..2) |_| try b.key(0, 0, .insert);
+    try b.lists(&.{&.{ 1, 1, 1, 2, 0xFF, 0 }});
 }
 
 /// A list as entries, each jump by the ROW it means: what a repeat does to it
@@ -531,6 +544,11 @@ test "XXXIV.2b: every row of every tune in the gallery, against a model of its o
                     var again = m.items[row];
                     _ = &again;
                     try m.insert(a, row + 1, again);
+                    // `n` on this track alone is the same edit, and the cursor stays
+                    var out: [CAP]u8 = undefined;
+                    const n = decide(seq, row, seqedit.key(seq, row, .{ .n_entries = swmod.seqLen(seq) }, .insert), &out);
+                    try t_.expectEqualSlices(u8, p.bufs[t][0..p.lens[t]], n.edit.bytes);
+                    try t_.expectEqual(null, n.edit.cursor_to);
                     var now = try model(p.bufs[t][0..p.lens[t]], a);
                     defer now.deinit(a);
                     t_.expectEqualSlices(swmod.SeqEntry, m.items, now.items) catch |e| {

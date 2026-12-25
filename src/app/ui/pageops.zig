@@ -461,7 +461,7 @@ fn swmLands(st: *const hud.State, place: Place, k: movy.input.Key) bool {
         .show_pattern => |p| p >= 1 and p <= sm.patterns.len,
         .goto_row => |r| @min(r, swmsongview.rowCount(sm, sub) - 1) != st.seq_pos,
         .goto_subtune => |s| s != sub,
-        .set, .insert, .insert_after, .delete => blk: {
+        .set, .insert, .repeat, .insert_after, .delete => blk: {
             var out: [swmod.SEQ_CAP]u8 = undefined;
             break :blk seqland.decide(seq, st.seq_pos, act, &out) == .edit;
         },

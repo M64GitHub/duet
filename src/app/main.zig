@@ -10436,7 +10436,7 @@ fn seqRun(
         // and through the one road, so what F5 would start moves with
         // the face (s77).
         .goto_subtune => |s2| swmSelectSubtune(sess, st, s2),
-        .set, .insert, .insert_after, .delete => applySeqEdit(sess, st, act, ek),
+        .set, .insert, .repeat, .insert_after, .delete => applySeqEdit(sess, st, act, ek),
     }
     return true;
 }
@@ -10940,7 +10940,7 @@ fn applySeqEdit(sess: *Session, st: *hud.State, act: seqedit.Action, ek: seqedit
     // say out loud, because the row the cursor stands on is not the row
     // that changed meaning.
     switch (act) {
-        .insert, .insert_after => |e| {
+        .insert, .repeat, .insert_after => |e| {
             var g: [4]u8 = undefined;
             var buf: [80]u8 = undefined;
             const why: []const u8 = switch (ek) {

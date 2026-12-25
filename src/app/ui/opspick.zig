@@ -327,7 +327,7 @@ pub const PLACE_ROWS = [_]Entry{
     row(set(&.{ .sw_jump, .sw_end_jump }), .enter, "FOLLOW JUMP", "go to the row or subtune it names"),
     row(SW_ROW, .shift_enter, "OPEN WHOLE ROW", "every track's phrase of this row, on the grid"),
     row(SW_ROW, .play_here, "PLAY FROM HERE", "start all tracks at this row"),
-    row(SW_BODY, .{ .char = 'n' }, "REPEAT", "insert this entry once more"),
+    row(SW_BODY, .{ .char = 'n' }, "REPEAT", "this entry once more, under it"),
     row(SW_LAST, .{ .char = 'n' }, "INSERT PHRASE 01", "above the track's last row"),
     row(SW_ROW, .row_again, "REPEAT WHOLE ROW", "every track's entry of this row once more, under it"),
     row(SW_BODY, .{ .char = 'N' }, "INSERT UNUSED PHRASE", "the first one this subtune does not play"),

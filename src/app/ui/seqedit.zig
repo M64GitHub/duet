@@ -19,7 +19,8 @@
 //!   semantic twins of IT's `+++` skip and `---` end, deliberately on
 //!   the same two keys (and deliberately NOT the visual twins: the
 //!   four-dash rule LOOKS like `---` but it is the one that plays on).
-//! - `n` repeats the entry under the cursor, `N` inserts the first
+//! - `n` repeats the entry under the cursor, right below it, so that a
+//!   loop to it plays both (m64, s185); `N` inserts the first
 //!   pattern nothing in this subtune places (after the cursor, except
 //!   on a terminal last entry, where "after" would never play — the IT
 //!   face's END-mark rule, generalized to END and the loop jump).
@@ -116,6 +117,8 @@ pub const Action = union(enum) {
     set: swmod.SeqEntry,
     /// Insert AT the cursor, pushing it and everything after down.
     insert: swmod.SeqEntry,
+    /// The entry under the cursor once more, AFTER it; the cursor stays.
+    repeat: swmod.SeqEntry,
     /// Insert AFTER the cursor; the cursor follows the new entry.
     insert_after: swmod.SeqEntry,
     delete,
@@ -182,7 +185,7 @@ pub fn key(seq: []const u8, pos: usize, ctx: Ctx, k: Key) Action {
             // empty place"*) — m64 checked it against the real thing:
             // *"It seems to me it ALWAYS just inserts a pattern 01"*.
             if (atTrackEnd(seq, s)) return .{ .insert = .{ .pattern = 1 } };
-            return .{ .insert = s.entry };
+            return .{ .repeat = s.entry };
         },
         .insert_new => {
             const s = step orelse return .{ .refuse = PAST_END };
@@ -649,7 +652,7 @@ test "adjust counts within each kind's range" {
 
 test "n repeats, N places the unused pattern with the END-mark rule" {
     // 'n' copies whatever is under the cursor, seq-FX included
-    try t.expectEqual(swmod.SeqEntry{ .volume = 5 }, press(2, .insert).insert);
+    try t.expectEqual(swmod.SeqEntry{ .volume = 5 }, press(2, .insert).repeat);
     // 'N' inserts AFTER mid-list...
     try t.expectEqual(swmod.SeqEntry{ .pattern = 3 }, press(2, .insert_new).insert_after);
     // ... but ON a terminal last entry (here the loop jump)
@@ -789,7 +792,7 @@ test "s73: INS on the END makes a PHRASE 01, never a second end" {
     try t.expectEqual(swmod.SeqEntry{ .pattern = 1 }, key(&seq, 2, ctx, .insert).insert);
     // ... on an ordinary row it still repeats THAT row (DUET's own 'n',
     // the IT face's verb — only the END row differs)
-    try t.expectEqual(swmod.SeqEntry{ .pattern = 5 }, key(&seq, 0, ctx, .insert).insert);
+    try t.expectEqual(swmod.SeqEntry{ .pattern = 5 }, key(&seq, 0, ctx, .insert).repeat);
     // a track that is ONLY an end gets the same phrase 01
     const lone = [_]u8{0xFE};
     const lctx = Ctx{ .n_entries = 1, .max_pattern = 0x20, .n_subtunes = 1 };
