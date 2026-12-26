@@ -235,7 +235,7 @@ const Mode = union(enum) {
     run,
     shot: struct { frames: u32, path: [:0]const u8 },
     dump_screen,
-    dump_help, // every help-popup page as text (docs/keys.md's source)
+    dump_help, // the help popup as text: a song's, or every line (docs/keys.md's source)
     audio_test,
     bench,
     dump,
@@ -1647,8 +1647,9 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             // are generated into docs/keys.md, and a user's own
             // ~/.config/duet/keys.zon must not leak into them
             const dkm = if (keys_path_arg != null) km else keymap.default();
-            var st = hud.State{};
-            const text = try helpview.dumpPages(allocator, &st, &dkm);
+            // with a song it is that song's help, without one every line
+            const st = helpState(song);
+            const text = try helpview.dumpPages(allocator, if (songless) null else &st, &dkm);
             defer allocator.free(text);
             try std.fs.File.stdout().writeAll(text);
         },
@@ -5250,7 +5251,8 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --shot <n> <o.png>   render pixel/glow frame n to PNG (the visualizer
         \\                       and the scope draw a synthesized signal here)
         \\  --dump-screen        print the full UI text layer, then quit
-        \\  --dump-help          print every page of the in-app key help as text
+        \\  --dump-help          print the in-app key help as text: what the song named
+        \\                       with it shows, or every line there is
         \\                       (the built-in layout, or the --keys file)
         \\  --bounce-state <s>   with --page bounce: running|preview|failed
         \\  --sheet-state <s>    with --page sheet: running|preview|stale|failed
@@ -5755,6 +5757,21 @@ fn synthVizDemo(vs: *vizview.VizState, frame_i: u32) void {
         const phase = @mod(beat_f + @as(f32, @floatFromInt(v)) * 0.33, 1.0);
         vs.sid_env[0][v] = 0.8 * @exp(-phase * 3.0);
     }
+}
+
+/// What the help asks a State for, off the document alone.
+fn helpState(song: *const song_mod.Song) hud.State {
+    var st = hud.State{
+        .module = song.module,
+        .swm = song.sw_module,
+        .project = if (song.zon) song.name else null,
+        .rig = song.rig,
+        .sid_mask = song.rig.sdMask(),
+        .sid_pool = song.swi_pool.insts,
+        .pat_hop = song.pat_hop,
+    };
+    st.syncFaces();
+    return st;
 }
 
 fn runDumpScreen(
@@ -8570,6 +8587,7 @@ fn opsOpen(sess: *const Session, st: *hud.State, cols: usize) void {
                 st.sel.pat = st.pattern_idx;
                 st.ops.marked = true;
             }
+            st.ops.it_block = st.blockOnIt();
         },
         .instruments => {
             if (st.text_edit) {
@@ -20035,8 +20053,8 @@ fn altArrow(
             const dir: i2 = if (act == .zone_next) 1 else -1;
             switch (st.page()) {
                 .pattern => return zoneJumpGrid(st, dir, km),
-                .mixer => return zoneJumpMixer(st, dir),
-                .mixer_fx => return zoneJumpFx(st, dir),
+                .mixer => return zoneJumpMixer(st, dir, km),
+                .mixer_fx => return zoneJumpFx(st, dir, km),
                 // the SWM song face's two zones (s80): the orderlist
                 // matrix and the tempo pane. Two zones wrap, so next
                 // and prev are the same hop; with the pane absent the
@@ -20065,6 +20083,8 @@ fn altArrow(
 /// zones are COLUMNS, so the landing goes back through `colChan` — the
 /// same two lines `patternStep` ends on, for the same reason.
 fn zoneJumpGrid(st: *hud.State, dir: i2, km: *const keymap.Keymap) bool {
+    var pb: [keymap.PAIR_MAX]u8 = undefined;
+    const keys = km.pair(.zone_prev, .zone_next, &pb);
     var zbuf: [screens.MAX_ZONES]usize = undefined;
     const starts = st.zoneStarts(&zbuf);
     const cur = st.cursorCol();
@@ -20073,15 +20093,13 @@ fn zoneJumpGrid(st: *hud.State, dir: i2, km: *const keymap.Keymap) bool {
         // sidwizard.zon layout reclaims F2 for transport), so the label
         // comes off the LIVE map — this line named 'v', which stopped
         // being a binding when the grid's alphabet capture took it back
-        var kb: [80]u8 = undefined;
-        st.setStatus(if (st.swmView() != null)
-            "ALT+L/R crosses the blocks - this grid is SID columns only"
+        var kb: [120]u8 = undefined;
+        st.setStatus((if (st.swmView() != null)
+            std.fmt.bufPrint(&kb, "{s} crosses the blocks - this grid is SID columns only", .{keys})
         else if (st.swm != null)
-            (std.fmt.bufPrint(&kb, "ALT+L/R crosses IT <-> SW - {s} picks the UNITY grid", .{
-                km.labelAll(.grid_cycle),
-            }) catch "ALT+L/R crosses IT <-> SW")
+            std.fmt.bufPrint(&kb, "{s} crosses IT <-> SW - {s} picks the UNITY grid", .{ keys, km.labelAll(.grid_cycle) })
         else
-            "ALT+L/R crosses IT <-> SYNTH <-> SID - nothing is armed (see PROJECT)");
+            std.fmt.bufPrint(&kb, "{s} crosses IT <-> SYNTH <-> SID - nothing is armed (see PROJECT)", .{keys})) catch "");
         return true;
     };
     st.zone_home[screens.zoneOf(cur, starts)] = cur;
@@ -20127,7 +20145,7 @@ fn zoneJumpGrid(st: *hud.State, dir: i2, km: *const keymap.Keymap) bool {
 /// ... and the console half. The zones are the strip list's own runs
 /// (m64's split, grown with the rig: IT channels, SID chips, DUST,
 /// DUSK, the output section).
-fn zoneJumpMixer(st: *hud.State, dir: i2) bool {
+fn zoneJumpMixer(st: *hud.State, dir: i2, km: *const keymap.Keymap) bool {
     const ctx = mixerview.ctxOf(st);
     var sbuf: [mixedit.MAX_STRIPS]mixedit.StripRef = undefined;
     const list = mixedit.strips(ctx, &sbuf);
@@ -20135,7 +20153,11 @@ fn zoneJumpMixer(st: *hud.State, dir: i2) bool {
     const starts = mixedit.zoneStarts(ctx, &zbuf);
     const cur = st.mix_cur.strip;
     const hop = screens.zoneJump(cur, dir, list.len, starts, &st.mix_zone_home) orelse {
-        st.setStatus("ALT+L/R walks CHANNELS / CHIPS / DUST / DUSK / OUTPUT - this console has one section");
+        var pb: [keymap.PAIR_MAX]u8 = undefined;
+        var kb: [120]u8 = undefined;
+        st.setStatus(std.fmt.bufPrint(&kb, "{s} walks CHANNELS / CHIPS / DUST / DUSK / OUTPUT - this console has one section", .{
+            km.pair(.zone_prev, .zone_next, &pb),
+        }) catch "");
         return true;
     };
     st.mix_zone_home[screens.zoneOf(cur, starts)] = cur;
@@ -20155,7 +20177,7 @@ fn zoneJumpMixer(st: *hud.State, dir: i2) bool {
 /// page over: the CH strips, the chips, then the pinned towers. It
 /// keeps its own homes, because it is a different cursor over a
 /// different list (the `mix_zone_home` lesson, IX.4).
-fn zoneJumpFx(st: *hud.State, dir: i2) bool {
+fn zoneJumpFx(st: *hud.State, dir: i2, km: *const keymap.Keymap) bool {
     const ctx = fxview.ctxOf(st);
     var sbuf: [fxedit.MAX_STRIPS]fxedit.Ref = undefined;
     const list = fxedit.strips(ctx, &sbuf);
@@ -20164,10 +20186,12 @@ fn zoneJumpFx(st: *hud.State, dir: i2) bool {
     const fcur = fxview.cursorOf(st);
     const cur = fcur.strip;
     const hop = screens.zoneJump(cur, dir, list.len, starts, &st.fx_zone_home) orelse {
-        st.setStatus(if (ctx.face == .sends)
-            "ALT+L/R walks CHANNELS / CHIPS / DUST / DUSK / THE IT SUM - this page has one section"
+        var pb: [keymap.PAIR_MAX]u8 = undefined;
+        var kb: [120]u8 = undefined;
+        st.setStatus(std.fmt.bufPrint(&kb, "{s} walks {s}", .{ km.pair(.zone_prev, .zone_next, &pb), if (ctx.face == .sends)
+            @as([]const u8, "CHANNELS / CHIPS / DUST / DUSK / THE IT SUM - this page has one section")
         else
-            "ALT+L/R walks the four units - this page has one");
+            "the four units - this page has one" }) catch "");
         return true;
     };
     st.fx_zone_home[screens.zoneOf(cur, starts)] = cur;

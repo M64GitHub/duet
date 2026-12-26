@@ -1,31 +1,34 @@
-//! Help popup — a rounded-border overlay (neovim-float style) over the
-//! current screen, toggled by the help key ('?'). MULTIPAGE (m64's
-//! spec): a GLOBAL page (transport, screens, files — true everywhere)
-//! plus one sparse page per view; ◀ ▶ browse them viz-selector style,
-//! and opening help JUMPS to the current view's page. Renders the
-//! LIVE keymap, so a reconfigured layout documents itself.
+//! The help popup: a frame over the current page, `?` opens and closes it.
+//! Eight tabs, GLOBAL and one for each page; it opens on the page's own.
+//!
+//! THE LINES ARE ONE TABLE (`TABS`, XXXIV.5c): a tab is sections, a section is
+//! lines, a line is its key, its text, and the songs it is for (`On`). One walk
+//! draws every tab, and it skips what this song does not have, so nobody reads
+//! about a module in an `.it`. A key of the keymap is an action here, never
+//! typed: another layout documents itself, and an action it leaves without a
+//! key has no line. SLOT COMMANDS and BLOCK COMMANDS are `^P`'s own rows.
+//!
+//! The style is m64's: *"read less like "prose", more like a technical quick
+//! reference, easy to digest."*
 
 const std = @import("std");
+const duet = @import("duet"); // THE LIBRARY (XXI.c): the rig's sizes
 const theme = @import("theme.zig");
 const hud = @import("hud.zig");
 const kb = @import("keymap.zig");
+const opspick = @import("opspick.zig");
 const widgets = @import("widgets.zig");
+const clipfile = @import("../clipfile.zig");
+const configm = @import("../config.zig");
 const TextCanvas = @import("canvas.zig").TextCanvas;
+const sidrig = duet.sid.rig;
+const count = std.fmt.comptimePrint;
 
-/// How wide the popup wants to be. It was 70 for six sessions and the
-/// right-hand column had been paying for it in abbreviations — the
-/// descriptions have `bw - 47` columns before the scrollbar draws over
-/// them, so at 70 that was 21 and "note off/cut/fade/clear" lost its
-/// last letter. 78 gives the same column 29 and stops the packing.
-/// It is a WANT, not a floor: `draw` still takes `c.w -| 4`, so an
-/// 80-column terminal simply gets 76 (GOTCHAS — pin PTY_COLS before
-/// claiming which presentation you tested).
+/// How wide the popup wants to be: a WANT, `boxOf` still takes `c.w -| 4`, so
+/// an 80-column terminal gets 76.
 pub const BODY_W: usize = 78;
 
 pub const N_PAGES: u8 = 8;
-const NAMES = [N_PAGES][]const u8{
-    "GLOBAL", "PROJ", "SONG", "PATTERN", "BLOCK", "INS", "MIXER", "VIZ",
-};
 
 /// The help page a view jumps to when '?' opens (GLOBAL is one ◀ away).
 ///
@@ -80,9 +83,6 @@ const Pane = struct {
     /// a presentation: the test below asserts this stays false at the
     /// smallest terminal, so the clipping is a net, never a layout.
     overrun: bool = false,
-    /// Show every instrument kind on the INS page, not only the selected
-    /// list's: the documentation's reading of it (`dumpPages`).
-    every: bool = false,
 
     /// The canvas row for a logical one, or null when it is off-window.
     fn at(self: *Pane, y: usize) ?usize {
@@ -127,1217 +127,1141 @@ const Pane = struct {
     }
 };
 
-/// How far a page can be scrolled — 0 means it fits and UP/DOWN do
-/// nothing. main.zig asks so the keys and the drawing agree (the
-/// partial-context bug from earlier this session: never compute the
-/// same thing twice).
-pub fn maxScroll(c: *const TextCanvas, st: *const hud.State, km: *const kb.Keymap) usize {
-    const bh: usize = @min(c.h -| 2, 22);
-    if (bh < 12) return 0;
-    var probe = Pane{ .c = @constCast(c) };
-    drawBody(&probe, st, km, @min(st.help_page, N_PAGES - 1), @min(c.w -| 4, BODY_W), 0);
-    return probe.reach -| bodyHeight(bh);
+/// WHOM A LINE IS FOR. `word` is what the text dump prints behind it: the
+/// badge at the top right of the window, or the instrument list.
+const On = enum {
+    all,
+    it, // there is an IT song
+    sw, // there is a module
+    swm, // a module and no IT song
+    swm_bare, // ... without a project
+    swm_zon, // ... in one
+    swm_ref, // a module that a project names
+    it_only,
+    duet,
+    co,
+    zon_it, // a project with an IT song
+    no_swm, // no module: the SIDs are switches
+    chips, // an IT song, and some SID is on (its own, or the module's)
+    pan, // some SID is on
+    sid, // a SID with columns in the IT pattern
+    pair, // a module can come in beside the IT song
+    no_pair, // ... or could, with the SIDs off
+    sections, // more than one group of columns
+    ins_fx, // some column takes the instrument effects
+    no_kitty,
+    one_list,
+    lists,
+    iti,
+    smp,
+    swi,
+    dust,
+    dusk,
+    patch,
+
+    fn word(self: On) []const u8 {
+        return switch (self) {
+            .all, .no_kitty => "",
+            .it => "[IT] [DUET] [CO]",
+            .sw => "[SWM] [CO]",
+            .swm => "[SWM]",
+            .swm_bare => "[SWM] without a .zon",
+            .swm_zon => "[SWM] in a .zon",
+            .swm_ref => "[CO], [SWM] in a .zon",
+            .it_only => "[IT]",
+            .duet => "[DUET]",
+            .co => "[CO]",
+            .zon_it => "[DUET] [CO]",
+            .no_swm => "[IT] [DUET]",
+            .chips => "[CO], [DUET] with a SID",
+            .pan => "[SWM] [CO], [DUET] with a SID",
+            .sid, .no_pair => "[DUET] with a SID",
+            .pair => "[IT], [DUET] without a SID",
+            .sections => "[DUET] [CO]",
+            .ins_fx => "[SWM] [CO], [DUET] with a SID",
+            .one_list => "one list",
+            .lists => "more lists",
+            .iti => "I##",
+            .smp => "P##",
+            .swi => "S## W##",
+            .dust => "D##",
+            .dusk => "K##",
+            .patch => "D## K##",
+        };
+    }
+};
+
+/// THE SONG AS THE HELP SEES IT, off the State once a draw. No shape at all
+/// (null) is every one of them: docs/keys.md.
+const Shape = struct {
+    mode: hud.FileMode,
+    zon: bool,
+    chips: bool,
+    sid: bool,
+    pool: bool,
+    dust: bool,
+    dusk: bool,
+    kitty: bool,
+    sec: hud.RackSec,
+    n_lists: usize,
+    hop: u8,
+
+    fn of(st: *const hud.State) Shape {
+        var n: usize = 0;
+        for (hud.RACK_SEC_ORDER) |s| n += @intFromBool(st.secShowable(s));
+        return .{
+            .mode = st.fileMode(),
+            .zon = st.project != null,
+            .chips = st.rig.activeCount() > 0,
+            .sid = st.rig.sdChanCount() > 0 and st.swm == null,
+            .pool = st.poolUsed() > 0,
+            .dust = st.rig.dustCount() > 0,
+            .dusk = st.rig.duskCount() > 0,
+            .kitty = st.kitty,
+            .sec = st.rackSec(),
+            .n_lists = n,
+            .hop = st.pat_hop,
+        };
+    }
+
+    fn has(self: Shape, on: On) bool {
+        const it = self.mode != .swm;
+        const sw = self.mode == .swm or self.mode == .co;
+        return switch (on) {
+            .all => true,
+            .it => it,
+            .sw => sw,
+            .swm => !it,
+            .swm_bare => !it and !self.zon,
+            .swm_zon => !it and self.zon,
+            .swm_ref => self.mode == .co or (!it and self.zon),
+            .it_only => self.mode == .it,
+            .duet => self.mode == .zon,
+            .co => self.mode == .co,
+            .zon_it => self.mode == .zon or self.mode == .co,
+            .no_swm => !sw,
+            .chips => it and self.chips,
+            .pan => self.chips,
+            .sid => self.sid,
+            .pair => !sw and !self.chips and !self.pool,
+            .no_pair => !sw and self.chips,
+            .sections => self.mode == .co or (it and (self.sid or self.dust or self.dusk)),
+            .ins_fx => sw or self.sid,
+            .no_kitty => !self.kitty,
+            .one_list => self.n_lists < 2,
+            .lists => self.n_lists > 1,
+            .iti => self.sec == .iti,
+            .smp => self.sec == .smp,
+            .swi => self.sec == .pool or self.sec == .bank,
+            .dust => self.sec == .dust,
+            .dusk => self.sec == .dusk,
+            .patch => self.sec == .dust or self.sec == .dusk,
+        };
+    }
+};
+
+fn holds(sh: ?Shape, on: On) bool {
+    return if (sh) |s| s.has(on) else true;
 }
 
-fn bodyHeight(bh: usize) usize {
-    return bh -| 4; // top edge, the page strip, a gap, the bottom edge
+/// A LINE'S KEY, as the layout in use has it.
+const Key = union(enum) {
+    /// The page's own, no layout can move it (a test holds that no key of the
+    /// built-in layout stands here).
+    fixed: []const u8,
+    /// Every key of an action ...
+    act: kb.Action,
+    /// ... and one the layout cannot move, beside them: that one stays.
+    act_and: struct { kb.Action, []const u8 },
+    /// The first keys of two actions on one line, which is about both ...
+    two: [2]kb.Action,
+    /// ... or about each: the one that has a key.
+    either: [2]kb.Action,
+    /// The eight mutes by number.
+    mutes,
+
+    /// null = the layout has no key for it, so there is no line.
+    fn text(self: Key, km: *const kb.Keymap, first: bool, buf: *[64]u8) ?[]const u8 {
+        var n: usize = 0;
+        switch (self) {
+            .fixed => |s| return s,
+            .act => |a| add(buf, &n, if (first) km.label(a) else km.labelAll(a)),
+            .act_and => |k| {
+                add(buf, &n, if (first) km.label(k[0]) else km.labelAll(k[0]));
+                add(buf, &n, k[1]);
+            },
+            .two => |k| for (k) |a| {
+                if (km.label(a).len == 0) return null;
+                add(buf, &n, km.label(a));
+            },
+            .either => |k| for (k) |a| add(buf, &n, km.label(a)),
+            .mutes => {
+                const one = km.label(.chan_mute_1);
+                if (one.len == 0) return null;
+                add(buf, &n, one);
+                glue(buf, &n, if (inRow(km)) "-8" else " ..");
+            },
+        }
+        return if (n == 0) null else buf[0..n];
+    }
+
+    /// `ALT+F1-8` is only true while the eight ARE a row.
+    fn inRow(km: *const kb.Keymap) bool {
+        const one = km.label(.chan_mute_1);
+        for (0..8) |i| {
+            const l = km.label(@enumFromInt(@intFromEnum(kb.Action.chan_mute_1) + i));
+            if (l.len == 0 or l.len != one.len or l[l.len - 1] != '1' + i or
+                !std.mem.eql(u8, l[0 .. l.len - 1], one[0 .. one.len - 1])) return false;
+        }
+        return true;
+    }
+
+    fn add(buf: *[64]u8, n: *usize, label: []const u8) void {
+        if (label.len == 0) return;
+        if (n.* > 0) glue(buf, n, " ");
+        glue(buf, n, label);
+    }
+
+    /// `SHIFT+` is `SH+` in the help: the longest key is nine characters then,
+    /// and the texts line up.
+    fn glue(buf: *[64]u8, n: *usize, label: []const u8) void {
+        const need = std.mem.replacementSize(u8, label, "SHIFT+", "SH+");
+        if (n.* + need > buf.len) return;
+        _ = std.mem.replace(u8, label, "SHIFT+", "SH+", buf[n.*..]);
+        n.* += need;
+    }
+};
+
+/// The names of the groups a song's grid or mixer has, left to right. Too many
+/// for the column: the first ones go, `.., DUST, DUSK, output`.
+fn groupNames(sh: Shape, mixer: bool, buf: *[96]u8) []const u8 {
+    const sw = sh.mode == .swm or sh.mode == .co;
+    const parts = if (mixer) [_][]const u8{
+        if (sh.mode != .swm) "channels" else "",
+        if (sh.chips) "SIDs" else "",
+        if (sh.dust) "DUST" else "",
+        if (sh.dusk) "DUSK" else "",
+        "output",
+    } else [_][]const u8{
+        if (sh.mode != .swm) "IT" else "",
+        if (sh.dusk) "DUSK" else "",
+        if (sh.dust) "DUST" else "",
+        if (sh.sid) "SID" else "",
+        if (sw) "SWM" else "",
+    };
+    var from: usize = 0;
+    while (true) : (from += 1) {
+        var n: usize = 0;
+        if (from > 0) {
+            @memcpy(buf[0..2], "..");
+            n = 2;
+        }
+        for (parts[from..]) |p| {
+            if (p.len == 0) continue;
+            const s = std.fmt.bufPrint(buf[n..], "{s}{s}", .{ if (n > 0) ", " else "", p }) catch unreachable;
+            n += s.len;
+        }
+        if (n <= 24) return buf[0..n];
+    }
+}
+
+const Line = struct {
+    key: Key = .{ .fixed = "" },
+    /// `{action}` in it is that action's first key; without one there is no
+    /// line, but a `({action})` at the end just goes. `{hop}` is the song's
+    /// P-HOP, which a lone module has too and shows nowhere.
+    text: []const u8 = "",
+    on: On = .all,
+    /// The groups of columns or strips THIS song has instead of the text.
+    groups: enum { none, grid, mixer } = .none,
+    /// The page list: these names instead of a text, and the line stands
+    /// whether the layout has a key for them or not.
+    pages: []const hud.Page = &.{},
+};
+
+const Section = struct {
+    title: []const u8,
+    lines: []const Line,
+    on: On = .all,
+    right: bool = false,
+    /// `^P`'s rows go under the lines.
+    rows: enum { none, block, slot } = .none,
+};
+
+const Tab = struct {
+    name: []const u8,
+    /// Where the texts start behind the keys.
+    key_w: usize = 10,
+    one_column: bool = false,
+    sections: []const Section,
+};
+
+fn fix(keys: []const u8, text: []const u8) Line {
+    return .{ .key = .{ .fixed = keys }, .text = text };
+}
+fn groups(comptime where: anytype, text: []const u8) Line {
+    return .{ .text = text, .groups = where };
+}
+fn act(a: kb.Action, text: []const u8) Line {
+    return .{ .key = .{ .act = a }, .text = text };
+}
+fn two(a: kb.Action, b: kb.Action, text: []const u8) Line {
+    return .{ .key = .{ .two = .{ a, b } }, .text = text };
+}
+fn go(k: Key, pages: []const hud.Page) Line {
+    return .{ .key = k, .pages = pages };
+}
+/// ... for these songs only
+fn at(on: On, line: Line) Line {
+    var l = line;
+    l.on = on;
+    return l;
+}
+const ALL_COMMANDS = act(.pattern_ops, "ALL commands, popup");
+
+// ------------------------------------------------------------- THE LINES
+
+pub const TABS = [N_PAGES]Tab{
+    .{ .name = "GLOBAL", .sections = &GLOBAL },
+    .{ .name = "PROJ", .sections = &PROJ, .key_w = 13, .one_column = true },
+    .{ .name = "SONG", .sections = &SONG },
+    .{ .name = "PATTERN", .sections = &PATTERN },
+    .{ .name = "BLOCK", .sections = &BLOCK },
+    .{ .name = "INS", .sections = &INS },
+    .{ .name = "MIXER", .sections = &MIXER },
+    .{ .name = "VIZ", .sections = &VIZ, .key_w = 13, .one_column = true },
+};
+
+const GLOBAL = [_]Section{
+    .{ .title = "PLAY", .lines = &.{
+        act(.play_start, "play from start"),
+        act(.play_resume, "continue; SONG: from row"),
+        at(.it, act(.play_pattern, "loop pattern on screen")),
+        at(.swm, act(.play_pattern, "loop phrases on screen")),
+        act(.stop, "stop, silence all notes"),
+        act(.rewind, "stop, back to start"),
+    } },
+    .{ .title = "FILES", .lines = &.{
+        act(.open_file, "open a song"),
+        at(.it_only, act(.open_instrument, "load sample (.wav)")),
+        at(.zon_it, act(.open_instrument, "load .swi or .wav")),
+        at(.swm, act(.open_instrument, "load instrument (.swi)")),
+        at(.it_only, act(.project_save, "save the .it")),
+        at(.duet, act(.project_save, "save .zon + .it")),
+        at(.co, act(.project_save, "save .zon + .it + module")),
+        at(.swm_bare, act(.project_save, "save the module")),
+        at(.swm_zon, act(.project_save, "save .zon + module")),
+        act(.project_new, "new empty song"),
+        act(.export_audio, "export audio (.wav)"),
+    } },
+    .{ .title = "PROGRAM", .lines = &.{
+        act(.help, "help for this page"),
+        ALL_COMMANDS,
+        act(.reload_keys, "reload keys.zon"),
+        .{ .key = .{ .act_and = .{ .quit, "ESC ^C" } }, .text = "quit, asks first" },
+        fix("^C ^C", "quit now, saves nothing"),
+    } },
+    .{ .title = "KITTY OFF (in the header)", .right = true, .on = .no_kitty, .lines = &.{
+        fix("ALT+..", "does not work here"),
+        act(.pattern_ops, "has the same commands"),
+        fix("ALL keys", "kitty Ghostty WezTerm foot"),
+    } },
+    .{ .title = "PAGES", .right = true, .lines = &.{
+        go(.{ .act = .page_project }, &.{.project}),
+        at(.no_swm, go(.{ .act = .page_song }, &.{.song})),
+        at(.swm, go(.{ .act = .page_song }, &.{.song_swm})),
+        at(.co, go(.{ .act = .page_song }, &.{ .song, .song_swm })),
+        go(.{ .either = .{ .page_pattern, .page_rack } }, &.{ .pattern, .instruments }),
+        go(.{ .fixed = "" }, &.{ .mixer, .mixer_fx }),
+        go(.{ .fixed = "" }, &.{.visualizer}),
+        two(.screen_up, .screen_down, "page up / down this list"),
+        act(.screen_next, "PATTERN, or other half"),
+        act(.screen_prev, "INSTRUMENTS, or other half"),
+    } },
+    .{ .title = "UNDO (thing under cursor)", .right = true, .lines = &.{
+        act(.undo, "undo"),
+        act(.redo, "redo"),
+        act(.undo_list, "history; ENTER goes there"),
+    } },
+    .{ .title = "VALUES (every page)", .right = true, .lines = &.{
+        fix("SH+LT/RT", "value -1 / +1"),
+        fix("SH+UP/DN", "big step: 10, $10, octave"),
+    } },
+    .{ .title = "RESCUE COPY", .right = true, .lines = &.{
+        fix("crash", "next start offers the song"),
+    } },
+};
+
+const PROJ = [_]Section{
+    .{ .title = "FIELDS", .lines = &.{
+        fix("UP/DN", "next field; the line under the fields explains it"),
+        fix("ENTER", "edit, press a button; ESC: old text back"),
+        fix("SH+LT/RT", "value -1 / +1, next choice"),
+        fix("SH+UP/DN", "value +10 / -10"),
+        fix("0-9", "type a number"),
+    } },
+    .{ .title = "SAVE", .lines = &.{
+        at(.it_only, fix("SAVE", "the .it; it cannot hold what SAVE AS DUET keeps")),
+        at(.duet, fix("SAVE", "project: .zon + .it")),
+        at(.co, fix("SAVE", "project: .zon + .it + module")),
+        at(.swm_bare, fix("SAVE", "the module; it cannot hold MIXER, MIXER FX, PAN, QUALITY")),
+        at(.swm_zon, fix("SAVE", "project: .zon + module")),
+        fix("SAVE AS", "the same under a new name"),
+        at(.it_only, fix("SAVE AS DUET", ".zon + .it: keeps MIXER, MIXER FX, IT CHANNELS, AUTHOR,")),
+        at(.it_only, fix("", "CH-HOP, P-HOP, QUALITY")),
+        at(.swm_bare, fix("SAVE AS DUET", ".zon + module: keeps MIXER, MIXER FX, PAN, QUALITY")),
+        at(.swm_ref, fix("SAVE SWM AS", "the module alone, new name")),
+    } },
+    .{ .title = "OTHER BUTTONS", .lines = &.{
+        fix("OPEN", "another song in place of this one; asks if unsaved"),
+        fix("RECENT", count("last {d} songs; DEL takes one off the list", .{configm.N_RECENT})),
+        fix("NEW", "empty duet: IT channels + SID columns"),
+        fix("NEW IT", "empty .it"),
+        fix("NEW SWM", "empty module: .swm .sws .swt .swq = 1 2 3 4 SIDs"),
+        at(.pair, fix("+ CO-PLAY", "add a SID-Wizard module, both play together")),
+        at(.no_pair, fix("+ CO-PLAY", "add a SID-Wizard module; switch all SIDs off first")),
+        at(.swm, fix("+ CO-PLAY", "add an .it, both play together")),
+        at(.co, fix("DROP", "remove the added half; asks, no undo")),
+        fix("EXPORT WAV", "audio file ({export_audio})"),
+        at(.sid, fix("EXPORT SID", "SID columns as a SID-Wizard module")),
+    } },
+    .{ .title = "SONG", .on = .it, .lines = &.{
+        fix("SOUNDS", "INS column plays I## (INSTRUMENTS) or P## (SAMPLES)"),
+        fix("CH-HOP", "channels per ^LT/RT in PATTERN"),
+        fix("P-HOP", "patterns per {pattern_hop_next} / {pattern_hop_prev} in PATTERN"),
+    } },
+    .{ .title = "SETUP", .lines = &.{
+        at(.no_swm, fix(count("SID 1-{d}", .{sidrig.MAX_SIDS}), "off > 8580 > 6581; on = 3 columns in PATTERN")),
+        at(.sw, fix("MODEL", "8580 / 6581, the chip that plays the module")),
+        at(.pan, fix("PAN", "SH+LT/RT 5, SH+UP/DN next stop")),
+        at(.it_only, fix("DUST, DUSK", "need a project: SAVE AS DUET first")),
+        at(.duet, fix(count("DUST 1-{d}", .{sidrig.MAX_DUST}), "off > 8580 > 6581; on = 1 column, D## list")),
+        at(.duet, fix(count("DUSK 1-{d}", .{sidrig.MAX_DUSK}), "off / on; on = 1 column, K## list")),
+        fix("QUALITY", "FAST > INTERP > RESAMPLE: cleaner SID, more CPU"),
+        fix("CPU %", "header, top right; 100% = dropouts"),
+        fix("COLOURS", count("{d} schemes, kept for this machine", .{theme.SCHEMES.len})),
+    } },
+};
+
+const SONG = [_]Section{
+    .{ .title = "ORDER LIST", .on = .it, .lines = &.{
+        ALL_COMMANDS,
+        fix("0-F", "pattern number"),
+        fix("SH+ARROWS", "number -/+ 1, +/- 10"),
+        fix("+", "+++ skip this entry"),
+        fix("-", "--- end of song"),
+        fix("n INS", "repeat entry"),
+        fix("^D", "duplicate as new pattern"),
+        fix("N", "insert unused pattern"),
+        fix("", "(it can hold notes)"),
+        fix("DEL BKSP", "delete entry"),
+        fix("ENTER", "open pattern"),
+        act(.play_resume, "play from entry"),
+        fix("RT", "to CHANNELS"),
+        fix("UP", "row 00: scroll strip"),
+    } },
+    .{ .title = "PATTERN STRIP", .on = .it, .lines = &.{
+        fix("strip", "brighter = more notes"),
+        fix("dim PAT", "repeated pattern"),
+    } },
+    .{ .title = "CHANNELS", .on = .it, .right = true, .lines = &.{
+        ALL_COMMANDS,
+        fix("0-9", "VOL, PAN: 0-64"),
+        fix("SH+ARROWS", "value -/+ 1, +/- 10"),
+        fix("L M R", "pan left, centre, right"),
+        fix("S", "pan surround"),
+        act(.chan_mute, "mute, any field"),
+        fix("ENTER", "mute, on MUTE"),
+        act(.it_chans_more, "one IT channel more"),
+        act(.it_chans_less, "one IT channel less"),
+        at(.chips, fix(count("SID 1-{d}", .{sidrig.MAX_SIDS}), "PAN only; chip: PROJECT")),
+    } },
+    .{ .title = "SWM SONG", .on = .sw, .lines = &.{
+        ALL_COMMANDS,
+        fix("0-F", "phrase, jump row"),
+        fix("0-9", "other numbers"),
+        fix("SH+ARROWS", "number -/+ 1, +/- 10"),
+        fix("n INS", "repeat entry"),
+        fix("ALT+INS", "repeat whole row"),
+        fix("N", "insert unused phrase"),
+        fix("DEL BKSP", "delete entry"),
+        fix("ENTER", "open phrase, follow jump"),
+        fix("SH+ENTER", "open whole row"),
+        at(.swm, act(.play_resume, "play from row")),
+    } },
+    .{ .title = "ENTRY KINDS", .on = .sw, .lines = &.{
+        fix("t", "transpose; again: -/+"),
+        fix("v", "main volume 0-15"),
+        fix("s", "track tempo 0-63"),
+        fix("+", "separator"),
+        fix("j", "jump to row"),
+        fix("u", "jump to subtune"),
+        fix("-", "END"),
+    } },
+    .{ .title = "END OF A TRACK", .on = .sw, .right = true, .lines = &.{
+        fix("last row", "always END or a jump"),
+        fix("j u -", "work on this row only"),
+        fix("the rest", "goes in above it"),
+    } },
+    .{ .title = "SUBTUNE LINE", .on = .sw, .right = true, .lines = &.{
+        fix("UP", "from row 00"),
+        fix("SH+LT/RT", "previous / next subtune"),
+        fix("N", "new subtune"),
+        fix("RT", "+ SUBTUNE, then TEMPO"),
+        fix("ENTER", "TEMPO: funktempo on / off"),
+        fix("SH+UP/DN", "TEMPO: second value"),
+    } },
+    .{ .title = "TEMPO PANE", .on = .sw, .right = true, .lines = &.{
+        act(.zone_next, "there and back"),
+        fix("RT LT", "from last track, and back"),
+        fix("UP", "row 00: LT/RT pick program"),
+        fix("0-9", "frames per row"),
+        fix("ENTER INS", "insert row below / above"),
+        fix("DEL BKSP", "delete row"),
+        fix("$12 $15", "pattern FX that start one"),
+    } },
+};
+
+const PATTERN = [_]Section{
+    .{ .title = "CURSOR", .lines = &.{
+        fix("ARROWS", "field, row"),
+        at(.it, fix("^LT/RT", "channel (CH-HOP)")),
+        at(.swm, fix("^LT/RT", "track")),
+        fix("PGUP PGDN", "16 rows"),
+        fix("HOME END", "first / last row"),
+        at(.sections, act(.zone_prev, "previous section")),
+        at(.sections, act(.zone_next, "next section")),
+        at(.sections, groups(.grid, "IT, DUSK, DUST, SID, SWM")),
+    } },
+    .{ .title = "PATTERNS", .on = .it, .lines = &.{
+        act(.pattern_next, "next"),
+        act(.pattern_prev, "previous"),
+        act(.pattern_hop_next, "next, by P-HOP"),
+        act(.pattern_hop_prev, "previous, by P-HOP"),
+        act(.goto_pattern, "go to number"),
+        act(.pattern_length, "length, rows in hex"),
+        act(.play_pattern, "loop pattern on screen"),
+    } },
+    .{ .title = "PHRASES (SWM tracks)", .on = .sw, .lines = &.{
+        two(.pattern_next, .pattern_prev, "next / previous, 1 track"),
+        at(.swm, two(.pattern_hop_next, .pattern_hop_prev, "{hop} forward / {hop} back")),
+        act(.goto_pattern, "go to number"),
+        act(.pattern_length, "length, rows in hex"),
+        act(.play_pattern, "loop phrases on screen"),
+    } },
+    .{ .title = "MUTE", .lines = &.{
+        act(.chan_mute, "mute column"),
+        act(.chan_solo, "solo column"),
+        at(.it, .{ .key = .mutes, .text = "mute channel 1-8" }),
+        at(.swm, .{ .key = .mutes, .text = "mute track 1-8" }),
+    } },
+    .{ .title = "VIEW", .lines = &.{
+        act(.col_view, "column width"),
+        act(.follow_toggle, "follow playback on / off"),
+        act(.pulse_toggle, "note pulse, 3 looks"),
+        at(.co, act(.grid_cycle, "grid: IT UNITY POLY SWM")),
+        at(.sid, act(.split_toggle, "pin SID columns right")),
+        at(.it, act(.rail_toggle, "order rail on / off")),
+        at(.it, act(.it_chans_more, "one IT channel more")),
+        at(.it, act(.it_chans_less, "one IT channel less")),
+    } },
+    .{ .title = "MODE", .right = true, .lines = &.{
+        act(.jam_toggle, "EDIT / JAM"),
+        fix("EDIT", "keys write into the field"),
+        fix("JAM", "keys play, nothing written"),
+        act(.octave_down, "octave down"),
+        act(.octave_up, "octave up"),
+        act(.ins_prev, "previous instrument"),
+        act(.ins_next, "next instrument"),
+        act(.osc_toggle, "oscilloscope, 3 looks, off"),
+    } },
+    .{ .title = "WRITE (in EDIT)", .right = true, .lines = &.{
+        fix("ZSX Q2W", "notes, two octaves"),
+        fix("`", "note off ==="),
+        at(.it, fix("1", "note cut ^^^")),
+        at(.it, fix("~", "note fade ~~~")),
+        fix(".", "clear field"),
+        at(.it, fix("0-F", "instrument, FX value (hex)")),
+        at(.swm, fix("0-F", "instrument, FX (hex)")),
+        at(.it, fix("0-9", "volume 0-64")),
+        at(.it, fix("A-Z", "FX letter")),
+        at(.it, fix("ENTER", "VOL, FX: popup list")),
+        at(.swm, fix("ENTER", "note, FX: popup list")),
+        fix("ENTER", "on INS: go to instrument"),
+        at(.ins_fx, fix("ENTER", "on empty INS: INS-FX list")),
+    } },
+    .{ .title = "CHANGE VALUE (in EDIT)", .right = true, .lines = &.{
+        fix("SH+LT/RT", "-/+ 1, note: semitone"),
+        fix("SH+UP/DN", "+/- $10, note: octave"),
+        at(.it, fix("", "volume: +/- 10")),
+    } },
+    .{ .title = "ROWS (in EDIT)", .right = true, .lines = &.{
+        fix("DEL BKSP", "delete row, this column"),
+        fix("INS", "insert row (or SH+BKSP)"),
+        fix("ALT+..", "the same, all columns"),
+    } },
+    .{ .title = "BLOCK (more: BLOCK tab)", .right = true, .lines = &.{
+        act(.mark_begin, "mark from here"),
+        act(.block_copy, "copy"),
+        act(.block_paste, "paste"),
+        ALL_COMMANDS,
+    } },
+    .{ .title = "SYNC MARKER", .on = .zon_it, .right = true, .lines = &.{
+        act(.marker_set, "set, change, clear"),
+    } },
+};
+
+const BLOCK = [_]Section{
+    .{ .title = "MARK", .lines = &.{
+        act(.mark_begin, "from here, ARROWS grow"),
+        fix("ENTER", "hold it, cursor is free"),
+        act(.mark_end, "end it here"),
+        act(.mark_ladder, "grow: beat, bar, channel"),
+        act(.mark_column, "whole channel, then side"),
+        .{ .key = .{ .act_and = .{ .mark_clear, "ESC" } }, .text = "unmark" },
+    } },
+    .{ .title = "PASTE", .lines = &.{
+        fix("where", "cursor row and channel"),
+        fix("fields", "the ones copied"),
+        fix("MIX", "into empty fields only"),
+        fix("TRANSLATE", "IT <> SID: effects too"),
+    } },
+    .{ .title = "CLIPBOARD", .lines = &.{
+        fix("one", "for all open DUETs"),
+        fix("HISTORY", count("last {d} blocks", .{clipfile.KEEP})),
+    } },
+    .{ .title = "BLOCK COMMANDS", .right = true, .rows = .block, .lines = &.{ALL_COMMANDS} },
+    .{ .title = "ALSO", .right = true, .lines = &.{
+        fix("SH+ARROWS", "transpose, octave"),
+        fix("no block", "{pattern_ops} marks the whole side"),
+    } },
+};
+
+const INS = [_]Section{
+    .{ .title = "LIST", .lines = &.{
+        fix("UP/DN", "slot"),
+        fix("END", "last used slot"),
+        at(.lists, act(.screen_next, "next list, then PATTERN")),
+        at(.lists, act(.page_rack, "next list, stays here")),
+        at(.one_list, act(.screen_next, "to PATTERN")),
+        fix("RT ENTER", "edit the slot"),
+    } },
+    .{ .title = "JAM", .lines = &.{
+        act(.jam_toggle, "JAM on / off"),
+        fix("ZSX Q2W", "play, two octaves"),
+        act(.octave_down, "octave down"),
+        act(.octave_up, "octave up"),
+        fix("SH+SPACE", "all notes off"),
+    } },
+    .{ .title = "SLOT COMMANDS", .rows = .slot, .lines = &.{ALL_COMMANDS} },
+    .{ .title = "I## EDITOR", .on = .iti, .right = true, .lines = &.{
+        fix("UP", "top row: LT/RT pick tab"),
+        fix("", "GENERAL MAP VOL PAN PITCH"),
+        fix("ENTER", "edit name, next choice"),
+        fix("SH+ARROWS", "value"),
+        fix("a", "MAP: sample on every key"),
+    } },
+    .{ .title = "ENVELOPE (VOL PAN PITCH)", .on = .iti, .right = true, .lines = &.{
+        fix("UP/DN", "node"),
+        fix("LT/RT", "tick / value"),
+        fix("SH+ARROWS", "move node"),
+        fix("ENTER", "insert node"),
+        fix("DEL BKSP", "delete node"),
+        fix("e", "envelope on / off"),
+        fix("s S", "sustain here / to here"),
+        fix("l L", "loop here / to here"),
+        fix("c", "carry on / off"),
+        fix("f", "PITCH: filter on / off"),
+    } },
+    .{ .title = "P## EDITOR", .on = .smp, .right = true, .lines = &.{
+        fix("ARROWS", "field"),
+        fix("0-9", "type number"),
+        fix("ENTER", "edit name, next choice"),
+        fix("SH+LT/RT", "value -1 / +1"),
+        fix("SH+UP/DN", "big step, C5: semitone"),
+        fix("z", "loop to zero crossing"),
+    } },
+    .{ .title = "S## / W## EDITOR", .on = .swi, .right = true, .lines = &.{
+        fix("ARROWS", "fields, then tables"),
+        fix("0-F", "type value (hex)"),
+        fix("SH+ARROWS", "value -/+ 1, +/- $10"),
+        fix("ENTER", "edit name, switch"),
+        fix("", "table: JUMP, END popup"),
+        fix("INS", "insert row (or SH+BKSP)"),
+        fix("DEL BKSP", "delete row"),
+        fix("g", "gate-off row"),
+        act(.block_copy, "copy table or chord"),
+        act(.block_paste, "paste over it"),
+    } },
+    .{ .title = "CHORD (RT from FILTER)", .on = .swi, .right = true, .lines = &.{
+        fix("UP", "row 00: LT/RT pick chord"),
+        fix("0-F", "semitones (hex)"),
+        fix("+ -", "octave up / down"),
+        fix("ENTER", "end: RETURN or LOOP"),
+        fix("INS DEL", "insert / delete note"),
+    } },
+    .{ .title = "D## EDITOR", .on = .dust, .right = true, .lines = &.{
+        fix("UP", "top row: LT/RT pick tab"),
+        fix("", "VOICE TABLES MOD MACRO FM"),
+        fix("SH+LT/RT", count("top row: slot 1-{d}", .{sidrig.MAX_DUST})),
+        fix("0-9 0-F", "type value"),
+        fix("SH+ARROWS", "value, small / big step"),
+        fix("ENTER", "MOD, MACRO: popup list"),
+        fix("DEL BKSP", "MOD, MACRO, FM: reset"),
+    } },
+    .{
+        .title = "TABLES (D## K##)",
+        .on = .patch,
+        .right = true,
+        .lines = &.{
+            fix("ENTER", "insert step below"),
+            fix("SH+BKSP", "insert step above"),
+            fix("DEL BKSP", "delete step"),
+            fix("UP", "row 00: length, clock"),
+            // on a hex cell `f` is the digit
+            fix("f", "clock row: follow playback"),
+        },
+    },
+    .{ .title = "K## EDITOR", .on = .dusk, .right = true, .lines = &.{
+        fix("UP", "top row: LT/RT pick tab"),
+        fix("", "VOICE TABLES MOD MACRO"),
+        fix("SH+LT/RT", count("top row: slot 1-{d}", .{sidrig.MAX_DUSK})),
+        fix("0-9 0-F", "type value"),
+        fix("SH+ARROWS", "value, small / big step"),
+        fix("ENTER", "MOD, MACRO: popup list"),
+        fix("DEL BKSP", "MOD: reset"),
+    } },
+    .{ .title = "EVERY EDITOR", .right = true, .lines = &.{
+        fix("ESC", "back to list"),
+        fix("LT", "first field: back to list"),
+        act(.project_save, "save the song"),
+    } },
+};
+
+const MIXER = [_]Section{
+    .{ .title = "THE MIXER", .lines = &.{
+        ALL_COMMANDS,
+        fix("LT/RT", "strip"),
+        at(.it, fix("^LT/RT", "strip, by CH-HOP")),
+        act(.zone_prev, "previous section"),
+        act(.zone_next, "next section"),
+        groups(.mixer, "channels, SIDs, synths, output"),
+        fix("UP/DN", "row"),
+        fix("+ -", "value, small step"),
+        fix("SH+UP/DN", "value, big step"),
+        at(.it, fix("0", "reset value, not on VOL")),
+        at(.swm, fix("0", "reset value")),
+        fix("ENTER b", "LVL EQ COMP LIM on / off"),
+        fix("", "a change turns it on"),
+        fix("m", "mute strip"),
+        fix("s", "solo strip"),
+    } },
+    .{ .title = "WHERE IT IS SAVED", .lines = &.{
+        at(.it, fix("VOL PAN", "channels: in the .it")),
+        at(.zon_it, fix("the rest", "in the .zon")),
+        at(.swm_zon, fix("all", "in the .zon")),
+        at(.it_only, fix("the rest", "not in an .it:")),
+        at(.swm_bare, fix("all", "not in a module:")),
+        at(.it_only, fix("", "use SAVE AS DUET")),
+        at(.swm_bare, fix("", "use SAVE AS DUET")),
+    } },
+    .{ .title = "OUTPUT", .lines = &.{
+        fix("MASTER", "EQ > fader > COMP > LIM"),
+        fix("EQ", "120 Hz, 1.2 kHz, 8 kHz"),
+        fix("BYP", "off, sound unchanged"),
+    } },
+    .{ .title = "MIXER FX: SENDS ({screen_next})", .right = true, .lines = &.{
+        ALL_COMMANDS,
+        fix("UP/DN", "DELAY REVERB CHORUS DRIVE"),
+        fix("+ -", "amount -/+ 1"),
+        fix("SH+UP/DN", "amount +/- 10"),
+        fix("ENTER b", "off, and back"),
+        fix("0", "amount 0"),
+        fix("a", "same amount on ALL strips"),
+        fix("m s", "mute, solo strip"),
+    } },
+    .{ .title = "MIXER FX: UNITS ({screen_next} x2)", .right = true, .lines = &.{
+        fix("LT/RT", "RETURN, then the knobs"),
+        fix("ENTER b", "knobs: unit on / off"),
+        fix("ENTER b", "RETURN bar: IN or OUT"),
+        fix("m", "RETURN: mute, unit runs on"),
+        fix("s", "RETURN: solo"),
+        fix("s", "knobs: all RETURNs alone"),
+        fix("0", "reset value"),
+    } },
+    .{ .title = "GOOD TO KNOW", .right = true, .lines = &.{
+        fix("send", "after fader, PAN, EQ"),
+        fix("TIME", "DELAY: rows of the song"),
+        fix("DUCK", "RETURN dips under the song"),
+    } },
+};
+
+const VIZ = [_]Section{
+    .{ .title = "VISUALIZER", .lines = &.{
+        fix("LT/RT", "VU BARS, SPECTRUM, SCOPE, PLASMA"),
+        fix("UP/DN", "VU BARS, SPECTRUM: NORMAL, SCANLINES, GAP"),
+    } },
+};
+
+// -------------------------------------------------------------- THE WALK
+
+/// A text with the keys it names filled in, null when the layout has no key
+/// for one of them.
+fn fill(text: []const u8, sh: ?Shape, km: *const kb.Keymap, buf: *[96]u8) ?[]const u8 {
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < text.len) {
+        if (text[i] != '{') {
+            if (n == buf.len) return null;
+            buf[n] = text[i];
+            n += 1;
+            i += 1;
+            continue;
+        }
+        const end = std.mem.indexOfScalarPos(u8, text, i, '}').?;
+        var hb: [4]u8 = undefined;
+        const lab = if (std.meta.stringToEnum(kb.Action, text[i + 1 .. end])) |a|
+            km.label(a)
+        else
+            std.fmt.bufPrint(&hb, "{d}", .{if (sh) |x| x.hop else (hud.State{}).pat_hop}) catch unreachable;
+        if (lab.len == 0) {
+            // `audio file (^E)`: the button is there without its key
+            if (n > 0 and buf[n - 1] == '(' and text[text.len - 1] == ')') return std.mem.trimRight(u8, buf[0 .. n - 1], " ");
+            return null;
+        }
+        if (n + lab.len > buf.len) return null;
+        @memcpy(buf[n..][0..lab.len], lab);
+        n += lab.len;
+        i = end + 1;
+    }
+    return buf[0..n];
+}
+
+/// ONE TAB, OR ONE COLUMN OF IT, row by row, for a song (null = for every
+/// one). `out` gets `title`, `line` and `gap`, so the popup and the text dump
+/// can never show two different helps.
+fn walk(tab: *const Tab, right: ?bool, sh: ?Shape, km: *const kb.Keymap, out: anytype) !void {
+    var begun = false;
+    for (tab.sections) |*s| {
+        if (right) |r| if (s.right != r) continue;
+        if (!holds(sh, s.on)) continue;
+        var open = false;
+        for (s.lines) |l| {
+            if (!holds(sh, l.on)) continue;
+            var kbuf: [64]u8 = undefined;
+            var sbuf: [64]u8 = undefined;
+            var tbuf: [96]u8 = undefined;
+            const text = if (l.pages.len > 0)
+                ""
+            else if (sh != null and l.groups != .none)
+                groupNames(sh.?, l.groups == .mixer, &tbuf)
+            else
+                fill(l.text, sh, km, &tbuf) orelse continue;
+            const all = l.key.text(km, false, &kbuf) orelse if (l.pages.len > 0) "" else continue;
+            const first = l.key.text(km, true, &sbuf) orelse "";
+            try begin(s, sh, km, out, &begun, &open);
+            try out.line(all, first, text, l.pages, if (l.on == s.on) "" else l.on.word());
+        }
+        switch (s.rows) {
+            .none => {},
+            .block => {
+                var star = false;
+                for (&opspick.BLOCK_ROWS) |*e| {
+                    if (e.it_only and !holds(sh, .it)) continue;
+                    try begin(s, sh, km, out, &begun, &open);
+                    try command(e, km, out, &star, if (e.it_only) On.it.word() else "");
+                }
+                if (star) try out.line("*", "*", "ONLY IN POPUP", &.{}, "");
+            },
+            .slot => {
+                var star = false;
+                for (&opspick.SLOT_ROWS, 0..) |*e, i| {
+                    var lists = slotLists(e, i) orelse continue;
+                    if (sh) |shape| if (!lists.contains(listOf(shape.sec))) continue;
+                    var wbuf: [32]u8 = undefined;
+                    try begin(s, sh, km, out, &begun, &open);
+                    try command(e, km, out, &star, listWord(&lists, &wbuf));
+                }
+                if (star) try out.line("*", "*", "ONLY IN POPUP", &.{}, "");
+            },
+        }
+    }
+}
+
+fn begin(s: *const Section, sh: ?Shape, km: *const kb.Keymap, out: anytype, begun: *bool, open: *bool) !void {
+    if (open.*) return;
+    if (begun.*) try out.gap();
+    begun.* = true;
+    open.* = true;
+    var buf: [96]u8 = undefined;
+    // a heading without its key is still that section's
+    const title = fill(s.title, sh, km, &buf) orelse std.mem.trimRight(u8, s.title[0..std.mem.indexOfScalar(u8, s.title, '(').?], " ");
+    try out.title(title, s.on.word());
+}
+
+/// A row of `^P`: its key, or `*` when it has none.
+fn command(e: *const opspick.Entry, km: *const kb.Keymap, out: anytype, star: *bool, word: []const u8) !void {
+    var buf: [64]u8 = undefined;
+    var n: usize = 0;
+    Key.add(&buf, &n, e.keyLabel(km));
+    if (n == 0) star.* = true;
+    const key: []const u8 = if (n == 0) "*" else buf[0..n];
+    try out.line(key, key, e.name, &.{}, word);
+}
+
+/// The lists that offer a row on the slot as a whole: all rows of its name
+/// together (two families spell one verb's sentence apart). null = it is one
+/// of a table's, or an earlier row of the name has said it.
+fn slotLists(e: *const opspick.Entry, i: usize) ?std.EnumSet(opspick.List) {
+    if (!e.at.holds(null)) return null;
+    var lists = std.EnumSet(opspick.List).initEmpty();
+    for (&opspick.SLOT_ROWS, 0..) |*o, k| {
+        if (!o.at.holds(null) or !std.mem.eql(u8, o.name, e.name)) continue;
+        if (k < i) return null;
+        lists.setUnion(o.on);
+    }
+    return lists;
+}
+
+fn listOf(sec: hud.RackSec) opspick.List {
+    return switch (sec) {
+        .iti => .instrument,
+        .smp => .sample,
+        .pool => .swi,
+        .bank => .swm_inst,
+        .dust => .dust,
+        .dusk => .dusk,
+    };
+}
+
+fn listWord(lists: *const std.EnumSet(opspick.List), buf: *[32]u8) []const u8 {
+    if (lists.count() == hud.RACK_SECS) return "";
+    var n: usize = 0;
+    for (hud.RACK_SEC_ORDER) |sec| if (lists.contains(listOf(sec))) {
+        if (n > 0) n += 1;
+        buf[n -| 1] = ' ';
+        @memcpy(buf[n..][0..3], hud.secTag(sec));
+        n += 3;
+    };
+    return buf[0..n];
+}
+
+// ------------------------------------------------------------- THE POPUP
+
+/// The walk's drawing half: one column of the popup.
+const Column = struct {
+    p: *Pane,
+    x: usize,
+    key_w: usize,
+    /// The page under the popup, inverted in the page list.
+    page: hud.Page,
+    y: usize = 0,
+
+    fn gap(self: *Column) !void {
+        self.y += 1;
+    }
+    fn title(self: *Column, s: []const u8, _: []const u8) !void {
+        self.p.str(self.x, self.y, s, theme.chan_hdr, theme.bg);
+        self.y += 1;
+    }
+    /// The text is PUSHED by a longer key, never written over; when that would
+    /// cut it, the line names the action's first key alone.
+    fn line(self: *Column, all: []const u8, first: []const u8, text: []const u8, pages: []const hud.Page, _: []const u8) !void {
+        const fits = self.x + @max(self.key_w, all.len + 1) + text.len;
+        const key = if (fits > self.x + self.p.room(self.x)) first else all;
+        self.p.str(self.x, self.y, key, theme.accent_hot, theme.bg);
+        var x = self.x + @max(self.key_w, key.len + 1);
+        if (pages.len == 0) self.p.str(x, self.y, text, theme.text, theme.bg);
+        for (pages, 0..) |pg, i| {
+            if (i > 0) {
+                self.p.put(x, self.y, 0x2502, theme.sep, theme.bg); // │
+                x += 2;
+            }
+            const cur = pg == self.page;
+            const name = hud.pageTitle(pg);
+            self.p.str(x, self.y, name, if (cur) theme.focus_fg else theme.text, if (cur) theme.focus_bg else theme.bg);
+            x += name.len + 1;
+        }
+        self.y += 1;
+    }
+};
+
+const Box = struct { x0: usize, y0: usize, w: usize, h: usize };
+
+/// The popup's frame, null on a window too small for it. As tall as this
+/// song's TALLEST tab, at most the window: then most tabs show whole, and the
+/// box does not jump from one to the next.
+fn boxOf(c: *const TextCanvas, st: *const hud.State, km: *const kb.Keymap) ?Box {
+    const w: usize = @min(c.w -| 4, BODY_W);
+    var rows: usize = 0;
+    for (0..N_PAGES) |page| rows = @max(rows, rowsOf(c, st, km, page, w));
+    const h: usize = @min(c.h -| 2, @max(rows + FRAME_ROWS, 12));
+    if (w < 40 or h < 12) return null;
+    return .{ .x0 = (c.w - w) / 2, .y0 = (c.h - h) / 2, .w = w, .h = h };
+}
+
+/// The top edge, the tabs, a gap, the bottom edge.
+const FRAME_ROWS: usize = 4;
+
+fn rowsOf(c: *const TextCanvas, st: *const hud.State, km: *const kb.Keymap, page: usize, w: usize) usize {
+    var probe = Pane{ .c = @constCast(c) }; // bot == top: it draws nothing
+    drawTab(&probe, st, km, page, w, 0);
+    return probe.reach;
+}
+
+/// How far a tab can be scrolled: 0 means it fits. main.zig asks, so the keys
+/// and the drawing agree.
+pub fn maxScroll(c: *const TextCanvas, st: *const hud.State, km: *const kb.Keymap) usize {
+    const b = boxOf(c, st, km) orelse return 0;
+    return rowsOf(c, st, km, @min(st.help_page, N_PAGES - 1), b.w) -| (b.h - FRAME_ROWS);
 }
 
 pub fn draw(c: *TextCanvas, st: *const hud.State, km: *const kb.Keymap) void {
-    const bw: usize = @min(c.w -| 4, BODY_W);
-    const bh: usize = @min(c.h -| 2, 22);
-    if (bw < 40 or bh < 12) return; // terminal too small for the popup
-    const x0 = (c.w - bw) / 2;
-    const y0 = (c.h - bh) / 2;
-
+    const b = boxOf(c, st, km) orelse return;
     var buf: [80]u8 = undefined;
     const title = std.fmt.bufPrint(&buf, " KEYS: {s} ", .{km.name()}) catch " KEYS ";
-    widgets.frame(c, x0, y0, bw, bh, title);
+    widgets.frame(c, b.x0, b.y0, b.w, b.h, title);
     const close_lab = std.fmt.bufPrint(&buf, " {s} or ESC closes ", .{km.label(.help)}) catch "";
-    if (close_lab.len + 4 < bw)
-        c.putStr(x0 + bw - close_lab.len - 3, y0 + bh - 1, close_lab, theme.text_dim, theme.header_bg);
+    if (close_lab.len + 4 < b.w)
+        c.putStr(b.x0 + b.w - close_lab.len - 3, b.y0 + b.h - 1, close_lab, theme.text_dim, theme.header_bg);
 
-    // ---- the page selector strip (the viz idiom)
+    // ---- the tabs (the viz idiom)
     const page = @min(st.help_page, N_PAGES - 1);
-    var strip_w: usize = 4; // arrows + margins
-    for (NAMES) |n| strip_w += n.len;
-    strip_w += (N_PAGES - 1) * 3; // " · "
-    var x = x0 + (bw -| strip_w) / 2;
-    const sy = y0 + 1;
+    var strip_w: usize = 4 + (N_PAGES - 1) * 3; // arrows + margins, " · "
+    for (TABS) |t| strip_w += t.name.len;
+    var x = b.x0 + (b.w -| strip_w) / 2;
+    const sy = b.y0 + 1;
     c.put(x, sy, 0x25C0, theme.accent, theme.bg); // ◀
     x += 2;
-    for (NAMES, 0..) |n, i| {
+    for (TABS, 0..) |t, i| {
         if (i > 0) {
             c.put(x + 1, sy, 0xB7, theme.dots, theme.bg); // ·
             x += 3;
         }
         const cur = i == page;
-        if (cur) c.putRepeat(x -| 1, sy, n.len + 2, ' ', theme.focus_fg, theme.header_bg);
-        c.putStr(x, sy, n, if (cur) theme.text_bright else theme.text_dim, if (cur) theme.header_bg else theme.bg);
-        x += n.len;
+        if (cur) c.putRepeat(x -| 1, sy, t.name.len + 2, ' ', theme.focus_fg, theme.header_bg);
+        c.putStr(x, sy, t.name, if (cur) theme.text_bright else theme.text_dim, if (cur) theme.header_bg else theme.bg);
+        x += t.name.len;
     }
     c.put(x + 1, sy, 0x25B6, theme.accent, theme.bg); // ▶
 
-    // ---- page content, in two passes: measure, clamp, then draw
-    const body_top = y0 + 3;
-    const body_h = bodyHeight(bh);
-    var probe = Pane{ .c = c };
-    drawBody(&probe, st, km, page, bw, x0);
-    const content = probe.reach;
+    // ---- the lines: measured, clamped, drawn
+    const body_top = b.y0 + 3;
+    const body_h = b.h - FRAME_ROWS;
+    const content = rowsOf(c, st, km, page, b.w);
     const max_scroll = content -| body_h;
     const scroll = @min(st.help_scroll, max_scroll);
-
     var pane = Pane{
         .c = c,
         .top = body_top,
         .bot = body_top + body_h,
         .dy = @as(isize, @intCast(body_top)) - @as(isize, @intCast(scroll)),
     };
-    drawBody(&pane, st, km, page, bw, x0);
+    drawTab(&pane, st, km, page, b.w, b.x0);
 
-    // the page is taller than the window: say so, and say which way
+    // taller than the window: say so, and say which way
     if (max_scroll > 0) {
-        widgets.scrollbar(c, x0 + bw - 2, body_top, body_h, content, body_h, scroll);
-        c.putStr(x0 + 3, y0 + bh - 1, " LT/RT page  UP/DN scroll ", theme.text_dim, theme.header_bg);
+        widgets.scrollbar(c, b.x0 + b.w - 2, body_top, body_h, content, body_h, scroll);
+        c.putStr(b.x0 + 3, b.y0 + b.h - 1, " LT/RT page  UP/DN scroll ", theme.text_dim, theme.header_bg);
     } else {
-        c.putStr(x0 + 3, y0 + bh - 1, " LT/RT page ", theme.text_dim, theme.header_bg);
+        c.putStr(b.x0 + 3, b.y0 + b.h - 1, " LT/RT page ", theme.text_dim, theme.header_bg);
     }
 }
 
-/// Every page, as plain text, unclipped — the `--dump-help` road.
-/// The popup's own drawers run at their own width (`BODY_W`) into a
-/// canvas tall enough that nothing scrolls, and the text layer is
-/// dumped page by page under a `## NAME` line: what `docs/keys.md`
-/// is generated from, so the key reference is the popup's own words
-/// rendered off the keymap it is asked about.
-pub fn dumpPages(allocator: std.mem.Allocator, st: *const hud.State, km: *const kb.Keymap) ![]u8 {
-    var out: std.ArrayList(u8) = .{};
-    errdefer out.deinit(allocator);
-    const H: usize = 80;
-    var c = try TextCanvas.init(allocator, BODY_W, H);
-    defer c.deinit();
-    for (0..N_PAGES) |i| {
-        const page: u8 = @intCast(i);
-        c.clear();
-        var pane = Pane{ .c = &c, .top = 0, .bot = H, .dy = 0, .every = true };
-        drawBody(&pane, st, km, page, BODY_W, 0);
-        std.debug.assert(!pane.overrun and pane.reach <= H);
-        const text = try c.dumpAlloc(allocator);
-        defer allocator.free(text);
-        try out.writer(allocator).print("## {s}\n", .{NAMES[i]});
-        var rows = std.mem.splitScalar(u8, text, '\n');
-        var n: usize = 0;
-        while (rows.next()) |row| : (n += 1) {
-            if (n >= pane.reach) break;
-            const trimmed = std.mem.trimRight(u8, row, " ");
-            try out.appendSlice(allocator, trimmed);
-            try out.append(allocator, '\n');
-        }
-        try out.append(allocator, '\n');
-    }
-    return out.toOwnedSlice(allocator);
-}
-
-/// The page bodies, numbered from row 0 — the Pane owns where row 0
-/// lands on the canvas and whether it lands at all.
-fn drawBody(
-    p: *Pane,
-    st: *const hud.State,
-    km: *const kb.Keymap,
-    page: u8,
-    bw: usize,
-    x0: usize,
-) void {
+/// One tab's lines, numbered from row 0: the Pane owns where row 0 lands on
+/// the canvas and whether it lands at all, and it cuts a line that outgrows
+/// its column instead of writing into the neighbour.
+fn drawTab(p: *Pane, st: *const hud.State, km: *const kb.Keymap, page: usize, w: usize, x0: usize) void {
+    const tab = &TABS[page];
+    const sh = Shape.of(st);
     const lx = x0 + 3;
     const rx = x0 + 38;
-    const lw = 33;
-    const rw = bw -| 41;
-    // the page's own geometry, handed to the Pane so a line that
-    // outgrows its column is CUT instead of written into the neighbour
-    // (the s49 widening found one that had been doing exactly that).
-    // The one-column pages own the full width and set no split.
-    p.edge = x0 + bw - 2; // the scrollbar's seat
-    p.split = switch (page) {
-        // the MIXER page joined them in M32: the strips on the left,
-        // the send FX on the right (the instruments page's own seam —
-        // left is the thing, right is what you do to it)
-        0, 2, 3, 4, 5, 6 => rx,
-        else => 0,
-    };
-    switch (page) {
-        0 => drawGlobal(p, st, km, lx, rx, lw, rw, 0),
-        1 => drawProject(p, km, lx, lw, 0),
-        2 => drawSong(p, km, lx, rx, 0),
-        3 => drawPattern(p, km, lx, lw, rx, 0),
-        4 => drawBlock(p, km, lx, rx, 0),
-        // ... and the instruments page is the SELECTED LIST's (XXXIV.2)
-        5 => drawInstruments(p, km, if (p.every) null else st.rackSec(), lx, lw, rx, rw, 0),
-        // the mixer page is literal keys but for the ZONE JUMP, which is
-        // a real bindable action and renders off the live keymap (IX.7)
-        6 => drawVolfx(p, km, lx, lw, rx, 0),
-        else => drawViz(p, lx, 0),
+    p.edge = x0 + w - 2; // the scrollbar's seat
+    p.split = if (tab.one_column) 0 else rx;
+    for ([_]bool{ false, true }) |right| {
+        var col = Column{ .p = p, .x = if (right) rx else lx, .key_w = tab.key_w, .page = st.page() };
+        walk(tab, right, sh, km, &col) catch unreachable;
     }
 }
 
-fn sec(p: *Pane, x: usize, y: usize, t: []const u8) void {
-    p.str(x, y, t, theme.chan_hdr, theme.bg);
-}
+// --------------------------------------------------------------- THE TEXT
 
-/// A key column and its meaning. The value sits at +9 — unless the key
-/// is that long itself, in which case it is PUSHED rather than allowed
-/// to touch.
-///
-/// s62 found this trap three times in one session: `EXPAND +20` drew
-/// `EXPAND +2show 20 more slots` (and had been for seven sessions),
-/// `CLR+NOTES` ran straight into its own description, and a new
-/// `NEW SWM..` line did it again while being written. Counting to nine
-/// is not a thing an author should have to do; the column does it.
-fn fixed(p: *Pane, x: usize, y: usize, keys: []const u8, what: []const u8) void {
-    p.str(x, y, keys, theme.accent_hot, theme.bg);
-    p.str(x + @max(@as(usize, 9), keys.len + 1), y, what, theme.text, theme.bg);
-}
+/// The walk's printing half: one section under the other, and at the end of a
+/// heading or a line the songs or lists it is for.
+const Text = struct {
+    out: *std.ArrayList(u8),
+    gpa: std.mem.Allocator,
+    key_w: usize,
+    /// Where those words start; 0 = none, a song's own help needs none.
+    tag_at: usize,
 
-/// The one key that lists all the others of a page (m64: *"more like a
-/// technical quick reference, easy to digest"*). Off the live keymap; answers
-/// the row after it.
-fn allCommands(p: *Pane, x: usize, y: usize, km: *const kb.Keymap) usize {
-    const lab = km.label(.pattern_ops);
-    if (lab.len == 0) return y;
-    fixed(p, x, y, lab, "ALL commands, popup");
-    return y + 1;
-}
-
-fn drawGlobal(
-    p: *Pane,
-    st: *const hud.State,
-    km: *const kb.Keymap,
-    lx: usize,
-    rx: usize,
-    lw: usize,
-    rw: usize,
-    top: usize,
-) void {
-    var y = top;
-    sec(p, lx, y, "TRANSPORT");
-    y += 1;
-    for ([_]kb.Action{
-        .play_start, .play_resume, .play_pattern, .stop, .rewind, .jam_all_off,
-    }) |a| {
-        kv(p, lx, y, lw, km, a);
-        y += 1;
+    fn gap(self: *Text) !void {
+        try self.out.append(self.gpa, '\n');
     }
-    y += 1;
-    sec(p, lx, y, "FILES");
-    y += 1;
-    for ([_]kb.Action{
-        .open_file,   .open_instrument, .project_save,
-        .project_new, .export_audio,    .export_sample,
-    }) |a| {
-        kv(p, lx, y, lw, km, a);
-        y += 1;
+    fn title(self: *Text, s: []const u8, word: []const u8) !void {
+        const from = self.out.items.len;
+        try self.out.appendSlice(self.gpa, s);
+        // `S## / W## EDITOR` has said it itself
+        var said = true;
+        var toks = std.mem.tokenizeScalar(u8, word, ' ');
+        while (toks.next()) |w| said = said and std.mem.indexOf(u8, s, w) != null;
+        try self.end(from, if (said) "" else word);
     }
-    // VIII.5: the one popup nobody presses a key for — so the only
-    // place it can be explained BEFORE it appears is here
-    fixed(p, lx, y, "after ^S", "SAVE REPORT: patterns");
-    p.str(lx + 9, y + 1, "nothing plays, kept", theme.text_dim, theme.bg);
-    p.str(lx + 9, y + 2, "ENTER x2 = CLEAR ALL", theme.text_dim, theme.bg);
-    y += 4;
-    kv(p, lx, y, lw, km, .reload_keys);
-    y += 1;
-    kv(p, lx, y, lw, km, .quit);
-    p.str(lx + 9, y + 1, "(and ESC, ^C: it asks)", theme.text_dim, theme.bg);
-
-    // right column: the SCREEN LIST, drawn as the column it is — you
-    // are looking at the same shape your fingers walk (session 20)
-    y = top;
-    sec(p, rx, y, "SCREENS");
-    y += 1;
-    kv(p, rx, y, rw, km, .screen_next);
-    y += 1;
-    kv(p, rx, y, rw, km, .screen_prev);
-    y += 1;
-    // s62: F2 is IT's pattern-editor key, and a jump belongs beside the
-    // two flips it is NOT — s63 gave it the other three, so the F-row
-    // reaches every screen the way Impulse Tracker's does
-    for ([_]kb.Action{ .page_pattern, .page_rack, .page_song, .page_project }) |a| {
-        kv(p, rx, y, rw, km, a);
-        y += 1;
+    fn line(self: *Text, all: []const u8, _: []const u8, text: []const u8, pages: []const hud.Page, word: []const u8) !void {
+        const from = self.out.items.len;
+        const w = self.out.writer(self.gpa);
+        try w.print("  {s}", .{all});
+        try w.writeByteNTimes(' ', @max(self.key_w, all.len + 1) - all.len);
+        try w.writeAll(text);
+        for (pages, 0..) |pg, i| try w.print("{s}{s}", .{ if (i > 0) " │ " else "", hud.pageTitle(pg) });
+        try self.end(from, word);
     }
-    fixed(p, rx, y, "^UP/DN", "up and down this list");
-    y += 2;
-    drawScreenList(p, st, rx + 2, y);
-    y += hud.SCREEN_ROWS.len + 1;
-    // UNDO is on the GLOBAL page because it works everywhere — and the
-    // header is the whole model: it acts on the target the cursor is
-    // on, and never on anything you cannot see (session 23). The old
-    // "SPACE = EDIT/JAM" note left with it: the PATTERN page documents
-    // that key already, and this column had no room for both.
-    sec(p, rx, y, "UNDO (the thing you are on)");
-    y += 1;
-    for ([_]kb.Action{ .undo, .redo, .undo_list }) |a| {
-        kv(p, rx, y, rw, km, a);
-        y += 1;
-    }
-    fixed(p, rx, y, "ENTER", "in ^U: travel to line");
-    y += 1;
-    fixed(p, rx, y, "... only", "the rest changed later");
-    y += 1;
-    y += 1;
-    sec(p, rx, y, "IN THE FILE DIALOG");
-    // putStr is byte-wise ASCII (GOTCHAS): the separator dot is a
-    // CODEPOINT put, never a character in the string
-    p.str(rx, y + 1, "SPACE play", theme.text_dim, theme.bg);
-    p.put(rx + 11, y + 1, 0xB7, theme.dots, theme.bg); // ·
-    p.str(rx + 13, y + 1, "S-UP/DN oct", theme.text_dim, theme.bg);
-}
-
-/// The screen list, one rung per line, the screen you are on inverted.
-/// The work rung prints BOTH its halves with a bar between them, which
-/// is the whole navigation model in one glyph: everything is a step up
-/// or down, except those two, which are a TAB apart.
-fn drawScreenList(p: *Pane, st: *const hud.State, x: usize, y0: usize) void {
-    for (hud.SCREEN_ROWS, 0..) |rung, ry| {
-        var cx = x;
-        const pair = rung[0] != rung[1];
-        for (rung[0..if (pair) @as(usize, 2) else 1], 0..) |pg, half| {
-            if (half > 0) {
-                p.put(cx, y0 + ry, 0x2502, theme.sep, theme.bg); // │
-                cx += 2;
-            }
-            const name = hud.pageTitle(pg);
-            const cur = pg == st.page();
-            p.str(
-                cx,
-                y0 + ry,
-                name,
-                if (cur) theme.focus_fg else theme.text_dim,
-                if (cur) theme.playhead_bg else theme.bg,
-            );
-            cx += name.len + 1;
+    fn end(self: *Text, from: usize, word: []const u8) !void {
+        if (word.len > 0 and self.tag_at > 0) {
+            const cols = std.unicode.utf8CountCodepoints(self.out.items[from..]) catch 0;
+            try self.out.appendNTimes(self.gpa, ' ', @max(self.tag_at -| cols, 2));
+            try self.out.appendSlice(self.gpa, word);
         }
+        while (self.out.items.len > from and self.out.items[self.out.items.len - 1] == ' ') _ = self.out.pop();
+        try self.out.append(self.gpa, '\n');
     }
-}
-
-fn drawPattern(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, top: usize) void {
-    var y = top;
-    sec(p, lx, y, "PATTERN");
-    y += 1;
-    // the left column is 26 characters wide before the right one starts
-    fixed(p, lx, y, "ARROWS", "field to field, PGUP/HOME");
-    y += 1;
-    fixed(p, lx, y, "^LT/RT", "hop N channels: CH-HOP");
-    y += 1;
-    // IX.4/IX.3: the two keys the wide IT side made necessary
-    kv(p, lx, y, lw, km, .zone_next);
-    y += 1;
-    fixed(p, lx, y, "", "IT / SYNTH / SID blocks");
-    y += 1;
-    for ([_]kb.Action{ .it_chans_more, .it_chans_less }) |a| {
-        kv(p, lx, y, lw, km, a);
-        y += 1;
-    }
-    y += 1;
-    for ([_]kb.Action{
-        .pattern_next,     .pattern_prev,
-        .pattern_hop_next, .pattern_hop_prev,
-        .goto_pattern,     .pattern_length,
-        .chan_mute,        .chan_solo,
-    }) |a| {
-        kv(p, lx, y, lw, km, a);
-        y += 1;
-    }
-    // IT's numbered row, which needs no cursor — one line for eight
-    // keys, because eight `kv`s of "MUTE channel N" would say the same
-    // thing eight times and push everything below them off the page.
-    // The RANGE is only claimed while the eight ARE a range: this page
-    // renders the live layout, so a scattered one gets the first key.
-    if (km.action(.{ .special = .alt_f1 }) == .chan_mute_1 and
-        km.action(.{ .special = .alt_f8 }) == .chan_mute_8)
-    {
-        fixed(p, lx, y, "ALT+F1-8", "MUTE channels 1-8");
-        y += 1;
-    } else if (km.label(.chan_mute_1).len > 0) {
-        fixed(p, lx, y, km.label(.chan_mute_1), "MUTE channel 1 (1-8)");
-        y += 1;
-    }
-    p.str(lx, y, "the HOP is P-HOP on the", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx, y, "PROJECT page; +/- auto-repeat.", theme.text_dim, theme.bg);
-    y += 1;
-    // VIII.2: the MAKE gate died with the creation verb — every
-    // pattern number exists from load, so `+` simply walks to it
-    p.str(lx, y, "EVERY pattern number exists", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx, y, "from load: '+' and ^G just", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx, y, "walk out to an empty one.", theme.text_dim, theme.bg);
-    y += 2;
-    sec(p, lx, y, "VIEW");
-    y += 1;
-    for ([_]kb.Action{ .grid_cycle, .split_toggle, .col_view, .follow_toggle, .pulse_toggle, .rail_toggle }) |a| {
-        kv(p, lx, y, lw, km, a);
-        y += 1;
-    }
-    y += 1;
-    sec(p, lx, y, "JAM INSTRUMENT");
-    y += 1;
-    for ([_]kb.Action{ .ins_prev, .ins_next, .osc_toggle }) |a| {
-        kv(p, lx, y, lw, km, a);
-        y += 1;
-    }
-    p.str(lx, y, "the scope shows what the", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx, y, "keyboard plays; ESC closes", theme.text_dim, theme.bg);
-    y += 1;
-
-    // right column: the editor itself
-    y = top;
-    sec(p, rx, y, "EDIT (the keyboard types)");
-    y += 1;
-    kv(p, rx, y, 30, km, .jam_toggle);
-    y += 1;
-    fixed(p, rx, y, "PIANO", "z/q rows enter notes");
-    y += 1;
-    fixed(p, rx, y, "` 1 ~ .", "note off/cut/fade/clear");
-    y += 1;
-    fixed(p, rx, y, "0-F", "type into the field (hex)");
-    y += 1;
-    fixed(p, rx, y, "LETTERS", "IT fx; hex on SID");
-    y += 1;
-    fixed(p, rx, y, "ENTER", "the FX PICKER: VOL, FX,");
-    y += 1;
-    fixed(p, rx, y, "", "and its value");
-    y += 1;
-    fixed(p, rx, y, "ENTER", "on an INS number: jump");
-    y += 1;
-    fixed(p, rx, y, "", "to it - on an empty or");
-    y += 1;
-    fixed(p, rx, y, "", "$40+ one, the INS-FX");
-    y += 1;
-    fixed(p, rx, y, "", "list (SW columns only)");
-    y += 1;
-    p.str(rx, y, "in JAM: arrows step channels", theme.text_dim, theme.bg);
-    y += 2;
-    // THE VALUE UNDER THE CURSOR, by its field (m64, s181)
-    sec(p, rx, y, "CHANGE THE VALUE (SHIFT+..)");
-    y += 1;
-    fixed(p, rx, y, "LT/RT", "-/+ 1   note: semitone");
-    y += 1;
-    fixed(p, rx, y, "UP/DN", "+/- 10  note: octave");
-    y += 1;
-    p.str(rx, y, "10 is hex; VOL counts decimal", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(rx, y, "empty note: last note lands", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(rx, y, "vbX: LT/RT dial the vibrato", theme.text_dim, theme.bg);
-    y += 2;
-    // THE MARK (XII). IT's block keys, and the two sentences that make
-    // the state legible: how the block grows, and how it ends.
-    sec(p, rx, y, "A BLOCK (the BLOCK page)");
-    y += 1;
-    kv(p, rx, y, 30, km, .mark_begin);
-    y += 1;
-    kv(p, rx, y, 30, km, .mark_ladder);
-    y += 1;
-    kv(p, rx, y, 30, km, .pattern_ops);
-    y += 1;
-    p.str(rx, y, "the whole vocabulary is one", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(rx, y, "page over: mark something and", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(rx, y, "'?' lands on it.", theme.text_dim, theme.bg);
-    y += 2;
-    // XXI.d THE MARKERS (s134: the key had no line in the help — a
-    // value-carrying sync point a host program receives from the
-    // library when the row plays; a `.zon` fact, so [IT] refuses)
-    sec(p, rx, y, "SYNC MARKER (a project fact)");
-    y += 1;
-    kv(p, rx, y, 30, km, .marker_set);
-    y += 1;
-    p.str(rx, y, "a value a host program gets", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(rx, y, "when the row plays; DEL clears", theme.text_dim, theme.bg);
-    y += 2;
-    sec(p, rx, y, "SW COLUMNS (.swm)");
-    y += 1;
-    fixed(p, rx, y, "+  -", "THIS column's phrase");
-    y += 1;
-    fixed(p, rx, y, "F6", "loop the combination");
-    y += 1;
-    p.str(rx, y, "the column IS the pattern;", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(rx, y, "the header shows its number.", theme.text_dim, theme.bg);
-}
-
-/// THE BLOCK PAGE (XII.3) — the mark's whole vocabulary, on a page of
-/// its own because it IS a page's worth, and '?' lands here whenever a
-/// block is up. Left is how you get one, right is what you do to it.
-fn drawBlock(p: *Pane, km: *const kb.Keymap, lx: usize, rx: usize, top: usize) void {
-    var y = top;
-    sec(p, lx, y, "THE MARK (a block)");
-    y += 1;
-    for ([_]kb.Action{ .mark_begin, .mark_ladder, .mark_column, .mark_end, .mark_clear }) |a| {
-        kv(p, lx, y, 30, km, a);
-        y += 1;
-    }
-    p.str(lx, y, "MARKING = still following the", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx, y, "cursor; ENTER holds it, then", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx, y, "the cursor walks off freely.", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx, y, "A block stays on ONE side of", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx, y, "the IT/SID seam.", theme.text_dim, theme.bg);
-    y += 2;
-    sec(p, lx, y, "ON A SID-WIZARD GRID");
-    y += 1;
-    p.str(lx, y, "Every verb here works on the", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx, y, "SW tracks too. A column IS a", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx, y, "phrase, so a verb runs ONCE", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx, y, "per phrase however many", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx, y, "tracks show it, and each", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx, y, "column stops at its own", theme.text_dim, theme.bg);
-    y += 1;
-    // s139e: this said "The clipboard never crosses between a song and
-    // a phrase" — true until XII.6 (s110) turned that refusal into a
-    // door. It has crossed for twenty-nine sessions: the NOTE lands,
-    // converted (patsel.noteAcross), and TRANSLATE PASTE carries the
-    // effects after it. m64 read the block help while the sentence
-    // still said the old thing.
-    p.str(lx, y, "length. A block DOES cross to", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx, y, "a song's columns - the note", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx, y, "lands converted, and TRANSLATE", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx, y, "PASTE carries the effects.", theme.text_dim, theme.bg);
-    y += 2;
-    y = top;
-    sec(p, rx, y, "ON THE BLOCK");
-    y += 1;
-    kv(p, rx, y, 30, km, .pattern_ops);
-    y += 1;
-    p.str(rx, y, "  ^P lists them all, with their", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(rx, y, "  keys; no block = the whole", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(rx, y, "  side, marked so you see it.", theme.text_dim, theme.bg);
-    y += 1;
-    for ([_]kb.Action{
-        .block_copy,      .block_cut,
-        .block_paste,     .block_mix,
-        .block_translate, .block_set_ins,
-    }) |a| {
-        kv(p, rx, y, 30, km, a);
-        y += 1;
-    }
-    // XXXIV.3 — the one thing the two verbs' names cannot say
-    p.str(rx, y, "  one clipboard for all DUETs", theme.text_dim, theme.bg);
-    y += 1;
-    if (km.label(.clip_history).len > 0) {
-        fixed(p, rx, y, km.label(.clip_history), "its last 16 blocks");
-        y += 1;
-    }
-    // XII.7 — the one line that says what TRANSLATE is FOR, next to the
-    // key. The verb's own name does not tell you it crosses a seam.
-    p.str(rx, y, "  translate: onto another kind", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(rx, y, "  of column, and the effects", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(rx, y, "  come too, in its language.", theme.text_dim, theme.bg);
-    y += 1;
-    fixed(p, rx, y, "ALT+Q/A", "semitone +/-");
-    y += 1;
-    fixed(p, rx, y, "+SHIFT", "... an octave");
-    y += 1;
-    fixed(p, rx, y, "SHIFT+..", "arrows do both too");
-    y += 1;
-    fixed(p, rx, y, "DEL", "clear the block");
-    y += 1;
-    fixed(p, rx, y, "^P only", "interpolate, reverse, roll");
-    y += 1;
-    p.str(rx, y, "paste lands on the FIELDS it", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(rx, y, "was cut from: the cursor gives", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(rx, y, "the row and the channel only.", theme.text_dim, theme.bg);
-    y += 2;
-    sec(p, rx, y, "ROWS (with no block)");
-    y += 1;
-    fixed(p, rx, y, "DEL BKSP", "delete row, pull up");
-    y += 1;
-    fixed(p, rx, y, "INS", "insert row, push down");
-    y += 1;
-    fixed(p, rx, y, "SH+BKSP", "... the same insert");
-    y += 1;
-    fixed(p, rx, y, "ALT+ them", "the whole row, one side");
-    y += 2;
-}
-
-fn drawSong(p: *Pane, km: *const kb.Keymap, lx: usize, rx: usize, top: usize) void {
-    var y = top;
-    sec(p, lx, y, "ORDER LIST");
-    y = allCommands(p, lx, y + 1, km);
-    fixed(p, lx, y, "UP/DN", "walk the list");
-    y += 1;
-    fixed(p, lx, y, "LT/RT", "cross to the CHANNELS");
-    y += 1;
-    // (no "(hex)" — the KEY says it: the alphabet is the receipt)
-    fixed(p, lx, y, "0-F", "type the pattern number");
-    y += 1;
-    fixed(p, lx, y, "+  -", "the +++ / --- marks");
-    y += 1;
-    fixed(p, lx, y, "SH+ARR", "count it up/down (1 / 10)");
-    y += 1;
-    fixed(p, lx, y, "n", "another of THIS pattern");
-    y += 1;
-    fixed(p, lx, y, "INS", "... and so do INS and");
-    y += 1;
-    fixed(p, lx, y, "SH+BKSP", "SHIFT+BACKSPACE");
-    y += 1;
-    fixed(p, lx, y, "^D", "this pattern AS A NEW ONE");
-    y += 1;
-    fixed(p, lx, y, "N", "the first UNUSED pattern");
-    y += 1;
-    fixed(p, lx, y, "DEL BKSP", "drop this position");
-    y += 1;
-    fixed(p, lx, y, "ENTER", "edit that order's pattern");
-    y += 1;
-    fixed(p, lx, y, "F7", "play the song FROM HERE");
-    y += 2;
-    p.str(lx, y, "the strip is what PLAYS in each", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx, y, "pattern: PCM ice, SID amber.", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx, y, "a dim PAT number is a repeat.", theme.text_dim, theme.bg);
-
-    y = top;
-    sec(p, rx, y, "CHANNELS");
-    y = allCommands(p, rx, y + 1, km);
-    fixed(p, rx, y, "0-9", "VOL or PAN, 0-64");
-    y += 1;
-    fixed(p, rx, y, "L M R", "hard left/centre/right");
-    y += 1;
-    fixed(p, rx, y, "S", "surround");
-    y += 1;
-    fixed(p, rx, y, "ENTER", "on MUTE: silence it");
-    y += 1;
-    fixed(p, rx, y, "^M", "mute, any field (ALT+F9)");
-    y += 2;
-    p.str(rx, y, "the table shows the columns", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(rx, y, "the grid draws - as long as", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(rx, y, "the song is wide, no more.", theme.text_dim, theme.bg);
-    y += 2;
-    // s61: the SID rows are EDITABLE here now, so the help says the
-    // gesture instead of pointing somewhere else
-    p.str(rx, y, "SID rows: SHIFT+arrows or", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(rx, y, "L/M/R place the chip. Its", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(rx, y, "type is on the PROJECT page.", theme.text_dim, theme.bg);
-    y += 2;
-    sec(p, rx, y, "SWM SONG (TAB)");
-    y = allCommands(p, rx, y + 1, km);
-    fixed(p, rx, y, "0-9", "edit the entry's number");
-    y += 1;
-    fixed(p, rx, y, "t v s", "transpose / vol / tempo");
-    y += 1;
-    fixed(p, rx, y, "j u", "jump (a ROW) / subtune");
-    y += 1;
-    fixed(p, rx, y, "+  -", "the rule / the END");
-    y += 1;
-    fixed(p, rx, y, "n N DEL", "repeat / new / drop");
-    y += 1;
-    fixed(p, rx, y, "INS", "repeat too (SH+BKSP)");
-    y += 1;
-    fixed(p, rx, y, "ALT+INS", "repeat the WHOLE ROW");
-    y += 1;
-    fixed(p, rx, y, "ENTER", "open ptn / follow jump");
-    y += 1;
-    fixed(p, rx, y, "", "... or LIST the kinds");
-    y += 1;
-    fixed(p, rx, y, "SH+ENTER", "the WHOLE ROW on the grid");
-    y += 1;
-    // s179: the IT list's "F7 play the song FROM HERE", one face over
-    fixed(p, rx, y, "F7", "play from THIS row");
-    y += 1;
-    fixed(p, rx, y, "SH+ARR", "count up/down (1 / 10)");
-    y += 1;
-    // the SUBTUNE line is one UP from the matrix, and the button on it
-    // is the only way to make another set of orderlists
-    fixed(p, rx, y, "UP", "at the top: SUBTUNE");
-    y += 1;
-    fixed(p, rx, y, "SH+LT/RT", "... pick one (F5 plays it)");
-    y += 1;
-    fixed(p, rx, y, "N", "there: a NEW subtune");
-    y += 1;
-    // s80: the tempo pane and the TEMPO field
-    fixed(p, rx, y, "RIGHT", "past tracks: TEMPO pane");
-    y += 1;
-    fixed(p, rx, y, "", "... the FX $12/$15 grooves");
-    y += 1;
-    fixed(p, rx, y, "ENTER", "on TEMPO: funktempo on/off");
-    y += 2;
-    p.str(rx, y, "the keys are the glyphs", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(rx, y, "the cells show; jumps", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(rx, y, "read as row numbers.", theme.text_dim, theme.bg);
-    y += 2;
-    p.str(rx, y, "EVERY TRACK ENDS in an END", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(rx, y, "or a JUMP, as SID-Wizard's", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(rx, y, "own do. That row takes only", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(rx, y, "the other one; anything else", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(rx, y, "you place lands ABOVE it,", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(rx, y, "and DEL keeps it. Below a", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(rx, y, "shorter track, typing adds", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(rx, y, "a row at its own end.", theme.text_dim, theme.bg);
-}
-
-/// What a D## and a K## editor share: the faces, the tables, the MOD and
-/// MACRO vocabulary. Answers the row after it.
-fn drawSynthEditor(p: *Pane, rx: usize, top: usize, title: []const u8, tables: []const u8) usize {
-    var y = top;
-    sec(p, rx, y, title);
-    y += 1;
-    fixed(p, rx, y, "UP+strip", "VOICE TABLES MOD MACRO");
-    y += 1;
-    fixed(p, rx, y, "arrows", tables);
-    y += 1;
-    fixed(p, rx, y, "UP", "row 00 up: the CLOCK");
-    y += 1;
-    fixed(p, rx, y, "f", "follow the playhead");
-    y += 1;
-    // XIII.c — the MOD face's own two lines: the vocabulary picker and
-    // the panel that says which layer moved a value
-    fixed(p, rx, y, "ENTER", "MOD: pick source/dest");
-    y += 1;
-    fixed(p, rx, y, "MOD foot", "base|held|mod|final, live");
-    y += 1;
-    // XIII.e — where the PATTERN's own two numbers land. The face is
-    // the only place that says which parameter a `Zxx` moves, so the
-    // help names it rather than leaving the command unexplained.
-    fixed(p, rx, y, "MACRO", "SFx/Zxx + the vol column");
-    y += 1;
-    p.str(rx, y, "armed in SETUP (PROJECT)", theme.text_dim, theme.bg);
-    y += 2;
-    return y;
-}
-
-/// The INS page, for the list the cursor is on: `only` = that list's kind,
-/// null = every kind (docs/keys.md). m64 (XXXIV.2): a SID-Wizard instrument
-/// has no ITS envelopes and no samples, so its help names neither.
-fn drawInstruments(
-    p: *Pane,
-    km: *const kb.Keymap,
-    only: ?hud.RackSec,
-    lx: usize,
-    lw: usize,
-    rx: usize,
-    rw: usize,
-    top: usize,
-) void {
-    const is = struct {
-        fn any(o: ?hud.RackSec, kinds: []const hud.RackSec) bool {
-            const k = o orelse return true;
-            return std.mem.indexOfScalar(hud.RackSec, kinds, k) != null;
-        }
-    };
-    const sw = is.any(only, &.{ .pool, .bank });
-    const smp = is.any(only, &.{.smp});
-    const iti = is.any(only, &.{.iti});
-
-    // s62, m64: *"it is arranged a bit strange. We could do better and
-    // use the width"* — the seam is a MEANING: **left is the LIST and
-    // the verbs that act on a slot from it; right is what happens once
-    // you step INTO one.**
-    var y = top;
-    sec(p, lx, y, "THE INSTRUMENT LIST");
-    y += 1;
-    fixed(p, lx, y, "UP/DOWN", "pick a slot");
-    y += 1;
-    fixed(p, lx, y, "END", "the last slot in use");
-    y += 1;
-    fixed(p, lx, y, "TAB", "next list (I P S W D K)");
-    y += 1;
-    // the same walk on IT's instrument-list key, and the difference is
-    // the whole reason both exist: TAB's cycle leaves for the pattern
-    // grid at the end, F4's comes back round to the first list
-    if (km.label(.page_rack).len > 0) {
-        fixed(p, lx, y, km.label(.page_rack), "... and it never leaves");
-        y += 1;
-    }
-    fixed(p, lx, y, "ZSXDCV..", "jam it - lower octave");
-    y += 1;
-    fixed(p, lx, y, "Q2W3ER..", "... upper octave");
-    y += 1;
-    for ([_]kb.Action{ .octave_down, .octave_up }) |a| {
-        kv(p, lx, y, lw, km, a);
-        y += 1;
-    }
-    fixed(p, lx, y, "SH+SPACE", "all notes off");
-    y += 2;
-    // XXXIV.2: `^P` first — it is the one key that names all the others.
-    // The labels come off the LIVE keymap.
-    sec(p, lx, y, "WHAT YOU CAN DO WITH A SLOT");
-    y += 1;
-    if (km.label(.pattern_ops).len > 0) {
-        fixed(p, lx, y, km.label(.pattern_ops), "ALL of it, as a list");
-        y += 1;
-    }
-    // XXXII, XXXIV.3: the block keys again — the page picks what they
-    // copy, one clipboard holds it — and ^D is DUPLICATE beside them, so
-    // the two never read as one verb.
-    if (km.label(.block_copy).len > 0) {
-        fixed(p, lx, y, km.label(.block_copy), "COPY it (to any DUET)");
-        y += 1;
-    }
-    if (km.label(.block_paste).len > 0) {
-        fixed(p, lx, y, km.label(.block_paste), "PASTE over it, ^Z undoes");
-        y += 1;
-    }
-    if (km.label(.clip_history).len > 0) {
-        fixed(p, lx, y, km.label(.clip_history), "PASTE an older one");
-        y += 1;
-    }
-    fixed(p, lx, y, "^D", "DUPLICATE to a free slot");
-    y += 1;
-    // M27's two verbs. CLEAR never renumbers — that is the whole block —
-    // so the help says so where the key is named rather than leaving
-    // "DELETE" to imply it does.
-    fixed(p, lx, y, "BKSP", "CLEAR it (nothing moves)");
-    y += 1;
-    fixed(p, lx, y, "DEL", "CLEAR + wipe its notes");
-    y += 2;
-    sec(p, lx, y, "ONLY IN THAT LIST");
-    y += 1;
-    fixed(p, lx, y, "MOVE TO", "another number, they swap");
-    y += 1;
-    fixed(p, lx, y, "IMPORT", "parts -> next free slot");
-    y += 1;
-    if (sw) {
-        fixed(p, lx, y, "", "S## W## keep their number");
-        y += 1;
-        fixed(p, lx, y, "... ALL", "a whole tune's, one ^Z");
-        y += 1;
-    }
-    if (iti) {
-        fixed(p, lx, y, "NEW", "an I## from a sample");
-        y += 1;
-    }
-    y += 1;
-    sec(p, lx, y, "THE SLOT'S BUTTONS  (detail pane)");
-    y += 1;
-    fixed(p, lx, y, "CLEAR", "blank it, nothing moves");
-    y += 1;
-    fixed(p, lx, y, "CLR+NOTES", "... and wipe its cells");
-    y += 1;
-    if (sw or smp) {
-        fixed(p, lx, y, "LOAD", "a file INTO this slot");
-        y += 1;
-        fixed(p, lx, y, "SAVE", if (only == null) ".swi / .wav out of it" else if (smp) "a .wav out of it" else "a .swi out of it");
-        y += 1;
-    }
-    y += 1;
-    sec(p, lx, y, "IMPORT  (.swm ins / .it sample)");
-    y += 1;
-    fixed(p, lx, y, "UP/DOWN", "walk that module's parts");
-    y += 1;
-    fixed(p, lx, y, "SPACE", "audition it where it lies");
-    y += 1;
-    // both roads to the audition octave: the tracker's brackets and
-    // the file dialog's shifted arrows (s46) — the popup's own chip
-    // has room for one of them, so the help names the pair
-    fixed(p, lx, y, "[ ]", "the audition octave");
-    y += 1;
-    fixed(p, lx, y, "SH+UP/DN", "(same, the dialog's)");
-    y += 1;
-    if (sw) {
-        fixed(p, lx, y, "c", "+CHORDS: bring the chord");
-        y += 1;
-    }
-    fixed(p, lx, y, "ENTER", "take it (list stays up)");
-    y += 1;
-    if (sw) {
-        p.str(lx, y, "only instruments that ARP a", theme.text_dim, theme.bg);
-        y += 1;
-        p.str(lx, y, "chord ($7F) bring one along;", theme.text_dim, theme.bg);
-        y += 1;
-    }
-    p.str(lx, y, "a SAMPLE brings all of itself", theme.text_dim, theme.bg);
-
-    // ---- right column: what happens once you step INTO a slot. Every
-    // editor lives here, and the keys they SHARE close the column.
-    y = top;
-    if (sw) {
-        sec(p, rx, y, "THE SWI EDITOR  (S## W##)");
-        y += 1;
-        fixed(p, rx, y, "arrows", "params, then tables");
-        y += 1;
-        fixed(p, rx, y, "0-9 A-F", "type hex");
-        y += 1;
-        fixed(p, rx, y, "ENTER", "toggle / pick a special");
-        y += 1;
-        fixed(p, rx, y, "INS", "add a row above, and so");
-        y += 1;
-        fixed(p, rx, y, "SH+BKSP", "does SHIFT+BACKSPACE");
-        y += 1;
-        fixed(p, rx, y, "SH+arrow", "nudge the value");
-        y += 1;
-        fixed(p, rx, y, "BKSP DEL", "delete the row");
-        y += 1;
-        fixed(p, rx, y, "g", "gate-off marker");
-        y += 1;
-        // XXXIV.3c: the two keys the left column gives the whole slot mean
-        // the table or the chord the cursor is in here
-        if (km.label(.block_copy).len > 0) {
-            fixed(p, rx, y, km.label(.block_copy), "copy THIS table / chord");
-            y += 1;
-        }
-        if (km.label(.block_paste).len > 0) {
-            fixed(p, rx, y, km.label(.block_paste), "one over THIS one");
-            y += 1;
-        }
-        const save = km.labelAll(.project_save);
-        // XVII — the instrument is IN the project, so the project's own
-        // save is what stores it. Since s157 that is all the key does here
-        // (SETTLED): a .swi COPY for elsewhere is the slot's [SAVE] button
-        fixed(p, rx, y, if (save.len > 0) save else "F10", "save the project");
-        y += 2;
-    }
-    if (smp) {
-        sec(p, rx, y, "THE SAMPLE EDITOR  (P##)");
-        y += 1;
-        fixed(p, rx, y, "arrows", "name/tuning/loop/vib");
-        y += 1;
-        fixed(p, rx, y, "digits", "type; ENTER switches");
-        y += 1;
-        fixed(p, rx, y, "z", "snap a zero crossing");
-        y += 1;
-        fixed(p, rx, y, "SH+arrow", "nudge (C5: a semitone)");
-        y += 1;
-        kv(p, rx, y, rw, km, .export_sample);
-        y += 1;
-        p.str(rx, y, "a sample lives in the .it -", theme.text_dim, theme.bg);
-        y += 1;
-        p.str(rx, y, "the PROJECT save writes it", theme.text_dim, theme.bg);
-        y += 2;
-    }
-    if (iti) {
-        sec(p, rx, y, "THE I## EDITOR");
-        y += 1;
-        fixed(p, rx, y, "UP+strip", "GENERAL MAP VOL PAN PITCH");
-        y += 1;
-        fixed(p, rx, y, "MAP: a", "spread it to every key");
-        y += 2;
-        sec(p, rx, y, "ITS ENVELOPES (VOL/PAN/PITCH)");
-        y += 1;
-        fixed(p, rx, y, "UP/DOWN", "walk nodes  L/R: tick|val");
-        y += 1;
-        fixed(p, rx, y, "SH+arrow", "DRAG the node, 2D");
-        y += 1;
-        fixed(p, rx, y, "ENTER", "+node (midpoint)");
-        y += 1;
-        fixed(p, rx, y, "BKSP", "-node");
-        y += 1;
-        fixed(p, rx, y, "s S l L", "sustain/loop band on node");
-        y += 1;
-        fixed(p, rx, y, "e c f", "on/off carry filter");
-        y += 2;
-    }
-    // XIII.b / XIV — the two synths' faces, one body: their lists are
-    // shown only while a slot is armed, which is why the last line says so.
-    if (is.any(only, &.{.dust})) y = drawSynthEditor(p, rx, y, "THE D## EDITOR (DUST)", "4 tables, one tab");
-    if (is.any(only, &.{.dusk})) y = drawSynthEditor(p, rx, y, "THE K## EDITOR (DUSK)", "3 tables, one tab");
-    // "BOTH EDITORS" was true when there were two; this column names
-    // four, so the heading had to stop counting
-    sec(p, rx, y, "IN EVERY EDITOR");
-    y += 1;
-    fixed(p, rx, y, "RIGHT", "or ENTER: step in");
-    y += 1;
-    fixed(p, rx, y, "ESC", "back to the list");
-    y += 1;
-    fixed(p, rx, y, "LEFT", "... off the 1st field");
-    y += 1;
-    fixed(p, rx, y, "SPACE", "JAM on/off (piano)");
-    y += 1;
-    fixed(p, rx, y, "[ ]", "its octave");
-    y += 1;
-    kv(p, rx, y, 32, km, .osc_toggle); // 31 wide with its default key
-    y += 1;
-    p.str(rx, y + 1, "... or the [OSC] button in", theme.text_dim, theme.bg);
-    p.str(rx, y + 2, "the slot's own button row;", theme.text_dim, theme.bg);
-    p.str(rx, y + 3, "the line under the fields", theme.text_dim, theme.bg);
-    p.str(rx, y + 4, "reads the value back to you", theme.text_dim, theme.bg);
-}
-
-/// s62: this page listed TWO buttons on a page that has had eight since
-/// IV.3's three activity rows, and its one save line said ".zon+.it" —
-/// true in a duet and wrong in the other three modes. The verbs and what
-/// SAVE writes are the two things a reader actually comes here for, so
-/// they get the room; the mode badge is named as the thing that decides.
-fn drawProject(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, top: usize) void {
-    _ = lw;
-    _ = km;
-    var y = top;
-    sec(p, lx, y, "THE PROJECT PAGE");
-    y += 1;
-    fixed(p, lx, y, "ARROWS", "move focus - a short window scrolls the page along");
-    y += 1;
-    fixed(p, lx, y, "ENTER", "edit a field, or run a button (ESC reverts text)");
-    y += 1;
-    fixed(p, lx, y, "SHIFT+..", "LT/RT nudge 1, UP/DN nudge 10 - switches walk too");
-    y += 1;
-    fixed(p, lx, y, "digits", "type into SPEED / TEMPO / IT CHANNELS / CH-HOP");
-    y += 1;
-    p.str(lx + 9, y, "the line under the fields says what the focused one does", theme.text_dim, theme.bg);
-    y += 2;
-    // s62, m64: *"'THE VERB ROWS' — that is again more developer slang.
-    // What should a music editor think when reading it? These are just
-    // buttons here."* Right: "verb rows" is IV.3's design language for
-    // the three-row grouping, and a reader sees buttons that touch
-    // FILES. SAVE keeps its own block below because it is not a list of
-    // buttons — it is one button answered four ways.
-    sec(p, lx, y, "FILE OPERATIONS");
-    y += 1;
-    fixed(p, lx, y, "OPEN", "any supported file - it REPLACES this session");
-    y += 1;
-    fixed(p, lx, y, "NEW", "a fresh duet    NEW IT  a bare Impulse song");
-    y += 1;
-    fixed(p, lx, y, "NEW SWM..", "a SID tune: pick .swm / .sws / .swt / .swq");
-    y += 1;
-    fixed(p, lx, y, "+CO-PLAY", "add the other half; once paired it DROPS it again");
-    y += 1;
-    // XXXIII THE RECENT LIST (s177)
-    fixed(p, lx, y, "RECENT", "the songs opened or saved last, listed under FILES");
-    y += 1;
-    p.str(lx + 9, y, "ENTER opens one, DEL (or BKSP) takes it off the list", theme.text_dim, theme.bg);
-    y += 1;
-    fixed(p, lx, y, "EXPORT", "WAV renders audio (^E) - SID writes the SID columns");
-    y += 1;
-    p.str(lx + 9, y, "out as a real SID-Wizard module", theme.text_dim, theme.bg);
-    y += 2;
-    // WHAT SAVE WRITES IS THE MODE BADGE'S ANSWER, and the badge is on
-    // screen while you read this — the header's right edge
-    sec(p, lx, y, "WHAT SAVE WRITES  (the badge top-right says which)");
-    y += 1;
-    fixed(p, lx, y, "[DUET]", "the .zon project + its .it song (+ a changed .swm)");
-    y += 1;
-    fixed(p, lx, y, "[IT]", "the .it, and only it");
-    y += 1;
-    fixed(p, lx, y, "[SWM]", "the module, and only it");
-    y += 1;
-    p.str(lx + 9, y, "both: SAVE AS DUET adds a .zon that keeps the mixer", theme.text_dim, theme.bg);
-    y += 1;
-    fixed(p, lx, y, "[CO]", "the project, both halves saved with it");
-    y += 1;
-    p.str(lx + 9, y, "SAVE AS picks a new name; the first save always asks", theme.text_dim, theme.bg);
-    y += 2;
-    sec(p, lx, y, "SETUP  (one row per SID chip)");
-    y += 1;
-    fixed(p, lx, y, "SHIFT+..", "LT/RT walks a chip off > 8580 > 6581 > off");
-    y += 1;
-    p.str(lx + 9, y, "on its PAN: LT/RT nudge 5, UP/DN jump a whole stop", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx + 9, y, "a chip that is ON adds three SID columns to the grid", theme.text_dim, theme.bg);
-    y += 2;
-    // s64 — the knob and the meter that answers it, together, because
-    // one is only legible next to the other
-    sec(p, lx, y, "QUALITY  (the SIDS header row) + the CPU %");
-    y += 1;
-    fixed(p, lx, y, "SHIFT+..", "LT/RT walks FAST > INTERP > RESAMPLE");
-    y += 1;
-    p.str(lx + 9, y, "how reSID turns the chip's 1 MHz into 48 kHz:", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx + 9, y, "FAST costs a quarter of INTERP and aliases;", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx + 9, y, "RESAMPLE band-limits it away for 16% more than", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx + 9, y, "INTERP. One knob, every chip.", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx + 9, y, "CPU % (top right) is what PLAYBACK costs: the audio", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx + 9, y, "callback's share of its own budget - 100% drops out.", theme.text_dim, theme.bg);
-    y += 2;
-    // s166 THE COLOUR SCHEMES — the one switch on this page that is the
-    // user's, not the song's, and the section says so
-    sec(p, lx, y, "COLOURS  (the first row, right end)");
-    y += 1;
-    fixed(p, lx, y, "SHIFT+..", "LT/RT walks the ring, DUET first:");
-    y += 1;
-    inline for (SCHEME_WALK) |line| {
-        p.str(lx + 9, y, line, theme.text_dim, theme.bg);
-        y += 1;
-    }
-    p.str(lx + 9, y, "the whole screen repaints at once; the pick is kept", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx + 9, y, "for this machine, never saved in a song.", theme.text_dim, theme.bg);
-}
-
-/// The COLOURS ring as the help names it, built from the table so a new
-/// scheme can never be missing from the page that teaches the switch —
-/// four names a line, so ten schemes still fit the column.
-const SCHEME_WALK = blk: {
-    const per = 4;
-    const n = (theme.SCHEMES.len + per - 1) / per;
-    var lines: [n][]const u8 = undefined;
-    for (0..n) |l| {
-        var out: []const u8 = "";
-        for (theme.SCHEMES[l * per .. @min(theme.SCHEMES.len, (l + 1) * per)], 0..) |sc, i|
-            out = out ++ (if (i > 0) " > " else "") ++ sc.name;
-        lines[l] = out ++ (if (l + 1 < n) " >" else "");
-    }
-    const final = lines;
-    break :blk final;
 };
 
-fn drawVolfx(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, top: usize) void {
-    var y = top;
-    sec(p, lx, y, "THE MIXER (a studio console)");
-    y = allCommands(p, lx, y + 1, km);
-    // the three sideways moves in order of stride: one strip, CH-HOP
-    // strips, a whole section
-    fixed(p, lx, y, "LT/RT", "walk strips, any zone");
-    y += 1;
-    fixed(p, lx, y, "^LT/RT", "hop CH-HOP strips at once");
-    y += 1;
-    for ([_]kb.Action{ .zone_prev, .zone_next }) |a| {
-        kv(p, lx, y, lw, km, a);
-        y += 1;
+/// `--dump-help`: every tab as text, in one column under a `## NAME` line.
+/// Without a song it is every line there is, each with the word whom it is
+/// for: `docs/keys.md` is made of it. With one it is what that song's help
+/// shows, and INS once for each list the song has.
+pub fn dumpPages(gpa: std.mem.Allocator, song: ?*const hud.State, km: *const kb.Keymap) ![]u8 {
+    var out: std.ArrayList(u8) = .{};
+    errdefer out.deinit(gpa);
+    for (&TABS) |*tab| {
+        const st = song orelse {
+            try dumpTab(gpa, &out, tab, tab.name, null, km);
+            continue;
+        };
+        var sh = Shape.of(st);
+        // a file has no terminal around it: KITTY OFF is not the song's
+        sh.kitty = true;
+        if (tab.sections.ptr != &INS) {
+            try dumpTab(gpa, &out, tab, tab.name, sh, km);
+            continue;
+        }
+        for (hud.RACK_SEC_ORDER) |sec| {
+            if (!st.secShowable(sec)) continue;
+            sh.sec = sec;
+            var nb: [16]u8 = undefined;
+            const name = try std.fmt.bufPrint(&nb, "{s} {s}", .{ tab.name, hud.secTag(sec) });
+            try dumpTab(gpa, &out, tab, name, sh, km);
+        }
     }
-    fixed(p, lx, y, "", "CHANNELS/CHIPS/SYNTHS/OUT");
-    y += 1;
-    fixed(p, lx, y, "UP/DN", "walk the strip's rows");
-    y += 1;
-    fixed(p, lx, y, "+/-", "fine nudge, SH+UP/DN big");
-    y += 1;
-    fixed(p, lx, y, "", "hold a nudge to SWEEP");
-    y += 1;
-    fixed(p, lx, y, "ENTER b", "bypass (a nudge ARMS it)");
-    y += 1;
-    fixed(p, lx, y, "0", "0 dB / flat / defaults");
-    y += 1;
-    fixed(p, lx, y, "m s", "mute/solo this strip (^M)");
-    y += 2;
-    p.str(lx, y, "CH strips are the song's own", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx, y, "VOL/PAN 0-64; the dB knobs are", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx, y, "the .zon's. EQ: 120 Hz shelf,", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx, y, "1.2 kHz, 8 kHz shelf, +-12 dB.", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx, y, "DYN is the master chain: EQ >", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx, y, "fader > COMP > LIMITER, its GR", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx, y, "bars hanging. Every stage is BORN", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx, y, "BYPASSED: untouched is identical.", theme.text_dim, theme.bg);
-    y += 1;
-    // XIII.b+ — the SYN strips only exist while a slot is armed, so the
-    // page says what they ARE rather than where they went
-    p.str(lx, y, "DUST strips (one per armed", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx, y, "slot) carry their own PAN here.", theme.text_dim, theme.bg);
-
-    // THE SEND FX (M32) — the same seam the instruments page uses: the
-    // left column is the strips themselves, the right one is what
-    // happens once you send them somewhere
-    var ry = top;
-    sec(p, rx, ry, "SEND FX (TAB from the mixer)");
-    ry = allCommands(p, rx, ry + 1, km);
-    fixed(p, rx, ry, "TAB", "strips, sends, the units");
-    ry += 1;
-    fixed(p, rx, ry, "A B C D", "one send per unit, 0-100");
-    ry += 1;
-    fixed(p, rx, ry, "+/-", "nudge 1, SH+UP/DN 10");
-    ry += 1;
-    fixed(p, rx, ry, "ENTER", "a send off, and back");
-    ry += 1;
-    fixed(p, rx, ry, "a", "this send on EVERY strip");
-    ry += 1;
-    fixed(p, rx, ry, "0", "send off / knob to default");
-    ry += 1;
-    fixed(p, rx, ry, "ENTER b", "on a unit: its BYPASS");
-    ry += 1;
-    fixed(p, rx, ry, "m s", "mute / solo this strip");
-    ry += 1;
-    fixed(p, rx, ry, "s", "a unit: all RETURNS alone");
-    ry += 2;
-    p.str(rx, ry, "EVERY UNIT HAS A RETURN STRIP: its", theme.text_dim, theme.bg);
-    ry += 1;
-    p.str(rx, ry, "own bar, LEVEL, MUTE, SOLO and EQ.", theme.text_dim, theme.bg);
-    ry += 1;
-    p.str(rx, ry, "BYPASS stops the unit; MUTE drops", theme.text_dim, theme.bg);
-    ry += 1;
-    p.str(rx, ry, "what comes back and lets it ring.", theme.text_dim, theme.bg);
-    ry += 2;
-    p.str(rx, ry, "DELAY: echo. TIME counts ROWS, so", theme.text_dim, theme.bg);
-    ry += 1;
-    p.str(rx, ry, "it follows the song's tempo; MODE", theme.text_dim, theme.bg);
-    ry += 1;
-    p.str(rx, ry, "PING bounces it left to right.", theme.text_dim, theme.bg);
-    ry += 1;
-    p.str(rx, ry, "REVERB: SPACE picks ROOM/PLATE/HALL", theme.text_dim, theme.bg);
-    ry += 1;
-    p.str(rx, ry, "- DECAY how long, DAMP how dark.", theme.text_dim, theme.bg);
-    ry += 1;
-    p.str(rx, ry, "CHORUS: 2-4 sweeping copies; heavy", theme.text_dim, theme.bg);
-    ry += 1;
-    p.str(rx, ry, "FDBK flanges. DRIVE: distortion,", theme.text_dim, theme.bg);
-    ry += 1;
-    p.str(rx, ry, "CRUSH is the C64 one. DUCK bows a", theme.text_dim, theme.bg);
-    ry += 2;
-    p.str(rx, ry, "return under the dry mix.", theme.text_dim, theme.bg);
-    ry += 1;
-    p.str(rx, ry, "A send taps the strip AFTER its own", theme.text_dim, theme.bg);
-    ry += 1;
-    p.str(rx, ry, "fader, pan and EQ; the returns land", theme.text_dim, theme.bg);
-    ry += 1;
-    p.str(rx, ry, "in the mix before the MASTER chain.", theme.text_dim, theme.bg);
+    return out.toOwnedSlice(gpa);
 }
 
-fn drawViz(p: *Pane, lx: usize, top: usize) void {
-    var y = top;
-    sec(p, lx, y, "VISUALIZER");
-    y += 1;
-    fixed(p, lx, y, "LT/RT", "cycle VU BARS / SPECTRUM / SCOPE / PLASMA");
-    y += 1;
-    fixed(p, lx, y, "UP/DN", "bar style NORMAL / SCANLINES / GAP");
-    y += 1;
-    p.str(lx + 9, y, "(on VU BARS + SPECTRUM)", theme.text_dim, theme.bg);
-    y += 2;
-    p.str(lx, y, "DUO + COPPER are parked (--viz reaches them)", theme.text_dim, theme.bg);
-}
-
-fn kv(p: *Pane, x: usize, y: usize, maxw: usize, km: *const kb.Keymap, a: kb.Action) void {
-    var buf: [64]u8 = undefined;
-    // ALL bindings, not just the first — F-key and ^-chord
-    // alternatives were invisible here (m64's session-12 catch)
-    const lab = km.labelAll(a);
-    const s = if (lab.len == 0)
-        std.fmt.bufPrint(&buf, "(unbound)  {s}", .{kb.describe(a)}) catch return
-    else
-        std.fmt.bufPrint(&buf, "{s:<7}  {s}", .{ lab, kb.describe(a) }) catch return;
-    const clipped = s[0..@min(s.len, maxw)];
-    p.str(x, y, clipped, if (lab.len == 0) theme.text_dim else theme.text, theme.bg);
-    if (lab.len > 0) p.str(x, y, lab[0..@min(lab.len, maxw)], theme.accent_hot, theme.bg);
+fn dumpTab(gpa: std.mem.Allocator, out: *std.ArrayList(u8), tab: *const Tab, name: []const u8, sh: ?Shape, km: *const kb.Keymap) !void {
+    try out.writer(gpa).print("## {s}\n", .{name});
+    var text = Text{ .out = out, .gpa = gpa, .key_w = tab.key_w, .tag_at = if (sh != null) 0 else if (tab.one_column) 74 else 42 };
+    try walk(tab, null, sh, km, &text);
+    try out.append(gpa, '\n');
 }
 
 // ------------------------------------------------------------------ tests
@@ -1377,181 +1301,425 @@ test "help pane: clips to the window, and measures the whole page" {
     try tt.expectEqual(@as(u21, 0), c.cells[3 * 20].ch);
 }
 
-/// The popup's body rows, as text — the test surface for scrolling.
-fn bodyLines(c: *const TextCanvas, out: *[64][80]u8) usize {
-    const bh: usize = @min(c.h -| 2, 22);
-    const y0 = (c.h - bh) / 2;
-    const h = bodyHeight(bh);
+/// ONE SONG OF EVERY KIND, as the State sees it. The rack's lists come with it,
+/// and the help is asked with the cursor on each.
+const Songs = struct {
+    it: *duet.it.format.Module,
+    parked: *duet.it.format.Module, // SOUNDS on SAMPLES: no I## list
+    sw: *duet.sid.swmod.SwModule,
+    all: [KINDS.len]hud.State = undefined,
+
+    const KINDS = [_][]const u8{ "it", "it-smp", "zon", "sid", "dust", "dusk", "synth", "co", "swm", "swm-zon" };
+
+    fn init(self: *Songs) !void {
+        self.it = try duet.it.format.Module.createEmpty(tt.allocator, "a");
+        self.it.flags.instruments = true;
+        self.parked = try duet.it.format.Module.createEmpty(tt.allocator, "b");
+        self.parked.flags.instruments = false;
+        self.sw = try duet.sid.swmod.createTemplate(tt.allocator, 1);
+        for (&self.all, KINDS) |*st, kind| {
+            const Is = struct {
+                fn any(k: []const u8, names: []const []const u8) bool {
+                    for (names) |n| if (std.mem.eql(u8, k, n)) return true;
+                    return false;
+                }
+            };
+            st.* = .{ .kitty = true };
+            if (!Is.any(kind, &.{ "swm", "swm-zon" })) st.module = if (Is.any(kind, &.{"it-smp"})) self.parked else self.it;
+            if (Is.any(kind, &.{ "co", "swm", "swm-zon" })) st.swm = self.sw;
+            if (Is.any(kind, &.{ "zon", "sid", "dust", "dusk", "synth", "swm-zon" })) st.project = "a";
+            if (Is.any(kind, &.{ "sid", "synth" })) {
+                st.rig.chips[0].model = .mos8580;
+                st.rig.chips[0].chans = sidrig.homeChans(0);
+            }
+            // ... a module's own chip has no column in the IT pattern
+            if (st.swm != null) st.rig.chips[0].model = .mos8580;
+            if (Is.any(kind, &.{ "dust", "synth" })) st.rig.dust[0].on = true;
+            if (Is.any(kind, &.{ "dusk", "synth" })) st.rig.dusk[0].on = true;
+            st.sid_mask = st.rig.sdMask();
+            st.syncFaces();
+        }
+    }
+    fn deinit(self: *Songs) void {
+        self.it.deinit();
+        self.parked.deinit();
+        self.sw.deinit();
+    }
+
+    fn get(self: *Songs, kind: []const u8) *hud.State {
+        for (KINDS, 0..) |k, i| if (std.mem.eql(u8, k, kind)) return &self.all[i];
+        unreachable;
+    }
+};
+
+/// The built-in layout and the two we ship.
+fn layouts() ![3]kb.Keymap {
+    return .{
+        kb.default(),
+        try kb.loadFile(tt.allocator, "docs/keymaps/impulse.zon"),
+        try kb.loadFile(tt.allocator, "docs/keymaps/sidwizard.zon"),
+    };
+}
+
+/// The popup's body rows, as text.
+fn bodyLines(c: *const TextCanvas, b: Box, out: *[64][80]u8) usize {
+    const h = b.h - FRAME_ROWS;
     for (0..h) |i| {
         for (0..@min(c.w, 80)) |x| {
-            const ch = c.cells[(y0 + 3 + i) * c.w + x].ch;
+            const ch = c.cells[(b.y0 + 3 + i) * c.w + x].ch;
             out[i][x] = if (ch == 0 or ch > 127) ' ' else @intCast(ch);
         }
     }
     return h;
 }
 
-// SCROLLING, end to end. The tracker itself refuses a terminal under
-// 24 rows (where every page happens to fit today), but the drawing does
-// not — so a short canvas is how the overflow path gets exercised at
-// all, and it is the path every future page addition will land on.
-test "help: a page taller than the window scrolls, and stops at its end" {
+test "help: a tab taller than the window scrolls, and stops at its end" {
     var c = try TextCanvas.init(tt.allocator, 80, 16); // body = 10 rows
     defer c.deinit();
     const km = kb.default();
-    var st = hud.State{};
-    st.help_open = true;
-    st.help_page = 4; // INSTRUMENTS, the tallest
-
+    var st = hud.State{ .help_open = true, .help_page = 4 };
+    const b = boxOf(&c, &st, &km).?;
     const max = maxScroll(&c, &st, &km);
-    try tt.expect(max > 0); // it really does overflow this window
+    try tt.expect(max > 0);
 
     var top: [64][80]u8 = undefined;
     var mid: [64][80]u8 = undefined;
     var end: [64][80]u8 = undefined;
-
-    c.clear();
+    var past: [64][80]u8 = undefined;
     draw(&c, &st, &km);
-    const h = bodyLines(&c, &top);
-
-    st.help_scroll = 3;
-    c.clear();
-    draw(&c, &st, &km);
-    _ = bodyLines(&c, &mid);
+    const h = bodyLines(&c, b, &top);
+    for ([_]struct { usize, *[64][80]u8 }{ .{ 3, &mid }, .{ max, &end }, .{ 9999, &past } }) |at_| {
+        st.help_scroll = at_[0];
+        c.clear();
+        draw(&c, &st, &km);
+        _ = bodyLines(&c, b, at_[1]);
+    }
     // scrolling by 3 puts the old row 3 where row 0 was
     try tt.expectEqualSlices(u8, &top[3], &mid[0]);
-
-    // ... and past the end it CLAMPS rather than emptying the page:
-    // scroll = 9999 shows exactly the scroll = max view (comparing the
-    // two draws directly keeps this true at ANY page height — indexing
-    // the unscrolled capture at `max` broke the day a page outgrew the
-    // window by more than the window)
-    var end_exact: [64][80]u8 = undefined;
-    st.help_scroll = max;
-    c.clear();
-    draw(&c, &st, &km);
-    _ = bodyLines(&c, &end_exact);
-    st.help_scroll = 9999;
-    c.clear();
-    draw(&c, &st, &km);
-    _ = bodyLines(&c, &end);
-    try tt.expectEqualSlices(u8, &end_exact[0], &end[0]);
-    var blank = true;
-    for (end[h - 1]) |ch| {
-        if (ch != ' ') blank = false;
-    }
-    try tt.expect(!blank); // the last visible row still has content
+    // ... and past the end it CLAMPS rather than emptying the tab
+    try tt.expectEqualSlices(u8, &end[0], &past[0]);
+    try tt.expect(std.mem.trim(u8, &past[h - 1], " ").len > 0);
 }
 
-// THE INVARIANT the pane exists for (GOTCHAS: "a help page has an
-// 18-row budget and nothing enforces it"). Now something does: every
-// page, at the SMALLEST terminal the tracker runs in, must put every
-// glyph inside the popup's own frame. A page that grows past the window
-// scrolls; it can never again draw through the border onto the screen
-// behind.
-test "help: no page draws outside its frame, at the minimum terminal" {
-    var c = try TextCanvas.init(tt.allocator, 80, 24);
-    defer c.deinit();
-    const km = kb.default();
-    var st = hud.State{};
-    st.help_open = true;
-
-    const bw: usize = @min(c.w -| 4, BODY_W);
-    const bh: usize = @min(c.h -| 2, 22);
-    const x0 = (c.w - bw) / 2;
-    const y0 = (c.h - bh) / 2;
-
-    for (0..N_PAGES) |page| {
-        st.help_page = @intCast(page);
-        // ... and from every scroll position, including past the end
-        for ([_]usize{ 0, 1, 4, 99 }) |scroll| {
-            st.help_scroll = scroll;
-            c.clear();
-            draw(&c, &st, &km);
-            for (0..c.h) |y| {
-                for (0..c.w) |x| {
-                    if (c.cells[y * c.w + x].ch == 0) continue;
-                    const inside = x >= x0 and x < x0 + bw and y >= y0 and y < y0 + bh;
-                    if (!inside) {
-                        std.debug.print(
-                            "help page {d} scroll {d}: glyph at ({d},{d}) outside the frame\n",
-                            .{ page, scroll, x, y },
-                        );
-                        return error.DrewOutsideFrame;
+test "help: over every kind of song, layout and window nothing leaves the frame and no line is cut" {
+    var songs: Songs = undefined;
+    try songs.init();
+    defer songs.deinit();
+    const kms = try layouts();
+    for ([_][2]usize{ .{ 80, 24 }, .{ 82, 30 }, .{ 120, 40 }, .{ 186, 53 } }) |size| {
+        var c = try TextCanvas.init(tt.allocator, size[0], size[1]);
+        defer c.deinit();
+        for (&songs.all, Songs.KINDS) |*st, kind| for (&kms) |*km| {
+            st.kitty = false; // the one with more lines
+            var first = true;
+            for (hud.RACK_SEC_ORDER) |sec| {
+                if (!st.secShowable(sec)) continue;
+                st.rack_sec = sec;
+                const b = boxOf(&c, st, km).?;
+                for (0..N_PAGES) |page| {
+                    if (!first and &TABS[page].sections[0] != &INS[0]) continue; // only INS asks for the list
+                    st.help_page = @intCast(page);
+                    for ([_]usize{ 0, 1, 99 }) |scroll| {
+                        st.help_scroll = scroll;
+                        c.clear();
+                        draw(&c, st, km);
+                        for (0..c.h) |y| for (0..c.w) |x| {
+                            if (c.cells[y * c.w + x].ch == 0) continue;
+                            if (x >= b.x0 and x < b.x0 + b.w and y >= b.y0 and y < b.y0 + b.h) continue;
+                            std.debug.print("help {s} on {s}: glyph at ({d},{d}) outside the frame\n", .{ TABS[page].name, kind, x, y });
+                            return error.DrewOutsideFrame;
+                        };
+                    }
+                    var probe = Pane{ .c = &c };
+                    drawTab(&probe, st, km, page, b.w, b.x0);
+                    if (probe.overrun) {
+                        std.debug.print("help {s} on {s}, {s} keys: a line outgrew its column\n", .{ TABS[page].name, kind, km.name() });
+                        return error.ColumnOverrun;
                     }
                 }
+                first = false;
             }
-        }
+        };
     }
 }
 
-// ... and its s49 half: no page may need the CUT either. The frame test
-// above cannot see a left column writing into the right one — both are
-// inside the frame — and that is precisely how "type the pattern number
-// (hex)" spent a session overwriting the CHANNELS column beside it. The
-// Pane cuts such a line now; this says the cut never has to fire, at the
-// tightest terminal and on every page.
-test "help: no page outgrows its own column" {
-    var c = try TextCanvas.init(tt.allocator, 80, 24);
-    defer c.deinit();
+test "XXXIV.5c: the box is as tall as the song's tallest tab, at most the window" {
+    var songs: Songs = undefined;
+    try songs.init();
+    defer songs.deinit();
     const km = kb.default();
-    var st = hud.State{};
-    st.help_open = true;
-    const bw: usize = @min(c.w -| 4, BODY_W);
-    const x0 = (c.w - bw) / 2;
-
-    for (0..N_PAGES) |page| {
-        st.help_page = @intCast(page);
-        var probe = Pane{ .c = &c };
-        drawBody(&probe, &st, &km, @intCast(page), bw, x0);
-        if (probe.overrun) {
-            std.debug.print("help page {d}: a line outgrew its column\n", .{page});
-            return error.ColumnOverrun;
+    var big = try TextCanvas.init(tt.allocator, 186, 53);
+    defer big.deinit();
+    var small = try TextCanvas.init(tt.allocator, 80, 24);
+    defer small.deinit();
+    for (&songs.all) |*st| {
+        const b = boxOf(&big, st, &km).?;
+        var tallest: usize = 0;
+        for (0..N_PAGES) |page| {
+            st.help_page = @intCast(page);
+            try tt.expectEqual(@as(usize, 0), maxScroll(&big, st, &km)); // whole on 53 rows
+            try tt.expectEqual(b, boxOf(&big, st, &km).?); // and no tab moves it
+            tallest = @max(tallest, rowsOf(&big, st, &km, page, b.w));
         }
+        try tt.expectEqual(tallest + FRAME_ROWS, b.h);
+        // the smallest window keeps the box it always had
+        try tt.expectEqual(Box{ .x0 = 2, .y0 = 1, .w = 76, .h = 22 }, boxOf(&small, st, &km).?);
     }
 }
 
-// XXXIV.2 (m64): on a SID-Wizard instrument the page had ITS envelopes and
-// samples on it. The popup shows the selected list's kind; the generated
-// docs/keys.md still shows all of them.
-test "help: the INS page names what applies to the selected list, the docs every kind" {
+/// One tab of one song's help as text.
+fn tabText(st: *const hud.State, km: *const kb.Keymap, page: usize) ![]u8 {
+    var out: std.ArrayList(u8) = .{};
+    errdefer out.deinit(tt.allocator);
+    try dumpTab(tt.allocator, &out, &TABS[page], TABS[page].name, Shape.of(st), km);
+    return out.toOwnedSlice(tt.allocator);
+}
+
+fn has(text: []const u8, what: []const u8) bool {
+    return std.mem.indexOf(u8, text, what) != null;
+}
+
+test "XXXIV.5c: no song's help names what the song does not have" {
+    var songs: Songs = undefined;
+    try songs.init();
+    defer songs.deinit();
     const km = kb.default();
-    var st = hud.State{};
-    const Row = struct { text: []const u8, on: []const hud.RackSec };
+    // reports/xxxiv-5b.md, part 3: the tab, the words, the songs they are for
+    const Row = struct { u8, []const u8, []const u8 };
+    const IT = " it it-smp zon sid dust dusk synth co ";
+    const SWM = " swm swm-zon ";
+    const SW = " co swm swm-zon ";
+    const DUETS = " zon sid dust dusk synth ";
     const rows = [_]Row{
-        .{ .text = "THE SWI EDITOR", .on = &.{ .pool, .bank } },
-        .{ .text = "THE SAMPLE EDITOR", .on = &.{.smp} },
-        .{ .text = "THE I## EDITOR", .on = &.{.iti} },
-        .{ .text = "ITS ENVELOPES", .on = &.{.iti} },
-        .{ .text = "THE D## EDITOR", .on = &.{.dust} },
-        .{ .text = "THE K## EDITOR", .on = &.{.dusk} },
-        .{ .text = "+CHORDS", .on = &.{ .pool, .bank } },
-        .{ .text = "a whole tune's", .on = &.{ .pool, .bank } },
-        .{ .text = "an I## from a sample", .on = &.{.iti} },
-        .{ .text = "a file INTO this slot", .on = &.{ .smp, .pool, .bank } },
-        // ... and what every kind keeps
-        .{ .text = "ALL of it, as a list", .on = &hud.RACK_SEC_ORDER },
-        .{ .text = "IN EVERY EDITOR", .on = &hud.RACK_SEC_ORDER },
+        .{ 0, "loop pattern on screen", IT },                              .{ 0, "loop phrases on screen", SWM },
+        .{ 0, "F11       SONG\n", " it it-smp zon sid dust dusk synth " }, .{ 0, "F11       SWM SONG\n", SWM },
+        .{ 0, "SONG │ SWM SONG", " co " },                               .{ 0, "save the .it\n", " it it-smp " },
+        .{ 0, "save .zon + .it\n", DUETS },                                .{ 0, "save .zon + .it + module", " co " },
+        .{ 0, "save the module", " swm " },                                .{ 0, "save .zon + module", " swm-zon " },
+        .{ 0, "BOUNCE", "" },                                              .{ 1, "the .it; it cannot hold", " it it-smp " },
+        .{ 1, "project: .zon + .it\n", DUETS },                            .{ 1, "project: .zon + .it + module", " co " },
+        .{ 1, "the module; it cannot hold", " swm " },                     .{ 1, "project: .zon + module", " swm-zon " },
+        .{ 1, "SAVE AS DUET .zon", " it it-smp swm " },                    .{ 1, "SAVE SWM AS", " co swm-zon " },
+        .{ 1, "EXPORT SID", " sid synth " },                               .{ 1, "both play together", " it it-smp zon dust dusk swm swm-zon " },
+        .{ 1, "switch all SIDs off first", " sid synth " },                .{ 1, "DROP  ", " co " },
+        .{ 1, "CH-HOP       ", IT },                                       .{ 1, "P-HOP        ", IT },
+        .{ 1, "SID 1-4", " it it-smp zon sid dust dusk synth " },          .{ 1, "MODEL", SW },
+        .{ 1, "PAN          ", " sid synth co swm swm-zon " },             .{ 1, "D## list", DUETS },
+        .{ 1, "need a project: SAVE AS DUET", " it it-smp " },             .{ 2, "ORDER LIST", IT },
+        .{ 2, "CHANNELS\n", IT },                                          .{ 2, "PATTERN STRIP", IT },
+        .{ 2, "duplicate as new pattern", IT },                            .{ 2, "SID 1-4", " sid synth co " },
+        .{ 2, "SWM SONG", SW },                                            .{ 2, "TEMPO PANE", SW },
+        .{ 2, "play from row", SWM },                                      .{ 2, "play from entry", IT },
+        .{ 3, "next section", " sid dust dusk synth co " },                .{ 3, "\n            IT, SID\n", " sid " },
+        .{ 3, "IT, DUST\n", " dust " },                                    .{ 3, "IT, DUSK, DUST, SID", " synth " },
+        .{ 3, "IT, SWM", " co " },                                         .{ 3, "one IT channel more", IT },
+        .{ 3, "by P-HOP", IT },                                            .{ 3, "4 forward / 4 back", SWM },
+        .{ 3, "grid: IT UNITY POLY SWM", " co " },                         .{ 3, "pin SID columns right", " sid synth " },
+        .{ 3, "order rail", IT },                                          .{ 3, "note cut", IT },
+        .{ 3, "note fade", IT },                                           .{ 3, "FX letter", IT },
+        .{ 3, "INS-FX list", " sid synth co swm swm-zon " },               .{ 3, "volume", IT },
+        .{ 3, "PHRASES (SWM tracks)", SW },                                .{ 3, "SYNC MARKER", " zon sid dust dusk synth co " },
+        .{ 4, "BOUNCE TO AUDIO", IT },                                     .{ 5, "  to PATTERN\n", " it-smp swm swm-zon " },
+        .{ 5, "stays here", " it zon sid dust dusk synth co " },           .{ 6, "by CH-HOP", IT },
+        .{ 6, "channels, output", " it it-smp zon " },                     .{ 6, "channels, SIDs, output", " sid co " },
+        .{ 6, ".., DUST, DUSK, output", " synth " },                       .{ 6, " SIDs, output", " sid co swm swm-zon " },
+        .{ 6, "channels: in the .it", IT },                                .{ 6, "use SAVE AS DUET", " it it-smp swm " },
+        .{ 6, "in the .zon", " zon sid dust dusk synth co swm-zon " },
     };
-    for (hud.RACK_SEC_ORDER) |sec_| {
-        var c = try TextCanvas.init(tt.allocator, BODY_W, 80);
-        defer c.deinit();
-        var pane = Pane{ .c = &c, .bot = 80 };
-        pane.edge = BODY_W - 2;
-        pane.split = 38;
-        drawInstruments(&pane, &km, sec_, 3, 33, 38, BODY_W - 41, 0);
-        try tt.expect(!pane.overrun);
-        const text = try c.dumpAlloc(tt.allocator);
+    for (rows) |r| for (&songs.all, Songs.KINDS) |*st, kind| {
+        const text = try tabText(st, &km, r[0]);
         defer tt.allocator.free(text);
-        for (rows) |r| {
-            const want = std.mem.indexOfScalar(hud.RackSec, r.on, sec_) != null;
-            if ((std.mem.indexOf(u8, text, r.text) != null) != want) {
-                std.debug.print("help INS on {s}: \"{s}\" wanted {}\n", .{ hud.secTag(sec_), r.text, want });
-                return error.WrongKind;
+        var kbuf: [16]u8 = undefined;
+        const want = has(r[2], try std.fmt.bufPrint(&kbuf, " {s} ", .{kind}));
+        if (has(text, r[1]) != want) {
+            std.debug.print("help {s} on {s}: \"{s}\" wanted {}\n{s}\n", .{ TABS[r[0]].name, kind, r[1], want, text });
+            return error.WrongSong;
+        }
+    };
+}
+
+test "XXXIV.5c: KITTY OFF stands only where ALT is dead" {
+    var songs: Songs = undefined;
+    try songs.init();
+    defer songs.deinit();
+    const km = kb.default();
+    for (&songs.all) |*st| for ([_]bool{ true, false }) |kitty| {
+        st.kitty = kitty;
+        const text = try tabText(st, &km, 0);
+        defer tt.allocator.free(text);
+        try tt.expectEqual(!kitty, has(text, "KITTY OFF"));
+    };
+}
+
+// A layout file may move every key of the keymap, so such a key typed into the
+// table is a lie for its user: `F7` stood here for years, and in sidwizard.zon,
+// which we ship, F7 does nothing.
+test "XXXIV.5c: no key of the built-in layout is typed into the table" {
+    const km = kb.default();
+    for (&TABS) |*tab| for (tab.sections) |*s| {
+        try expectNoneTyped(&km, s.title, true);
+        for (s.lines) |l| {
+            try expectNoneTyped(&km, l.text, true);
+            switch (l.key) {
+                .fixed => |k| try expectNoneTyped(&km, k, false),
+                .act_and => |k| try expectNoneTyped(&km, k[1], false),
+                else => {},
             }
         }
+    };
+    // ... and the check sees one
+    for ([_][]const u8{ "F7", "^P", "TAB", "SH+TAB", "ALT+C", "ALT+SH+P", "SPACE", "ESC [" }) |k|
+        try tt.expect(typedKey(&km, k, false) != null);
+    for ([_][]const u8{ "audio file (^E)", "TAB x2", "use F7, or" }) |k| try tt.expect(typedKey(&km, k, true) != null);
+}
+
+fn expectNoneTyped(km: *const kb.Keymap, words: []const u8, is_text: bool) !void {
+    const a = typedKey(km, words, is_text) orelse return;
+    std.debug.print("help: \"{s}\" has a key typed that is the layout's {s}\n", .{ words, @tagName(a) });
+    return error.TypedKey;
+}
+
+/// The first word that is a key of the layout, but for the four a page takes
+/// before the layout is asked.
+fn typedKey(km: *const kb.Keymap, words: []const u8, is_text: bool) ?kb.Action {
+    var toks = std.mem.tokenizeAny(u8, words, if (is_text) " ();:,." else " ");
+    next: while (toks.next()) |tok| {
+        for ([_][]const u8{ "ENTER", "+", "-", "l" }) |own| if (std.mem.eql(u8, own, tok)) continue :next;
+        // in a text one letter is a word, and so is `tab`
+        if (is_text and (tok.len == 1 or std.ascii.isLower(tok[tok.len - 1]))) continue;
+        // back from the help's spelling to a layout file's
+        var a: [40]u8 = undefined;
+        var b: [40]u8 = undefined;
+        if (tok.len > 16) continue;
+        const bare = if (tok.len > 1 and tok[0] == '^') std.fmt.bufPrint(&a, "ctrl+{s}", .{tok[1..]}) catch unreachable else tok;
+        const n = std.mem.replacementSize(u8, bare, "SH+", "SHIFT+");
+        _ = std.mem.replace(u8, bare, "SH+", "SHIFT+", &b);
+        const key = kb.parseKey(b[0..n]) catch continue;
+        if (km.action(key)) |owner| return owner;
     }
-    const all = try dumpPages(tt.allocator, &st, &km);
+    return null;
+}
+
+test "XXXIV.5c: every command of the layout stands in the help, and one without a key does not" {
+    var km = kb.default();
+    const all = try dumpPages(tt.allocator, null, &km);
     defer tt.allocator.free(all);
-    for (rows) |r| try tt.expect(std.mem.indexOf(u8, all, r.text) != null);
+    var seen = std.EnumSet(kb.Action).initEmpty();
+    for (&TABS) |*tab| for (tab.sections) |*s| {
+        for (s.lines) |l| switch (l.key) {
+            .fixed => {},
+            .act => |a| seen.insert(a),
+            .act_and => |k| seen.insert(k[0]),
+            .two, .either => |k| for (k) |a| seen.insert(a),
+            .mutes => for (0..8) |i| seen.insert(@enumFromInt(@intFromEnum(kb.Action.chan_mute_1) + i)),
+        };
+        if (s.rows == .block) for (&opspick.BLOCK_ROWS) |*e| if (e.act) |a| seen.insert(a);
+        if (s.rows == .slot) for (&opspick.SLOT_ROWS) |*e| if (e.act) |a| seen.insert(a);
+    };
+    for (std.enums.values(kb.Action)) |a| switch (a) {
+        // two have no key of their own, and ENTER is nearly every page's own
+        .screen_left, .screen_right, .jam_all_off => try tt.expect(!seen.contains(a)),
+        else => if (!seen.contains(a)) {
+            std.debug.print("help: no line names {s}\n", .{@tagName(a)});
+            return error.NoLine;
+        },
+    };
+
+    // the layout we ship with the SID-Wizard transport
+    const sw = try kb.loadFile(tt.allocator, "docs/keymaps/sidwizard.zon");
+    const other = try dumpPages(tt.allocator, null, &sw);
+    defer tt.allocator.free(other);
+    for ([_][]const u8{ "F1        play from start", "F2        continue; SONG: from row", "F3        loop pattern on screen", "F4        stop, silence all notes" }) |l|
+        try tt.expect(has(other, l) and !has(all, l));
+    try tt.expect(has(all, "F4        next list, stays here") and !has(other, "next list, stays here"));
+    try tt.expect(has(other, "\n            PATTERN │ INSTRUMENTS")); // the page is there without its keys
+    try tt.expect(!has(other, "F7") and !has(other, "F6"));
+
+    // what the page itself still answers keeps its line
+    const bare = try kb.loadSlice(tt.allocator,
+        \\.{ .quit = "none", .mark_clear = "none", .page_pattern = "none", .export_audio = "none", .screen_next = "none", .pattern_next = "none" }
+    );
+    const left = try dumpPages(tt.allocator, null, &bare);
+    defer tt.allocator.free(left);
+    for ([_][]const u8{ "  ESC ^C    quit, asks first\n", "  ESC       unmark\n", "  F4        PATTERN │ INSTRUMENTS\n", "  EXPORT WAV   audio file\n", "MIXER FX: SENDS\n" }) |l|
+        try tt.expect(has(left, l));
+    for ([_][]const u8{ "export audio", "next / previous, 1 track", "other half\n  TAB", "()" }) |l| try tt.expect(!has(left, l));
+}
+
+test "XXXIV.5c: `^P` and the help offer the same commands" {
+    const kms = try layouts();
+    var songs: Songs = undefined;
+    try songs.init();
+    defer songs.deinit();
+    for (&kms) |*km| for (&songs.all) |*st| {
+        for (hud.RACK_SEC_ORDER) |sec| {
+            if (!st.secShowable(sec)) continue;
+            st.rack_sec = sec;
+            const text = try tabText(st, km, 5);
+            defer tt.allocator.free(text);
+            const ops = opspick.State{ .on = listOf(sec) };
+            for (0..ops.count()) |i| try expectCommand(text, ops.nth(i).?, km);
+        }
+        const text = try tabText(st, km, 4);
+        defer tt.allocator.free(text);
+        const ops = opspick.State{ .it_block = st.module != null };
+        for (0..ops.count()) |i| try expectCommand(text, ops.nth(i).?, km);
+        try tt.expectEqual(st.module != null, has(text, "BOUNCE TO AUDIO"));
+    };
+}
+
+fn expectCommand(text: []const u8, e: opspick.Entry, km: *const kb.Keymap) !void {
+    var kbuf: [64]u8 = undefined;
+    var n: usize = 0;
+    Key.add(&kbuf, &n, e.keyLabel(km));
+    const key = if (n == 0) "*" else kbuf[0..n];
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |l| {
+        const t = std.mem.trimLeft(u8, l, " ");
+        if (std.mem.startsWith(u8, t, key) and std.mem.eql(u8, std.mem.trimLeft(u8, t[key.len..], " "), e.name)) return;
+    }
+    std.debug.print("help: no line \"{s}  {s}\" in\n{s}\n", .{ key, e.name, text });
+    return error.CommandMissing;
+}
+
+test "XXXIV.5c: the text of every line says whom it is for, a song's own says nothing" {
+    const km = kb.default();
+    const all = try dumpPages(tt.allocator, null, &km);
+    defer tt.allocator.free(all);
+    // the BATTERY's row: two lines, the heading and its key
+    var n: usize = 0;
+    var lines = std.mem.splitScalar(u8, all, '\n');
+    while (lines.next()) |l| {
+        n += @intFromBool(has(l, "SYNC MARKER") or has(l, "ALT+G"));
+        try tt.expect(!std.mem.endsWith(u8, l, " "));
+    }
+    try tt.expectEqual(@as(usize, 2), n);
+    for ([_][]const u8{
+        "  F10 ^S    save the module               [SWM] without a .zon\n",
+        "SWM SONG                                  [SWM] [CO]\n",
+        "  F7 ^F6    play from row                 [SWM]\n",
+        "  *         IMPORT ALL...                 S## W##\n",
+        "  A         EDIT THE SAMPLE...            P##\n",
+        "  *         ONLY IN POPUP\n",
+        "I## EDITOR\n",
+        "  F2 F4     PATTERN │ INSTRUMENTS\n",
+        "MIXER FX: UNITS (TAB x2)\n",
+    }) |l| if (!has(all, l)) {
+        std.debug.print("help: no line \"{s}\" in\n{s}\n", .{ l, all });
+        return error.NoLine;
+    };
+    var songs: Songs = undefined;
+    try songs.init();
+    defer songs.deinit();
+    for (&songs.all) |*st| {
+        const own = try dumpPages(tt.allocator, st, &km);
+        defer tt.allocator.free(own);
+        try tt.expect(!has(own, "[SWM]") and !has(own, "[IT]") and !has(own, "[DUET]") and !has(own, "[CO]"));
+        try tt.expect(!has(own, "KITTY OFF"));
+        // INS once for each list the song has
+        for (hud.RACK_SEC_ORDER) |sec| {
+            var nb: [16]u8 = undefined;
+            try tt.expectEqual(st.secShowable(sec), has(own, try std.fmt.bufPrint(&nb, "## INS {s}\n", .{hud.secTag(sec)})));
+        }
+    }
 }

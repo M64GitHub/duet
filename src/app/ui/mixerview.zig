@@ -27,6 +27,7 @@ const duet = @import("duet"); // THE LIBRARY (XXI.c) — every engine name comes
 const movy = @import("movy");
 const theme = @import("theme.zig");
 const hud = @import("hud.zig");
+const kb_mod = @import("keymap.zig");
 const dsp = duet.audio.dsp;
 const mixedit = @import("mixedit.zig");
 const ordedit = @import("ordedit.zig");
@@ -572,7 +573,10 @@ fn footer(
     };
     c.putStr(1, c.h - 1, hint, theme.text, theme.header_bg);
     const tw = hud.drawTimeChip(c, st);
-    const tag = "ALT+L/R jumps sections";
+    var pb: [kb_mod.PAIR_MAX]u8 = undefined;
+    var tb: [64]u8 = undefined;
+    const zones: []const u8 = if (st.km) |km| km.pair(.zone_prev, .zone_next, &pb) else "";
+    const tag: []const u8 = if (zones.len > 0) std.fmt.bufPrint(&tb, "{s} jumps sections", .{zones}) catch "" else "";
     // the mixer's left text is the SLOT hint, not the key hint
     hud.drawCommandsTag(c, tag, 1 + hint.len, tw);
 }

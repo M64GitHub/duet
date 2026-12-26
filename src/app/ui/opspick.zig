@@ -203,6 +203,9 @@ pub const Entry = struct {
     at: At = .any,
     /// The places that may offer it (the pages whose rows are keys).
     in: Places = .{},
+    /// It runs on the IT song's columns alone: a SID-Wizard track has no
+    /// such verb, there it could only refuse.
+    it_only: bool = false,
 
     /// The key as the row prints it; empty = it has none.
     pub fn keyLabel(self: *const Entry, km: *const kb.Keymap) []const u8 {
@@ -221,7 +224,7 @@ const At = union(enum) {
     in_part,
     part: Part,
 
-    fn holds(self: At, here: ?Part) bool {
+    pub fn holds(self: At, here: ?Part) bool {
         return switch (self) {
             .any => true,
             .whole => here == null,
@@ -251,7 +254,7 @@ pub const BLOCK_ROWS = [_]Entry{
     .{ .op = .{ .block = .history }, .name = "PASTE FROM HISTORY...", .act = .clip_history, .desc = "pick one of the last 16 copies, from any DUET" },
     .{ .op = .{ .block = .mix }, .name = "MIX PASTE", .act = .block_mix, .desc = "paste into the GAPS only - what is already playing stays" },
     .{ .op = .{ .block = .translate }, .name = "TRANSLATE PASTE", .act = .block_translate, .desc = "paste across a seam with the EFFECTS translated - a report says what crossed" },
-    .{ .op = .{ .block = .clear }, .name = "CLEAR", .desc = "empty every field the block covers (DEL does it too)" },
+    .{ .op = .{ .block = .clear }, .name = "CLEAR", .key = "DEL", .desc = "empty every field the block covers" },
     .{ .op = .{ .block = .semi_up }, .name = "TRANSPOSE +1", .act = .block_semi_up, .desc = "every note up a semitone" },
     .{ .op = .{ .block = .semi_down }, .name = "TRANSPOSE -1", .act = .block_semi_down, .desc = "every note down a semitone" },
     .{ .op = .{ .block = .oct_up }, .name = "OCTAVE +1", .act = .block_oct_up, .desc = "every note up twelve semitones" },
@@ -261,7 +264,7 @@ pub const BLOCK_ROWS = [_]Entry{
     .{ .op = .{ .block = .reverse }, .name = "REVERSE ROWS", .desc = "last row first, first row last" },
     .{ .op = .{ .block = .roll_up }, .name = "ROLL UP", .desc = "rotate the rows up inside the block; the top wraps to the bottom" },
     .{ .op = .{ .block = .roll_down }, .name = "ROLL DOWN", .desc = "rotate the rows down; the bottom wraps to the top" },
-    .{ .op = .{ .block = .bounce }, .name = "BOUNCE TO AUDIO", .act = .export_sample, .desc = "render the block - listen, save a wav, or fill a P## sample" },
+    .{ .op = .{ .block = .bounce }, .name = "BOUNCE TO AUDIO", .act = .export_sample, .it_only = true, .desc = "render the block - listen, save a wav, or fill a P## sample" },
     // NO DOUBLE/HALVE LENGTH. They shipped in s68 and came straight
     // back out: our "stretch inside the block's own rows" dropped every
     // second note off the block's end, which is a delete wearing a
@@ -431,6 +434,8 @@ pub const State = struct {
     /// backed out of it is a menu that edited your screen. So does a row that
     /// has no use for it (`Block.onMark`).
     marked: bool = false,
+    /// The grid: does the block stand on the IT song's columns?
+    it_block: bool = true,
 
     pub fn filter(self: *const State) []const u8 {
         return self.filter_buf[0..self.filter_len];
@@ -447,6 +452,7 @@ pub const State = struct {
 
     fn shows(self: *const State, e: *const Entry, i: usize) bool {
         if (self.place != null and !self.live.isSet(i)) return false;
+        if (e.it_only and !self.it_block) return false;
         if (self.on) |l| if (!e.on.contains(l) or !e.at.holds(self.part)) return false;
         return matches(e.*, self.filter());
     }

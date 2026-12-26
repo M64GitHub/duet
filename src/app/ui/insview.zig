@@ -772,6 +772,9 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     // ---- footer ------------------------------------------------------
     c.fillRow(h - 1, theme.text, theme.header_bg);
     var obuf: [112]u8 = undefined;
+    // a lone module has one list, and TAB leaves it (s187)
+    var n_lists: usize = 0;
+    for (hud.RACK_SEC_ORDER) |s| n_lists += @intFromBool(st.secShowable(s));
     // the editor's keys change with the pane the cursor is in, so the
     // footer says what THIS field does, not what the screen can do
     // (these stay inside 80 columns beside the [test oct N] chip — the
@@ -816,8 +819,8 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     else
         std.fmt.bufPrint(
             &obuf,
-            "TAB/F4 next list  UP/DN select  RIGHT edit  SPACE jam: Z..M Q2W3.. (oct {d})  [ ] octave",
-            .{st.jam_octave},
+            "{s}  UP/DN select  RIGHT edit  SPACE jam: Z..M Q2W3.. (oct {d})  [ ] octave",
+            .{ @as([]const u8, if (n_lists > 1) "TAB/F4 next list" else "TAB to PATTERN"), st.jam_octave },
         ) catch "";
     // THE FOOTER'S SPACE PROMISE FOLLOWS THE FIELD (s124): on a text
     // field (a NAME, a macro label) SPACE types — the text exception —

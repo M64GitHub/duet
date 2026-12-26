@@ -276,6 +276,8 @@ pub const InKey = union(enum) {
 
 pub const LABEL_MAX = 12;
 pub const LABEL_ALL_MAX = 20;
+/// Two labels and the slash between them.
+pub const PAIR_MAX = 2 * LABEL_MAX + 1;
 
 pub const Keymap = struct {
     name_buf: [24]u8 = @splat(' '),
@@ -316,6 +318,17 @@ pub const Keymap = struct {
     pub fn labelAll(self: *const Keymap, a: Action) []const u8 {
         const buf = self.labels_all.getPtrConst(a);
         return std.mem.trimRight(u8, buf, " ");
+    }
+
+    /// The first keys of two actions that belong together, in one word:
+    /// `ALT+LEFT/RIGHT`. One of them without a key: the other alone.
+    pub fn pair(self: *const Keymap, a: Action, b: Action, buf: *[PAIR_MAX]u8) []const u8 {
+        const x = self.label(a);
+        const y = self.label(b);
+        if (x.len == 0 or y.len == 0) return if (x.len > 0) x else y;
+        const mod = if (std.mem.lastIndexOfScalar(u8, x, '+')) |i| i + 1 else 0;
+        const same = mod < x.len and mod < y.len and std.mem.eql(u8, x[0..mod], y[0..mod]);
+        return std.fmt.bufPrint(buf, "{s}/{s}", .{ x, if (same) y[mod..] else y }) catch x;
     }
 
     pub fn action(self: *const Keymap, k: InKey) ?Action {
@@ -518,7 +531,7 @@ pub const Error = error{ BadKeyToken, OutOfMemory };
 /// "f1".."f12", "tab", "shift+tab", "enter", "space",
 /// "ctrl+up/down/left/right", "ctrl+a".."ctrl+z", or a single
 /// printable character.
-fn parseKey(tok: []const u8) Error!InKey {
+pub fn parseKey(tok: []const u8) Error!InKey {
     if (tok.len == 1) {
         const ch = tok[0];
         if (ch < 0x20 or ch > 0x7e) return error.BadKeyToken;
@@ -777,7 +790,8 @@ pub fn default() Keymap {
     return km;
 }
 
-/// One-line description per action (help screen).
+/// One-line description per action: the table in docs/keys.md, which
+/// tools/docgen.py reads off this source. The help has its own lines.
 pub fn describe(a: Action) []const u8 {
     return switch (a) {
         .play_start => "play from start",
@@ -793,8 +807,6 @@ pub fn describe(a: Action) []const u8 {
         .screen_right => "screen list down (alias)",
         .help => "this help",
         .quit => "quit",
-        // these four are the help column's widest lines: 24 characters
-        // is what `kv` leaves after the key, and a 25th is simply cut
         .page_pattern => "go to the PATTERN editor",
         .page_rack => "INSTRUMENTS: next list",
         .page_song => "go to the ORDER LIST",
@@ -836,23 +848,14 @@ pub fn describe(a: Action) []const u8 {
         .chan_mute_6 => "MUTE channel 6",
         .chan_mute_7 => "MUTE channel 7",
         .chan_mute_8 => "MUTE channel 8",
-        // "(bounce)" cost four columns the SHIFT+F10 alternative needs:
-        // a 12-character label leaves 19 for the description, and the
-        // old one was 21 — so the help printed "EXPORT AUDIO (bounc"
         .export_audio => "EXPORT AUDIO (wav)",
         // one action, two targets (M39): the pattern page bounces the
         // BLOCK, every other page the selected P## as a wav
         .export_sample => "bounce block / P## wav",
-        // the ZONES are named by the PAGE (the grid's two halves, the
-        // console's three sections), so the describe stays neutral and
-        // each help page adds the nouns on the line below it
         .zone_prev => "jump to the PREV zone",
         .zone_next => "jump to the NEXT zone",
         .it_chans_more => "IT CHANNELS +1",
         .it_chans_less => "IT CHANNELS -1",
-        // the help column is 21 characters wide past the key, and a
-        // truncated hint teaches nothing — the three lines under the
-        // list on the PATTERN page carry the rest of the sentence
         .mark_begin => "mark from here",
         .mark_end => "end the block here",
         .mark_ladder => "beat>bar>rest>ch>side",
@@ -1224,6 +1227,23 @@ test "a stolen key stops being printed by the action that lost it" {
     try std.testing.expectEqual(Action.open_file, km2.action(.{ .char = 'o' }).?);
     try std.testing.expectEqualStrings("O ^O", km2.labelAll(.open_file));
     try std.testing.expectEqualStrings("O", km2.label(.open_file));
+}
+
+test "two keys that belong together read as one word, off the layout" {
+    const gpa = std.testing.allocator;
+    var buf: [PAIR_MAX]u8 = undefined;
+    const km = default();
+    try std.testing.expectEqualStrings("ALT+LEFT/RIGHT", km.pair(.zone_prev, .zone_next, &buf));
+    try std.testing.expectEqualStrings("F2/F4", km.pair(.page_pattern, .page_rack, &buf));
+    try std.testing.expectEqualStrings("+/-", km.pair(.pattern_next, .pattern_prev, &buf));
+    const other = try loadSlice(gpa,
+        \\.{ .zone_prev = "ctrl+left", .zone_next = "alt+right" }
+    );
+    try std.testing.expectEqualStrings("^LEFT/ALT+RIGHT", other.pair(.zone_prev, .zone_next, &buf));
+    const one = try loadSlice(gpa,
+        \\.{ .zone_prev = "none" }
+    );
+    try std.testing.expectEqualStrings("ALT+RIGHT", one.pair(.zone_prev, .zone_next, &buf));
 }
 
 test "bad key tokens are rejected loudly" {

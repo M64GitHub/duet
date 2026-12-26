@@ -2140,6 +2140,14 @@ pub const State = struct {
         return g;
     }
 
+    /// Does the marked block stand on the IT song's columns, all of it? Only
+    /// that one can be bounced: the IT song is the clock, and a SID-Wizard
+    /// track has no channel in it.
+    pub fn blockOnIt(self: *const State) bool {
+        const r = self.sel.rect(self.selGrid()) orelse return self.module != null;
+        return self.module != null and self.colChan(r.chanLo()) != null and self.colChan(r.chanHi()) != null;
+    }
+
     /// ... and where the cursor is standing in it.
     pub fn selCursor(self: *const State) patsel.Pos {
         return .{
