@@ -65,6 +65,10 @@ const ReSid = struct {
     pub fn clock(p: *Chip, cycles_inout: *c_int, buf: [*]i16, buflen: c_int) c_int {
         return c.sm_sid_clock(p, cycles_inout, buf, buflen);
     }
+    /// Right after a write that raised voice `v`'s gate (sid_shim.h).
+    pub fn full(p: *Chip, v: c_int) void {
+        c.sm_sid_full(p, v);
+    }
     /// The three voices' envelope counters (0-255), read on the
     /// clocking thread.
     pub fn env(p: *Chip, out3: *[3]u8) void {
@@ -168,6 +172,13 @@ pub const Sid = struct {
 
     pub fn write(self: *Sid, addr: u8, value: u8) void {
         SidBackend.write(self.ptr, addr, value);
+    }
+
+    /// Voice `v`'s gate has just been written up: if its envelope already
+    /// stands at full, go on to the decay instead of wrapping to silence
+    /// (sid_shim.h). DUST's notes ask for it, nothing else does.
+    pub fn full(self: *Sid, v: u8) void {
+        SidBackend.full(self.ptr, v);
     }
 
     /// The chip's live per-voice envelope counters (0-255) — real ADSR

@@ -4848,6 +4848,8 @@ fn drawDustFm(c: *TextCanvas, st: *const hud.State, p: *const dustm.Patch, w: us
     dfmCell(c, st, p, .on, x + 8, y0, 3, &buf, false);
     c.putStr(x + 16, y0, "ALGO", lab(on), theme.bg);
     dfmCell(c, st, p, .algo, x + 22, y0, 10, &buf, !on);
+    c.putStr(x + 34, y0, "RETRIG", lab(on), theme.bg);
+    dfmCell(c, st, p, .retrig, x + 41, y0, 4, &buf, !on);
 
     // ---- row 1: the SID's own three — its pitch, and what its register
     // does at 0 Hz (only where something goes INTO it)

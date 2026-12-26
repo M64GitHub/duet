@@ -33,6 +33,12 @@ unsigned char sm_sid_read(SmSid *s, unsigned char addr);
  * mono i16 samples into buf. Returns samples written; *cycles_inout gets
  * the cycles that were NOT consumed (buffer filled first). */
 int sm_sid_clock(SmSid *s, int *cycles_inout, short *buf, int buflen);
+/* Call right AFTER a write that raised voice v's gate. An attack that
+ * starts with the envelope counter at 0xff wraps to 0x00 on its first step
+ * and freezes there (a real chip does it, too): the note is silent. Full
+ * level IS the end of an attack, so the voice goes on to its decay instead.
+ * Does nothing in any other state. */
+void sm_sid_full(SmSid *s, int v);
 /* Per-voice envelope counters (0-255) — the chip's live ADSR levels,
  * via SID::read_state(). Call from the thread that clocks the chip. */
 void sm_sid_env(SmSid *s, unsigned char env[3]);

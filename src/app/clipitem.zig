@@ -69,7 +69,7 @@ const SHAPES = .{
     .sample = [_]u64{0x58b19289838fd3e1},
     .instrument = [_]u64{0x489d5a7efa2a72c0},
     .sw = [_]u64{0x26b7fd37cb35ed92},
-    .dust = [_]u64{0x7741383806c73d35},
+    .dust = [_]u64{ 0x7741383806c73d35, 0x0773ae6579aff2f6 },
     .dusk = [_]u64{0x040e75edc5b9dac7},
     .sw_wf = [_]u64{0xc156d5eb1d275d59},
     .sw_pulse = [_]u64{0xc156d5eb1d275d59},
@@ -707,10 +707,21 @@ test "XXXIV.3: the items stored in format 1 still say and hold what they did" {
                 try t.expectEqual(@as(u8, 36), s.inst.size);
                 try t.expectEqual(@as(u8, 5), s.chord.?.num);
             },
-            .dust => |*p| try t.expect(p.fm.on),
+            // (XXXV.1: a D## copied before RETRIG was there says GATE)
+            .dust => |*p| try t.expect(p.fm.on and p.fm.retrig == .gate),
             .dusk => |*p| try t.expectEqual(p.sample, c.carried[0].num),
         }
     }
+}
+
+test "XXXV.1: a D## stored in format 2 brings its RETRIG along" {
+    // copied by the app on 2026-12-26: dust-fm.zon's D01, RETRIG put on NOTE
+    const item = try stored("tests/clipboard/dust-2.clip");
+    defer t.allocator.free(item.body);
+    try t.expectEqualStrings("BEND METAL", clipfile.text(&item.head.name));
+    var c = try unpackIns(t.allocator, .dust, item.body);
+    defer c.deinit();
+    try t.expect(c.held.?.dust.fm.on and c.held.?.dust.fm.retrig == .note);
 }
 
 test "XXXIV.3c: the tables and the chord stored in format 1 still say and hold what they did" {

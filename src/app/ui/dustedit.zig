@@ -757,7 +757,7 @@ pub fn macroStore(p: *Patch, row: u8, col: u8, raw: i32) void {
 // XXX Phase 2b (m64's ruling, s173: LAYOUT B, one row per operator). The
 // patch's `.fm` section on one page, in reading order:
 //
-//     FM      on      ALGO  BEND                  row 0
+//     FM      on      ALGO  BEND   RETRIG NOTE    row 0
 //     CARRIER 1.00    FLOOR clamp  LOCK on        row 1
 //             the algorithm's own line, dim
 //     LINK    OP2>OP1 0.00    OP1>BEND 4.00 ...    row 2: its edges only
@@ -829,6 +829,7 @@ pub fn fmColsShown(first: u8, pane: usize) u8 {
 pub const FmCell = union(enum) {
     on,
     algo,
+    retrig,
     carrier,
     floor,
     lock,
@@ -899,8 +900,7 @@ pub fn fmOpUsed(p: *const Patch, i: usize) bool {
 
 pub fn fmCols(p: *const Patch, row: u8) u8 {
     return switch (row) {
-        0 => 2,
-        1 => 3,
+        0, 1 => 3,
         FM_LINK_ROW => @max(fmEdgeCount(p), 1),
         FM_SIDIN_ROW => FM_SIDIN_COLS,
         FM_SID_ROW => 1,
@@ -913,7 +913,11 @@ pub fn fmCols(p: *const Patch, row: u8) u8 {
 /// the column the cursor came down on is kept for the way back up.
 pub fn fmAt(p: *const Patch, row: u8, col: u8) FmCell {
     return switch (row) {
-        0 => if (col == 0) .on else .algo,
+        0 => switch (col) {
+            0 => .on,
+            1 => .algo,
+            else => .retrig,
+        },
         1 => switch (col) {
             0 => .carrier,
             1 => .floor,
@@ -988,6 +992,7 @@ pub fn fmSpec(p: *const Patch, c: FmCell) Slot {
     return switch (c) {
         .on, .lock => .{ .f = d, .row = 0, .col = 0, .kind = .flag, .max = 1, .coarse = 1 },
         .algo => .{ .f = d, .row = 0, .col = 0, .kind = .cycle, .max = fm.ALGOS.len - 1, .coarse = 1 },
+        .retrig => .{ .f = d, .row = 0, .col = 0, .kind = .cycle, .max = 1, .coarse = 1 },
         .floor => .{ .f = d, .row = 0, .col = 0, .kind = .cycle, .max = 2, .coarse = 1 },
         .carrier => .{ .f = d, .row = 0, .col = 0, .kind = .dec, .min = 1, .max = 6400, .coarse = 100 },
         .link => |k| if (fmLinkIntoSid(p, k))
@@ -1035,6 +1040,7 @@ pub fn fmValue(p: *const Patch, c: FmCell) i32 {
         .on => @intFromBool(f.on),
         .lock => @intFromBool(f.lock),
         .algo => @min(@intFromEnum(f.algo), fm.ALGOS.len - 1),
+        .retrig => @intFromEnum(f.retrig),
         .floor => @intFromEnum(f.floor),
         .carrier => fixOf(f.carrier, 100, s),
         .link => |k| if (fmEdgeIndex(p, k)) |e| fixOf(f.amt[e], linkScale(p, k), s) else 0,
@@ -1072,7 +1078,8 @@ pub fn fmStore(p: *Patch, c: FmCell, raw: i32) void {
     const vf: f32 = @floatFromInt(v);
     const f = &p.fm;
     switch (c) {
-        .on => f.on = v != 0,
+        .on => f.setOn(v != 0),
+        .retrig => f.retrig = @enumFromInt(@as(u8, @intCast(v))),
         .lock => f.lock = v != 0,
         .algo => {
             const a: dust.FmAlgo = @enumFromInt(@as(u8, @intCast(v)));
@@ -1115,7 +1122,7 @@ fn fmClearValue(c: FmCell) ?i32 {
     const o0: dust.FmOp = .{};
     return switch (c) {
         .algo => null,
-        .on => 0,
+        .on, .retrig => 0,
         .lock => 1,
         .floor => 0,
         .carrier => 100,
@@ -1187,6 +1194,7 @@ pub fn fmText(p: *const Patch, c: FmCell, buf: []u8) []const u8 {
     return switch (c) {
         .on, .lock => if (v != 0) "on" else "--",
         .algo => fmAlgo(p).name,
+        .retrig => p.fm.retrig.label(),
         .floor => floorName(p.fm.floor),
         .carrier => fixText(buf, v, 2),
         .link => |k| if (fmLinkIntoSid(p, k))
@@ -1348,6 +1356,10 @@ fn describeFm(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
         else
             "FM off: plain DUST, saved v1 - 1 or SHIFT+arrows turns it on",
         .algo => "a new ALGO resets the LINK amounts and HEARD levels",
+        .retrig => switch (p.fm.retrig) {
+            .gate => "a note over a held one does not strike the operators",
+            .note => "every note strikes the operators, over a held one too",
+        },
         .carrier => "the SID's pitch: the note x this (the operators keep the note)",
         .floor => if (!fmIntoSid(p))
             "dim: nothing in this ALGO goes into the SID's register"
@@ -4045,8 +4057,9 @@ test "dustedit: the FM face walks nine rows, the SID row keeps the column" {
     try t.expectEqual(FmCell.on, fmAt(&p, ed.fm_row, ed.fm_col));
     _ = moveHoriz(&ed, &p, 1);
     try t.expectEqual(FmCell.algo, fmAt(&p, ed.fm_row, ed.fm_col));
-    _ = moveHoriz(&ed, &p, 1); // row 0 has two cells: the edge holds
-    try t.expectEqual(FmCell.algo, fmAt(&p, ed.fm_row, ed.fm_col));
+    for (0..2) |_| _ = moveHoriz(&ed, &p, 1); // row 0 has three cells: the edge holds
+    try t.expectEqual(FmCell.retrig, fmAt(&p, ed.fm_row, ed.fm_col));
+    _ = moveHoriz(&ed, &p, -1);
     _ = moveVert(&ed, &p, 1);
     try t.expectEqual(FmCell.floor, fmAt(&p, ed.fm_row, ed.fm_col));
     _ = moveHoriz(&ed, &p, 1);
@@ -4172,6 +4185,39 @@ test "dustedit: FM cells type fixed-point and nudge LSDJ, on their own rails" {
     // a NaN from a hand-edited file reads 0 and never traps
     p.fm.carrier = std.math.nan(f32);
     try t.expectEqual(@as(i32, 1), fmValue(&p, .carrier));
+}
+
+test "XXXV.1: the FM face's RETRIG - its two words, the clear, and what the FM switch gives a new patch" {
+    var p = fmPatch(); // a section somebody made, no word in it
+    var out = p;
+    var buf: [192]u8 = undefined;
+    var ed = fmEd(0, 2);
+    try t.expectEqual(FmCell.retrig, fmAt(&p, 0, 2));
+    try t.expectEqualStrings("GATE", fmText(&p, .retrig, &buf));
+    try t.expectEqualStrings("a note over a held one does not strike the operators", describe(&p, &ed, &buf));
+    try t.expectEqual(Action{ .write = .fm }, nudge(&ed, &p, &out, 1, false));
+    p = out;
+    try t.expectEqualStrings("NOTE", fmText(&p, .retrig, &buf));
+    try t.expectEqualStrings("every note strikes the operators, over a held one too", describe(&p, &ed, &buf));
+    _ = nudge(&ed, &p, &out, 1, true); // two words: it wraps
+    try t.expectEqual(dust.FmRetrig.gate, out.fm.retrig);
+    try t.expectEqual(Action{ .write = .fm }, command(&ed, &p, &out, .backspace));
+    try t.expectEqual(dust.FmRetrig.gate, out.fm.retrig);
+    try t.expectEqual(Action{ .write = .fm }, key(&ed, &out, &p, '1'));
+    try t.expectEqual(dust.FmRetrig.note, p.fm.retrig);
+    try t.expectEqual(Action.pass, key(&ed, &p, &out, '2'));
+
+    // FM switched on where nobody has been, by the digit and by the nudge
+    p = dust.defaultPatch();
+    ed = fmEd(0, 0);
+    _ = key(&ed, &p, &out, '1');
+    try t.expect(out.fm.on and out.fm.retrig == .note);
+    _ = nudge(&ed, &p, &out, 1, false);
+    try t.expect(out.fm.on and out.fm.retrig == .note);
+    p = fmPatch();
+    p.fm.on = false; // made and switched off: what it said it still says
+    _ = key(&ed, &p, &out, '1');
+    try t.expect(out.fm.on and out.fm.retrig == .gate);
 }
 
 test "dustedit: ALGO picks through setAlgo, and LINK draws its edges only" {

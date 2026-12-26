@@ -1390,6 +1390,7 @@ fn describeFm(scope: ?Scope, where: []const u8, before: []const u8, after: []con
         }
     }.s;
     if (a.on != b.on) return std.fmt.bufPrint(buf, "{s}  {s} > {s}", .{ where, onoff(a.on), onoff(b.on) }) catch fallback;
+    if (a.retrig != b.retrig) return std.fmt.bufPrint(buf, "{s}  RETRIG {s} > {s}", .{ where, a.retrig.label(), b.retrig.label() }) catch fallback;
     if (a.algo != b.algo) return std.fmt.bufPrint(buf, "{s}  ALGO {s} > {s}", .{
         where, fmc.ALGOS[@min(@intFromEnum(a.algo), 5)].name, fmc.ALGOS[@min(@intFromEnum(b.algo), 5)].name,
     }) catch fallback;
@@ -3449,6 +3450,9 @@ test "XXX.2b: an FM record reads back as the one thing that changed" {
     b = a;
     b.setAlgo(.bend);
     try t.expectEqualStrings("FM  ALGO SID LAST > BEND", describeFm(sc, "FM", std.mem.asBytes(&a), std.mem.asBytes(&b), &buf));
+    b = a;
+    b.retrig = .note;
+    try t.expectEqualStrings("FM  RETRIG GATE > NOTE", describeFm(sc, "FM", std.mem.asBytes(&a), std.mem.asBytes(&b), &buf));
     b = a;
     b.amt[2] = 80; // SID LAST's op1>sid: a % of the note
     try t.expectEqualStrings("FM  LINK 3  100 > 80 %", describeFm(sc, "FM", std.mem.asBytes(&a), std.mem.asBytes(&b), &buf));

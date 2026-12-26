@@ -2166,7 +2166,7 @@ test "host: setMute/setSolo by target recompose the four masks" {
 }
 
 /// Which family sounds in the chunk-law song below.
-const ChunkFamily = enum { sw, dust, dusk, pcm };
+const ChunkFamily = enum { sw, dust, dust_notes, dusk, pcm };
 
 /// A one-family song — SW: the default instrument on chip 0's first
 /// column with the beeps beside it; DUST: D01 on SYN1 (a reSID of its
@@ -2218,6 +2218,21 @@ fn familySong(gpa: std.mem.Allocator, family: ChunkFamily) !*song_mod.Song {
             m.patterns[0].cells[0 * itf.MAX_CHANNELS + sidrig.DUST_BASE] = .{ .note = 49, .ins = 1 };
             m.patterns[0].cells[8 * itf.MAX_CHANNELS + sidrig.DUST_BASE] = .{ .note = 61, .ins = 1 };
         },
+        .dust_notes => {
+            // XXXV.1: eight notes, two rows a tick pair apart, over a wrap
+            // (D01, sustain and release F, its restart peeked) and over
+            // SRC ENV A (D02, FM on RETRIG NOTE, strummed), both ways round
+            m.speed = 2;
+            doc.rig.dust[0] = .{ .on = true, .patch = 0 };
+            doc.dust_bank[0].adsr = @splat(0x00FF);
+            doc.dust_bank[0].hard_restart = .soft;
+            const p = &doc.dust_bank[1];
+            p.amp_src = .env_a;
+            p.strum_ms = 7;
+            p.fm.setOn(true);
+            for ([_]u8{ 1, 1, 2, 2, 1, 2, 2, 1 }, 0..) |ins, row|
+                m.patterns[0].cells[row * itf.MAX_CHANNELS + sidrig.DUST_BASE] = .{ .note = 49, .ins = ins };
+        },
         .dusk => {
             doc.rig.dusk[0] = .{ .on = true, .patch = 0 };
             m.patterns[0].cells[0 * itf.MAX_CHANNELS + sidrig.DUSK_BASE] = .{ .note = 49, .ins = 1 };
@@ -2264,6 +2279,11 @@ test "host: THE CHUNK LAW at a DUST slot — the same chip, the same law (s135)"
     // three moved pins, first diff at frame 96). Exact now.
     const gpa = t.allocator;
     for (CHUNK_SIZES) |chunk| try t.expectEqual(@as(f64, 0), try chunkRatio(gpa, .dust, chunk));
+}
+
+test "XXXV.1: THE CHUNK LAW at a DUST slot whose notes are guarded and struck" {
+    const gpa = t.allocator;
+    for (CHUNK_SIZES) |chunk| try t.expectEqual(@as(f64, 0), try chunkRatio(gpa, .dust_notes, chunk));
 }
 
 test "host: THE CHUNK LAW at the IT side's own mixer — the declick's ramps and tails (s160)" {

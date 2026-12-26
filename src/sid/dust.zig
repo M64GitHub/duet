@@ -997,8 +997,25 @@ pub const FmOp = struct {
     env: [4]u16 = .{ 0, 0, 100, 300 },
 };
 
+/// XXXV.1 — WHEN THE OPERATORS STRIKE: when the voice's gate rises (a note
+/// over a held one does not), or on every note.
+pub const FmRetrig = enum(u8) {
+    gate,
+    note,
+
+    pub fn label(self: FmRetrig) []const u8 {
+        return switch (self) {
+            .gate => "GATE",
+            .note => "NOTE",
+        };
+    }
+};
+
 pub const FmPatch = struct {
     on: bool = false,
+    /// `gate` is what a file without the word means; `setOn` gives a new
+    /// section `note`
+    retrig: FmRetrig = .gate,
     algo: FmAlgo = .sid_last,
     /// the algorithm's connections, in its own order (fm.ALGOS[algo]):
     /// into `sid` it is % of the carrier, otherwise an FM index
@@ -1024,6 +1041,18 @@ pub const FmPatch = struct {
     cut_amt: i16 = 0,
     /// HARD SYNC: each cycle of this operator restarts the SID voice
     sync_src: FmSrc = .none,
+
+    /// Switch FM the way the face does. A section nobody has touched is born
+    /// striking on every note, and switched off again it is untouched again.
+    pub fn setOn(self: *FmPatch, on: bool) void {
+        const none: FmPatch = .{};
+        const born: FmPatch = .{ .on = true, .retrig = .note };
+        if (on and std.meta.eql(self.*, none)) {
+            self.* = born;
+        } else if (!on and std.meta.eql(self.*, born)) {
+            self.* = none;
+        } else self.on = on;
+    }
 
     /// Pick an algorithm the way the face does: its own amounts and mix.
     pub fn setAlgo(self: *FmPatch, a: FmAlgo) void {
@@ -1430,6 +1459,8 @@ pub const Src = enum(u8) {
 };
 
 pub const WriteFn = *const fn (ctx: *anyopaque, reg: u8, val: u8, src: Src) void;
+/// A NOTE's gate has just risen on voice `v`'s wire (after the write).
+pub const RiseFn = *const fn (ctx: *anyopaque, v: u8) void;
 
 fn nullWrite(ctx: *anyopaque, reg: u8, val: u8, src: Src) void {
     _ = ctx;
@@ -1851,6 +1882,8 @@ pub const Slot = struct {
 
     write_fn: WriteFn = nullWrite,
     write_ctx: *anyopaque = &null_ctx,
+    /// ... and the chip's half of EVERY NOTE SOUNDS (`owed`), same ctx.
+    rise_fn: ?RiseFn = null,
 
     /// The held note (IT encoding) and whether its gate is up.
     note: u8 = 0,
@@ -1985,6 +2018,24 @@ pub const Slot = struct {
     /// this is *this gate is not down yet*. Everything that silences a
     /// slot (`cut`, `silence`, a retrigger) beats it.
     amp_hold: bool = false,
+
+    // ---- XXXV.1: EVERY NOTE SOUNDS ---------------------------------
+    //
+    // A SID envelope has two ways to swallow a note. Gated again while its
+    // counter stands at $FF it wraps to 0 and freezes (reSID envelope.h,
+    // sampled from a real chip); and a held gate whose sustain is raised
+    // never climbs, it runs down to 0.
+
+    /// This voice's next gate-up is its NOTE's, not a grain's or a later
+    /// table step's: `rise_fn` keeps the chip from wrapping on it. The
+    /// other edges keep the wrap, it is how the grain patches sound.
+    owed: [3]bool = @splat(false),
+    /// This voice's gate rose under `CALC_ADSR` and the pair has not moved
+    /// since: the chip stands open at full level, and a calc note may play
+    /// on over the held gate.
+    open: [3]bool = @splat(false),
+    /// The last note was a calc patch's (`amp_src` an envelope).
+    calc_note: bool = false,
 
     // ---- XIII.e: THE DIALECT ---------------------------------------
     //
@@ -2166,10 +2217,7 @@ pub const Slot = struct {
     fn put(self: *Slot, reg: u8, val: u8, src: Src) void {
         if (reg >= self.shadow.len) return;
         if (self.shadow_set[reg] and self.shadow[reg] == val) return;
-        self.shadow[reg] = val;
-        self.shadow_set[reg] = true;
-        self.blk_writes +%= 1;
-        self.write_fn(self.write_ctx, reg, val, src);
+        self.send(reg, val, src);
     }
 
     /// Force a register out even when the shadow agrees — the gate's
@@ -2180,10 +2228,47 @@ pub const Slot = struct {
     /// swallowed by a compare.
     fn putForce(self: *Slot, reg: u8, val: u8, src: Src) void {
         if (reg >= self.shadow.len) return;
+        self.send(reg, val, src);
+    }
+
+    /// The funnel's one way out, and where the wire's own facts are kept
+    /// (`open`, `owed`).
+    fn send(self: *Slot, reg: u8, val: u8, src: Src) void {
+        const was = self.shadow[reg];
         self.shadow[reg] = val;
         self.shadow_set[reg] = true;
         self.blk_writes +%= 1;
         self.write_fn(self.write_ctx, reg, val, src);
+        if (reg >= 21) return; // the filter and the volume: no voice's
+        const v = reg / 7;
+        switch (reg % 7) {
+            4 => {
+                const up = val & 1 == 1;
+                const rose = up and was & 1 == 0;
+                if (!up) self.open[v] = false;
+                if (rose) self.open[v] = self.wirePair(v) == CALC_ADSR;
+                if (up and self.owed[v]) {
+                    self.owed[v] = false;
+                    if (rose) if (self.rise_fn) |f| f(self.write_ctx, v);
+                }
+            },
+            5, 6 => if (self.wirePair(v) != CALC_ADSR) {
+                self.open[v] = false;
+            },
+            else => {},
+        }
+    }
+
+    /// The AD/SR pair voice `v` carries on the wire.
+    fn wirePair(self: *const Slot, v: usize) u16 {
+        return @as(u16, self.shadow[v * 7 + 5]) << 8 | self.shadow[v * 7 + 6];
+    }
+
+    /// Drop voice `v`'s gate so that its next write up strikes the chip's
+    /// envelope: RELEASE -> ATTACK inside one instant.
+    fn dropGate(self: *Slot, v: usize, src: Src) void {
+        self.putForce(@intCast(v * 7 + 4), ctrlByte(self.waveBits(v), false), src);
+        self.owed[v] = true;
     }
 
     /// Gate is a HELD VALUE (§4.3): bit 0 of the control register
@@ -2280,6 +2365,8 @@ pub const Slot = struct {
         self.hr_pre = false;
         self.hr_armed = false;
         self.amp_hold = false;
+        self.owed = @splat(false);
+        self.calc_note = false;
         self.grain_on = false;
         self.grain_acc = NEVER;
         // ... and every modulator with them: an LFO that kept its phase
@@ -2343,12 +2430,22 @@ pub const Slot = struct {
         // SID is a constant-amplitude oscillator, and the articulation
         // between two notes belongs to OUR envelope — `amp_trig` says
         // whether it attacks from where it stands or from silence.
-        if ((self.gate or self.amp_hold) and !calc) {
+        // ... IF IT STANDS OPEN (XXXV.1). After a chip patch's note its
+        // counter is at that patch's sustain, after a grain cloud at the
+        // window's, and `CALC_ADSR`'s full sustain would only run it down:
+        // that gate falls and rises, too. A cloud over a calc note keeps
+        // it, its own next grain strikes.
+        if (self.gate or self.amp_hold) {
+            const grain = p.gate_source == .grain;
             for (0..3) |v| {
                 if (!p.voice_enable[v]) continue;
-                self.putForce(@intCast(v * 7 + 4), ctrlByte(self.waveBits(v), false), .note_off);
+                const held = self.shadow[v * 7 + 4] & 1 == 1;
+                if (calc and (!held or (self.calc_note and (grain or self.open[v])))) continue;
+                self.dropGate(v, .note_off);
             }
         }
+        self.calc_note = calc;
+        self.owed = p.voice_enable;
         // a retrigger handles the held gate itself (§8j): the new note
         // owns the wire from here
         self.amp_hold = false;
@@ -3537,6 +3634,11 @@ pub const Slot = struct {
             // the attack starts, not one register later.
             const ad = self.finalAdsr(p, v);
             const asrc: Src = if (ad == self.adsrBase(p, v)) .patch else .mod_route;
+            // SRC PUT ON AN ENVELOPE UNDER A HELD NOTE (XXXV.1): the same
+            // retrigger, or the raised sustain runs the voice to silence
+            if (ad == CALC_ADSR and p.amp_src != .chip and !self.open[v] and
+                self.shadow[base + 4] & 1 == 1 and self.gateNow(v))
+                self.dropGate(v, src_w);
             self.put(base + 5, @truncate(ad >> 8), asrc);
             self.put(base + 6, @truncate(ad), asrc);
             self.put(base + 4, ctrlByte(self.waveBits(v), self.gateNow(v)), src_w);
@@ -3988,6 +4090,9 @@ const Cap = struct {
     srcs: [25]Src = @splat(.reset),
     log: [256]struct { reg: u8, val: u8, src: Src } = undefined,
     n: usize = 0,
+    /// which voices' gates `rise_fn` named, in order (XXXV.1)
+    rose: [16]u8 = undefined,
+    n_rose: usize = 0,
 
     fn write(ctx: *anyopaque, reg: u8, val: u8, src: Src) void {
         const self: *Cap = @ptrCast(@alignCast(ctx));
@@ -4004,6 +4109,23 @@ const Cap = struct {
         var k: usize = 0;
         for (self.log[0..self.n]) |w| {
             if (w.reg == reg) k += 1;
+        }
+        return k;
+    }
+    fn rise(ctx: *anyopaque, v: u8) void {
+        const self: *Cap = @ptrCast(@alignCast(ctx));
+        self.rose[self.n_rose] = v;
+        self.n_rose += 1;
+    }
+    fn takeRose(self: *Cap) []const u8 {
+        defer self.n_rose = 0;
+        return self.rose[0..self.n_rose];
+    }
+    /// how often voice 1's gate fell on the wire since `n` was put to 0
+    fn drops(self: *const Cap) usize {
+        var k: usize = 0;
+        for (self.log[0..self.n]) |w| {
+            if (w.reg == 4 and w.val & 1 == 0) k += 1;
         }
         return k;
     }
@@ -6019,6 +6141,107 @@ test "amp env: a virgin envelope is unity exactly, and the pair stays fixed" {
     try t.expect(s.mods.adsr[2] != 0);
     try t.expectEqual(@as(u8, 0x00), cap.regs[5]);
     try t.expectEqual(@as(u8, 0xF0), cap.regs[6]);
+}
+
+test "XXXV.1: rise_fn names a NOTE's gate once a voice - never a grain's, never a later table step's" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].strum_ms = 10;
+    bank[1].gate_source = .grain;
+    bank[1].grain_hz = 100;
+    bank[2].wave_clock = .{ .len = 2, .rate = 100 }; // gate off, gate on, looping
+    bank[2].wave[0] = .{ .hold = false, .ctrl = 0x20 };
+    bank[2].wave[1] = .{ .hold = false, .ctrl = 0x21 };
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+    s.rise_fn = Cap.rise;
+
+    s.noteOn(61, 1);
+    try t.expectEqualSlices(u8, &.{0}, cap.takeRose());
+    runSamples(&s, 2205); // the strum brings the other two
+    try t.expectEqualSlices(u8, &.{ 1, 2 }, cap.takeRose());
+    s.noteOn(61, 2);
+    try t.expectEqualSlices(u8, &.{ 0, 1, 2 }, cap.takeRose());
+    cap.n = 0;
+    runSamples(&s, 2205);
+    try t.expect(cap.drops() >= 4); // the grains struck ...
+    try t.expectEqualSlices(u8, &.{}, cap.takeRose()); // ... and nobody was named
+    s.noteOn(61, 3);
+    try t.expectEqualSlices(u8, &.{}, cap.takeRose()); // the table keeps it shut
+    runSamples(&s, 600);
+    try t.expectEqualSlices(u8, &.{ 0, 1, 2 }, cap.takeRose());
+    cap.n = 0;
+    runSamples(&s, 4410);
+    try t.expect(cap.drops() >= 4);
+    try t.expectEqualSlices(u8, &.{}, cap.takeRose());
+    // a calc note over a gate that stands open raises nothing
+    bank[3].amp_src = .env_a;
+    s.noteOn(61, 4);
+    _ = cap.takeRose();
+    cap.n = 0;
+    s.noteOn(63, 4);
+    try t.expectEqual(@as(usize, 0), cap.drops());
+    try t.expectEqualSlices(u8, &.{}, cap.takeRose());
+}
+
+test "XXXV.1: a calc note strikes the gate only where the chip does not stand open" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].amp_src = .env_a;
+    bank[2] = bank[0]; // D03: a cloud under the same envelope
+    bank[2].gate_source = .grain;
+    bank[2].grain_hz = 5;
+    const Step = struct { ins: u8, drops: usize };
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+    for ([_]Step{
+        .{ .ins = 1, .drops = 0 }, // from silence
+        .{ .ins = 1, .drops = 0 },
+        .{ .ins = 2, .drops = 1 }, // a chip patch's note always strikes
+        .{ .ins = 1, .drops = 1 }, // ... and its sustain is no place to stand
+        .{ .ins = 1, .drops = 0 },
+        .{ .ins = 3, .drops = 0 }, // the cloud's next grain strikes
+        .{ .ins = 3, .drops = 0 },
+        .{ .ins = 1, .drops = 1 }, // the window moved the chip off full
+        .{ .ins = 2, .drops = 1 },
+        .{ .ins = 3, .drops = 1 },
+    }, 0..) |st, k| {
+        cap.n = 0;
+        s.noteOn(61, st.ins);
+        errdefer std.debug.print("step {d}\n", .{k});
+        try t.expectEqual(st.drops, cap.drops());
+        try t.expectEqual(@as(u8, 0x21), cap.regs[4]);
+        runSamples(&s, 100);
+    }
+    // SRC moved under a held note: one strike, then the ticks leave it alone
+    bank[1].mod_envs[0].attack_ms = 50;
+    s.noteOn(61, 2);
+    bank[1].amp_src = .env_a;
+    cap.n = 0;
+    runSamples(&s, 4410);
+    try t.expectEqual(@as(usize, 1), cap.drops());
+    try t.expectEqual(@as(u8, 0x21), cap.regs[4]);
+}
+
+test "XXXV.1: FM switched on the first time strikes on every note, a section somebody made keeps its word" {
+    var f: FmPatch = .{};
+    try t.expectEqual(FmRetrig.gate, f.retrig); // what a file without the word reads
+    f.setOn(true);
+    try t.expect(std.meta.eql(f, FmPatch{ .on = true, .retrig = .note }));
+    f.setOn(true); // on already: nothing to be born
+    f.retrig = .gate;
+    f.setOn(true);
+    try t.expectEqual(FmRetrig.gate, f.retrig);
+    // off again it is untouched, so a look costs a project nothing
+    f = .{};
+    f.setOn(true);
+    f.setOn(false);
+    try t.expect(std.meta.eql(f, FmPatch{}));
+    // one cell dialed, before or after: the word stays what it was
+    f = .{ .carrier = 2 };
+    f.setOn(true);
+    try t.expectEqual(FmRetrig.gate, f.retrig);
+    f = .{ .on = true, .retrig = .note, .carrier = 2 };
+    f.setOn(false);
+    try t.expect(!f.on and f.retrig == .note);
 }
 
 test "XVIII the mod strip: a packed word round-trips both scales" {

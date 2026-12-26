@@ -594,6 +594,298 @@ test "XXX Phase 3+: a route into the CARRIER or the SID IN depth plays exactly w
     try std.testing.expect(diff > 1.0);
 }
 
+// ---- XXXV.1 — EVERY DUST NOTE SOUNDS, through the real thing --------
+
+/// Notes `DustRun.LEN` frames apart into a rack of its own, and what each one
+/// sounds like alone. No note-off unless a case asks: a melody leans on the
+/// next note to end the last one.
+const DustRun = struct {
+    const std = @import("std");
+    const dustm = @import("sid/dust.zig");
+    const dustrack = @import("sid/dustrack.zig");
+    const Bank = [dustm.PATCHES]dustm.Patch;
+    const LEN = 4800; // 100 ms
+    const CALL = 480;
+
+    /// What happens 10 ms before the next note, where a pattern's peek and
+    /// its note-offs land.
+    const Before = enum { nothing, peek, off, cut };
+
+    rack: *dustrack.DustRack,
+
+    fn init(bank: *const Bank) !DustRun {
+        const rack = try std.testing.allocator.create(dustrack.DustRack);
+        rack.init(48000);
+        rack.useAllocator(std.testing.allocator);
+        rack.enabled.store(true, .release);
+        try rack.arm(0, bank, 0, .mos8580, .interpolate);
+        return .{ .rack = rack };
+    }
+
+    fn deinit(self: *DustRun) void {
+        self.rack.deinit();
+        std.testing.allocator.destroy(self.rack);
+    }
+
+    fn render(self: *DustRun, out: []f32) void {
+        @memset(out, 0);
+        var at: usize = 0;
+        while (at < out.len) : (at += CALL * 2)
+            self.rack.render(out[at..@min(at + CALL * 2, out.len)], .{});
+    }
+
+    /// One note's length from here on, and its level in dB over the last half
+    /// of it (a strum of 20 ms a voice is through by then).
+    fn level(self: *DustRun, before: Before) f64 {
+        var buf: [LEN * 2]f32 = undefined;
+        const head = buf[0 .. (LEN - CALL) * 2];
+        self.render(head);
+        const slot = &self.rack.slots[0];
+        switch (before) {
+            .nothing => {},
+            .peek => slot.armRestart(CALL),
+            .off => slot.noteOff(),
+            .cut => slot.cut(),
+        }
+        self.render(buf[head.len..]);
+        return db(buf[LEN..head.len]);
+    }
+
+    fn db(x: []const f32) f64 {
+        var e: f64 = 0;
+        for (x) |v| e += @as(f64, v) * v;
+        return 10 * @log10(e / @as(f64, @floatFromInt(x.len)) + 1e-12);
+    }
+
+    /// Every note of `ins` (patch addresses) within 6 dB of the first one of
+    /// its patch, each voice of the chip alone.
+    fn allSound(bank: *const Bank, ins: []const u8, before: Before) !void {
+        for (0..3) |v| {
+            var one = bank.*;
+            for (one[0..4]) |*p| {
+                p.voice_enable = @splat(false);
+                p.voice_enable[v] = true;
+            }
+            var run = try init(&one);
+            defer run.deinit();
+            var first: [5]?f64 = @splat(null);
+            for (ins, 0..) |i, k| {
+                run.rack.slots[0].pushNoteOn(49, i);
+                const l = run.level(before);
+                const want = first[i] orelse l;
+                first[i] = want;
+                if (want < -40 or l < want - 6) {
+                    std.debug.print("voice {d}, note {d} (D0{d}): {d:.1} dB, the first {d:.1}\n", .{ v + 1, k + 1, i, l, want });
+                    return error.SilentNote;
+                }
+            }
+        }
+    }
+};
+
+test "XXXV.1: full sustain - every note sounds, whatever RESTART, release and strum say" {
+    var bank: DustRun.Bank = @splat(DustRun.dustm.defaultPatch());
+    const p = &bank[0];
+    const four = [_]u8{ 1, 1, 1, 1 };
+    // the counter stands at $FF, and nothing between the notes moves it
+    p.adsr = @splat(0x00F0);
+    try DustRun.allSound(&bank, &four, .nothing);
+    p.strum_ms = 20;
+    try DustRun.allSound(&bank, &four, .nothing);
+    // release F takes 32 ms for its first step: a gate that is down for the
+    // window, for a strum or since a note-off is still at $FF
+    p.adsr = @splat(0x00FF);
+    p.strum_ms = 5;
+    try DustRun.allSound(&bank, &four, .nothing);
+    p.strum_ms = 0;
+    for ([_]DustRun.Before{ .off, .cut }) |b| try DustRun.allSound(&bank, &four, b);
+    p.hard_restart = .soft;
+    for ([_]DustRun.Before{ .nothing, .peek }) |b| try DustRun.allSound(&bank, &four, b); // a jam's front, a pattern's peek
+    p.hard_restart = .full;
+    for ([_]DustRun.Before{ .nothing, .peek }) |b| try DustRun.allSound(&bank, &four, b);
+    // a wave table that opens the gate on its second step: that rise is the
+    // note's own
+    p.hard_restart = .off;
+    p.wave_clock = .{ .len = 2, .loop_start = 1, .loop_end = 1, .rate = 200 };
+    p.wave[0] = .{ .hold = false, .ctrl = 0x20 };
+    p.wave[1] = .{ .hold = false, .ctrl = 0x21 };
+    try DustRun.allSound(&bank, &four, .nothing);
+}
+
+test "XXXV.1: whichever patch played before - ENV A, a chip patch, a grain cloud" {
+    var bank: DustRun.Bank = @splat(DustRun.dustm.defaultPatch()); // D02: sustain C
+    bank[0].amp_src = .env_a;
+    bank[2].gate_source = .grain; // D03: a cloud under an envelope, its window
+    bank[2].grain_adsr = 0x0000; // falls to 0 between two grains
+    bank[2].amp_src = .env_a;
+    bank[2].grain_hz = 60;
+    bank[3].adsr = @splat(0x00F0); // D04: a chip patch at full
+    try DustRun.allSound(&bank, &.{ 1, 2, 1, 2, 2, 1, 1 }, .nothing);
+    try DustRun.allSound(&bank, &.{ 2, 1, 4, 1, 4, 4, 2 }, .nothing);
+    // the cloud's own level is its grains': only the notes after it are asked
+    var one = bank;
+    for (&one) |*p| p.voice_enable = .{ true, false, false };
+    var run = try DustRun.init(&one);
+    defer run.deinit();
+    const slot = &run.rack.slots[0];
+    slot.pushNoteOn(49, 1);
+    const alone = run.level(.nothing);
+    for ([_]u8{ 1, 2 }) |after| {
+        slot.pushNoteOn(49, 3);
+        _ = run.level(.nothing);
+        slot.pushNoteOn(49, after);
+        try DustRun.std.testing.expect(run.level(.nothing) > alone - 6);
+    }
+}
+
+test "XXXV.1: SRC put on an envelope under a held note does not kill it" {
+    const std = DustRun.std;
+    // by the face (the bank is live) and by a cell that only names a patch,
+    // with an envelope that moves and with a virgin one
+    for ([_]bool{ true, false }) |by_face| for ([_]u16{ 20, 0 }) |attack| {
+        var bank: DustRun.Bank = @splat(DustRun.dustm.defaultPatch());
+        for (bank[0..2]) |*p| {
+            p.voice_enable = .{ true, false, false };
+            p.mod_envs[0] = .{ .attack_ms = attack, .release_ms = 400 };
+        }
+        bank[1].amp_src = .env_a;
+        var run = try DustRun.init(&bank);
+        defer run.deinit();
+        const slot = &run.rack.slots[0];
+        slot.pushNoteOn(49, 1);
+        const held = run.level(.nothing);
+        if (by_face) bank[0].amp_src = .env_a else slot.row(.{ .ins = 2 });
+        try std.testing.expect(run.level(.nothing) > held - 1);
+        try std.testing.expect(run.level(.off) > held - 1);
+        try std.testing.expect(run.level(.nothing) > held - 12); // ... and it still fades
+        // back on CHIP the gate stays: the envelope falls to its sustain
+        slot.pushNoteOn(49, 0);
+        _ = run.level(.nothing);
+        if (by_face) bank[0].amp_src = .chip else slot.row(.{ .ins = 1 });
+        try std.testing.expect(run.level(.nothing) > held - 1);
+    };
+}
+
+test "XXXV.1: the chip's guard is only for an attack that starts at full" {
+    // two chips, the same writes. One is asked after every single one of them,
+    // on every voice, through attack, decay, sustain and release, with the
+    // filter, noise, ring, sync and the test bit on: not one sample moves
+    const std = DustRun.std;
+    const eng = @import("sid/engine.zig");
+    var a = try eng.Sid.init(.mos6581, .interpolate, 48000);
+    defer a.deinit();
+    var b = try eng.Sid.init(.mos6581, .interpolate, 48000);
+    defer b.deinit();
+    var rnd = std.Random.DefaultPrng.init(35);
+    const r = rnd.random();
+    var x: [16]i16 = undefined;
+    var y: [16]i16 = undefined;
+    var stood: [3]u8 = undefined;
+    var gate: [3]bool = @splat(false);
+    var wraps: [3]bool = @splat(false);
+    var asked: usize = 0;
+    var wrapped: usize = 0;
+    for (0..6000) |k| {
+        const reg: u8 = if (k < 25) @intCast(k) else r.uintLessThan(u8, 25);
+        const val = r.int(u8);
+        a.env(&stood);
+        a.write(reg, val);
+        b.write(reg, val);
+        // the one state it is for is left alone: a gate raised over a counter
+        // at $FF, until that attack takes its first step
+        if (reg < 21 and reg % 7 == 4) {
+            const v = reg / 7;
+            wraps[v] = val & 1 == 1 and stood[v] == 0xFF and (wraps[v] or !gate[v]);
+            gate[v] = val & 1 == 1;
+            if (wraps[v]) wrapped += 1;
+        }
+        for (0..3) |v| {
+            wraps[v] = wraps[v] and stood[v] == 0xFF;
+            if (wraps[v]) continue;
+            b.full(@intCast(v));
+            asked += 1;
+        }
+        a.render(&x);
+        b.render(&y);
+        try std.testing.expectEqualSlices(i16, &x, &y);
+    }
+    try std.testing.expect(asked > 15000 and wrapped > 0);
+}
+
+/// THE MANUAL'S BELL: two operators that decay to nothing, the SID beside
+/// them unheard, so a note's level says when it was struck.
+fn dustBell() DustRun.dustm.Patch {
+    var p = DustRun.dustm.defaultPatch();
+    p.fm.on = true;
+    p.fm.setAlgo(.digital);
+    p.fm.amt = .{ 2.5, 0, 0, 0 };
+    p.fm.out = .{ 1, 0, 0, 0, 0 };
+    p.fm.ops[0].env = .{ 0, 120, 0, 300 };
+    p.fm.ops[1] = .{ .ratio = 3.5, .env = .{ 0, 90, 0, 300 } };
+    return p;
+}
+
+test "XXXV.1: RETRIG - GATE strikes the operators once, NOTE on every note" {
+    const std = DustRun.std;
+    const Case = enum { plain, env_a, strum, off };
+    for ([_]Case{ .plain, .env_a, .strum, .off }) |case| for (0..3) |v| {
+        var bank: DustRun.Bank = @splat(dustBell());
+        const p = &bank[0];
+        p.voice_enable = @splat(false);
+        p.voice_enable[v] = true;
+        switch (case) {
+            .plain => {},
+            .env_a => p.amp_src = .env_a,
+            .strum => p.strum_ms = 10,
+            .off => p.adsr = @splat(0x00F4),
+        }
+        const before: DustRun.Before = if (case == .off) .off else .nothing;
+        var lv: [2][4]f64 = undefined;
+        for ([_]DustRun.dustm.FmRetrig{ .gate, .note }, &lv) |rt, *row| {
+            p.fm.retrig = rt;
+            var run = try DustRun.init(&bank);
+            defer run.deinit();
+            for (row) |*l| {
+                run.rack.slots[0].pushNoteOn(49, 1);
+                l.* = run.level(before);
+            }
+        }
+        // a voice whose gate falls between two notes (a note-off, or the strum
+        // holding it back) strikes either way
+        const falls = case == .off or (case == .strum and v > 0);
+        for (1..4) |k| {
+            try std.testing.expect(@abs(lv[1][k] - lv[1][0]) < 0.5);
+            if (falls) try std.testing.expect(@abs(lv[0][k] - lv[0][0]) < 0.5);
+        }
+        if (!falls) try std.testing.expect(lv[0][1] < lv[0][0] - 12);
+    };
+}
+
+test "XXXV.1: a glide does not strike under RETRIG NOTE, and one note is the same bytes either way" {
+    const std = DustRun.std;
+    var bank: DustRun.Bank = @splat(dustBell());
+    const N = DustRun.LEN * 2;
+    var one: [2][N]f32 = undefined;
+    for ([_]DustRun.dustm.FmRetrig{ .gate, .note }, &one) |rt, *buf| {
+        bank[0].fm.retrig = rt;
+        var run = try DustRun.init(&bank);
+        defer run.deinit();
+        run.rack.slots[0].pushNoteOn(49, 1);
+        run.render(buf);
+    }
+    try std.testing.expectEqualSlices(f32, &one[0], &one[1]);
+    // bank[0] is on NOTE now: `Gxx` toward another note, then a real one
+    var run = try DustRun.init(&bank);
+    defer run.deinit();
+    const slot = &run.rack.slots[0];
+    slot.row(.{ .note = 49, .ins = 1 });
+    const struck = run.level(.nothing);
+    slot.row(.{ .note = 56, .fx = DustRun.dustm.FX_G, .param = 0x40 });
+    try std.testing.expect(run.level(.nothing) < struck - 12);
+    slot.row(.{ .note = 56 });
+    try std.testing.expect(run.level(.nothing) > struck - 2);
+}
+
 // XV THE LIVE KNOBS — the three things a knob has to prove, through a
 // REAL reSID: that it reaches the chip at all, that it reaches it while
 // a note is sounding, and that what comes out is actually different.

@@ -82,6 +82,19 @@ int sm_sid_clock(SmSid *s, int *cycles_inout, short *buf, int buflen)
     return n;
 }
 
+void sm_sid_full(SmSid *s, int v)
+{
+    SID::State st = s->sid.read_state();
+    /* ATTACK at 0xff is only ever a gate-up over a full counter: an attack
+     * that climbs there leaves the state in the same step */
+    if (st.envelope_state[v] != EnvelopeGenerator::ATTACK || st.envelope_counter[v] != 0xff)
+        return;
+    st.envelope_state[v] = EnvelopeGenerator::DECAY_SUSTAIN;
+    s->sid.write_state(st);
+    /* the decay's own rate: reSID takes it from this register's write */
+    s->sid.write(v * 7 + 5, (unsigned char)st.sid_register[v * 7 + 5]);
+}
+
 void sm_sid_env(SmSid *s, unsigned char env[3])
 {
     SID::State st = s->sid.read_state();

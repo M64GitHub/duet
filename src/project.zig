@@ -103,7 +103,11 @@ const events = @import("events.zig"); // THE MARKERS' type (XXI.d, v12)
 /// without them, silently: the same law.
 /// v16 (s174, XXX Phase 3+): `.fm_carrier`, `.fm_pw_amt`, `.fm_cut_amt`
 /// as a route's or a binding's destination — new vocabulary, the bump.
-pub const VERSION = 16;
+/// v17 (s188, XXXV.1): **RETRIG** — a D## patch's `.fm` may carry
+/// `.retrig = .note` (every note strikes the operators). Absent it is
+/// `.gate`, what every file before it plays; an older build would drop the
+/// word and let the bells of a melody fade.
+pub const VERSION = 17;
 
 /// THE S## ADDRESS SPACE, on disk. 36 = `swexport.MAX_SW_INSTRUMENTS` =
 /// `SwiPool.CAP` in main.zig; it is spelled here rather than imported
@@ -3889,7 +3893,7 @@ test "project: the DUSK tables and alias round-trip, and virgin tables write not
     const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
     defer gpa.free(written);
     // the virgin patch stays quiet about what nobody wrote
-    try std.testing.expect(std.mem.indexOf(u8, written, ".version = 16") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, ".version = 17") != null);
 
     try std.testing.expect(std.mem.indexOf(u8, written, "PLAIN") != null);
     const plain_at = std.mem.indexOf(u8, written, "PLAIN").?;
@@ -4810,13 +4814,13 @@ test "project: XIII.f — a too-new file refuses BY VERSION, whatever vocabulary
     // when VERSION moves, or this test rots into testing nothing)
     try std.testing.expectError(error.ProjectVersionTooNew, parseInline(gpa,
         \\.{
-        \\    .version = 17,
+        \\    .version = 18,
         \\    .it = "x.it",
         \\    .dust = .{ .patches = .{.{ .idx = 1, .amp_src = .env_from_the_future }} },
         \\}
     ));
     try std.testing.expect(std.mem.indexOf(u8, test_diag.note(), "newer DUET") != null);
-    try std.testing.expect(std.mem.indexOf(u8, test_diag.note(), "v17") != null);
+    try std.testing.expect(std.mem.indexOf(u8, test_diag.note(), "v18") != null);
 
     // vocabulary alone — the file that slips through without a bump —
     // still refuses, and the note NAMES the literal: never a shrug
@@ -4948,7 +4952,7 @@ test "v13: DUST's FM section round-trips, stamps engine 2, and a patch without i
     // only the FM patch carries the section, and only it is engine 2
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, written, ".fm ="));
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, written, ".engine = 2"));
-    try std.testing.expect(std.mem.indexOf(u8, written, ".version = 16") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, ".version = 17") != null);
 
     var p = try testLoad(gpa, fpath);
     defer p.deinit();
@@ -4982,7 +4986,7 @@ test "v14/v16: a route and a binding into DUST's FM round-trip by name" {
     try rig.setDust(0, true);
     const v = try serialize(gpa, .{ .name = "fmd", .it = "fmd.it", .rig = rig, .dust_bank = &bank });
     defer gpa.free(v);
-    try std.testing.expect(std.mem.indexOf(u8, v, ".version = 16") != null);
+    try std.testing.expect(std.mem.indexOf(u8, v, ".version = 17") != null);
     try std.testing.expect(std.mem.indexOf(u8, v, ".fm_link_2") != null);
     try std.testing.expect(std.mem.indexOf(u8, v, ".fm_ratio_4") != null);
     const vz = try gpa.dupeZ(u8, v);
@@ -5011,12 +5015,45 @@ test "v15: the FM section's SID IN row round-trips, and an untouched one writes 
     try rig.setDust(0, true);
     const v = try serialize(gpa, .{ .name = "sidin", .it = "s.it", .rig = rig, .dust_bank = &bank });
     defer gpa.free(v);
-    try std.testing.expect(std.mem.indexOf(u8, v, ".version = 16") != null);
+    try std.testing.expect(std.mem.indexOf(u8, v, ".version = 17") != null);
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, v, ".sync_src"));
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, v, ".pw_src"));
     const vz = try gpa.dupeZ(u8, v);
     defer gpa.free(vz);
     var p = try parse(gpa, vz, &test_diag);
+    defer p.deinit();
+    try std.testing.expect(std.meta.eql(bank[0].fm, p.dust_bank[0].fm));
+    try std.testing.expect(std.meta.eql(bank[1].fm, p.dust_bank[1].fm));
+}
+
+test "v17: RETRIG - a v16 file reads GATE and is saved without the word, a new FM section says NOTE" {
+    const gpa = std.testing.allocator;
+    var old = try parseInline(gpa,
+        \\.{
+        \\    .version = 16,
+        \\    .it = "x.it",
+        \\    .dust = .{ .patches = .{.{ .idx = 1, .engine = 2, .fm = .{ .on = true, .algo = .digital } }} },
+        \\}
+    );
+    defer old.deinit();
+    var bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
+    bank[0] = old.dust_bank[0];
+    try std.testing.expect(bank[0].fm.on);
+    try std.testing.expectEqual(dustm.FmRetrig.gate, bank[0].fm.retrig);
+    var rig = sidrig.Rig.init();
+    try rig.setDust(0, true);
+    const v = try serialize(gpa, .{ .name = "r", .it = "r.it", .rig = rig, .dust_bank = &bank });
+    defer gpa.free(v);
+    try std.testing.expect(std.mem.indexOf(u8, v, ".fm =") != null);
+    try std.testing.expect(std.mem.indexOf(u8, v, ".retrig") == null);
+
+    bank[1].fm.setOn(true); // FM switched on in a fresh patch
+    const w = try serialize(gpa, .{ .name = "r", .it = "r.it", .rig = rig, .dust_bank = &bank });
+    defer gpa.free(w);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, w, ".retrig = .note"));
+    const wz = try gpa.dupeZ(u8, w);
+    defer gpa.free(wz);
+    var p = try parse(gpa, wz, &test_diag);
     defer p.deinit();
     try std.testing.expect(std.meta.eql(bank[0].fm, p.dust_bank[0].fm));
     try std.testing.expect(std.meta.eql(bank[1].fm, p.dust_bank[1].fm));
@@ -5031,7 +5068,7 @@ test "v12: the markers round-trip, the grid's numbers on disk, a table absent wr
     };
     const v = try serialize(gpa, .{ .name = "sync", .it = "song.it", .markers = &table });
     defer gpa.free(v);
-    try std.testing.expect(std.mem.indexOf(u8, v, ".version = 16") != null);
+    try std.testing.expect(std.mem.indexOf(u8, v, ".version = 17") != null);
     try std.testing.expect(std.mem.indexOf(u8, v, ".markers = .{") != null);
     try std.testing.expect(std.mem.indexOf(u8, v, ".chan = 4") != null); // 1-based on disk
     try std.testing.expect(std.mem.indexOf(u8, v, ".value = 512") != null);

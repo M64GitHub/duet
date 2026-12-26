@@ -100,6 +100,9 @@ pub const FmSlot = struct {
     /// the CARRIER the sounding voices were pitched at — a route moving it
     /// (Phase 3+, `fm_carrier`) re-pitches them at the next span head
     carrier: f64 = 1,
+    /// the slot's `note_trig` as last seen (XXXV.1): it counts every note,
+    /// also one whose gate never moved
+    trig: u8 = 0,
 
     fn create(a: std.mem.Allocator, rate: u32) !*FmSlot {
         const rf: f64 = @floatFromInt(@max(rate, 1));
@@ -155,6 +158,12 @@ const Wire = struct {
         if (w.rack.trace_fn) |tf|
             tf(w.rack.trace_ctx, w.rack.trace_now, w.slot, reg, val, src);
         if (w.rack.sids[w.slot]) |*s| s.write(reg, val);
+    }
+
+    /// XXXV.1 — a note's gate has just risen: never into the wrap.
+    fn rise(ctx: *anyopaque, v: u8) void {
+        const w: *Wire = @ptrCast(@alignCast(ctx));
+        if (w.rack.sids[w.slot]) |*s| s.full(v);
     }
 };
 
@@ -456,6 +465,17 @@ pub const DustRack = struct {
             if (st.cut_live and !on) restoreCut(slot, sid);
             st.cut_live = on and p.voice_enable[0];
         }
+        // XXXV.1 — RETRIG NOTE: a note whose gate fell and rose inside one
+        // instant, or (SRC on an envelope) never moved, is no edge below.
+        // Forget the gate and it is one; a voice the strum still holds back
+        // strikes on its own rise.
+        const trig = slot.note_trig.load(.monotonic);
+        if (trig != st.trig) {
+            st.trig = trig;
+            if (p.fm.retrig == .note) for (0..3) |v| {
+                if (slot.shadow[v * 7 + 4] & 1 == 1) st.gate[v] = false;
+            };
+        }
         for (0..f.len) |k| {
             for (0..3) |v| {
                 if (!p.voice_enable[v]) continue;
@@ -557,6 +577,7 @@ pub const DustRack = struct {
             .patch_idx = @min(patch, dust.PATCHES - 1),
             .write_fn = Wire.write,
             .write_ctx = &self.wires[slot],
+            .rise_fn = Wire.rise,
             // the scan engine measures its Hz against THIS rate, and its
             // per-tick/per-row modes against the clock the player
             // publishes each tick (`setClock`)
@@ -578,6 +599,7 @@ pub const DustRack = struct {
             st.live = false;
             st.started = @splat(false);
             st.gate = @splat(false);
+            st.trig = 0;
         }
         self.on[slot] = true;
     }
