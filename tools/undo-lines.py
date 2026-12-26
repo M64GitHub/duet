@@ -31,6 +31,7 @@ SWM = [(nl.SWM + "60minuteman.swm", ".swm")]
 IT = [(nl.DUO + "acid-demo.it", ".it")]
 DUST = [(nl.DUO + "dust-demo.zon", ".zon"), (nl.DUO + "dust-demo.it", ".it")]
 DUSK = [(nl.DUO + "dusk-first.zon", ".zon"), (nl.DUO + "dusk-first.it", ".it")]
+SID = [(nl.DUO + "co3-demo.zon", ".zon"), (nl.DUO + "co3-demo.it", ".it")]
 BLOCK = "alt+b down down down alt+q esc "  # four rows, a semitone up
 TWO = "alt+b down down down cright alt+q esc "  # ... of this track and the next
 NOTHING = r"(?i)nothing to undo"
@@ -186,6 +187,52 @@ def clear_all(home):
     s.z(r"undo PATTERN 06 R00 C01  \(0 more\)")
     s.is_(s.first, "all of it undone")
     return "^Z in the report, and through an edit made after it"
+
+
+@case
+def duplicate_as_new(home):
+    """XXXIV.5d: a pattern of every section again under its own number, and one
+    ^Z takes back the position and the pattern."""
+    n = 0
+    for i, files in enumerate((DUST, DUSK, SID)):
+        s = Song(home, files, f"x{i}").keys("f11 home ^d", r"order 001: pattern 0[1-3] is a copy of 00$")
+        one = s.save()
+        # the copy where the original stood: the very song it was
+        orders = lambda b: 0xC0 + (b[0xC1] == b[0xC0])  # noqa: E731
+        old, new = s.first["a.it"], one["a.it"]
+        if len(new) <= len(old) or new[0xC1] == new[0xC0] or orders(new) != 0xC0:
+            raise Fail("no new pattern in the file")
+        s.keys("f11").z(r"undo ORDERLIST \+ 1 other DUPLICATE  \(0 more\)")
+        s.is_(s.first, "the copy taken back")
+        s.keys("f11").y(r"redo ORDERLIST \+ 1 other DUPLICATE")
+        s.is_(one, "the copy again")
+        # changed, it stays when its position goes, and says so
+        s.keys("f11 enter end z f11").z(r"undo DUPLICATE in ORDERLIST only - PATTERN 0\w was changed after it")
+        s.keys("^y", r"redo DUPLICATE in ORDERLIST only").keys("enter")
+        s.z(r"undo PATTERN 0\w R\w\w C01  \(1 more\)", r"undo PATTERN 0\w \+ 1 other DUPLICATE  \(0 more\)")
+        s.is_(s.first, "all of it undone")
+        s.d.quit()
+        n += 1
+    s = Song(home, IT, "y").keys("f11 home + ^d", r"\+\+\+ plays nothing - DUPLICATE AS NEW needs a pattern").z("ORDER")
+    s.keys("end ^d", r"--- is the end of the song - DUPLICATE AS NEW needs a pattern").home()
+    return f"{n} songs, there and back; +++ and --- refuse"
+
+
+@case
+def paste_leaves_no_mark(home):
+    """XXXIV.5d: ^P marks a side to name it, and after a paste that mark is
+    gone: DEL means one row. The user's own mark stays."""
+    for i, (files, cell) in enumerate(((IT, "channel"), (SWM, "track"))):
+        s = Song(home, files, f"x{i}").keys("f2 home alt+b down alt+c esc down down down")
+        for row in "PASTE", "MIX", "TRANSL", "HIST":
+            s.keys("^p").d.see("TRANSPOSE", None)
+            s.keys(" ".join(row) + " enter" + (" enter" if row == "HIST" else ""))
+            s.d.see(r"[■▶●] \S")
+            s.keys("del", rf"DELETED ROW \w\w - this {cell}")
+        s.keys("alt+b down ^p p a s t e enter").keys("del", r"BLOCK CLEARED: \w+ ROWS x 1 CH")
+        s.keys("esc ^p t r a n s p o s e enter").keys("del", r"BLOCK CLEARED: \w+ ROWS x (?!1 CH)")
+        s.d.quit()
+    return "four ways to paste, on both grids"
 
 
 @case

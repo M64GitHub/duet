@@ -446,7 +446,11 @@ pub const State = struct {
     /// THE SEQUENCE KIND PICKER's (s72), on the SWM song face.
     seq_popup: bool = false,
     seq_pick: seqpick.State = .{},
-    last_pcm_sel: ?usize = null,
+    /// THE NUMBER IN HAND, a rack index for each list: the last I## and the
+    /// last P## apart (XXXIV.5d), because only one of the two is what a cell
+    /// names, and a look at the other list must change nothing (`pcmHand`).
+    last_ins_sel: ?usize = null,
+    last_smp_sel: ?usize = null,
     last_sid_sel: ?usize = null,
     last_swm_sel: ?usize = null, // W## — the SWM-cell stamp namespace
     blink_on: bool = true,
@@ -2163,9 +2167,88 @@ pub const State = struct {
                 self.last_sid_sel = self.ins_sel // S## stamps SD cells
             else
                 self.last_swm_sel = self.ins_sel; // W## stamps SWM cells
+        } else if (self.ins_sel < self.itInsCount()) {
+            self.last_ins_sel = self.ins_sel;
         } else {
-            self.last_pcm_sel = self.ins_sel;
+            self.last_smp_sel = self.ins_sel;
         }
+    }
+
+    /// WHAT AN IT COLUMN'S INS BYTE NAMES, as a rack index: an I## in a song
+    /// with instruments, a P## in one with samples (the bit playback reads).
+    /// The last one of THAT list; null = none was ever picked there, and a
+    /// note gets no number. The typed note, SET INSTRUMENT, the preview and
+    /// the footer all ask here.
+    pub fn pcmHand(self: *const State) ?usize {
+        const m = self.module orelse return null;
+        return if (m.flags.instruments) self.last_ins_sel else self.last_smp_sel;
+    }
+
+    /// What JAM plays and `;` `'` step: the slot under the rack's cursor. On
+    /// the other pages it is the number in hand when the rack stands on one of
+    /// the two IT lists, so that the grid plays what its footer says.
+    pub fn jamSel(self: *const State) usize {
+        if (self.page() == .instruments or self.ins_sel >= self.sidBase()) return self.ins_sel;
+        // (none yet: the rack is on the list this song's cells do not name)
+        return self.pcmHand() orelse self.firstSounding(self.module.?.flags.instruments) orelse self.ins_sel;
+    }
+
+    fn firstSounding(self: *const State, ins: bool) ?usize {
+        const m = self.module orelse return null;
+        if (ins) {
+            for (0..m.instruments.len) |i| if (self.insSounds(i)) return i;
+        } else for (m.samples, 0..) |*s, i| if (!s.isBlank()) return self.itInsCount() + i;
+        return null;
+    }
+
+    /// Does one of its keys play a sample that is there?
+    fn insSounds(self: *const State, i: usize) bool {
+        const m = self.module.?;
+        for (m.instruments[i].note_map) |e|
+            if (e.sample != 0 and e.sample <= m.samples.len and !m.samples[e.sample - 1].isBlank()) return true;
+        return false;
+    }
+
+    /// THE SOUNDS SWITCH HAS TURNED, and cells name the other list now: the
+    /// hand and the rack land on a slot of it that sounds. Its own last one
+    /// first (`own`; a seed has just made them all, so there it does not
+    /// count), then the one that goes with what was in hand: the I## that
+    /// plays the P##, the P## that the I## plays.
+    pub fn landSounds(self: *State, own: bool) void {
+        const m = self.module orelse return;
+        const n_ins = self.itInsCount();
+        const at = if (m.flags.instruments) blk: {
+            if (own) if (self.last_ins_sel) |i| if (i < n_ins and self.insSounds(i)) break :blk i;
+            if (self.last_smp_sel) |s| for (0..n_ins) |i| {
+                if (m.instruments[i].note_map[60].sample == s - n_ins + 1 and self.insSounds(i)) break :blk i;
+            };
+            break :blk self.firstSounding(true) orelse {
+                self.last_ins_sel = 0; // none there yet: I01, as a new song has it
+                return;
+            };
+        } else blk: {
+            const sounds = struct {
+                fn f(mod: *const itf.Module, i: usize) bool {
+                    return i < mod.samples.len and !mod.samples[i].isBlank();
+                }
+            }.f;
+            if (self.last_smp_sel) |s| if (sounds(m, s - n_ins)) break :blk s;
+            if (self.last_ins_sel) |i| if (i < n_ins) {
+                const p = m.instruments[i].note_map[60].sample;
+                if (p != 0 and sounds(m, p - 1)) break :blk n_ins + p - 1;
+            };
+            break :blk self.firstSounding(false) orelse {
+                self.last_smp_sel = n_ins;
+                return;
+            };
+        };
+        const sec = self.secOf(at);
+        // a SID or a synth list on the page stays there, this one waits
+        if (self.rack_sec == .iti or self.rack_sec == .smp) {
+            if (self.ins_sel != at) self.ins_focus = .rack;
+            self.selectSlot(at);
+        } else self.sec_sel[@intFromEnum(sec)] = @intCast(at - self.secBase(sec));
+        if (m.flags.instruments) self.last_ins_sel = at else self.last_smp_sel = at;
     }
 
     /// Seed the chord selector from the selected instrument's own
@@ -2214,12 +2297,9 @@ pub const State = struct {
                 // namespaces $FF slots, so clamping at 99 stamped `63`
                 // for every selection above it (the `.len` triage, one
                 // clamp over — the number was right, the rail was stale)
-                const idx = self.last_pcm_sel orelse return 0;
+                const idx = self.pcmHand() orelse return 0;
                 const it_ins = self.itInsCount();
-                if (idx < it_ins) return @intCast(@min(idx + 1, 0xFF));
-                if (idx < self.sidBase())
-                    return @intCast(@min(idx - it_ins + 1, 0xFF));
-                return 0;
+                return @intCast(@min(if (idx < it_ins) idx + 1 else idx - it_ins + 1, 0xFF));
             },
         }
     }
@@ -2894,35 +2974,27 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
         var wcol = theme.text_dim;
         const wn = st.stampForSw();
         if (wn != 0) {
-            wb[0] = 'W';
-            wb[1] = '0' + wn / 10;
-            wb[2] = '0' + wn % 10;
+            _ = std.fmt.bufPrint(&wb, "W{X:0>2}", .{wn}) catch {};
             wcol = theme.sid_hdr;
         }
         rx -|= 4;
         c.putStr(rx, h - 1, &wb, wcol, theme.header_bg);
     }
     if (st.module != null and st.swmView() == null and rx > hint_end + 8) {
-        // "P03 S01" — what note entry writes per column kind; a dim
-        // half has nothing of that kind selected yet
+        // "P03 S01" — what note entry writes per column kind, as the
+        // cell will show it (hex); a dim half has nothing to write
         var pb: [3]u8 = .{ '-', '-', '-' };
         var pcol = theme.text_dim;
-        if (st.last_pcm_sel) |idx| {
-            const n = st.stampFor(.it);
-            if (n != 0) {
-                pb[0] = if (idx < st.itInsCount()) 'I' else 'P';
-                pb[1] = '0' + n / 10;
-                pb[2] = '0' + n % 10;
-                pcol = theme.ins_col;
-            }
+        const pn = st.stampFor(.it);
+        if (pn != 0) {
+            _ = std.fmt.bufPrint(&pb, "{c}{X:0>2}", .{ @as(u8, if (st.module.?.flags.instruments) 'I' else 'P'), pn }) catch {};
+            pcol = theme.ins_col;
         }
         var sb: [3]u8 = .{ '-', '-', '-' };
         var scol = theme.text_dim;
         const sn = st.stampFor(.sd);
         if (sn != 0) {
-            sb[0] = 'S';
-            sb[1] = '0' + sn / 10;
-            sb[2] = '0' + sn % 10;
+            _ = std.fmt.bufPrint(&sb, "S{X:0>2}", .{sn}) catch {};
             scol = theme.sid_hdr;
         }
         rx -|= 7;
@@ -5049,6 +5121,112 @@ test "rack: an SD column stamps the first filled pool slot before any pick" {
     // ... and a real selection always wins over the fallback
     st.last_sid_sel = st.sidBase();
     try t.expectEqual(@as(u8, 1), st.stampFor(.sd));
+}
+
+// XXXIV.5d (5a's F1): a look at the P## list used to put the SAMPLE's number
+// in hand in a song whose cells name I##.
+test "the number in hand is the song's own kind, and a look at the other list changes nothing" {
+    const t = std.testing;
+    const m = try itf.Module.createEmpty(t.allocator, "a");
+    defer m.deinit();
+    for ([_]usize{ 1, 2, 4 }) |i| _ = try m.appendSampleAt(i, "s", "", 8000, 1, &.{ 1, 2 });
+    var st = State{};
+    st.module = m;
+    const n_ins = st.itInsCount();
+    const look = struct {
+        fn f(x: *State, at: usize) void {
+            x.selectSlot(at);
+            x.noteInsSelection();
+        }
+    }.f;
+
+    // ---- SAMPLES: no number until one is picked
+    try t.expectEqual(@as(u8, 0), st.stampFor(.it));
+    look(&st, n_ins + 2);
+    try t.expectEqual(@as(u8, 3), st.stampFor(.it));
+    look(&st, n_ins + 0xAE); // (an empty one that somebody picked stays picked)
+    try t.expectEqual(@as(u8, 0xAF), st.stampFor(.it));
+    look(&st, n_ins + 2);
+
+    // ---- THE SWITCH, no I## yet: nothing to land on but the first
+    m.flags.instruments = true;
+    st.landSounds(true);
+    try t.expectEqual(@as(u8, 1), st.stampFor(.it));
+    try t.expectEqual(n_ins + 2, st.ins_sel); // the list stays where it was
+    // ... and the seed: one per sample, and P03's own is in hand
+    for (0..5) |i| _ = try m.appendInstrument("i", @intCast(i + 1));
+    st.landSounds(false);
+    try t.expectEqual(@as(u8, 3), st.stampFor(.it));
+    try t.expectEqual(@as(usize, 2), st.ins_sel); // on its slot, and not behind it
+    try t.expectEqual(RackSec.iti, st.rackSec());
+
+    // ---- INSTRUMENTS: a look at the samples, an import, a copy
+    look(&st, 1);
+    for ([_]usize{ 1, 4, 200 }) |p| {
+        look(&st, n_ins + p);
+        try t.expectEqual(@as(u8, 2), st.stampFor(.it));
+        try t.expectEqual(@as(?usize, 1), st.pcmHand());
+    }
+    // JAM on the grid plays the one in hand, on the list the one looked at
+    st.setPage(.pattern);
+    try t.expectEqual(@as(usize, 1), st.jamSel());
+    st.last_ins_sel = null; // ... and with none yet the first that sounds
+    try t.expectEqual(@as(?usize, null), st.pcmHand());
+    try t.expectEqual(@as(usize, 1), st.jamSel());
+    st.setPage(.instruments);
+    try t.expectEqual(n_ins + 200, st.jamSel());
+    // ... and a new I## is the one in hand
+    look(&st, 4);
+    try t.expectEqual(@as(u8, 5), st.stampFor(.it));
+
+    // ---- BACK: the samples' own last one, if it sounds
+    look(&st, n_ins + 1);
+    m.flags.instruments = false;
+    st.landSounds(true);
+    try t.expectEqual(@as(u8, 2), st.stampFor(.it));
+    m.flags.instruments = true;
+    st.landSounds(true);
+    try t.expectEqual(@as(u8, 5), st.stampFor(.it)); // ... and theirs
+    // an empty slot was in hand: the one that goes with the other list's
+    look(&st, n_ins + 200);
+    m.flags.instruments = false;
+    st.landSounds(true);
+    try t.expectEqual(@as(u8, 5), st.stampFor(.it)); // I05 plays P05
+    // I01 plays P01, and that one is empty: silent, so not there
+    look(&st, n_ins + 0);
+    m.flags.instruments = true;
+    st.last_ins_sel = null;
+    st.landSounds(true);
+    try t.expectEqual(@as(u8, 2), st.stampFor(.it));
+    // the page shows a synth or SID list: it stays, the hand has landed
+    st.rack_sec = .bank;
+    st.last_smp_sel = null;
+    m.flags.instruments = false;
+    st.landSounds(true);
+    try t.expectEqual(RackSec.bank, st.rack_sec);
+    try t.expectEqual(@as(u8, 2), st.stampFor(.it));
+}
+
+test "XXXIV.5d: the footer says the number a note gets, in the cell's own hex" {
+    const t = std.testing;
+    const m = try itf.Module.createEmpty(t.allocator, "a");
+    defer m.deinit();
+    var c = try TextCanvas.init(t.allocator, 140, 40);
+    defer c.deinit();
+    var st = State{};
+    st.module = m;
+    st.used_chans = st.rig.colCount();
+    const Say = struct { bool, usize, []const u8 };
+    for ([_]Say{ .{ false, 0x1E, "P1F" }, .{ true, 0x1E, "I1F" }, .{ true, 0xFE, "IFF" }, .{ false, 2, "P03" } }) |say| {
+        m.flags.instruments = say[0];
+        st.last_ins_sel = say[1];
+        st.last_smp_sel = st.itInsCount() + say[1];
+        c.clear();
+        drawText(&c, &st);
+        const got = try c.dumpAlloc(t.allocator);
+        defer t.allocator.free(got);
+        try t.expect(std.mem.indexOf(u8, got, say[2]) != null);
+    }
 }
 
 test "clampRackScroll counts in the SECTION's rows, not the rack's" {

@@ -2018,6 +2018,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 .chip_note = chip_note,
                 .seen = seen,
                 .quality_was = song.rig.quality,
+                .channels_was = song.rig.it_channels,
                 .undo = undo.Store.init(allocator),
                 .ins_clip = insclip.Clip.init(allocator),
                 .block_mem = std.heap.ArenaAllocator.init(allocator),
@@ -8551,7 +8552,8 @@ fn blockNote(c: itf.Cell, doc: BlockDoc, delta: i16) ?itf.Cell {
 /// will hit before you pick one. Backing out with ESC takes that mark
 /// away again (a menu that leaves a selection behind has edited your
 /// screen), while running something keeps it, because the next verb
-/// almost always means the same block.
+/// almost always means the same block. A paste does not: it goes to the
+/// cursor, and the mark goes with the list.
 ///
 /// On the instruments page the scope is the SLOT under the cursor, on the
 /// list or inside its editor (XXXIV.2), and in a SID instrument's table or on
@@ -8594,7 +8596,7 @@ fn opsOpen(sess: *const Session, st: *hud.State, cols: usize) void {
 }
 
 /// Run a page's picked row: press its key there, on the page's own handler.
-fn placeRun(sess: *Session, st: *hud.State, cols: usize, p: opspick.Press) void {
+fn placeRun(sess: *Session, st: *hud.State, audio_ok: *bool, cols: usize, p: opspick.Press) void {
     const player_inst = sess.eng.player;
     if (p == .mute) {
         _ = songMute(sess, st, player_inst);
@@ -8603,7 +8605,7 @@ fn placeRun(sess: *Session, st: *hud.State, cols: usize, p: opspick.Press) void 
     var ch: [1]u8 = undefined;
     const k = pageops.keyOf(p, &ch) orelse return;
     _ = switch (st.page()) {
-        .song => songNav(sess, st, player_inst, sess.eng.sw_player, k, cols),
+        .song => songNav(sess, st, audio_ok, player_inst, sess.eng.sw_player, k, cols),
         .song_swm => swmSongNav(sess, st, k),
         .mixer => mixerNav(sess, st, player_inst, k),
         .mixer_fx => fxNav(sess, st, player_inst, k),
@@ -8711,13 +8713,16 @@ fn opsKey(
         .Backspace => st.ops.backspace(),
         .Enter => {
             const sel = st.ops.selected() orelse return .yes;
-            // the history has no use for a side marked only to name a scope:
-            // it would hide the header's chip, and stay behind after ESC
-            opsClose(st, std.meta.eql(sel.op, .{ .block = .history }));
+            // a paste has no use for a side marked only to name a scope: the
+            // mark would stay behind, and the next DEL would empty the pattern
+            opsClose(st, switch (sel.op) {
+                .block => |op| !op.onMark(),
+                else => false,
+            });
             switch (sel.op) {
                 .block => |op| opsRun(allocator, sess, st, op),
                 .slot => |op| slotOpsRun(allocator, sess, st, audio_ok, dlg, cfg, op),
-                .press => |p| if (p == .play_here) return .play else placeRun(sess, st, cols, p),
+                .press => |p| if (p == .play_here) return .play else placeRun(sess, st, audio_ok, cols, p),
             }
         },
         .Char => if (k.sequence.len == 1) st.ops.type_(k.sequence[0]),
@@ -9053,6 +9058,7 @@ fn playHere(sess: *Session, st: *hud.State) bool {
 fn songNav(
     sess: *Session,
     st: *hud.State,
+    audio_ok: *bool,
     player_inst: ?*pl.Player,
     sw_player: ?*swplayer.SwPlayer,
     k: anytype,
@@ -9092,6 +9098,8 @@ fn songNav(
                 }) catch "");
             }
         },
+        .duplicate => |d| orderDuplicate(sess, st, audio_ok, d.idx, d.from, d.to),
+        .refuse => |why| st.setStatus(why),
         .delete_order => |idx| applyOrderStructural(sess, st, player_inst, .{ .delete = idx }),
         .set_chan => |w| applyChanWrite(sess, st, player_inst, w.col, w.field, w.val),
         // s61 — A CHIP'S PLACE, EDITED WHERE YOU SEE THE MIX. The row
@@ -9123,6 +9131,38 @@ fn songNav(
     }
     _ = sw_player;
     return true;
+}
+
+/// DUPLICATE AS NEW (XXXIV.5d): the pattern under the cursor once more, under
+/// a number of its own, with everything in it (`stepland.duplicatePattern`).
+/// The song plays on; only a transport that stands on the empty pattern the
+/// copy goes into waits for a buffer, when the copy has another length.
+fn orderDuplicate(sess: *Session, st: *hud.State, audio_ok: *bool, at: usize, from: u8, to: u8) void {
+    const m = sess.song.module orelse return;
+    const pause = m.patterns[from].rows != m.patterns[to].rows and transportOn(sess, to);
+    if (pause) audio.stop();
+    const ok = stepland.duplicatePattern(sess.song, &sess.undo, from, to, at, undoRun(st));
+    if (pause) audio.start(SAMPLE_RATE) catch {
+        audio_ok.* = false;
+    };
+    if (!ok) {
+        st.song.order -|= 1; // back on the pattern it was asked for
+        st.setStatusImportant("DUPLICATE AS NEW: out of memory - nothing was duplicated");
+        return;
+    }
+    st.dirty = true;
+    syncPattern(st); // it may be the one on the grid
+    var marks: usize = 0;
+    for (sess.song.markerSlice()) |x| marks += @intFromBool(x.pattern == from);
+    var buf: [120]u8 = undefined;
+    var mb: [56]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&buf, "order {d:0>3}: pattern {X:0>2} is a copy of {X:0>2}{s}", .{
+        at, to, from,
+        if (marks == 0) @as([]const u8, "") else std.fmt.bufPrint(&mb, " - its {d} sync marker{s} stay{s} with {X:0>2}", .{
+            marks,                                      if (marks == 1) @as([]const u8, "") else "s",
+            if (marks == 1) @as([]const u8, "s") else "", from,
+        }) catch "",
+    }) catch "duplicated");
 }
 
 /// Write one order position. A single byte the audio thread re-reads
@@ -13185,9 +13225,7 @@ fn seedInstruments(
     if (made == 0) return;
     slots.record(sess.song, &sess.undo, .rack_new, undoRun(st));
     st.dirty = true;
-    // the rack grew `made` I## rows ABOVE the cursor: keep it naming
-    // the same thing it named before the seed
-    st.ins_sel += made;
+    st.landSounds(false);
     st.setStatus(std.fmt.bufPrint(&buf, "seeded I01-I{X:0>2}, one per sample - each plays its own P## on every key", .{
         made,
     }) catch "seeded I## 1:1 from the samples");
@@ -14208,8 +14246,7 @@ fn rackDeleteVerb(
     if (sess.song.sw_module != null) sess.swm_dirty = true;
     st.dirty = true;
     st.ins_focus = .rack;
-    st.last_pcm_sel = null;
-    st.last_sid_sel = null;
+    if (kind == .swi) st.last_sid_sel = null;
 
     // M27's receipt says the thing that changed about this verb: the
     // slot is EMPTY, not gone, and no other number moved.
@@ -14346,9 +14383,9 @@ fn itJamInsAt(st: *const hud.State, idx: usize) ?u8 {
     return @as(u8, @intCast(@min(smp, 0x7F))) | pl.JAM_RAW_SAMPLE;
 }
 
-/// The selected TAB entry as a PCM jam code.
+/// The selected TAB entry as a PCM jam code; on the grid the one in hand.
 fn itJamIns(st: *const hud.State) ?u8 {
-    return itJamInsAt(st, st.ins_sel);
+    return itJamInsAt(st, st.jamSel());
 }
 
 /// s102 — THE TEXT EXCEPTION: is the instruments page's cursor parked
@@ -14540,10 +14577,10 @@ fn oscSourceOf(sess: *Session, st: *const hud.State) hud.OscSrc {
     // their own numbering (secBase), so they say their own names here.
     const rackName = struct {
         fn f(s2: *const hud.State, out: *hud.OscSrc, lb: *[24]u8) void {
-            if (s2.ins_sel >= s2.insCount()) return;
+            if (s2.jamSel() >= s2.insCount()) return;
             var tmp: [40]u8 = undefined;
-            const lab = insSlotLabel(s2, s2.ins_sel, lb);
-            const nm = insSlotName(s2, s2.ins_sel);
+            const lab = insSlotLabel(s2, s2.jamSel(), lb);
+            const nm = insSlotName(s2, s2.jamSel());
             out.setName(std.fmt.bufPrint(&tmp, "{s} {s}", .{ lab, nm }) catch lab);
         }
     }.f;
@@ -14791,7 +14828,7 @@ fn previewEntry(
             break :blk .{ .sw = .{ .note = swn, .ins = @as(usize, stamp) - 1 } };
         },
         .it => blk: {
-            const idx = st.last_pcm_sel orelse return;
+            const idx = st.pcmHand() orelse return;
             const code = itJamInsAt(st, idx) orelse return;
             break :blk .{ .pcm = .{ .note = it_note, .ins = code } };
         },
@@ -15336,34 +15373,6 @@ fn applyUndoRecord(
                 else => return,
             }
         },
-        // THE ORDER LIST. A value edit is one byte; a structural op is
-        // the whole list, because an insert moves every byte after the
-        // cursor and there is no patch smaller than that. Both write
-        // through the module's own helpers, so the buffer never moves
-        // and the transport can be mid-song throughout.
-        .orders => {
-            const m = sess.song.module orelse return;
-            switch (rec.addr) {
-                .order => |idx| {
-                    if (idx >= m.orders.len) return;
-                    m.orders[idx] = switch (v) {
-                        .byte => |b| b,
-                        else => return,
-                    };
-                    st.song.order = idx;
-                },
-                .orders_all => {
-                    const bytes = switch (v) {
-                        .blob => |b| b,
-                        else => return,
-                    };
-                    if (!m.setOrders(bytes)) return;
-                    st.song.order = @min(st.song.order, m.orders.len - 1);
-                },
-                else => return,
-            }
-            st.song.panel = .orders;
-        },
         // THE CHANNEL TABLE. Same two-part write as the editor's, and
         // the same generation bump — an undo you cannot HEAR is as bad
         // as one you cannot see.
@@ -15578,8 +15587,10 @@ fn applyUndoTake(sess: *Session, st: *hud.State, audio_ok: *bool, step: undo.Tak
     var cycle = false;
     var rows = false;
     var rig = false;
+    var pause = false;
     while (it.next()) |x| {
         if (x.scope == .synth) rig = true;
+        if (stepland.needsPause(x.rec) and transportOn(sess, x.scope.it_pattern)) pause = true;
         if (stepland.needsCycle(x.scope, x.rec)) cycle = true;
         if (x.scope == .it_pattern or x.scope == .swm_pattern) rows = true;
         if (x.scope == .swm_pattern or (x.scope == .swi and x.scope.swi.bank == .swm)) sess.swm_dirty = true;
@@ -15589,8 +15600,13 @@ fn applyUndoTake(sess: *Session, st: *hud.State, audio_ok: *bool, step: undo.Tak
         sess.eng.stop();
         if (audio_ok.*) audio.stop();
         sess.eng.teardown();
-    }
+    } else if (pause) audio.stop();
     const ok = stepland.putAll(sess.song, &sess.undo, step);
+    if (pause and !cycle) audio.start(SAMPLE_RATE) catch {
+        audio_ok.* = false;
+    };
+    // the list may be shorter now, whatever page the hand is on
+    if (sess.song.module) |m| st.song.order = @min(st.song.order, m.orders.len -| 1);
     if (cycle) {
         graphBuild(sess);
         if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
@@ -15629,7 +15645,7 @@ fn undoHand(sess: *const Session, st: *hud.State, step: undo.Take) undo.Scope {
             st.selectSlot(n);
             st.chord_seed_sel = n;
         }
-        for ([_]*?usize{ &st.last_pcm_sel, &st.last_sid_sel, &st.last_swm_sel }) |sel| if (sel.* == l) {
+        for ([_]*?usize{ &st.last_ins_sel, &st.last_smp_sel, &st.last_sid_sel, &st.last_swm_sel }) |sel| if (sel.* == l) {
             sel.* = n;
         };
     };
@@ -15648,6 +15664,14 @@ fn rackIndex(sess: *const Session, st: *const hud.State, scope: undo.Scope) ?usi
     };
 }
 
+/// Is the transport on this IT pattern, or about to be? F6 can loop one that
+/// no position names, and a position can go while its pattern still plays.
+fn transportOn(sess: *const Session, p: usize) bool {
+    const pl_ = sess.eng.player orelse return false;
+    if (!pl_.playing.load(.acquire) or !audio.running()) return false;
+    return sess.eng.position().pattern == p or pl_.pattern_request.load(.acquire) & 0xFFFF == p + 1;
+}
+
 /// THE CURSOR GOES TO WHAT CAME BACK, inside the thing the hand is on: an undo
 /// you cannot see is an undo you cannot trust. The other things of a gesture
 /// move no cursor.
@@ -15661,9 +15685,13 @@ fn undoFollow(sess: *Session, st: *hud.State, scope: undo.Scope, rec: *const und
             if (rackIndex(sess, st, scope)) |i| st.selectSlot(i);
             st.text_edit = false;
             st.ins_focus = .rack;
-            st.last_pcm_sel = null;
-            st.last_sid_sel = null;
+            if (scope == .swi and scope.swi.bank == .pool) st.last_sid_sel = null;
         },
+        .order => |i| {
+            st.song.order = i;
+            st.song.panel = .orders;
+        },
+        .orders_all => st.song.panel = .orders,
         .cell => |c| {
             st.cursor_row = @min(c.row, st.n_rows -| 1);
             st.cursor_chan = c.chan;
@@ -16792,6 +16820,8 @@ const Session = struct {
     /// ... and the QUALITY nobody chose for this song: a save that cannot keep
     /// another one says so (`notKept`)
     quality_was: sidrig.Quality,
+    /// ... and the IT CHANNELS it opened with, the same
+    channels_was: u8,
     /// ... which the note after a save has told him (XXXIV.2h): once a song
     told_left: bool = false,
     /// XXXIII THE RECENT LIST's mailbox: the absolute path of the file
@@ -16902,6 +16932,7 @@ const Session = struct {
         self.song = new;
         self.seen = .{};
         self.quality_was = new.rig.quality;
+        self.channels_was = new.rig.it_channels;
         self.told_left = false;
         self.coplay_guest = null;
         self.dirty = false;
@@ -17195,6 +17226,29 @@ fn projectSibling(allocator: std.mem.Allocator, zon_path: []const u8, spelled: [
     return std.fs.path.join(allocator, &.{ dir, spelled });
 }
 
+/// THE OTHER HALF OF A PROJECT (XXXIV.5d): an `.it` or `.swm` was opened, and
+/// `<same name>.zon` beside it plays it. That one is the whole song (this file
+/// alone can be silent), and the receipt says so. "" = there is none.
+fn wholeSong(allocator: std.mem.Allocator, path: []const u8, buf: []u8) []const u8 {
+    const ext = std.fs.path.extension(path);
+    if (!std.ascii.eqlIgnoreCase(ext, ".it") and !swmod.isModuleName(path)) return "";
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const zon = std.mem.concat(a, u8, &.{ path[0 .. path.len - ext.len], ".zon" }) catch return "";
+    const bytes = std.fs.cwd().readFileAlloc(a, zon, 1 << 20) catch return "";
+    var p = project.parse(allocator, bytes, null) catch return "";
+    defer p.deinit();
+    const here = std.fs.path.resolve(a, &.{path}) catch return "";
+    for ([_]?[]const u8{ p.it, p.swm }) |ref| {
+        const f = projectSibling(a, zon, ref orelse continue) catch continue;
+        const there = std.fs.path.resolve(a, &.{f}) catch continue;
+        if (!std.ascii.eqlIgnoreCase(here, there)) continue;
+        return std.fmt.bufPrint(buf, " - {s} is the whole song", .{std.fs.path.basename(zon)}) catch "";
+    }
+    return "";
+}
+
 /// s107 — a `.zon` read as an IMPORT SOURCE: the project's two synth
 /// banks BY VALUE (the Project's arena dies right here — the mortality
 /// rule), plus the sibling `.it` it references, loaded read-only so a
@@ -17326,7 +17380,8 @@ fn syncStateContent(st: *hud.State, sess: *Session) void {
     st.cursor_field = 0;
     st.edit_mode = true; // EDIT-first (m64)
     st.ed = .{};
-    st.last_pcm_sel = null; // rack indices die with the old rack
+    st.last_ins_sel = null; // rack indices die with the old rack
+    st.last_smp_sel = null;
     st.last_sid_sel = null;
     st.last_swm_sel = null;
     st.chan_scroll = 0;
@@ -18735,7 +18790,9 @@ fn applyOpen(
     };
     st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
     syncStateContent(st, sess);
-    var lbuf: [768]u8 = undefined; // two names fit, whatever they are
+    var lbuf: [1024]u8 = undefined; // three names fit, whatever they are
+    var zbuf: [300]u8 = undefined;
+    const whole = if (adding) "" else wholeSong(allocator, path, &zbuf);
     if (kind == .wav) {
         st.setStatus(if (imported > 0)
             std.fmt.bufPrint(&buf, "IMPORTED {s} -> P{X:0>2} ({d} Hz {s})", .{
@@ -18787,15 +18844,15 @@ fn applyOpen(
         // X.4's receipt TEACHES the law at the one moment it applies:
         // the other half is gone, and the verb that would have kept it
         // is on the cockpit
-        st.setStatus(std.fmt.bufPrint(&lbuf, "OPENED {s}{s} - the {s} half was released " ++
-            "(OPEN replaces; + CO-PLAY pairs)", .{ base, chip.tail(), half }) catch "OPENED");
+        st.setStatus(std.fmt.bufPrint(&lbuf, "OPENED {s}{s}{s} - the {s} half was released " ++
+            "(OPEN replaces; + CO-PLAY pairs)", .{ base, whole, chip.tail(), half }) catch "OPENED");
     } else if (adding) {
         st.setStatus(std.fmt.bufPrint(&lbuf, "CO-PLAY: {s} added{s} - " ++
             "the IT song sets the tempo, DROP unpairs them", .{ base, chip.tail() }) catch "CO-PLAY");
     } else {
-        st.setStatus(std.fmt.bufPrint(&lbuf, "OPENED {s}{s}", .{ base, chip.tail() }) catch "OPENED");
+        st.setStatus(std.fmt.bufPrint(&lbuf, "OPENED {s}{s}{s}", .{ base, whole, chip.tail() }) catch "OPENED");
     }
-    if (chip.odd) st.status_important = true;
+    if (chip.odd or whole.len > 0) st.status_important = true;
     // XXXIII: a song that became THE session goes on the RECENT list —
     // never an instrument or a sample, and never the half a + CO-PLAY
     // added beside one
@@ -18921,33 +18978,51 @@ fn toRead(st: *hud.State) void {
     st.status_until = st.frame_no + 240;
 }
 
-/// What a save of a module alone leaves behind, in words: a `.swm` has no field
-/// for any of it. "" = nothing.
+/// What an `.it` cannot hold of the PROJECT page's numbers and switches.
+const SETTINGS = "SETTINGS";
+
+/// What a save of a module or an `.it` alone leaves behind, in words: the file
+/// has no field for any of it. "" = nothing.
 fn notKept(buf: *[64]u8, sess: *const Session) []const u8 {
-    const sm = sess.song.sw_module orelse return "";
-    const panned = for (sess.song.rig.chips[0..sm.chips()]) |c| {
-        if (c.pan != 0) break true;
-    } else false;
-    const lost = [_]struct { bool, []const u8 }{
+    const fresh = struct {
+        const chan_hop = std.meta.fieldInfo(song_mod.Song, .chan_hop).defaultValue().?;
+        const pat_hop = std.meta.fieldInfo(song_mod.Song, .pat_hop).defaultValue().?;
+    };
+    const rig = &sess.song.rig;
+    const Lost = struct { bool, []const u8 };
+    const lost: [4]Lost = if (sess.song.sw_module) |sm| .{
         .{ !sess.song.room.virgin(), "MIXER and FX" },
-        .{ panned, "PAN" },
-        .{ sess.song.rig.quality != sess.quality_was, "QUALITY" },
+        .{ for (rig.chips[0..sm.chips()]) |c| {
+            if (c.pan != 0) break true;
+        } else false, "PAN" },
+        .{ rig.quality != sess.quality_was, "QUALITY" },
+        .{ false, "" },
+    } else .{
+        .{ !sess.song.room.virgin() or sess.song.sid_mute != 0, "MIXER and FX" },
+        // it opens as wide as its notes: only a width somebody chose is lost
+        .{ rig.it_channels != sess.channels_was and
+            rig.it_channels != itColsOf(sess.song.module orelse return "", rig.itCap()), "IT CHANNELS" },
+        .{ sess.song.author_len > 0, "AUTHOR" },
+        // CH-HOP, P-HOP and QUALITY in one word: the note has no room for each
+        .{ sess.song.chan_hop != fresh.chan_hop or sess.song.pat_hop != fresh.pat_hop or
+            rig.quality != sess.quality_was, SETTINGS },
     };
     var n: usize = 0;
     for (lost) |l| if (l[0]) {
         n += (std.fmt.bufPrint(buf[n..], "{s}{s}", .{
             @as([]const u8, if (n > 0) ", " else ""), l[1],
-        }) catch unreachable).len; // all three fit
+        }) catch unreachable).len; // all of them fit
     };
     return buf[0..n];
 }
 
-/// A module is saved, alone: `files` are what was written. If the save left
+/// A module or an `.it` is saved, alone, as `file`; `files` are what was written
+/// (its chip file, too). If the save left
 /// something behind, that is what he has to read (m64: *"duet shall tell what
 /// it could not save"*), and nothing that waited for this save goes on. So the
 /// words before it give way when the row is too narrow for all of them. The
 /// first time a note says it as well, and knows a way to keep it (XXXIV.2h).
-fn savedModule(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, files: []const u8) void {
+fn savedAlone(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, file: []const u8, files: []const u8) void {
     var buf: [1600]u8 = undefined;
     var lb: [64]u8 = undefined;
     const lost = notKept(&lb, sess);
@@ -18956,6 +19031,7 @@ fn savedModule(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, fil
         return;
     }
     const room = @min(st.status_buf.len, hud.statusRoom(st.win_w)) -| ("SAVED  - NOT in the file: ".len + lost.len);
+    const dots: []const u8 = if (room >= 3) "..." else "";
     var cut = files.len;
     if (cut > room) {
         cut = room -| 3;
@@ -18963,7 +19039,7 @@ fn savedModule(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, fil
     }
     st.setStatusImportant(std.fmt.bufPrint(&buf, "SAVED {s}{s} - NOT in the file: {s}", .{
         files[0..cut],
-        @as([]const u8, if (cut < files.len) "..." else ""),
+        if (cut < files.len) dots else "",
         lost,
     }) catch "SAVED, but not everything");
     toRead(st);
@@ -18971,8 +19047,10 @@ fn savedModule(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, fil
     if (sess.told_left) return;
     sess.told_left = true;
     // the EXPORT settings are no work of their own: named here, and only here
-    st.note = .left(std.fs.path.basename(sess.swm_path orelse ""), std.fmt.bufPrint(&buf, "{s}{s}", .{
-        lost, @as([]const u8, if (sess.song.export_cfg.virgin()) "" else ", EXPORT settings"),
+    // (an `.it`'s SETTINGS are all of them)
+    const told = sess.song.export_cfg.virgin() or std.mem.endsWith(u8, lost, SETTINGS);
+    st.note = .left(std.fs.path.basename(file), std.fmt.bufPrint(&buf, "{s}{s}", .{
+        lost, @as([]const u8, if (told) "" else ", EXPORT settings"),
     }) catch lost);
 }
 
@@ -19414,6 +19492,17 @@ fn applySave(
         st.setStatus("SAVE: path too long");
         return;
     };
+    // a bare `.it` comes here through SAVE AS DUET and no other way: it becomes
+    // this project now, and the file it came from stays when that is another one
+    const becomes = sessFileMode(sess) == .it;
+    if (becomes) if (sess.module_path) |p| if (!seenm.same(it_path, p)) {
+        const old = std.fs.path.basename(p);
+        if (std.fs.cwd().access(p, .{})) {
+            const n = @min(old.len, abuf.len);
+            @memcpy(abuf[0..n], old[0..n]);
+            adopted = abuf[0..n];
+        } else |_| {}
+    };
     // XVII — THE WRITE-THROUGH IS GONE. What stood here wrote every
     // DIRTY slot back to its own source path and gave every BORN one a
     // fresh `.swi` beside the `.zon` — designed behaviour that, because
@@ -19469,7 +19558,13 @@ fn applySave(
         std.fs.path.basename(sess.swm_path orelse "")
     else
         "";
-    st.setStatus((if (adopted.len > 0)
+    if (becomes) {
+        // SAVE AS DUET's seat on the PROJECT page is empty now
+        st.proj_form.setHidden(projview.hiddenMask(st));
+        st.note = .duet(std.fs.path.basename(zon_path), std.fs.path.basename(it_path), adopted);
+        stay(allocator, st);
+    }
+    st.setStatus((if (adopted.len > 0 and !becomes)
         std.fmt.bufPrint(&buf, "SAVED {s} + {s} + {s}{s} - the module was copied here, {s} is untouched", .{
             std.fs.path.basename(zon_path), std.fs.path.basename(it_path), swm_name, chipReceipt(&cb, swm_name, chip), adopted,
         })
@@ -20385,15 +20480,17 @@ fn saveAction(
         dlg.openForSave(.project, mode, cfg, if (sess.module_path) |mp| std.fs.path.stem(mp) else "untitled", moduleExt(sess));
 }
 
-/// SAVE AS DUET (XXXIV.2h): the save dialog for a project around a lone module,
-/// or for the same project under another name.
+/// SAVE AS DUET (XXXIV.2h): the save dialog for a project around a lone module
+/// or a lone `.it` (XXXIV.5d), or for the module's project under another name.
 fn openSaveAsDuet(sess: *Session, dlg: *filedialog.FileDialog, cfg: *const configm.Config) void {
+    const it = sess.song.sw_module == null;
+    const own = if (it) sess.module_path else sess.swm_path;
     dlg.openForSaveDuet(
         sessFileMode(sess),
         cfg,
-        if (sess.proj_path orelse sess.swm_path) |p| std.fs.path.stem(p) else "untitled",
-        sessSwmExt(sess),
-        sess.swm_path,
+        if (sess.proj_path orelse own) |p| std.fs.path.stem(p) else "untitled",
+        if (it) ".it" else sessSwmExt(sess),
+        own,
     );
 }
 
@@ -20431,7 +20528,7 @@ fn saveNow(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) bool {
             sess.dirty = false;
             sess.undo.markSaved(); // II.4: a bare-SWM save IS the save
             st.dirty = false;
-            savedModule(allocator, sess, st, std.fmt.bufPrint(&buf, "{s}{s}", .{
+            savedAlone(allocator, sess, st, path, std.fmt.bufPrint(&buf, "{s}{s}", .{
                 std.fs.path.basename(path), chipReceipt(&cb, path, chip),
             }) catch "");
             openSaveReport(allocator, sess, st, std.fs.path.basename(path));
@@ -20579,7 +20676,7 @@ fn applySwmSaveAs(
             std.fs.path.basename(path), and_chip,
         }) catch "SAVED")
     else
-        savedModule(allocator, sess, st, std.fmt.bufPrint(&buf, "{s}{s}", .{
+        savedAlone(allocator, sess, st, path, std.fmt.bufPrint(&buf, "{s}{s}", .{
             std.fs.path.basename(path), and_chip,
         }) catch "");
     openSaveReport(allocator, sess, st, std.fs.path.basename(path));
@@ -20601,20 +20698,11 @@ fn writeSessionIt(
     path: []const u8,
 ) bool {
     const m = sess.song.module orelse return false;
-    var buf: [128]u8 = undefined;
     if (!saveItFile(allocator, sess, st, m, path)) return false;
     sess.dirty = false;
     sess.undo.markSaved(); // II.4: this document is the reference now
     st.dirty = false;
-    if (!sess.song.room.virgin() or sess.song.sid_mute != 0) {
-        st.setStatusImportant(std.fmt.bufPrint(&buf, "SAVED {s} - MIXER and FX settings are .zon-only, NOT written (a SID chip on the PROJECT page makes a project)", .{
-            std.fs.path.basename(path),
-        }) catch "SAVED (mixer settings not written)");
-        stay(allocator, st); // that is work no file has: read this first
-    } else
-        st.setStatus(std.fmt.bufPrint(&buf, "SAVED {s}", .{
-            std.fs.path.basename(path),
-        }) catch "SAVED");
+    savedAlone(allocator, sess, st, path, std.fs.path.basename(path));
     openSaveReport(allocator, sess, st, std.fs.path.basename(path));
     noteRecentPath(allocator, sess, path); // XXXIII: [IT]'s file, saved
     return true;
@@ -21252,6 +21340,8 @@ fn rescueOpen(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, audi
     sess.song.zon = o.zon;
     sess.seen = o.seen;
     sess.quality_was = o.quality_was;
+    // the copy does not say how wide the song had opened: as wide as its notes
+    if (sess.song.module) |m| sess.channels_was = @intCast(itColsOf(m, sess.song.rig.itCap()));
     sess.coplay_guest = o.guest;
     if (sess.recent_note) |x| allocator.free(x);
     sess.recent_note = null;
@@ -21408,7 +21498,7 @@ fn cycleChipModel(
 ///                  the duet's own instrument and there is nowhere in
 ///                  a `.swm` to put a patch bank.
 ///   [IT]         — a bare Impulse song has nowhere to SAVE the bank
-///                  either. SAVE AS a project and the slots are there.
+///                  either. SAVE AS DUET, and the slots are there.
 ///   IT CHANNELS  — the fixed home is CH49-CH52, so the IT side caps at
 ///                  48 while any slot is armed (the chips' own law,
 ///                  four columns lower).
@@ -21452,8 +21542,7 @@ fn cycleDustSlot(
             return;
         }
         if (sessFileMode(sess) == .it) {
-            st.setStatus("[IT] is a bare Impulse song - DUST's patches live in " ++
-                "the .zon, so SAVE AS a project (or NEW) first");
+            st.setStatus("DUST needs a project: SAVE AS DUET first - an .it has no place for its patches");
             return;
         }
     }
@@ -21524,8 +21613,7 @@ fn cycleDuskSlot(
             return;
         }
         if (sessFileMode(sess) == .it) {
-            st.setStatus("[IT] is a bare Impulse song - DUSK's patches live in " ++
-                "the .zon, so SAVE AS a project (or NEW) first");
+            st.setStatus("DUSK needs a project: SAVE AS DUET first - an .it has no place for its patches");
             return;
         }
     }
@@ -22022,8 +22110,7 @@ fn projNav(
                     dlg.openForSave(.swm, sessFileMode(sess), cfg, def, sessSwmExt(sess));
                 } else if (sessFileMode(sess) == .it) {
                     // [IT] saves .it ONLY (s42, m64's ruling) — SAVE AS
-                    // included; the cockpit's SID switches are the road
-                    // to a project when one is wanted
+                    // included; SAVE AS DUET is the road to a project
                     const def = if (sess.module_path) |mp| std.fs.path.stem(mp) else "untitled";
                     dlg.openForSave(.module, sessFileMode(sess), cfg, def, null);
                 } else {
@@ -22053,6 +22140,7 @@ fn projNav(
                     seedInstruments(sess, st, audio_ok);
                 } else if (!m.flags.instruments) {
                     m.flags.instruments = true;
+                    st.landSounds(true);
                     sess.dirty = true;
                     st.dirty = true;
                     if (m.instrumentCount() == 0 and m.sampleCount() > 0) {
@@ -22065,6 +22153,7 @@ fn projNav(
                     }
                 } else {
                     m.flags.instruments = false;
+                    st.landSounds(true);
                     sess.dirty = true;
                     st.dirty = true;
                     if (m.instrumentCount() > 0) {
@@ -22482,13 +22571,19 @@ fn runSession(
     // at boot — but never a grid the content can't show
     st.grid = if (sess.song.sw_module == null) .it else grid;
     syncPattern(&st);
-    if (sess.chip_note.len > 0) if (sess.proj_path orelse sess.swm_path) |p| {
-        var nbuf: [512]u8 = undefined;
-        st.setStatus(std.fmt.bufPrint(&nbuf, "OPENED {s}{s}", .{
-            std.fs.path.basename(p), sess.chip_note.tail(),
-        }) catch sess.chip_note.text());
-        if (sess.chip_note.odd) st.status_important = true;
-    };
+    if (sess.proj_path orelse sess.swm_path orelse sess.module_path) |p| {
+        var zbuf: [300]u8 = undefined;
+        // two files on the command line are a pair, and no half of something
+        const lone = sess.proj_path == null and (sess.swm_path == null or sess.module_path == null);
+        const whole = if (lone) wholeSong(allocator, p, &zbuf) else "";
+        if (sess.chip_note.len > 0 or whole.len > 0) {
+            var nbuf: [1024]u8 = undefined;
+            st.setStatus(std.fmt.bufPrint(&nbuf, "OPENED {s}{s}{s}", .{
+                std.fs.path.basename(p), whole, sess.chip_note.tail(),
+            }) catch sess.chip_note.text());
+            if (sess.chip_note.odd or whole.len > 0) st.status_important = true;
+        }
+    }
 
     // visualizer scratch state (peaks, FFT, smoothing) — heap, it's chunky
     const vstate = try allocator.create(vizview.VizState);
@@ -23886,7 +23981,7 @@ fn runSession(
                         .pattern => patternShiftEdit(&st, sess, player_inst, &jam_hold, k) or
                             patternRowVerbs(sess, &st, k) or
                             patternNav(&st, k),
-                        .song => songNav(sess, &st, player_inst, sw_player, k, cols),
+                        .song => songNav(sess, &st, &audio_ok, player_inst, sw_player, k, cols),
                         .song_swm => swmSongNav(sess, &st, k),
                         .instruments => (st.ins_focus == .editor and
                             (synthRareEnter(allocator, sess, &st, k) or
@@ -24134,8 +24229,7 @@ fn runSession(
                                 // — F10 wrote the .it and the marker was
                                 // gone; the DUST slots' refusal, same shape)
                                 if (sessFileMode(sess) == .it) {
-                                    st.setStatus("[IT] is a bare Impulse song - a SYNC MARKER lives in " ++
-                                        "the .zon, so SAVE AS a project (or NEW) first");
+                                    st.setStatus("a SYNC MARKER needs a project: SAVE AS DUET on the PROJECT page first - an .it has no place for one");
                                     continue;
                                 }
                                 const cell = markerCell(&st, sess) orelse {
@@ -24571,6 +24665,9 @@ fn runSession(
                             // real rack)
                             .ins_prev, .ins_next => {
                                 const total = st.insCount();
+                                // away from the lists the number in hand
+                                // steps, whichever IT list was looked at last
+                                if (st.jamSel() != st.ins_sel) st.selectSlot(st.jamSel());
                                 if (total > 0) {
                                     if (act == .ins_next) {
                                         if (st.ins_sel + 1 < total) st.ins_sel += 1;

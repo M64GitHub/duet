@@ -114,7 +114,9 @@ pub const FileDialog = struct {
     swm_ext: []const u8 = ".swm",
     /// ... and a project save of a co-play writes that module as well.
     with_module: bool = false,
-    /// SAVE AS DUET (XXXIV.2h): a project around a lone module, without an `.it`.
+    /// SAVE AS DUET: a project around a lone file, a module without an `.it`
+    /// (XXXIV.2h) or an `.it` without a module (XXXIV.5d); `swm_ext` is its
+    /// extension, whichever it is.
     lone: bool = false,
     /// ... and where that module lives now: a save into the song's own file is
     /// no overwrite (one that something else has changed is main.zig's to ask)
@@ -212,7 +214,7 @@ pub const FileDialog = struct {
         self.refilter();
     }
 
-    /// SAVE AS DUET: the project around a lone module, which lives in
+    /// SAVE AS DUET: the project around a lone module or `.it`, which lives in
     /// `own_module` (null = in no file yet).
     pub fn openForSaveDuet(
         self: *FileDialog,
@@ -273,7 +275,8 @@ pub const FileDialog = struct {
         }
         if (self.lone) {
             buf[0..3].* = .{ self.saveExt(), self.swm_ext, of };
-            return buf[0..3];
+            // an `.it` has no chip file
+            return buf[0..if (std.mem.eql(u8, self.swm_ext, ".it")) 2 else 3];
         }
         buf.* = .{ self.saveExt(), ".it", self.swm_ext, of };
         return buf[0..if (self.ctx != .project) 1 else if (self.with_module) 4 else 2];
@@ -461,7 +464,21 @@ pub const FileDialog = struct {
         // `..` says so when it is compared with its own copy (s183d, a crash)
         if (a.is_dir and std.mem.eql(u8, a.name, "..")) return !std.mem.eql(u8, b.name, "..");
         if (b.is_dir and std.mem.eql(u8, b.name, "..")) return false;
-        return std.ascii.lessThanIgnoreCase(a.name, b.name);
+        return nameLess(a, b);
+    }
+
+    /// By name, and among files of ONE name the project first (XXXIV.5d): a
+    /// `.zon` is the whole song, the `.it` beside it only its patterns. It
+    /// sorts as its name without the letters behind the dot, so it stands
+    /// before every `name.anything` and all else keeps its place.
+    fn nameLess(a: Entry, b: Entry) bool {
+        const Key = struct {
+            fn of(e: Entry) []const u8 {
+                if (e.is_dir or !std.ascii.endsWithIgnoreCase(e.name, ".zon")) return e.name;
+                return e.name[0 .. e.name.len - "zon".len];
+            }
+        };
+        return std.ascii.lessThanIgnoreCase(Key.of(a), Key.of(b));
     }
 
     /// Rebuild matches[] from the query: everything (query empty) or
@@ -495,7 +512,9 @@ pub const FileDialog = struct {
             const sb = fuzzyScore(eb.name, ctx.dlg.query(), null) orelse -1000;
             if (sa != sb) return sa > sb;
             if (ea.is_dir != eb.is_dir) return ea.is_dir;
-            return std.ascii.lessThanIgnoreCase(ea.name, eb.name);
+            // (a query that fits both files of one name scores the same on
+            // both: past the dot they share no letter)
+            return nameLess(ea, eb);
         }
     };
 
@@ -1099,6 +1118,33 @@ test "the list's order: `..` first, folders, then files, and nothing before itse
         try std.testing.expectEqual(i < k, FileDialog.entryLess({}, x, y));
 }
 
+test "XXXIV.5d: among files of one name the project stands first, with and without typing" {
+    var d = FileDialog{ .gpa = std.testing.allocator };
+    defer d.deinit();
+    // (in no order, as a folder gives them; `a-b` sorts before `a.` as it did)
+    for ([_][]const u8{ "a.zon", "a.swm", "dust-lead.zon", "A.it", "a.mix.it", "dust-bass.it", "a-b.it", "dust-bass.zon", "dust-lead.it", "B.IT", "b.ZON" }) |n|
+        try d.entries.append(d.gpa, .{ .name = try d.gpa.dupe(u8, n), .is_dir = false, .size = 0 });
+    try d.entries.append(d.gpa, .{ .name = try d.gpa.dupe(u8, "zz.zon"), .is_dir = true, .size = 0 });
+    std.mem.sort(Entry, d.entries.items, {}, FileDialog.entryLess);
+    const Want = struct { []const u8, []const []const u8 };
+    for ([_]Want{
+        .{ "", &.{ "zz.zon", "a-b.it", "a.zon", "A.it", "a.mix.it", "a.swm", "b.ZON", "B.IT", "dust-bass.zon", "dust-bass.it", "dust-lead.zon", "dust-lead.it" } },
+        .{ "dust-", &.{ "dust-bass.zon", "dust-bass.it", "dust-lead.zon", "dust-lead.it" } },
+        .{ "dust-l", &.{ "dust-lead.zon", "dust-lead.it" } },
+        .{ "dust-lead.", &.{ "dust-lead.zon", "dust-lead.it" } },
+        .{ "dust-lead.it", &.{"dust-lead.it"} }, // typed out, it is the `.it`
+    }) |w| {
+        @memcpy(d.query_buf[0..w[0].len], w[0]);
+        d.query_len = w[0].len;
+        d.refilter();
+        try std.testing.expectEqual(w[1].len, d.matches.items.len);
+        for (w[1], d.matches.items) |want, i| try std.testing.expectEqualStrings(want, d.entries.items[i].name);
+    }
+    // an order at all: nothing before itself, and no two before each other
+    for (d.entries.items) |x| for (d.entries.items) |y|
+        try std.testing.expect(!(FileDialog.entryLess({}, x, y) and FileDialog.entryLess({}, y, x)));
+}
+
 test "fuzzy: subsequence + ranking basics" {
     // matches and misses
     try std.testing.expect(fuzzyScore("congabeat.it", "cbt", null) != null);
@@ -1229,6 +1275,38 @@ test "XXXIV.2h: SAVE AS DUET writes no .it, and the song's own module is no over
         const got = d.taken(stem, &fbuf, &cbuf);
         try std.testing.expectEqual(say[3].len, got.len);
         for (say[3], got) |want, x| try std.testing.expectEqualStrings(want, x);
+    }
+}
+
+test "XXXIV.5d: SAVE AS DUET of a lone .it: the .zon and the .it, no chip file, its own .it is no overwrite" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var rb: [std.fs.max_path_bytes]u8 = undefined;
+    const root = try tmp.dir.realpath(".", &rb);
+    for ([_][]const u8{ "a.it", "a.it.chip", "b.it", "c.zon" }) |f| try tmp.dir.writeFile(.{ .sub_path = f, .data = "x" });
+    var pb: [2][std.fs.max_path_bytes]u8 = undefined;
+    const own = try std.fmt.bufPrint(&pb[0], "{s}/a.it", .{root});
+    var cfg = config.Config{ .gpa = std.testing.allocator };
+    defer cfg.deinit();
+    var d = FileDialog{ .gpa = std.testing.allocator };
+    defer d.deinit();
+    d.openForSaveDuet(.it, &cfg, "a", ".it", own);
+    const Say = struct { ?[]const u8, []const u8, []const []const u8 };
+    for ([_]Say{
+        .{ own, "a", &.{} },
+        .{ null, "a", &.{".it"} }, // a new song: that file is somebody's
+        .{ own, "b", &.{".it"} },
+        .{ own, "c", &.{".zon"} },
+        .{ own, "d", &.{} },
+    }) |say| {
+        d.own_module = say[0];
+        const stem = try std.fmt.bufPrint(&pb[1], "{s}/{s}", .{ root, say[1] });
+        var fbuf: [4][]const u8 = undefined;
+        var cbuf: [16]u8 = undefined;
+        try std.testing.expectEqual(2, d.files(&fbuf, &cbuf).len);
+        const got = d.taken(stem, &fbuf, &cbuf);
+        try std.testing.expectEqual(say[2].len, got.len);
+        for (say[2], got) |want, x| try std.testing.expectEqualStrings(want, x);
     }
 }
 

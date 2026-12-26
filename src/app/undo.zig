@@ -283,6 +283,11 @@ pub const Addr = union(enum) {
     /// cleared cells are still there and "restore" is two words and no
     /// copy. STRUCTURAL, same as `pat_len`.
     pat_clear: u16,
+    /// DUPLICATE AS NEW (XXXIV.5d, `.it_pattern` scope): an untouched pattern
+    /// became the copy of this one. `pat_len`'s own `.pat_geo`; its other half
+    /// is the new position, an `orders_all` in the order list's line. The song
+    /// may be playing, so no full cycle (`stepland.needsPause`).
+    pat_dup: u16,
     /// One SWM phrase the verb emptied; the u16 is its 0-based index.
     /// The value is `swm_pat_len`'s blob (4 bytes a row), and the
     /// apply is the same LIVE `setPatternRows`.
@@ -528,6 +533,7 @@ pub const By = enum {
     rack, // the instrument lists: clear, load, paste, import, duplicate
     move, // ... and MOVE TO, whose parts all go by that name
     block, // a block verb on the SWM grid
+    dup, // DUPLICATE AS NEW, on an order list
     clear_all, // the save report's button
 };
 
@@ -540,7 +546,9 @@ pub const List = enum {
 
     fn made(self: List, by: By) bool {
         return switch (by) {
-            .hand => false,
+            // the order list is the only place it is taken back from, beside
+            // the new pattern itself
+            .hand, .dup => false,
             .rack, .move => self == .rack,
             .block => self == .patterns,
             .clear_all => self != .rack,
@@ -1560,6 +1568,7 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
         .tempo_pair => |s| std.fmt.bufPrint(buf, "SUBT {d}", .{s + 1}) catch "SUBTUNE",
         // VIII.5: the scope is the whole table, so the addr says WHICH
         .pat_clear => |p| std.fmt.bufPrint(buf, "PAT {X:0>2}", .{p}) catch "PATTERN",
+        .pat_dup => "DUPLICATE",
         .sw_pat_clear => |p| std.fmt.bufPrint(buf, "PHRASE {X:0>2}", .{p + 1}) catch "PHRASE",
         .pat_block => |b| std.fmt.bufPrint(buf, "PAT {X:0>2}", .{b.pat}) catch "PATTERN",
         .sw_block => |b| std.fmt.bufPrint(buf, "PHRASE {X:0>2}", .{b.pat + 1}) catch "PHRASE",
@@ -1570,6 +1579,7 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
 /// of a block, a clear, a paste. null = the address says it better.
 pub fn verbOf(rec: *const Record) ?[]const u8 {
     if (rec.by == .move) return "MOVE";
+    if (rec.by == .dup) return "DUPLICATE";
     return switch (rec.addr) {
         inline .pat_block, .sw_block => |b| b.op.name(),
         .pat_clear, .sw_pat_clear => "CLEAR ALL",
@@ -1619,6 +1629,13 @@ pub fn describeIn(scope: ?Scope, rec: Record, buf: []u8) []const u8 {
         .du_field => return std.fmt.bufPrint(buf, "MOVE  P{X:0>2} > P{X:0>2}", .{ wordOf(rec.before), wordOf(rec.after) }) catch "MOVE",
         else => {},
     };
+    // ... and what an order list got from DUPLICATE AS NEW: its new number, the
+    // first byte that is another one, because no position had it before
+    if (rec.by == .dup and rec.addr == .orders_all) {
+        const was = valText(rec.before);
+        for (valText(rec.after), 0..) |n, i| if (i >= was.len or was[i] != n)
+            return std.fmt.bufPrint(buf, "DUPLICATE  ORDER {d:0>3} plays {X:0>2}", .{ i, n }) catch "DUPLICATE";
+    }
     var a: [14]u8 = undefined;
     var b: [14]u8 = undefined;
     return switch (rec.addr) {
@@ -1865,6 +1882,7 @@ pub fn describeIn(scope: ?Scope, rec: Record, buf: []u8) []const u8 {
         .swm_pat_len => std.fmt.bufPrint(buf, "{s}  {X} > {X} rows", .{
             where, valText(rec.before).len / 4, valText(rec.after).len / 4,
         }) catch where,
+        .pat_dup => |from| std.fmt.bufPrint(buf, "{s} of PATTERN {X:0>2}", .{ where, from }) catch where,
         // ... and CLEARED says so: a length pair here would read as a
         // resize, which is the one thing this record is not
         .pat_clear => std.fmt.bufPrint(buf, "{s}  CLEARED ({X} rows)", .{
@@ -3451,4 +3469,26 @@ test "XXX.2b: an FM record reads back as the one thing that changed" {
     try t.expectEqualStrings("FM", describeFm(sc, "FM", "xx", "yy", &buf));
     // ... and the class names itself
     try t.expectEqualStrings("FM", addrText(.du_fm, &buf));
+}
+
+test "XXXIV.5d: DUPLICATE AS NEW by its name, in both lines and in the history" {
+    var buf: [96]u8 = undefined;
+    var cells: [0]itf.Cell = .{};
+    const geo = Value{ .pat_geo = .{ .rows = 64, .cells = &cells } };
+    const pat = Record{ .addr = .{ .pat_dup = 0x0A }, .before = geo, .after = geo, .by = .dup };
+    const Say = struct { []const u8, []const u8, []const u8 };
+    try t.expectEqualStrings("DUPLICATE", verbOf(&pat).?);
+    try t.expectEqualStrings("DUPLICATE of PATTERN 0A", describeIn(.{ .it_pattern = 0x20 }, pat, &buf));
+    for ([_]Say{
+        .{ &.{ 5, 0xFF }, &.{ 5, 0x20, 0xFF }, "DUPLICATE  ORDER 001 plays 20" },
+        .{ &.{5}, &.{ 5, 0x20 }, "DUPLICATE  ORDER 001 plays 20" }, // at the very end
+        .{ &.{ 5, 5, 5 }, &.{ 5, 5, 0x20, 5 }, "DUPLICATE  ORDER 002 plays 20" },
+    }) |say| {
+        const r = Record{ .addr = .orders_all, .before = .{ .blob = say[0] }, .after = .{ .blob = say[1] }, .by = .dup };
+        try t.expectEqualStrings("DUPLICATE", verbOf(&r).?);
+        try t.expectEqualStrings(say[2], describeIn(.orders, r, &buf));
+    }
+    // no list hands it out: a pattern or a slot without steps does not take
+    // back a copy made on the order list
+    for ([_]List{ .rack, .patterns, .clear_all }) |l| try t.expect(!l.made(.dup));
 }

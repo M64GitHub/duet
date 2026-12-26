@@ -74,6 +74,16 @@ pub const Block = enum {
     roll_up,
     roll_down,
     bounce,
+
+    /// Does it act on the marked block? A paste goes to the CURSOR, so a side
+    /// that opening the list has marked says nothing about it, and must not
+    /// stay behind for the next DEL (XXXIV.5d).
+    pub fn onMark(self: Block) bool {
+        return switch (self) {
+            .paste, .mix, .translate, .history => false,
+            else => true,
+        };
+    }
 };
 
 /// ... and on an instrument
@@ -105,6 +115,8 @@ pub const Press = union(enum) {
     insert,
     delete,
     char: u8,
+    /// CTRL and a letter
+    ctrl: u8,
     /// ALT+INS, SWM SONG's whole row
     row_again,
     /// the keymap's own two: `play_resume` and `chan_mute`
@@ -128,6 +140,7 @@ pub const Press = union(enum) {
             .insert => "INS",
             .delete => "DEL",
             .char => |c| &[1]u8{c},
+            .ctrl => |c| &[2]u8{ '^', std.ascii.toUpper(c) },
             .row_again => "ALT+INS",
             .play_here, .mute => "",
         };
@@ -313,6 +326,7 @@ pub const PLACE_ROWS = [_]Entry{
     row(set(&.{.order}), .enter, "OPEN PATTERN", "edit the pattern this position plays"),
     row(set(&.{.order}), .play_here, "PLAY FROM HERE", "start the song at this position"),
     row(set(&.{.order}), .{ .char = 'n' }, "REPEAT", "insert the same pattern once more"),
+    row(set(&.{.order}), .{ .ctrl = 'd' }, "DUPLICATE AS NEW", "a copy with its own number after this one, to change"),
     row(set(&.{.order}), .{ .char = 'N' }, "INSERT UNUSED PATTERN", "the first one no position plays, after this one"),
     row(set(&.{.order}), .delete, "DELETE", "remove this position, the rest moves up"),
     row(set(&.{.order}), .{ .char = '+' }, "SKIP MARK  +++", "this position plays nothing, the song goes on"),
@@ -414,7 +428,8 @@ pub const State = struct {
     filter_len: usize = 0,
     /// Did OPENING the picker make the mark? Then cancelling takes it
     /// away again — a menu that leaves a selection behind after you
-    /// backed out of it is a menu that edited your screen.
+    /// backed out of it is a menu that edited your screen. So does a row that
+    /// has no use for it (`Block.onMark`).
     marked: bool = false,
 
     pub fn filter(self: *const State) []const u8 {
@@ -559,6 +574,13 @@ test "XII: the filter narrows, and the cursor stays inside the list" {
     try t.expectEqual(@as(?Entry, null), none.selected());
 }
 
+test "XXXIV.5d: a paste does not act on the mark, every other row of the grid does" {
+    for (&BLOCK_ROWS) |*e| {
+        const pastes = std.mem.indexOf(u8, e.name, "PASTE") != null;
+        try t.expectEqual(!pastes, e.op.block.onMark());
+    }
+}
+
 test "XII: the picker teaches the keys it duplicates" {
     // every op that HAS a chord prints it, and the chord is a real
     // binding in the default layout — a row naming a key that does not
@@ -686,6 +708,7 @@ test "XXXIV.2b: every row of a page prints the key it presses, and its sentence 
             .char => |c| try t.expectEqualStrings(&.{c}, lab),
             .play_here => try t.expectEqualStrings(km.label(.play_resume), lab),
             .mute => try t.expectEqualStrings("^M ALT+F9", lab),
+            .ctrl => try t.expectEqualStrings("^D", lab),
             .row_again => try t.expectEqualStrings("ALT+INS", lab),
             else => try t.expect(lab.len >= 3),
         }

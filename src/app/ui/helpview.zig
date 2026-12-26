@@ -701,9 +701,9 @@ fn drawSong(p: *Pane, km: *const kb.Keymap, lx: usize, rx: usize, top: usize) vo
     y += 1;
     fixed(p, lx, y, "SH+BKSP", "SHIFT+BACKSPACE");
     y += 1;
-    fixed(p, lx, y, "N", "a NEW section: the unused");
+    fixed(p, lx, y, "^D", "this pattern AS A NEW ONE");
     y += 1;
-    fixed(p, lx, y, "", "pattern, or a fresh one");
+    fixed(p, lx, y, "N", "the first UNUSED pattern");
     y += 1;
     fixed(p, lx, y, "DEL BKSP", "drop this position");
     y += 1;
@@ -1142,7 +1142,7 @@ fn drawProject(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, top: usize)
     y += 1;
     fixed(p, lx, y, "[SWM]", "the module, and only it");
     y += 1;
-    p.str(lx + 9, y, "SAVE AS DUET adds a .zon that keeps the mixer, too", theme.text_dim, theme.bg);
+    p.str(lx + 9, y, "both: SAVE AS DUET adds a .zon that keeps the mixer", theme.text_dim, theme.bg);
     y += 1;
     fixed(p, lx, y, "[CO]", "the project, both halves saved with it");
     y += 1;

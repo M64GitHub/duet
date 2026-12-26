@@ -34,6 +34,7 @@ const Song = duet.song.Song;
 const undo = @import("undo.zig");
 const swland = @import("swland.zig");
 const savereport = @import("ui/savereport.zig");
+const songview = @import("ui/songview.zig");
 const smpedit = @import("ui/smpedit.zig");
 const insedit = @import("ui/insedit.zig");
 const envedit = @import("ui/envedit.zig");
@@ -297,7 +298,7 @@ pub const Slots = struct {
 /// Does this module write the scope's records?
 pub fn owns(scope: undo.Scope) bool {
     return switch (scope) {
-        .it_pattern, .swm_pattern, .swi, .sample, .it_instrument, .dust, .dusk, .synth, .swm_chords => true,
+        .it_pattern, .swm_pattern, .swi, .sample, .it_instrument, .dust, .dusk, .synth, .swm_chords, .orders => true,
         else => false,
     };
 }
@@ -315,6 +316,16 @@ pub fn needsCycle(scope: undo.Scope, rec: *const undo.Record) bool {
             duskedit.structural(@enumFromInt(f)),
         else => false,
     };
+}
+
+/// ... or the pattern under a DUPLICATE AS NEW, which goes in and out while
+/// the song plays? No order list names it at that moment, so nothing reads it,
+/// unless the transport STANDS on it (F6 loops it, or its position has just
+/// gone). Then a swap to another LENGTH needs the callback out of the way;
+/// one to the same length is a pointer and safe. The caller asks where the
+/// transport is.
+pub fn needsPause(rec: *const undo.Record) bool {
+    return rec.addr == .pat_dup and rec.before.pat_geo.rows != rec.after.pat_geo.rows;
 }
 
 /// One side of a record, into the song, through the SAME stores the editors
@@ -337,6 +348,7 @@ pub fn put(s: *Song, scope: undo.Scope, rec: *const undo.Record, dir: undo.Dir) 
         else => {},
     }
     switch (scope) {
+        .orders => return putOrders(s, rec.addr, v),
         .it_pattern => |p| return putCells(s, p, rec.addr, v),
         .swm_pattern => |p| return putRows(s, p, rec.addr, v),
         .swi => |at| {
@@ -433,6 +445,23 @@ pub fn put(s: *Song, scope: undo.Scope, rec: *const undo.Record, dir: undo.Dir) 
     return true;
 }
 
+/// THE ORDER LIST. A value edit is one byte; a structural op is the whole
+/// list, because an insert moves every byte after the cursor. Both write
+/// through the module's own helpers, so the buffer never moves and the
+/// transport can be mid-song throughout.
+fn putOrders(s: *Song, addr: undo.Addr, v: undo.Value) bool {
+    const m = s.module orelse return false;
+    switch (addr) {
+        .order => |i| {
+            if (i >= m.orders.len) return false;
+            m.orders[i] = v.byte;
+        },
+        .orders_all => return m.setOrders(v.blob),
+        else => return false,
+    }
+    return true;
+}
+
 fn putCells(s: *Song, p: usize, addr: undo.Addr, v: undo.Value) bool {
     const m = s.module orelse return false;
     if (p >= m.patterns.len) return false;
@@ -444,7 +473,7 @@ fn putCells(s: *Song, p: usize, addr: undo.Addr, v: undo.Value) bool {
         },
         // THE SNAPSHOT CLASS (II.2): the arena still holds the cells, so a
         // whole pattern goes back as two words
-        .pat_len, .pat_block, .pat_clear => {
+        .pat_len, .pat_block, .pat_clear, .pat_dup => {
             const g = v.pat_geo;
             if (g.rows == 0 or g.cells.len < @as(usize, g.rows) * itf.MAX_CHANNELS) return false;
             pat.* = .{ .rows = g.rows, .cells = g.cells };
@@ -648,6 +677,36 @@ pub fn lengthRows(s: *Song, store: *Store, p: usize, rows: usize, run: u64) bool
     store.closeRun();
     store.push(.{ .swm_pattern = @intCast(p) }, .swm_pat_len, .{ .blob = before }, .{ .blob = after }, run);
     store.closeRun();
+    return true;
+}
+
+/// DUPLICATE AS NEW (XXXIV.5d): pattern `from`, all 64 channels and its
+/// length, into the empty pattern `to`, and a position at `at` that plays it.
+/// One gesture: the cells stand before the order list names them, and go back
+/// after it has let go, so the song may play all the while (`needsPause`).
+/// The slot gets cells of its own even when the original is empty, like a
+/// first keystroke. False = no memory, or the list is full, and nothing moved.
+pub fn duplicatePattern(s: *Song, store: *Store, from: usize, to: usize, at: usize, run: u64) bool {
+    const m = s.module orelse return false;
+    if (from >= m.patterns.len or to >= m.patterns.len or from == to or at > m.orders.len or !m.ordersCanGrow()) return false;
+    const src = m.patterns[from];
+    const was = m.patterns[to];
+    const rows: u16 = if (src.rows == 0) 64 else src.rows;
+    const cells = m.arena.allocator().alloc(itf.Cell, @as(usize, rows) * itf.MAX_CHANNELS) catch return false;
+    @memset(cells, .{});
+    const n = @min(cells.len, src.cells.len);
+    @memcpy(cells[0..n], src.cells[0..n]);
+    const before = s.gpa.dupe(u8, m.orders) catch return false;
+    defer s.gpa.free(before);
+
+    store.closeRun();
+    store.beginGesture(.dup);
+    defer store.closeRun();
+    defer store.endGroup();
+    m.patterns[to] = .{ .rows = rows, .cells = cells };
+    store.push(.{ .it_pattern = @intCast(to) }, .{ .pat_dup = @intCast(from) }, geoOf(was), geoOf(m.patterns[to]), run);
+    _ = m.insertOrder(at, @intCast(to));
+    store.push(.orders, .orders_all, .{ .blob = before }, .{ .blob = m.orders }, run);
     return true;
 }
 
@@ -1022,6 +1081,7 @@ const THINGS = [_]undo.Scope{
     .{ .swi = .{ .bank = .pool, .idx = 0 } }, .{ .swi = .{ .bank = .pool, .idx = 1 } },    .{ .dust = 0 },
     .{ .dust = 1 },                           .{ .dusk = 0 },                              .{ .dusk = 1 },
     .swm_chords,                              .{ .synth = .{ .bank = .dust, .slot = 0 } }, .{ .synth = .{ .bank = .dusk, .slot = 7 } },
+    .orders,
 };
 const N = THINGS.len;
 /// ... of them the slots.
@@ -1081,6 +1141,7 @@ fn contentOf(s: *Song, scope: undo.Scope) u64 {
         .dust => |i| feed(&h, s.dust_bank[i]),
         .dusk => |i| feed(&h, s.dusk_bank[i]),
         .swm_chords => feed(&h, swland.chordsOf(s)),
+        .orders => feed(&h, s.module.?.orders),
         .synth => |x| feed(&h, synthPatch(s, x.bank == .dusk, x.slot).?.*),
         else => unreachable,
     }
@@ -1129,6 +1190,7 @@ const Model = struct {
     forgot: [N]bool = @splat(false),
     run: u64 = 0,
     fresh: u32 = 0,
+    dups: usize = 0,
 
     fn init(rnd: std.Random) !Model {
         var m = Model{ .s = try bed(), .store = Store.init(t.allocator), .rnd = rnd };
@@ -1243,7 +1305,7 @@ const Model = struct {
         // the cursor stays for a second keystroke now and then
         const stays = m.below(4) == 0;
         if (!stays) store.closeRun();
-        const what = m.below(if (stays) 6 else 28);
+        const what = m.below(if (stays) 6 else 33);
         if (!stays) m.run = m.below(1 << 30);
         const run = m.run;
         switch (what) {
@@ -1377,6 +1439,34 @@ const Model = struct {
                 store.push(.{ .dusk = @intCast(at) }, .{ .du_field = @intFromEnum(duskedit.Field.sample) }, .{ .word = p.sample }, .{ .word = v }, run);
                 p.sample = v;
             },
+            27...30 => { // DUPLICATE AS NEW, into a pattern that is empty and unplaced
+                const at = m.below(mod.orders.len);
+                const from = mod.orders[at];
+                const to = for (PATTERNS) |p| {
+                    if (mod.patterns[p].isBlank() and !savereport.itPlaced(mod, p)) break p;
+                } else return false;
+                if (from >= mod.patterns.len or mod.orders.len > 40) return false;
+                m.dups += 1;
+                return duplicatePattern(s, store, from, to, at + 1, run);
+            },
+            31 => { // the order list by hand: a number typed, a position gone or new
+                var was: [64]u8 = undefined;
+                const n = mod.orders.len;
+                @memcpy(was[0..n], mod.orders);
+                const at = m.below(n);
+                switch (m.below(3)) {
+                    0 => {
+                        const v: u8 = @intCast(PATTERNS[m.below(3)]);
+                        if (v == was[at]) return false;
+                        mod.orders[at] = v;
+                        store.push(.orders, .{ .order = @intCast(at) }, .{ .byte = was[at] }, .{ .byte = v }, run);
+                        return true;
+                    },
+                    1 => if (!mod.deleteOrder(at)) return false,
+                    else => if (n > 40 or !mod.insertOrder(at, @intCast(m.below(3)))) return false,
+                }
+                store.push(.orders, .orders_all, .{ .blob = was[0..n] }, .{ .blob = mod.orders }, run);
+            },
             else => { // a knob of an I##, a D## or a K##
                 const at: u16 = @intCast(m.below(2));
                 const v: i32 = @intCast(1 + m.new() % 90);
@@ -1412,6 +1502,7 @@ test "XXXIV.2d3: every verb, ^Z, ^Y, travels and saves at random - each step fit
     var clean: usize = 0;
     var compared: usize = 0; // files, byte for byte
     var full: usize = 0; // rounds in which a line forgot a step
+    var dups: usize = 0;
     for (0..30) |round| {
         var m = try Model.init(prng.random());
         defer m.deinit();
@@ -1487,6 +1578,7 @@ test "XXXIV.2d3: every verb, ^Z, ^Y, travels and saves at random - each step fit
             for (now, saved) |a, b| try t.expectEqualSlices(u8, b, a);
             compared += 1;
         }
+        dups += m.dups;
         // ALL OF IT UNDONE IS THE SONG IT WAS
         for (0..N) |i| while (try m.walk(i, .undo) != null) {};
         for (m.forgot) |f| {
@@ -1501,7 +1593,7 @@ test "XXXIV.2d3: every verb, ^Z, ^Y, travels and saves at random - each step fit
         for (THINGS, 0..) |x, i| try t.expectEqual(m.line[i].items[0].content, contentOf(m.s, x));
     }
     // it was where it hurts, and the files were looked at
-    try t.expect(total == 15000 and verbs > 7000 and whole > 4000 and part > 600 and clean > 600 and compared > 350 and full > 2);
+    try t.expect(total == 15000 and verbs > 7000 and whole > 4000 and part > 600 and clean > 600 and compared > 350 and full > 2 and dups > 100);
 }
 
 test "XXXIV.2d3: the first keystroke in an untouched pattern, taken back: the file counts no pattern more" {
@@ -1527,6 +1619,136 @@ test "XXXIV.2d3: the first keystroke in an untouched pattern, taken back: the fi
     const now = try files(s);
     defer freeFiles(now);
     for (now, first) |a, b| try t.expectEqualSlices(u8, b, a);
+}
+
+test "XXXIV.5d: DUPLICATE AS NEW copies all 64 channels and the length, and back is the same file" {
+    const s = try bed();
+    defer s.destroy();
+    const m = s.module.?;
+    var store = Store.init(t.allocator);
+    defer store.deinit();
+    // a short one, a long one, IT's own 64, and one nobody has typed in: each
+    // with a note in every section (PCM, DUSK, DUST, SID) of its last row
+    try m.resizePattern(0, 32);
+    try m.resizePattern(1, 200);
+    try m.materializePattern(2);
+    for ([_]usize{ 0, 1, 2 }) |p| for (0..itf.MAX_CHANNELS) |ch|
+        writeCell(&m.patterns[p], m.patterns[p].rows - 1, ch, .{ .note = @intCast(1 + ch), .ins = 7, .volcmd = .vol, .volparam = 9, .fx = 3, .fxparam = @intCast(ch) });
+    writeCell(try paid(m, 4), 0, 0, .{ .note = 60 }); // notes that nothing plays: never the target
+    try t.expect(m.setOrders(&.{ 0, 1, 2, 9, 0xFF }));
+    const first = try files(s);
+    defer freeFiles(first);
+
+    for ([_]u8{ 0, 1, 2, 9 }, 0..) |from, at| {
+        const span = m.patternSpan();
+        const to = songview.firstEmptyPattern(m).?;
+        try t.expectEqual(@as(u8, 3), to); // 4 holds notes, 3 is free again each time
+        try t.expect(duplicatePattern(s, &store, from, to, at + 1, 5));
+        const a = m.patterns[from];
+        const b = m.patterns[to];
+        try t.expectEqual(a.rows, b.rows);
+        try t.expectEqualSlices(u8, std.mem.sliceAsBytes(a.cells), std.mem.sliceAsBytes(b.cells));
+        try t.expect(a.cells.ptr != b.cells.ptr and b.live()); // a pattern of its own, and the song reaches it
+        try t.expect(m.patternSpan() > to);
+        try t.expectEqual(to, m.orders[at + 1]);
+        try t.expectEqual(@as(usize, 6), m.orders.len);
+        const one = try files(s);
+        defer freeFiles(one);
+        // a change of the copy leaves the original alone
+        try typeCell(s, &store, to, 0, 0, .{ .note = 77 }, 6);
+        try t.expect(m.patterns[from].at(0, 0).note != 77);
+        try t.expect(putAll(s, &store, store.take(.{ .it_pattern = to }, .undo).?));
+        // back and forth, from the order list and from the pattern
+        for ([_]undo.Scope{ .orders, .{ .it_pattern = to } }) |here| {
+            const u = store.take(here, .undo).?;
+            try t.expect(u.what.whole and u.what.things == 2);
+            try t.expectEqualStrings("DUPLICATE", undo.verbOf(u.own()).?);
+            try t.expect(putAll(s, &store, u));
+            try t.expect(!m.patterns[to].live() and m.patternSpan() == span);
+            const back = try files(s);
+            defer freeFiles(back);
+            for (back, first) |x, y| try t.expectEqualSlices(u8, y, x);
+            try t.expect(putAll(s, &store, store.take(here, .redo).?));
+            const again = try files(s);
+            defer freeFiles(again);
+            for (again, one) |x, y| try t.expectEqualSlices(u8, y, x);
+        }
+        try t.expect(putAll(s, &store, store.take(.orders, .undo).?));
+    }
+}
+
+/// A slot with cells of its own.
+fn paid(m: *itf.Module, p: usize) !*itf.Pattern {
+    try m.materializePattern(p);
+    return &m.patterns[p];
+}
+
+test "XXXIV.5d: DUPLICATE AS NEW: a changed copy stays when its position goes, and the refusals move nothing" {
+    const s = try bed();
+    defer s.destroy();
+    const m = s.module.?;
+    var store = Store.init(t.allocator);
+    defer store.deinit();
+    writeCell(&m.patterns[0], 0, 0, .{ .note = 60 });
+    try t.expect(m.setOrders(&.{ 0, 0xFF }));
+    const to = songview.firstEmptyPattern(m).?;
+    try t.expect(duplicatePattern(s, &store, 0, to, 1, 1));
+    try typeCell(s, &store, to, 1, 0, .{ .note = 61 }, 2);
+    const u = store.take(.orders, .undo).?;
+    try t.expect(!u.what.whole);
+    var buf: [64]u8 = undefined;
+    var nb: [32]u8 = undefined;
+    try t.expectEqualStrings(
+        try std.fmt.bufPrint(&nb, "PATTERN {X:0>2} was changed after it", .{to}),
+        undo.holdText(u.what.hold.?, .orders, .undo, &buf),
+    );
+    try t.expect(putAll(s, &store, u));
+    try t.expectEqualSlices(u8, &.{ 0, 0xFF }, m.orders);
+    try t.expectEqual(@as(u8, 61), m.patterns[to].at(1, 0).note);
+    try t.expect(savereport.itUnplaced(m, to)); // the save says that it is there
+
+    // the order list is full: 256 positions
+    var full: [itf.ORDERS_CAP]u8 = @splat(0);
+    try t.expect(m.setOrders(&full));
+    const first = try files(s);
+    defer freeFiles(first);
+    const edits = store.edits;
+    try t.expect(!duplicatePattern(s, &store, 0, songview.firstEmptyPattern(m).?, 1, 1));
+    // a source or a target that is none
+    try t.expect(m.setOrders(full[0..255]));
+    try t.expect(!duplicatePattern(s, &store, 0, 0, 1, 1));
+    try t.expect(!duplicatePattern(s, &store, 900, 9, 1, 1) and !duplicatePattern(s, &store, 0, 900, 1, 1));
+    try t.expect(m.setOrders(&full));
+    try t.expectEqual(edits, store.edits);
+    const now = try files(s);
+    defer freeFiles(now);
+    for (now, first) |a, b| try t.expectEqualSlices(u8, b, a);
+
+    // every number placed, or full of notes: there is no empty one
+    try t.expect(m.setOrders(&.{0}));
+    for (1..254) |p| writeCell(try paid(m, p), 0, 0, .{ .note = 60 });
+    try t.expectEqual(null, songview.firstEmptyPattern(m));
+    try t.expectEqual(@as(?u8, 1), songview.firstUnusedPattern(m));
+    // a length somebody chose is content, an emptied pattern is empty
+    writeCell(&m.patterns[200], 0, 0, .{});
+    try t.expectEqual(@as(?u8, 200), songview.firstEmptyPattern(m));
+    try m.resizePattern(200, 32);
+    try t.expectEqual(null, songview.firstEmptyPattern(m));
+}
+
+test "XXXIV.5d: a copy goes in under a playing song, and only another length asks where the transport is" {
+    const geo = struct {
+        fn of(rows: u16) undo.Value {
+            return .{ .pat_geo = .{ .rows = rows, .cells = itf.emptyCells(rows) } };
+        }
+    }.of;
+    for ([_]struct { u16, u16, bool }{ .{ 64, 64, false }, .{ 64, 32, true }, .{ 64, 200, true } }) |c| {
+        const rec = undo.Record{ .addr = .{ .pat_dup = 0 }, .before = geo(c[0]), .after = geo(c[1]) };
+        try t.expect(!needsCycle(.{ .it_pattern = 3 }, &rec));
+        try t.expectEqual(c[2], needsPause(&rec));
+    }
+    try t.expect(!needsPause(&.{ .addr = .pat_len, .before = geo(64), .after = geo(32) }));
+    for ([_]undo.Addr{ .orders_all, .{ .order = 3 } }) |a| try t.expect(!needsCycle(.orders, &.{ .addr = a, .before = .none, .after = .none }));
 }
 
 test "XXXIV.2d3: CLEAR+NOTES is the slot, its patterns and the keys it had, one step from each of them" {

@@ -174,6 +174,7 @@ pub fn ctxFor(st: *const hud.State, m: *const itf.Module, cols: usize) ordedit.C
         .has_channels = channelX(cols, strip) != null,
         .can_grow = m.ordersCanGrow(),
         .next_unused = firstUnusedPattern(m),
+        .next_empty = firstEmptyPattern(m),
         .max_pattern = @intCast(@min(m.patterns.len -| 1, ordedit.MAX_PATTERN)),
         .strip_max_off = stripMaxOff(st, cols),
         .strip_cols = st.rig.colCount(),
@@ -185,12 +186,23 @@ pub fn ctxFor(st: *const hud.State, m: *const itf.Module, cols: usize) ordedit.C
 /// line's "unused" count is counting. null = every pattern is in the
 /// song.
 pub fn firstUnusedPattern(m: *const itf.Module) ?u8 {
+    return firstUnplaced(m, false);
+}
+
+/// ... and the lowest one that is EMPTY as well, where DUPLICATE AS NEW puts
+/// its copy. A pattern nothing plays can still hold notes (the save report
+/// lists those), and a copy must never land on them.
+pub fn firstEmptyPattern(m: *const itf.Module) ?u8 {
+    return firstUnplaced(m, true);
+}
+
+fn firstUnplaced(m: *const itf.Module, empty: bool) ?u8 {
     var used: [256]bool = @splat(false);
     for (m.orders) |o| {
         if (o <= ordedit.MAX_PATTERN and o < m.patterns.len) used[o] = true;
     }
-    for (0..@min(m.patterns.len, 254)) |p| {
-        if (!used[p]) return @intCast(p);
+    for (m.patterns[0..@min(m.patterns.len, 254)], 0..) |*pat, p| {
+        if (!used[p] and (!empty or pat.isBlank())) return @intCast(p);
     }
     return null;
 }

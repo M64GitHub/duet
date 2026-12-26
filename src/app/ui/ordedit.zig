@@ -87,6 +87,9 @@ pub const Ctx = struct {
     /// (M27: there are 254 of them, so this is a refusal, not a MAKE —
     /// there is nothing left to make).
     next_unused: ?u8 = null,
+    /// The lowest one that is unplaced AND empty: where DUPLICATE AS NEW puts
+    /// its copy. null = every number is placed or holds notes.
+    next_empty: ?u8 = null,
     /// The highest pattern number this song HAS (M27: `$FD`, the
     /// orderlist byte's own rail below `+++`/`---`). Typing stops there
     /// because a higher number is not a pattern at all — but every
@@ -117,6 +120,9 @@ pub const Key = union(enum) {
     /// 'N' — a position holding the first pattern nothing places yet
     /// (IT's "insert next pattern": start a new section).
     insert_new,
+    /// '^D' — DUPLICATE AS NEW: a copy of THIS pattern under a number of its
+    /// own, after this position (a variation of what you hear here).
+    duplicate,
     delete,
     char: u8,
     /// Shift+arrows: +-1 sideways, +-10 vertically, on whatever number
@@ -133,6 +139,11 @@ pub const Action = union(enum) {
     set_order: struct { idx: usize, val: u8 },
     /// Push a position in at `idx`, sliding the tail down.
     insert_order: struct { idx: usize, val: u8 },
+    /// Pattern `from` once more as pattern `to`, and a position at `idx`
+    /// that plays it.
+    duplicate: struct { idx: usize, from: u8, to: u8 },
+    /// Nothing changes, and why.
+    refuse: []const u8,
     /// Pull the position at `idx` out.
     delete_order: usize,
     /// Write one channel field. `col` is a live PCM COLUMN; pan carries
@@ -374,6 +385,18 @@ pub fn key(
             const val = ctx.next_unused orelse return .moved;
             cur.order = at;
             return .{ .insert_order = .{ .idx = at, .val = val } };
+        },
+        .duplicate => {
+            if (cur.panel != .orders) return .pass;
+            const from: u8 = if (cur.order < orders.len) orders[cur.order] else END;
+            if (from == SKIP) return .{ .refuse = "+++ plays nothing - DUPLICATE AS NEW needs a pattern" };
+            if (from == END) return .{ .refuse = "--- is the end of the song - DUPLICATE AS NEW needs a pattern" };
+            if (from > ctx.max_pattern) return .{ .refuse = "that pattern does not exist - nothing to duplicate" };
+            if (!ctx.can_grow) return .{ .refuse = "the order list is full (256 positions) - nothing was duplicated" };
+            const to = ctx.next_empty orelse
+                return .{ .refuse = "no empty pattern left - nothing was duplicated" };
+            cur.order += 1; // it goes with the new one, as 'N' does
+            return .{ .duplicate = .{ .idx = cur.order, .from = from, .to = to } };
         },
         .delete => {
             if (cur.panel != .orders or ctx.n_orders <= 1) return .moved;
@@ -817,6 +840,38 @@ test "order list: 'n' copies the entry, 'N' takes the next unused, DEL drops" {
     // INSERT/DELETE are the order list's, not the channel table's
     c.panel = .channels;
     try t.expectEqual(Action.moved, press(&c, .insert));
+}
+
+// XXXIV.5d: '^D' — a variation starts as a copy under its own number.
+test "order list: '^D' takes the lowest EMPTY number, goes after, and says why it cannot" {
+    var ctx = CTX;
+    ctx.next_unused = 3;
+    ctx.next_empty = 9; // 3 holds notes nothing plays: 'N' takes it, a copy never
+    var c = Cursor{ .order = 1 };
+    const d = key(&c, ctx, .duplicate, &ORDERS, &VOLS, &PANS).duplicate;
+    try t.expectEqual(@as(usize, 2), d.idx);
+    try t.expectEqual(@as(u8, 2), d.from);
+    try t.expectEqual(@as(u8, 9), d.to);
+    try t.expectEqual(@as(usize, 2), c.order); // the cursor goes with it
+    // refused: the cursor stays, and the line says why
+    const Say = struct { usize, bool, ?u8, []const u8 };
+    for ([_]Say{
+        .{ 3, true, 9, "+++ plays nothing" },
+        .{ 5, true, 9, "--- is the end" },
+        .{ 1, false, 9, "full" },
+        .{ 1, true, null, "no empty pattern left" },
+    }) |say| {
+        ctx.can_grow = say[1];
+        ctx.next_empty = say[2];
+        c.order = say[0];
+        const r = key(&c, ctx, .duplicate, &ORDERS, &VOLS, &PANS);
+        try t.expect(std.mem.indexOf(u8, r.refuse, say[3]) != null);
+        try t.expect(r.refuse.len <= 72);
+        try t.expectEqual(say[0], c.order);
+    }
+    // it is the order list's key: the channel table lets it pass
+    c.panel = .channels;
+    try t.expectEqual(Action.pass, key(&c, ctx, .duplicate, &ORDERS, &VOLS, &PANS));
 }
 
 test "channels: digits, L/M/R/S, and the mute toggle" {

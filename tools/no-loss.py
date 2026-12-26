@@ -266,6 +266,41 @@ def recent(home):
     return "asks once, then as ^O"
 
 
+def half(home):
+    """XXXIV.5d: one name is the project, on the list and typed, and whoever opens
+    a half of it reads which file is the whole song."""
+    x = Box(home)
+    put(x.dir, "p", OLD["duo"])
+    put(x.dir, "q", NEW["it"])
+    put(x.dir, "q", NEW["swm"])
+    zon_of(x, "q.zon", "other.swm", it="p.it")  # it plays neither of them
+    d = x.duet()
+    d.keys("up")
+    whole = lambda n: rf"OPENED p\{n} - p\.zon is the whole song"  # noqa: E731
+    for typed, said in [("p", r"OPENED p\.zon"), ("p.", r"OPENED p\.zon"), ("p.it", whole(".it")), ("p.swm", whole(".swm")),
+                        ("q.it", r"OPENED q\.it(?!.*whole)"), ("q.swm", r"OPENED q\.swm(?!.*whole)")]:
+        d.keys("^o")
+        d.see("OPEN: FILE", None)
+        os.write(d.fd, typed.encode())
+        d.pump(0.15)
+        go_on(d.keys("enter"), said)
+    d.quit()
+    # RECENT opens the very file its row names
+    with open(os.path.join(x.home, "list"), "w") as f:
+        f.write(os.path.realpath(x.path("p.it")) + "\n")
+    d = x.duet("--recent-list", os.path.join(x.home, "list"))
+    d.keys("up " + TOP + "down " * 4 + "enter enter").see(whole(".it"))
+    d.quit()
+    for f, said in ("p.it", whole(".it")), ("./p.swm", whole(".swm")):
+        d = x.duet(f)
+        d.see(said)
+        d.quit()
+    d = x.duet("p.it", "p.swm")  # a pair is no half
+    if "whole song" in d.text():
+        raise Fail("two files on the command line, and it says one is a half")
+    return "^O, RECENT, the command line"
+
+
 def launch(home):
     """What the command line said about the chips holds for a song opened later."""
     x = Box(home)
@@ -358,6 +393,26 @@ def limited(home, files, said):
     x.same(was)
     asked(a.keys("^n"))
     return "every old file stands"
+
+
+def duet_it(home):
+    """XXXIV.5d: SAVE AS DUET of an .it that fails: no half of a project, the old
+    .it stands, and the song is still that .it's."""
+    x = Box(home)
+    put(x.dir, "old", OLD["it"])
+    was = tree(x.dir)
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (8192, hard))
+    a = x.duet("old.it")
+    resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+    a.keys("up f2 right 0 2")
+    for name in "", "bksp " * 3 + "n e w ":
+        a.keys(DUET_AS + " " + name + "enter").see(r"SAVE FAILED: \w+\.it: too big for this disk - nothing changed")
+        x.same(was)
+        if "[IT]" not in a.rows()[1]:
+            raise Fail(f"it is another song now: {a.rows()[1]}")
+    asked(a.keys("^n"))
+    return "its own name and another: nothing is written"
 
 
 def sheet(home):
@@ -563,6 +618,7 @@ TOP = "f12 " + "up " * 9
 MODEL = TOP + "down " * 7  # the switch of SID 1 ...
 MODEL_IT = MODEL + "left "  # ... on the page of a song with an .it, where the way down ends on PAN
 SAVE_AS, SWM_AS = TOP + "down " * 4 + "right right enter", TOP + "down " * 4 + "right right right enter"
+DUET_AS = SWM_AS  # SAVE AS DUET has that seat for a song that is one file
 EXPORT = TOP + "down " * 5 + "right enter"
 
 
@@ -909,6 +965,7 @@ CASES |= {
     "open broken swm": (broken, ".swm"),
     "open recent": (recent,),
     "open launch": (launch,),
+    "open half": (half,),
     "open drop swm": (dropped, ".it", ".swm", "DROP SWM"),
     "open drop it": (dropped, ".swm", ".it", "DROP IT"),
 }
@@ -918,6 +975,7 @@ CASES |= {
     "save limit it": (limited, OLD["it"], r"IT SAVE FAILED: old\.it: too big for this disk - nothing changed"),
     "save limit zon": (limited, OLD["zon"], r"SAVE FAILED: old\.it: too big for this disk - nothing changed"),
     "save limit duo": (limited, OLD["duo"], r"SAVE FAILED: old\.\w+: too big for this disk - nothing changed"),
+    "save duet it": (duet_it,),
     "save sheet": (sheet,),
     "save read-only": (read_only,),
     "save closed folder": (closed_folder,),

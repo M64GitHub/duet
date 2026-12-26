@@ -54,6 +54,11 @@ pub fn keyOf(p: Press, ch: *[1]u8) ?movy.input.Key {
             ch[0] = c;
             k.sequence = ch;
         },
+        .ctrl => |c| {
+            ch[0] = c;
+            k.type = .CtrlChar;
+            k.sequence = ch;
+        },
         // the keymap's own verbs: main runs them by name
         .play_here, .mute => return null,
     }
@@ -91,6 +96,8 @@ pub fn ordKey(k: anytype, orders: bool) ?ordedit.Key {
         .ShiftRight => .{ .adjust = 1 },
         .ShiftUp => .{ .adjust = 10 },
         .ShiftDown => .{ .adjust = -10 },
+        // DUPLICATE's key in the instrument lists, for the same thing here
+        .CtrlChar => if (orders and std.mem.eql(u8, k.sequence, "d")) .duplicate else null,
         .Char => blk: {
             if (k.sequence.len != 1) return null;
             const ch = k.sequence[0];
@@ -409,8 +416,8 @@ fn songLands(st: *const hud.State, f: Facts, k: movy.input.Key) bool {
     ordedit.clamp(&cur, ctx);
     const ek = ordKey(k, cur.panel == .orders) orelse return false;
     return switch (ordedit.key(&cur, ctx, ek, m.orders, &m.chan_vol, &m.chan_pan)) {
-        .pass, .moved => false,
-        .insert_order, .delete_order => true,
+        .pass, .moved, .refuse => false,
+        .insert_order, .duplicate, .delete_order => true,
         .set_order => |o| m.orders[o.idx] != o.val,
         .show_pattern => |i| m.orders[@min(i, m.orders.len - 1)] < m.patterns.len,
         .set_chan => |w| switch (w.field) {
@@ -723,7 +730,17 @@ test "XXXIV.2b: SONG, the order list and the CHANNELS" {
     b.st.rig.chips[0].model = .mos6581;
 
     const insert = [_][]const u8{ "PLAY FROM HERE", "REPEAT", "INSERT UNUSED PATTERN", "DELETE" };
-    try b.expect("ORDER 000 - PATTERN 00", &([_][]const u8{"OPEN PATTERN"} ++ insert ++ [_][]const u8{ "SKIP MARK  +++", "END MARK  ---" }));
+    const on_pattern = [_][]const u8{ "OPEN PATTERN", "PLAY FROM HERE", "REPEAT" };
+    const rest = [_][]const u8{ "INSERT UNUSED PATTERN", "DELETE", "SKIP MARK  +++", "END MARK  ---" };
+    try b.expect("ORDER 000 - PATTERN 00", &(on_pattern ++ [_][]const u8{"DUPLICATE AS NEW"} ++ rest));
+    // every unplaced pattern holds notes: 'N' has one, a copy has no room
+    for (2..254) |p| {
+        try m.materializePattern(p);
+        m.patterns[p].cells[0].note = 60;
+    }
+    try b.expect("ORDER 000 - PATTERN 00", &(on_pattern ++ rest));
+    m.patterns[77].cells[0].note = 0;
+    try b.expect("ORDER 000 - PATTERN 00", &(on_pattern ++ [_][]const u8{"DUPLICATE AS NEW"} ++ rest));
     b.st.song.order = 1; // a mark opens nothing and is not itself again
     try b.expect("ORDER 001 - +++", &(insert ++ [_][]const u8{"END MARK  ---"}));
     b.st.song.order = 3;

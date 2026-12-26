@@ -1,5 +1,5 @@
-//! THE NOTE AFTER A SAVE (XXXIV.2h), for a song that is a SID-Wizard module
-//! and nothing else. Two faces:
+//! THE NOTE AFTER A SAVE (XXXIV.2h), for a song that is one file: a SID-Wizard
+//! module, or an `.it` (XXXIV.5d). Two faces:
 //!
 //!   SAVED AS DUET     the song has become a project: its two files, and what
 //!                     each one holds
@@ -39,16 +39,24 @@ pub const Act = enum { close, save_as_duet };
 
 pub const Note = struct {
     face: enum { duet, left },
+    /// `.duet`: the project keeps an `.it`'s mixer, not a module's
+    it: bool = false,
     zon: Name = .{},
     swm: Name = .{},
-    /// `.duet`: the file the module was copied from; "" = it is that file still
+    /// `.duet`: the file the song was copied from; "" = it is that file still
     from: Name = .{},
     /// `.left`: what the file could not hold
     lost: Name = .{},
     sel: usize = 0,
 
     pub fn duet(zon: []const u8, swm: []const u8, from: []const u8) Note {
-        return .{ .face = .duet, .zon = .of(zon), .swm = .of(swm), .from = .of(from) };
+        return .{
+            .face = .duet,
+            .it = std.ascii.endsWithIgnoreCase(swm, ".it"),
+            .zon = .of(zon),
+            .swm = .of(swm),
+            .from = .of(from),
+        };
     }
 
     pub fn left(swm: []const u8, lost: []const u8) Note {
@@ -93,7 +101,7 @@ pub const Note = struct {
             .duet => {
                 const col = @min(@max(width(self.zon.str()), width(self.swm.str())) + 3, 30);
                 text(c, x, y + 2, fit(&nb, self.zon.str(), col - 2), theme.text_bright, theme.bg);
-                c.putStr(x + col, y + 2, "mixer, FX, PAN, QUALITY", theme.text, theme.bg);
+                c.putStr(x + col, y + 2, if (self.it) "mixer, FX, IT CHANNELS" else "mixer, FX, PAN, QUALITY", theme.text, theme.bg);
                 text(c, x, y + 3, fit(&nb, self.swm.str(), col - 2), theme.text_bright, theme.bg);
                 c.putStr(x + col, y + 3, "the notes and instruments", theme.text, theme.bg);
                 var at = y + 5;
@@ -172,6 +180,14 @@ test "XXXIV.2h: the words" {
         .{ .duet("b.zon", "b.sws", "a.sws"), &.{
             "b.sws   the notes", "b.sws is a copy now.", "Your a.sws stays as it was.", "^S saves both",
         }, &.{} },
+        // XXXIV.5d: an `.it`'s project keeps other things
+        .{ .duet("a.zon", "a.it", ""), &.{
+            " SAVED AS DUET ", "a.zon   mixer, FX, IT CHANNELS", "a.it    the notes and instruments", "^S saves both",
+        }, &(copy ++ [_][]const u8{ "PAN", "QUALITY" }) },
+        .{ .duet("b.zon", "b.it", "a.it"), &.{ "b.it is a copy now.", "Your a.it stays as it was." }, &.{} },
+        .{ .left("a.it", "MIXER and FX, IT CHANNELS, EXPORT settings"), &.{
+            " SAVED a.it ", "NOT in the file: MIXER and FX, IT CHANNELS, EXPORT settings   │", "  SAVE AS DUET  ",
+        }, &copy },
         .{ .left("a.swm", ALL), &.{
             " SAVED a.swm ", "NOT in the file: " ++ ALL ++ "   │", "SAVE AS DUET keeps all of it.", "  OK  ", "  SAVE AS DUET  ",
         }, &copy },

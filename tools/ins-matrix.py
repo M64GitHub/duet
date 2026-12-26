@@ -13,7 +13,7 @@ So this is a keypress battery. For every session shape DUET can be in,
 it opens the real dialogs with the real keys and reads the real receipt
 back off the screen:
 
-    python3 tools/ins-matrix.py      every case (51)
+    python3 tools/ins-matrix.py      every case (57)
     tools/ins-matrix.py --only swm   just the rows whose name matches
     tools/ins-matrix.py --jobs 1     serially, when a failure needs watching
     tools/ins-matrix.py -v           print the status line of every case
@@ -181,6 +181,22 @@ IMPORT = ["^p", "import", "enter"]
 G_IMP_SWM = IMPORT + ["chord", "enter", "enter"]
 G_IMP_IT = IMPORT + ["autovib", "enter", "enter"]
 
+# XXXIV.5d THE NUMBER IN HAND. In a song whose cells name I## a look at the
+# P## list, or a sample that comes in, changes nothing: a note typed after it
+# (B-4, which neither song has) gets the I## from before. The SOUNDS switch
+# and its seed put the I## in hand that plays the sample from before.
+INS_SONG = os.path.join(CORPUS, "inst", "notemap-split.it")
+SMP_SONG = os.path.join(ROOT, "gallery", "duet", "acid-demo.it")
+TYPE = ["f2", "end", "cright", "m"]
+HAND = [
+    ("look", INS_SONG, ["f4", "f4", "down"], "01"),
+    ("import-it", INS_SONG, ["f4"] + G_IMP_IT + ["esc"], "01"),
+    ("load-wav", INS_SONG, ["f4"] + G_LOAD_WAV, "01"),
+    ("duplicate", INS_SONG, ["f4", "f4", "^d", "enter", "esc"], "01"),
+    ("step", INS_SONG, ["f4", "f4", "down", "f2", "'"], "02"),  # ' steps the I##, not the P##
+    ("sounds", SMP_SONG, ["f4", "down", "down", "f12"] + ["up"] * 9 + ["right", "enter", "enter"], "03"),
+]
+
 REFUSAL = re.compile(r"REFUSED|bank full|pool full|no more|holds an instrument")
 
 
@@ -266,6 +282,9 @@ def cases():
             # the road must refuse with a sentence, never half-open
             add("bounce-refuse", ["f2", "^b"],
                 re.compile(r"BOUNCE: no IT clock"))
+    for tag, song, keys, num in HAND:
+        out.append(dict(name=f"hand/{tag}", sess=dict(args=[song]), keys=keys + TYPE,
+                        want=re.compile(r"B-4 " + num + r"(?s:.*) I" + num + r" ---"), refusal=True))
     return out
 
 

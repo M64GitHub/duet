@@ -91,9 +91,9 @@ pub const Wid = enum(u8) {
     /// split out so each lives on its activity's row (m64's three-row
     /// ruling, session 37).
     save_swm_as,
-    /// SAVE AS DUET (XXXIV.2h): a project around a lone module, so that its
-    /// mixer has a home. It has the seat of `save_swm_as`, which a lone
-    /// module needs only once it is in a project.
+    /// SAVE AS DUET (XXXIV.2h, 5d): a project around a lone module or a lone
+    /// `.it`, so that its mixer has a home. It has the seat of `save_swm_as`,
+    /// which a module needs only once it is in a project.
     save_as_duet,
     /// How many PCM columns are live. Purely a view/play number: the
     /// module is 64 wide either way, so lowering it PARKS columns.
@@ -254,6 +254,13 @@ fn hasSaveSwmAs(st: *const hud.State) bool {
     return st.swm != null and (st.module != null or st.project != null);
 }
 
+/// A song that is one file and nothing else can get a project around it: a
+/// module, or an `.it` (a chip or a synth switched on makes a duet of that,
+/// and then SAVE writes the project).
+fn hasSaveAsDuet(st: *const hud.State) bool {
+    return !hasSaveSwmAs(st) and (st.swm != null or st.fileMode() == .it);
+}
+
 /// Which cockpit widgets have nothing on screen right now, as a mask over
 /// the form's widget indices. A PARKED chip's row prints its parked-cell count
 /// where the PAN switch would be, so the switch is not there to focus —
@@ -276,7 +283,7 @@ pub fn hiddenMask(st: *const hud.State) u64 {
         // session shape exists (m64's three-row ruling)
         if (w.id == @intFromEnum(Wid.save_swm_as) and !hasSaveSwmAs(st))
             m |= @as(u64, 1) << @intCast(i);
-        if (w.id == @intFromEnum(Wid.save_as_duet) and hasSaveSwmAs(st))
+        if (w.id == @intFromEnum(Wid.save_as_duet) and !hasSaveAsDuet(st))
             m |= @as(u64, 1) << @intCast(i);
         if (w.id == @intFromEnum(Wid.export_swm) and
             !(st.module != null and st.sidChanCount() > 0))
@@ -378,6 +385,8 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.recent), .kind = .button, .row = 4, .col = 0 },
     .{ .id = @intFromEnum(Wid.save), .kind = .button, .row = 4, .col = 2 },
     .{ .id = @intFromEnum(Wid.save_as), .kind = .button, .row = 4, .col = 3 },
+    // one seat, two shapes: a lone `.it`, or a co-play
+    .{ .id = @intFromEnum(Wid.save_as_duet), .kind = .button, .row = 4, .col = 4 },
     .{ .id = @intFromEnum(Wid.save_swm_as), .kind = .button, .row = 4, .col = 4 },
     .{ .id = @intFromEnum(Wid.export_wav), .kind = .button, .row = 5, .col = 0 },
     .{ .id = @intFromEnum(Wid.export_swm), .kind = .button, .row = 5, .col = 2 },
@@ -1220,7 +1229,7 @@ fn drawVerbs(c: *TextCanvas, st: *const hud.State, L: Layout, fw: ?Wid) void {
     widgets.button(c, VAL_X + 30, L.verbs + 1, "SAVE AS", fw == .save_as);
     if (hasSaveSwmAs(st))
         widgets.button(c, VAL_X + 45, L.verbs + 1, "SAVE SWM AS", fw == .save_swm_as)
-    else if (st.swm != null)
+    else if (hasSaveAsDuet(st))
         widgets.button(c, VAL_X + 45, L.verbs + 1, "SAVE AS DUET", fw == .save_as_duet);
     widgets.button(c, VAL_X, L.verbs + 2, "EXPORT WAV", fw == .export_wav);
     if (st.module != null and st.sidChanCount() > 0) {
@@ -1559,7 +1568,12 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
                 std.fmt.bufPrint(buf, "SAVE AS: a new {s} file", .{sessSwExt(st)}) catch null,
             .zon, .co => "SAVE AS: a new .zon project (and the .it song beside it)",
         },
-        .save_as_duet => if (st.win_w >= 96)
+        .save_as_duet => if (st.swm == null)
+            (if (st.win_w >= 96)
+                "SAVE AS DUET: a .zon project around this song - it keeps mixer, FX, IT CHANNELS, and takes DUST and DUSK"
+            else
+                "SAVE AS DUET: a .zon around this song - mixer, FX, DUST and DUSK")
+        else if (st.win_w >= 96)
             "SAVE AS DUET: a .zon project around this module - it keeps the mixer, FX, PAN and QUALITY"
         else
             "SAVE AS DUET: a .zon around this module - it keeps mixer, FX, PAN, QUALITY",
@@ -1963,6 +1977,40 @@ test "XXXIII: RECENT scrolls to the list, and only listed rows are focusable" {
     try tst.expect(L.last - st.proj_scroll <= 24 - BELOW); // ... the whole list
     scrollToRecent(&st, 200); // a page that fits does not move
     try tst.expectEqual(@as(usize, 0), st.proj_scroll);
+}
+
+test "SAVE AS DUET has the seat under + CO-PLAY for a song that is one file, and nobody else" {
+    const shown = struct {
+        fn f(st: *hud.State, id: Wid) bool {
+            for (st.proj_form.widgets, 0..) |w, i| if (w.id == @intFromEnum(id))
+                return hiddenMask(st) >> @intCast(i) & 1 == 0;
+            return false;
+        }
+    }.f;
+    const m = try duet.it.format.Module.createEmpty(tst.allocator, "a");
+    defer m.deinit();
+    const sm = try duet.sid.swmod.createTemplate(tst.allocator, 1);
+    defer sm.deinit();
+    const Say = struct { it: bool, swm: bool, zon: bool = false, chip: bool = false, dusk: bool = false, duet: bool, sw: bool };
+    for ([_]Say{
+        .{ .it = true, .swm = false, .duet = true, .sw = false }, // a lone .it (XXXIV.5d)
+        .{ .it = false, .swm = true, .duet = true, .sw = false }, // a lone module
+        .{ .it = true, .swm = false, .zon = true, .duet = false, .sw = false }, // it has become one
+        .{ .it = true, .swm = false, .chip = true, .duet = false, .sw = false }, // SAVE writes the project
+        .{ .it = true, .swm = false, .dusk = true, .duet = false, .sw = false },
+        .{ .it = true, .swm = true, .duet = false, .sw = true },
+        .{ .it = false, .swm = true, .zon = true, .duet = false, .sw = true },
+    }) |say| {
+        var st = hud.State{};
+        st.module = if (say.it) m else null;
+        st.swm = if (say.swm) sm else null;
+        st.project = if (say.zon) "a" else null;
+        if (say.chip) try st.rig.setModel(0, .mos8580);
+        if (say.dusk) try st.rig.setDusk(0, true);
+        st.proj_form = .{ .widgets = if (say.it) &FORM_WIDGETS else &FORM_WIDGETS_SWM };
+        try tst.expectEqual(say.duet, shown(&st, .save_as_duet));
+        try tst.expectEqual(say.sw, shown(&st, .save_swm_as));
+    }
 }
 
 // XXXIII: the save row is a GRID with the rows around it — RECENT under
