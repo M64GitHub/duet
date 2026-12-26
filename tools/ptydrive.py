@@ -142,8 +142,13 @@ def repeatform(seq):
     fields[1] = fields[1].split(":")[0] + ":2"
     return E + "[" + ";".join(fields) + final
 
-def keybytes(k):
-    """A key name, a ^letter ctrl chord, an alt+x chord, or literal text."""
+def keybytes(k, kitty=False):
+    """A key name, a ^letter ctrl chord, an alt+x chord, or literal text.
+
+    `kitty`: this session said it speaks the protocol. There ESC is `CSI 27 u`,
+    and a bare 0x1b is half a sequence that movy waits half a second for (s187)."""
+    if kitty and k == "esc":
+        return b"\x1b[27u"
     if k in KEYS:
         return KEYS[k].encode()
     if len(k) == 2 and k[0] == "^" and k[1].isalpha():
@@ -221,10 +226,11 @@ def run(args, keys, settle=1.5, per=0.35, cwd=None, env=None, kitty=False):
         os.environ.update(TERM="xterm-256color", LINES=str(ROWS), COLUMNS=str(COLS))
         if env:
             os.environ.update(env)
+        # the size BEFORE the start: a parent that sets it can come late (s187, 0x0)
+        fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
         os.chdir(cwd or ROOT)
         os.execv(BIN, [BIN] + args)
         os._exit(1)
-    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
     buf = []
     # ONE decoder for the whole stream: a glyph (the grid's `·`, the
     # pixel layer's `▄`) whose bytes straddle two reads decodes whole,
@@ -259,7 +265,7 @@ def run(args, keys, settle=1.5, per=0.35, cwd=None, env=None, kitty=False):
     while time.time() < late and not FRAME.search("".join(buf)):
         pump(0.05)
     for k in keys:
-        os.write(fd, keybytes(k))
+        os.write(fd, keybytes(k, kitty))
         pump(per)
     pump(0.4)
     data = "".join(buf)

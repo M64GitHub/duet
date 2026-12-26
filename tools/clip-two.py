@@ -48,9 +48,10 @@ class Duet:
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.environ.update(TERM="xterm-256color", LINES=str(ROWS), COLUMNS=str(COLS), HOME=home)
+            # the size BEFORE the start: a parent that sets it can come late (s187, 0x0)
+            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
             os.chdir(cwd)
             os.execv(pd.BIN, [pd.BIN, *args])
-        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
         self.dec = pd.codecs.getincrementaldecoder("utf-8")("replace")
         self.answered = False
         Duet.live.append(self)
@@ -101,7 +102,7 @@ class Duet:
 
     def keys(self, script):
         for k in script.split():
-            os.write(self.fd, pd.keybytes(k))
+            os.write(self.fd, pd.keybytes(k, self.answered))
             self.pump(self.per)
         return self
 

@@ -35,9 +35,10 @@ def once(_):
     pid, fd = pty.fork()
     if pid == 0:
         os.environ.update(TERM="xterm-256color", LINES=str(ROWS), COLUMNS=str(COLS), HOME=home)
+        # the size BEFORE the start: a parent that sets it can come late (s187, 0x0)
+        fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
         os.chdir(pd.ROOT)
         os.execv(pd.BIN, [pd.BIN, "--page", "ins", "gallery/swm/clear-sky.swm"])
-    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
     seen = ""
     dec, buf = codecs.getincrementaldecoder("utf-8")("replace"), []
 

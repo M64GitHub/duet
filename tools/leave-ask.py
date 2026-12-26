@@ -159,7 +159,7 @@ def quits(home, way, unsaved):
 def d_keys(d, script):
     """Keys that may end the session."""
     for k in script.split():
-        os.write(d.fd, pd.keybytes(k))
+        os.write(d.fd, pd.keybytes(k, d.answered))
         try:
             d.pump(0.08)
         except Fail:
@@ -1187,7 +1187,7 @@ def other_two(home):
     only(asks(b, "a.swm").keys("y"), "SAVED a.swm")
     x.same(his)
     quiet(b, "SAVED a.swm")
-    asks(a, "a.swm").keys("n")
+    gone(asks(a, "a.swm").keys("n"), "OVERWRITE")
     return "the first asks, then the second"
 
 
@@ -1219,20 +1219,20 @@ def other_follows(home):
     by_other(x, "a.swm")  # the file it came from is no longer the song's
     quiet(d, "SAVED c.swm")
     by_other(x, "c.swm")
-    asks(d, "c.swm").keys("n")
+    gone(asks(d, "c.swm").keys("n"), "OVERWRITE")
     nl.open_(d, "b.swm")
     quiet(d, "SAVED b.swm")
     nl.open_(d, "a.swm")  # read again, as the other program left it
     quiet(d, "SAVED a.swm")
     by_other(x, "a.swm")
-    asks(d, "a.swm").keys("n")
+    gone(asks(d, "a.swm").keys("n"), "OVERWRITE")
     d.keys("^n").see(r"NEW SONG")
     d.keys("^s")
     up(d, "SAVE PROJECT")
     d.keys("bksp " * 8 + "n enter").see(r"SAVED n\.zon \+ n\.it")
     quiet(d, "SAVED n.zon + n.it")
     by_other(x, "n.it")
-    asks(d, "n.it").keys("n")
+    gone(asks(d, "n.it").keys("n"), "OVERWRITE")
     d.quit()
     nl.put(x.dir, "s", nl.OLD["it"])  # an .it under another name
     d = x.duet("s.it")
@@ -1241,7 +1241,7 @@ def other_follows(home):
     by_other(x, "s.it")
     quiet(d, "SAVED t.it")
     by_other(x, "t.it")
-    asks(d, "t.it").keys("n")
+    gone(asks(d, "t.it").keys("n"), "OVERWRITE")
     return "SAVE AS, ^O, ^O back, NEW, a first save, an .it"
 
 
@@ -1258,7 +1258,7 @@ def other_pair(home):
         by_other(x, "a" + second)  # not the session's any more
         quiet(d, f"SAVED a{first}")
         by_other(x, "a" + first)
-        asks(d, "a" + first).keys("n")
+        gone(asks(d, "a" + first).keys("n"), "OVERWRITE")
         # ... and the pair as a project: the module moves beside it
         d.keys(TOP + "right " * 4 + "enter").see(r"CO-PLAY: pick")
         d.keys("a enter").see(r"CO-PLAY: a\S+ added")
