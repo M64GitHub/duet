@@ -8,10 +8,12 @@
 //!                                                          is not this song's, or that
 //!                                                          something else has changed:
 //!                                                          then one line says so
+//!   WRITE INTO tune.it?       WRITE INTO IT /              SAVE AS DUET, the first time
+//!                             ANOTHER NAME / CANCEL        it changes the file he opened
 //!
-//! It opens on the answer that keeps everything, and ESC is that answer.
-//! `Y` and `N` answer the YES / NO ones; UNSAVED CHANGES has no letters, so
-//! that a stray key throws nothing away.
+//! It opens on the answer that keeps everything, and ESC is that answer (over
+//! three answers ESC is CANCEL). `Y` and `N` answer the YES / NO ones; one with
+//! three answers has no letters, so that a stray key throws nothing away.
 //!
 //! What an answer DOES is main.zig's (`goOn`); this file is the asking.
 
@@ -33,24 +35,30 @@ pub const Next = union(enum) {
     drop, // one half of a co-play
     save, // ^S
     save_as: []const u8, // the save dialog's pick: NO is back in the dialog
+    save_into: []const u8, // ... and it is the file he opened (XXXV.2)
 
     pub fn dupe(self: Next, gpa: std.mem.Allocator) !Next {
         return switch (self) {
             .open => |p| .{ .open = try gpa.dupe(u8, p) },
             .save_as => |p| .{ .save_as = try gpa.dupe(u8, p) },
+            .save_into => |p| .{ .save_into = try gpa.dupe(u8, p) },
             else => self,
         };
     }
 
     pub fn free(self: Next, gpa: std.mem.Allocator) void {
         switch (self) {
-            .open, .save_as => |p| gpa.free(p),
+            .open, .save_as, .save_into => |p| gpa.free(p),
             else => {},
         }
     }
 };
 
-pub const Answer = enum { yes, save, no };
+/// `other` = ANOTHER NAME.
+pub const Answer = enum { yes, save, other, no };
+
+/// Why WRITE INTO IT is asked.
+pub const INTO_WHY = "You opened this file, and the save would change it.";
 
 pub const Question = struct {
     next: Next,
@@ -75,7 +83,7 @@ pub const Question = struct {
             .unsaved = unsaved,
             .name = its_name,
             .why = try gpa.dupe(u8, why),
-            .sel = if (unsaved) 2 else 1,
+            .sel = if (unsaved) 2 else 1, // (ANOTHER NAME keeps his file as well)
             // the key that asked is text as well, but only its own frame's keys
             // can have come with it
             .typed_at = frame -| 1,
@@ -89,7 +97,14 @@ pub const Question = struct {
     }
 
     fn labels(self: *const Question) []const []const u8 {
+        if (self.next == .save_into) return &.{ "WRITE INTO IT", "ANOTHER NAME", "CANCEL" };
         return if (self.unsaved) &.{ "SAVE", "DON'T SAVE", "CANCEL" } else &.{ "YES", "NO" };
+    }
+
+    /// The answers behind the labels.
+    fn answers(self: *const Question) []const Answer {
+        if (self.next == .save_into) return &.{ .yes, .other, .no };
+        return if (self.unsaved) &.{ .save, .yes, .no } else &.{ .yes, .no };
     }
 
     pub fn key(self: *Question, k: widgets.FormKey, frame: u64) ?Answer {
@@ -97,10 +112,8 @@ pub const Question = struct {
             .left => self.sel -|= 1,
             .right => self.sel = @min(self.sel + 1, self.labels().len - 1),
             .esc => return .no,
-            .enter => self.typed(if (self.sel == self.labels().len - 1)
-                .no
-            else if (self.unsaved and self.sel == 0) .save else .yes, frame),
-            .char => |c| self.typed(if (self.unsaved) null else switch (c) {
+            .enter => self.typed(self.answers()[self.sel], frame),
+            .char => |c| self.typed(if (self.labels().len > 2) null else switch (c) {
                 'y', 'Y' => .yes,
                 'n', 'N' => .no,
                 else => null,
@@ -139,13 +152,15 @@ pub const Question = struct {
         return switch (self.next) {
             .drop => std.fmt.bufPrint(buf, " DROP {s}? ", .{nm}) catch " DROP? ",
             .save, .save_as => std.fmt.bufPrint(buf, " OVERWRITE {s}? ", .{nm}) catch " OVERWRITE? ",
+            .save_into => std.fmt.bufPrint(buf, " WRITE INTO {s}? ", .{nm}) catch " WRITE INTO IT? ",
             else => " REALLY QUIT? ",
         };
     }
 
     pub fn rect(self: *const Question, cw: usize, ch: usize) Rect {
         var tb: [256]u8 = undefined;
-        const w: usize = if (self.unsaved) 54 else @max(40, width(self.titleOf(&tb)) + 6, width(self.why) + 8);
+        const least: usize = if (self.labels().len > 2) 54 else 40;
+        const w: usize = if (self.unsaved) least else @max(least, width(self.titleOf(&tb)) + 6, width(self.why) + 8);
         const h: usize = if (self.unsaved) 9 else if (self.why.len > 0) 8 else 7;
         return .{ .x0 = (cw -| w) / 2, .y0 = (ch -| h) / 2, .w = w, .h = h };
     }
@@ -177,7 +192,7 @@ pub const Question = struct {
             c.putStr(x + 2, y, l, fg, bg);
             x += l.len + 7;
         }
-        const hint = if (self.unsaved) " LT/RT  ENTER  ESC cancels " else " LT/RT  ENTER  Y N  ESC = NO ";
+        const hint = if (self.labels().len > 2) " LT/RT  ENTER  ESC cancels " else " LT/RT  ENTER  Y N  ESC = NO ";
         c.putStr(r.x0 + r.w - hint.len - 3, r.y0 + r.h - 1, hint, theme.text_dim, theme.header_bg);
     }
 
@@ -295,6 +310,27 @@ test "XXXIV.2d2: Y and N answer a YES / NO, no letter answers UNSAVED CHANGES" {
     }
 }
 
+test "XXXV.2: WRITE INTO IT opens on ANOTHER NAME, ESC cancels, no letter answers" {
+    var q = try Question.init(t.allocator, .{ .save_into = "/x/tune.zon" }, false, "tune.it", INTO_WHY, 100);
+    defer q.deinit(t.allocator);
+    try t.expectEqual(.other, press(&q, .enter, 200).?);
+    try t.expectEqual(.no, q.key(.esc, 210).?);
+    _ = q.key(.right, 220);
+    try t.expectEqual(.no, press(&q, .enter, 230).?);
+    for (0..3) |_| _ = q.key(.left, 240);
+    try t.expectEqual(.yes, press(&q, .enter, 250).?);
+    for (0x20..0x7f) |c| try t.expectEqual(null, press(&q, .{ .char = @intCast(c) }, 300 + 10 * c));
+
+    var c = try TextCanvas.init(t.allocator, 80, 24);
+    defer c.deinit();
+    q.draw(&c);
+    const shown = try c.dumpAlloc(t.allocator);
+    defer t.allocator.free(shown);
+    var at: usize = 0;
+    for ([_][]const u8{ " WRITE INTO tune.it? ", INTO_WHY, "WRITE INTO IT", "ANOTHER NAME", "CANCEL", "ESC cancels" }) |want|
+        at = std.mem.indexOfPos(u8, shown, at, want) orelse return error.TestExpectedEqual;
+}
+
 test "XXXIV.2d2: a paste answers nothing" {
     for ([_]bool{ false, true }) |unsaved| {
         var q = try ask(.quit, unsaved, "a.it");
@@ -326,7 +362,7 @@ test "XXXIV.2d2: it fits 80x24, whatever the file is called" {
     defer c.deinit();
     const long = "m\u{fc}ller " ** 30 ++ "end.swm";
     const names = [_][]const u8{ "60minuteman.swm", "SWM", "", long, "\xff\xfe.it", "\u{e4}" ** 60 };
-    for ([_]Next{ .quit, .new, .new_it, .{ .new_sw = 4 }, .{ .open = "/a/" ++ long }, .drop, .save, .{ .save_as = "/a/" ++ long } }) |next| {
+    for ([_]Next{ .quit, .new, .new_it, .{ .new_sw = 4 }, .{ .open = "/a/" ++ long }, .drop, .save, .{ .save_as = "/a/" ++ long }, .{ .save_into = "/a/" ++ long } }) |next| {
         for (names) |name| for ([_]bool{ false, true }) |unsaved| {
             var q = try ask(next, unsaved, name);
             defer q.deinit(t.allocator);

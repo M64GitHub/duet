@@ -25,6 +25,11 @@
 //!   the OCT chip and in the hint. In SAVE mode the query line IS the
 //!   filename, so there SPACE stays a character — and with no audition
 //!   there, Shift+Up/Down do nothing either.
+//! - A SAVE HAS ITS CURSOR ON THE NAME (XXXV.2): ENTER saves it, whatever
+//!   the list shows. DOWN steps into the list, where ENTER opens a folder;
+//!   typing, or UP on the first row, is back on the name. A name that DUET
+//!   made up is a suggestion, and the first letter replaces it. A held
+//!   Backspace stops at the empty name
 //! - the picked file's directory is remembered per context in the user
 //!   config, so each dialog kind reopens where it left off
 //! - THE FILE MODE NARROWS THE LISTING (m64, s46): a dialog does not
@@ -62,6 +67,25 @@ const Entry = struct {
 const QUERY_MAX = 40;
 const NAME_MAX = 255;
 
+/// A terminal without key releases sends a held key as many keys: what comes
+/// this many frames after the one before it is still the same press.
+const HELD = 8;
+
+/// The name a save dialog opens with (XXXV.2).
+pub const Name = union(enum) {
+    /// somebody chose it: a file's, an instrument's
+    own: []const u8,
+    /// DUET made it up: a suggestion, and the first letter replaces it
+    made: []const u8,
+
+    pub const UNTITLED: Name = .{ .made = "untitled" };
+
+    /// The name of the file at `path`; a song without one is "untitled".
+    pub fn ofFile(path: ?[]const u8) Name {
+        return if (path) |p| .{ .own = std.fs.path.stem(p) } else UNTITLED;
+    }
+};
+
 pub const FileDialog = struct {
     gpa: std.mem.Allocator,
     open: bool = false,
@@ -97,8 +121,16 @@ pub const FileDialog = struct {
     // ENTER saves dir/<name>.zon (+ what goes beside it: `files`), an
     // existing one arms a second-ENTER overwrite confirm. Digit
     // favorite-jumps are disabled (names may start with digits);
-    // ENTER on a listed file adopts its stem as the name.
+    // with no name yet, ENTER on a listed file adopts its stem.
     save_mode: bool = false,
+    /// The name is a suggestion still (`Name.made`): BKSP or an arrow keeps it
+    /// for editing.
+    suggested: bool = false,
+    /// The cursor was moved into the list, and ENTER opens the folder it is on.
+    /// Until then ENTER is the name's, whatever folder the name matches.
+    in_list: bool = false,
+    /// The frame of the last BKSP.
+    bksp_at: ?u64 = null,
     overwrite_armed: bool = false,
     /// What that ENTER will write over, by name.
     warn_buf: [96]u8 = undefined,
@@ -175,7 +207,8 @@ pub const FileDialog = struct {
         self.whole = false;
         self.lone = false;
         self.own_module = null;
-        self.query_len = 0;
+        self.bksp_at = null;
+        self.noName();
         self.setDir(dir_path);
         self.rescan(null);
     }
@@ -193,7 +226,7 @@ pub const FileDialog = struct {
         ctx: Context,
         mode: hud.FileMode,
         cfg: *const config.Config,
-        default_name: []const u8,
+        name: Name,
         swm_ext: ?[]const u8,
     ) void {
         // a SAVE never narrows (`exts()` short-circuits on save_mode),
@@ -206,12 +239,38 @@ pub const FileDialog = struct {
         // narrowing (s46) applies only to LOADS — so the listing has to
         // be taken again now that this dialog knows it is a save
         self.rescan(null);
-        var n = @min(default_name.len, QUERY_MAX);
+        self.fill(name, "");
+    }
+
+    /// `name` and `tail` into the name line, cut where the name does not fit.
+    fn fill(self: *FileDialog, name: Name, tail: []const u8) void {
+        const text = switch (name) {
+            inline else => |t| t,
+        };
+        const room = QUERY_MAX - tail.len;
+        var n = @min(text.len, room);
         // cut between two characters: half of one is no name for a file
-        while (n > 0 and n < default_name.len and default_name[n] & 0xC0 == 0x80) n -= 1;
-        @memcpy(self.query_buf[0..n], default_name[0..n]);
-        self.query_len = n;
+        while (n > 0 and n < text.len and text[n] & 0xC0 == 0x80) n -= 1;
+        std.mem.copyForwards(u8, self.query_buf[0..n], text[0..n]);
+        @memcpy(self.query_buf[n..][0..tail.len], tail);
+        self.query_len = n + tail.len;
+        self.suggested = name == .made;
         self.refilter();
+    }
+
+    /// ANOTHER NAME: the one that stands here, with `tail` behind it, as a
+    /// suggestion.
+    pub fn offerTail(self: *FileDialog, tail: []const u8) void {
+        const q = self.query();
+        const ext = self.saveExt();
+        const stem = if (std.ascii.endsWithIgnoreCase(q, ext)) q[0 .. q.len - ext.len] else q;
+        self.overwrite_armed = false;
+        self.fill(.{ .made = stem }, tail);
+    }
+
+    fn noName(self: *FileDialog) void {
+        self.query_len = 0;
+        self.suggested = false;
     }
 
     /// SAVE AS DUET: the project around a lone module or `.it`, which lives in
@@ -220,11 +279,11 @@ pub const FileDialog = struct {
         self: *FileDialog,
         mode: hud.FileMode,
         cfg: *const config.Config,
-        default_name: []const u8,
+        name: Name,
         swm_ext: []const u8,
         own_module: ?[]const u8,
     ) void {
-        self.openForSave(.project, mode, cfg, default_name, swm_ext);
+        self.openForSave(.project, mode, cfg, name, swm_ext);
         self.lone = true;
         self.own_module = own_module;
     }
@@ -236,7 +295,7 @@ pub const FileDialog = struct {
         self: *FileDialog,
         ctx: Context,
         mode: hud.FileMode,
-        default_name: []const u8,
+        name: Name,
         dir_path: []const u8,
     ) void {
         self.openAt(ctx, mode, .{}, dir_path);
@@ -244,10 +303,7 @@ pub const FileDialog = struct {
         self.with_module = false;
         self.save_mode = true;
         self.rescan(null); // openAt listed as a LOAD (see openForSave)
-        const n = @min(default_name.len, QUERY_MAX);
-        @memcpy(self.query_buf[0..n], default_name[0..n]);
-        self.query_len = n;
-        self.refilter();
+        self.fill(name, "");
     }
 
     /// The suffix a save in this context appends. Pure, so the rule can
@@ -484,6 +540,7 @@ pub const FileDialog = struct {
     /// Rebuild matches[] from the query: everything (query empty) or
     /// fuzzy-ranked hits, best first; stable by list order on ties.
     fn refilter(self: *FileDialog) void {
+        self.in_list = false; // another list: nobody has moved in it yet
         self.matches.clearRetainingCapacity();
         const q = self.query();
         for (self.entries.items, 0..) |e, i| {
@@ -549,7 +606,7 @@ pub const FileDialog = struct {
         else
             std.fmt.bufPrint(&buf, "{s}/{s}", .{ self.dir(), name }) catch return;
         self.setDir(joined);
-        self.query_len = 0;
+        self.noName();
         self.rescan(null);
     }
 
@@ -560,7 +617,7 @@ pub const FileDialog = struct {
         @memcpy(from_buf[0..n], base[0..n]);
         const up = std.fs.path.dirname(self.dir()) orelse return;
         self.setDir(if (up.len == 0) "/" else up);
-        self.query_len = 0;
+        self.noName();
         self.rescan(from_buf[0..n]);
     }
 
@@ -571,7 +628,7 @@ pub const FileDialog = struct {
             return;
         };
         self.setDir(fav);
-        self.query_len = 0;
+        self.noName();
         self.rescan(null);
         st.setStatus(std.fmt.bufPrint(&buf, "FAV {d}", .{slot + 1}) catch "FAV");
     }
@@ -597,6 +654,14 @@ pub const FileDialog = struct {
         // second ENTER (checked below via was_armed)
         const was_armed = self.overwrite_armed;
         self.overwrite_armed = false;
+
+        if (self.save_mode) switch (k.type) {
+            .Up, .Down, .PageUp, .PageDown, .Home, .End, .Left, .Right => {
+                self.suggested = false; // an arrow keeps the name for editing
+                if (self.intoList(k.type)) return .none;
+            },
+            else => {},
+        };
 
         switch (k.type) {
             .Escape => {
@@ -634,16 +699,20 @@ pub const FileDialog = struct {
                 }) catch "OCTAVE");
             },
             .Backspace => {
+                const held = k.event == .Repeat or (!st.kitty and
+                    if (self.bksp_at) |at| st.frame_no -| at <= HELD else false);
+                self.bksp_at = st.frame_no;
+                self.suggested = false;
                 if (self.query_len > 0) {
                     self.query_len -= 1;
                     self.refilter();
-                } else self.parent();
+                } else if (!(self.save_mode and held)) self.parent();
             },
             .Left => {
                 if (self.query_len == 0) self.parent();
             },
             .Right => {
-                if (self.query_len == 0) {
+                if (self.query_len == 0 and (self.in_list or !self.save_mode)) {
                     if (self.selected()) |e| {
                         if (e.is_dir and !std.mem.eql(u8, e.name, ".."))
                             self.descend(e.name);
@@ -651,7 +720,10 @@ pub const FileDialog = struct {
                 }
             },
             .Enter => {
-                if (self.save_mode) return self.saveEnter(cfg, was_armed);
+                if (self.save_mode) {
+                    if (self.query_len == 0 and !self.in_list) st.setStatus("SAVE: type a name first");
+                    return self.saveEnter(cfg, was_armed);
+                }
                 const e = self.selected() orelse return .none;
                 if (e.is_dir) {
                     if (std.mem.eql(u8, e.name, "..")) self.parent() else self.descend(e.name);
@@ -677,7 +749,8 @@ pub const FileDialog = struct {
                     self.jumpFavorite(ch - '1', cfg, st);
                     return .none;
                 }
-                if (ch >= 32 and ch < 127 and self.query_len < QUERY_MAX) {
+                if (ch >= 32 and ch < 127 and (self.suggested or self.query_len < QUERY_MAX)) {
+                    if (self.suggested) self.noName();
                     self.query_buf[self.query_len] = ch;
                     self.query_len += 1;
                     self.refilter();
@@ -689,23 +762,40 @@ pub const FileDialog = struct {
         return .none;
     }
 
-    /// ENTER in save mode: navigate dirs, adopt a selected file's stem
-    /// into the empty name, or save dir/<name>.<ext> — the extension
+    /// SAVE: a key that moves the cursor, while it is still on the name. The
+    /// first one steps into the list, on its first row (behind a `..`) or on the
+    /// folder one has just come out of; UP on the first row steps back to the
+    /// name. True = that was all the key did.
+    fn intoList(self: *FileDialog, key: anytype) bool {
+        if (key == .Left or key == .Right or self.matches.items.len == 0) return false;
+        if (self.in_list) {
+            if (key != .Up or self.sel > 0 or self.query_len == 0) return false;
+            self.in_list = false;
+            return true;
+        }
+        if (key == .Up and self.query_len > 0) return true; // nothing above the name
+        self.in_list = true;
+        if (key == .Down) {
+            if (std.mem.eql(u8, self.selected().?.name, "..") and self.matches.items.len > 1) self.sel += 1;
+            return true;
+        }
+        return key == .Up;
+    }
+
+    /// ENTER in save mode: save dir/<name>.<ext> — the extension
     /// follows the context (.zon for projects, .swm for the SID export) —
-    /// arming a second-ENTER confirm when a file it would write exists.
+    /// arming a second-ENTER confirm when a file it would write exists. With
+    /// the cursor in the list: open the folder it is on, or adopt a file's stem
+    /// as the name when there is none yet.
     fn saveEnter(self: *FileDialog, cfg: *config.Config, was_armed: bool) Action {
-        if (self.selected()) |e| {
+        if (if (self.in_list) self.selected() else null) |e| {
             if (e.is_dir) {
                 if (std.mem.eql(u8, e.name, "..")) self.parent() else self.descend(e.name);
                 return .none;
             }
             if (self.query_len == 0) {
                 // adopt the selected file's stem as the name
-                const stem = std.fs.path.stem(e.name);
-                const n = @min(stem.len, QUERY_MAX);
-                @memcpy(self.query_buf[0..n], stem[0..n]);
-                self.query_len = n;
-                self.refilter();
+                self.fill(.{ .own = std.fs.path.stem(e.name) }, "");
                 return .none;
             }
         }
@@ -861,7 +951,12 @@ pub const FileDialog = struct {
             var hbuf: [96]u8 = undefined;
             var nb: [3]u8 = undefined;
             const note = itf.noteText(auditionNote(st), &nb);
-            const hint = if (self.save_mode)
+            const on_dir = self.in_list and if (self.selected()) |e| e.is_dir else false;
+            const hint = if (self.save_mode and on_dir)
+                " enter opens the folder  up/down  esc "
+            else if (self.save_mode and self.suggested)
+                " type another name  enter takes this one  bksp edit  esc "
+            else if (self.save_mode)
                 " type name  enter save  bksp edit  esc "
             else
                 std.fmt.bufPrint(&hbuf, " spc play {s}  enter open  bksp up  1-8 fav  esc ", .{note}) catch
@@ -901,7 +996,8 @@ pub const FileDialog = struct {
 
         // query row
         c.put(x0 + 2, y0 + 2, '\u{276F}', theme.accent, theme.bg);
-        c.putStr(x0 + 4, y0 + 2, self.query(), theme.text_bright, theme.bg);
+        // (a suggestion looks marked: what is typed takes its place)
+        c.putStr(x0 + 4, y0 + 2, self.query(), theme.text_bright, if (self.suggested) theme.mark_bg else theme.bg);
         if (st.blink_on)
             c.put(x0 + 4 + self.query_len, y0 + 2, '\u{2588}', theme.focus_bg, theme.bg);
         c.putRepeat(x0 + 1, y0 + 3, r.w - 2, '─', theme.dots, theme.bg);
@@ -927,7 +1023,8 @@ pub const FileDialog = struct {
             const mi = self.scroll + row;
             const e = self.entries.items[self.matches.items[mi]];
             const y = list_y + row;
-            const is_sel = mi == self.sel;
+            // SAVE: no bar in the list while ENTER is the name's
+            const is_sel = mi == self.sel and (self.in_list or !self.save_mode);
             const row_bg = if (is_sel) theme.playhead_bg else theme.bg;
             if (is_sel) c.putRepeat(x0 + 1, y, r.w - 2, ' ', theme.text, row_bg);
 
@@ -1023,7 +1120,7 @@ fn cwdOrRoot(buf: *[std.fs.max_path_bytes]u8) []const u8 {
 }
 
 /// $HOME becomes '~'; long paths keep their TAIL ("…/deep/inside").
-fn shortPath(path: []const u8, max: usize, buf: *[96]u8) []const u8 {
+pub fn shortPath(path: []const u8, max: usize, buf: *[96]u8) []const u8 {
     var p = path;
     var pre: []const u8 = "";
     var hbuf: [std.fs.max_path_bytes]u8 = undefined;
@@ -1290,7 +1387,7 @@ test "XXXIV.5d: SAVE AS DUET of a lone .it: the .zon and the .it, no chip file, 
     defer cfg.deinit();
     var d = FileDialog{ .gpa = std.testing.allocator };
     defer d.deinit();
-    d.openForSaveDuet(.it, &cfg, "a", ".it", own);
+    d.openForSaveDuet(.it, &cfg, .{ .own = "a" }, ".it", own);
     const Say = struct { ?[]const u8, []const u8, []const []const u8 };
     for ([_]Say{
         .{ own, "a", &.{} },
@@ -1315,14 +1412,14 @@ test "XXXIV.2h: a save dialog's name is cut between characters, and no dialog in
     defer d.deinit();
     var cfg = config.Config{ .gpa = std.testing.allocator };
     defer cfg.deinit();
-    d.openForSaveDuet(.swm, &cfg, "x" ++ "\u{fc}" ** 30, ".sws", "a.sws");
+    d.openForSaveDuet(.swm, &cfg, .{ .own = "x" ++ "\u{fc}" ** 30 }, ".sws", "a.sws");
     try std.testing.expectEqualStrings("x" ++ "\u{fc}" ** 19, d.query());
     try std.testing.expect(d.lone and d.own_module != null);
-    d.openForSave(.project, .co, &cfg, "\u{fc}" ** 20, ".sws"); // it fits, whole
+    d.openForSave(.project, .co, &cfg, .{ .own = "\u{fc}" ** 20 }, ".sws"); // it fits, whole
     try std.testing.expectEqualStrings("\u{fc}" ** 20, d.query());
     try std.testing.expect(!d.lone and d.own_module == null);
-    d.openForSaveDuet(.swm, &cfg, "a", ".sws", "a.sws");
-    d.openForSaveIn(.wav, .swm, "a", ".");
+    d.openForSaveDuet(.swm, &cfg, .{ .own = "a" }, ".sws", "a.sws");
+    d.openForSaveIn(.wav, .swm, .{ .own = "a" }, ".");
     try std.testing.expect(!d.lone and d.own_module == null);
 }
 
@@ -1344,4 +1441,175 @@ test "save: the SW family's four names ride on the dialog, not the context" {
     try std.testing.expectEqualStrings(".it", d.saveExt());
     d.ctx = .swi;
     try std.testing.expectEqualStrings(".swi", d.saveExt());
+}
+
+/// A save dialog over the folder `root`, and keys for it. ENTER on a name goes
+/// no further than the overwrite warning here: a pick writes the config.
+const Drive = struct {
+    d: FileDialog = .{ .gpa = std.testing.allocator },
+    cfg: config.Config = .{ .gpa = std.testing.allocator },
+    st: hud.State = .{ .kitty = true },
+
+    fn key(self: *Drive, k: @FieldType(movy.input.Key, "type")) !void {
+        try self.event(k, "", .Press);
+    }
+
+    fn event(self: *Drive, k: @FieldType(movy.input.Key, "type"), seq: []const u8, e: @FieldType(movy.input.Key, "event")) !void {
+        const got = self.d.handleKey(movy.input.Key{ .type = k, .sequence = seq, .event = e }, &self.cfg, &self.st);
+        try std.testing.expectEqual(Action.none, got);
+    }
+
+    fn text(self: *Drive, s: []const u8) !void {
+        for (0..s.len) |i| try self.event(.Char, s[i..][0..1], .Press);
+    }
+
+    fn is(self: *Drive, name: []const u8, suggested: bool) !void {
+        try std.testing.expectEqualStrings(name, self.d.query());
+        try std.testing.expectEqual(suggested, self.d.suggested);
+    }
+
+    /// The row the cursor is on; null = it is on the name.
+    fn on(self: *Drive, row: ?[]const u8) !void {
+        const d = &self.d;
+        try std.testing.expectEqual(row != null, d.in_list);
+        if (row) |r| try std.testing.expectEqualStrings(r, d.selected().?.name);
+    }
+
+    fn in(self: *Drive, folder: []const u8) !void {
+        try std.testing.expectEqualStrings(folder, std.fs.path.basename(self.d.dir()));
+    }
+};
+
+test "XXXV.2: a name nobody chose is a suggestion, and a name somebody chose is not" {
+    var v = Drive{};
+    defer v.cfg.deinit();
+    defer v.d.deinit();
+    const d = &v.d;
+
+    d.openForSave(.project, .zon, &v.cfg, .UNTITLED, null);
+    try v.is("untitled", true);
+    try v.text("my song");
+    try v.is("my song", false);
+
+    // BKSP and every arrow keep it: what is typed goes behind it
+    for ([_]@FieldType(movy.input.Key, "type"){ .Up, .Down, .Left, .Right, .Home, .End }) |k| {
+        d.openForSave(.project, .zon, &v.cfg, .UNTITLED, null);
+        try v.key(k);
+        try v.is("untitled", false);
+        try v.text("2");
+        try v.is("untitled2", false);
+    }
+    d.openForSave(.project, .zon, &v.cfg, .UNTITLED, null);
+    try v.key(.Backspace);
+    try v.is("untitle", false);
+
+    // a file's own name, and the next dialog after a suggestion
+    d.openForSave(.project, .zon, &v.cfg, .UNTITLED, null);
+    d.openForSave(.project, .zon, &v.cfg, .ofFile("/a/tune.zon"), null);
+    try v.is("tune", false);
+    try v.text("2");
+    try v.is("tune2", false);
+    d.openForSaveIn(.wav, .zon, .{ .made = "kick-C5" }, ".");
+    try v.is("kick-C5", true);
+
+    // ANOTHER NAME: whatever stands there and `-duet`, and it still fits
+    const Say = struct { []const u8, []const u8 };
+    for ([_]Say{
+        .{ "tune", "tune-duet" },
+        .{ "tune.zon", "tune-duet" },
+        .{ "a" ** 40, "a" ** 35 ++ "-duet" },
+        .{ "\u{fc}" ** 20, "\u{fc}" ** 17 ++ "-duet" },
+    }) |say| {
+        d.openForSaveDuet(.it, &v.cfg, .{ .own = say[0] }, ".it", null);
+        d.offerTail("-duet");
+        try v.is(say[1], true);
+    }
+    try v.text("b"); // (also where the suggestion filled the whole line)
+    try v.is("b", false);
+}
+
+test "XXXV.2: ENTER saves the name that is typed; a folder opens when the cursor is on it" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var rb: [std.fs.max_path_bytes]u8 = undefined;
+    for ([_][]const u8{ "home/songs/in", "home/songs2" }) |f| try tmp.dir.makePath(f);
+    for ([_][]const u8{ "home/song.zon", "home/zz.zon" }) |f| try tmp.dir.writeFile(.{ .sub_path = f, .data = "x" });
+    const home = try tmp.dir.realpath("home", &rb);
+    var v = Drive{};
+    defer v.cfg.deinit();
+    defer v.d.deinit();
+    const d = &v.d;
+    d.openForSaveIn(.project, .zon, .UNTITLED, home);
+
+    // `song` fits both folders, and song.zon is there: ENTER asks about that
+    try v.text("song");
+    try v.on(null);
+    try v.key(.Enter);
+    try std.testing.expect(d.overwrite_armed);
+    try v.in("home");
+    // into the list and back
+    try v.key(.Down);
+    try v.on("songs");
+    try std.testing.expect(!d.overwrite_armed);
+    try v.key(.Down);
+    try v.on("songs2");
+    try v.key(.Up);
+    try v.key(.Up);
+    try v.on(null);
+    try v.is("song", false);
+    try v.key(.Down);
+    try v.text("s"); // typing is the name's again
+    try v.on(null);
+    try v.key(.Down);
+    try v.key(.Enter);
+    try v.in("songs");
+    try v.is("", false);
+
+    // no name: ENTER opens nothing by itself, DOWN steps over the `..`
+    try v.key(.Enter);
+    try v.in("songs");
+    try v.key(.Down);
+    try v.on("in");
+    try v.key(.Up);
+    try v.on("..");
+    try v.key(.Enter);
+    try v.in("home");
+    try v.on(null);
+    try v.key(.Down); // ... on the folder it came out of
+    try v.on("songs");
+    try v.key(.End);
+    try v.on("zz.zon");
+    try v.key(.Enter); // a file gives its name
+    try v.is("zz", false);
+    try v.on(null);
+}
+
+test "XXXV.2: a held BKSP stops at the empty name, the next press goes up" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var rb: [std.fs.max_path_bytes]u8 = undefined;
+    try tmp.dir.makePath("up/here");
+    const here = try tmp.dir.realpath("up/here", &rb);
+    for ([_]bool{ true, false }) |kitty| {
+        var v = Drive{};
+        defer v.cfg.deinit();
+        defer v.d.deinit();
+        v.st.kitty = kitty;
+        v.d.openForSaveIn(.project, .zon, .{ .own = "abc" }, here);
+        for (0..20) |i| {
+            // one key a few frames after the other, where nothing says "held"
+            v.st.frame_no += if (i == 0) 100 else 5;
+            try v.event(.Backspace, "", if (kitty and i > 0) .Repeat else .Press);
+        }
+        try v.is("", false);
+        try v.in("here");
+        v.st.frame_no += 30;
+        try v.key(.Backspace);
+        try v.in("up");
+        // a terminal that says what is held needs no pause
+        v.d.openForSaveIn(.project, .zon, .{ .own = "a" }, here);
+        try v.key(.Backspace);
+        try v.key(.Backspace);
+        try v.in(if (kitty) "up" else "here");
+    }
 }

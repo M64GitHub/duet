@@ -272,6 +272,20 @@ pub fn clearSidPanMute(mod: *itf.Module, chans: []const u8) void {
     }
 }
 
+/// ... and its twin: the channel pans as a project's `.it` carries them. A live
+/// chip's columns are muted, and a PARKED one's where the IT side does not
+/// reach (`Rig.itCap`), so that a foreign tracker is silent there and does not
+/// play what their dialect happens to mean. A column the IT side does reach
+/// holds samples: with no chip on, CH53-CH64 used to come back muted, because an
+/// open takes the bit back for a live chip only (XXXV.2).
+pub fn sidPanMuted(pan: [itf.MAX_CHANNELS]u8, r: *const sidrig.Rig) [itf.MAX_CHANNELS]u8 {
+    var out = pan;
+    for (r.chips) |c| for (c.chans) |ch| {
+        if (ch < itf.MAX_CHANNELS and (c.model != null or ch >= r.itCap())) out[ch] |= 128;
+    };
+    return out;
+}
+
 /// The chip the whole document is born as where nothing says
 /// otherwise: the first LIVE chip's model, else 8580 (SW content's
 /// default). Boot: CLI > this; a mid-session open: this.
@@ -933,6 +947,49 @@ pub const Song = struct {
 // ------------------------------------------------------------------ tests
 
 const t = std.testing;
+
+test "XXXV.2: a save mutes the columns that are the SID's, and no column of samples" {
+    const pan: [itf.MAX_CHANNELS]u8 = @splat(32);
+    const muted = struct {
+        fn of(p: [itf.MAX_CHANNELS]u8, r: *const sidrig.Rig) u64 {
+            var bits: u64 = 0;
+            for (sidPanMuted(p, r), p, 0..) |out, was, ch| {
+                std.debug.assert(out & 127 == was & 127); // the pan itself stays
+                if (out & 128 != 0) bits |= @as(u64, 1) << @intCast(ch);
+            }
+            return bits;
+        }
+    }.of;
+    const home = @as(u64, 0xFFF) << 52; // CH53-CH64
+
+    // no chip on: every column is the IT side's
+    var r = sidrig.Rig.init();
+    try t.expectEqual(0, muted(pan, &r));
+    // one chip, or only a synth slot: the IT side ends below the homes, all of them
+    r.chips[0].model = .mos8580;
+    try t.expectEqual(home, muted(pan, &r));
+    r.chips[0].model = null;
+    r.dust[0].on = true;
+    try t.expectEqual(home, muted(pan, &r));
+    r.dust[0].on = false;
+    r.dusk[0].on = true;
+    try t.expectEqual(home, muted(pan, &r));
+
+    // `--sid-channels 5,6,7` binds columns the IT side reaches: the chip's while
+    // it is on, samples when it is off
+    r = sidrig.Rig.init();
+    r.chips[0].chans = .{ 4, 5, 6 };
+    r.chips[0].model = .mos8580;
+    try t.expectEqual((home & ~(@as(u64, 7) << 52)) | 0x70, muted(pan, &r));
+    r.chips[0].model = null;
+    try t.expectEqual(0, muted(pan, &r));
+
+    // a mute of his own stays, with a chip and without
+    var his = pan;
+    his[60] |= 128;
+    his[2] |= 128;
+    try t.expectEqual((@as(u64, 1) << 60) | 4, muted(his, &r));
+}
 
 test "song: a fresh document is the full S## address space, the default banks, a virgin room" {
     const gpa = t.allocator;

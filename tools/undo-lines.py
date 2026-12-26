@@ -179,7 +179,7 @@ def clear_all(home):
     kept = s.save()
     s.d.keys("^s").see(r"SAVED")
     s.d.pump(0.2)
-    s.keys("enter enter", r"CLEARED 1 unplaced").z(r"undo PATTERN 06 CLEAR ALL").y(r"redo PATTERN 06 CLEAR ALL")
+    s.keys("del del", r"CLEARED 1 unplaced").z(r"undo PATTERN 06 CLEAR ALL").y(r"redo PATTERN 06 CLEAR ALL")
     s.keys("esc + + + + + + down x")  # in the pattern the button emptied
     s.keys("+").z(NOTHING)  # not the button's step: a newer one stands on it
     s.keys("-").z(r"undo PATTERN 06 R\w\w C01  \(2 more\)", r"undo PATTERN 06 CLEAR ALL  \(1 more\)")

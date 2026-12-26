@@ -1831,7 +1831,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 var eb: [640]u8 = undefined;
                 return usageError(resaveRefusal(&eb, out_path, song, project_path, module_path, swm_path));
             }
-            // no module = write a fresh duet-template song — the
+            // no module = write an empty song, nothing placed: the
             // headless check that a from-scratch "untitled" is IT-kosher
             const m = song.module orelse try itf.Module.createEmpty(allocator, "untitled");
             defer if (song.module == null) m.deinit();
@@ -3126,6 +3126,10 @@ fn channelHasCells(m: *const itf.Module, chan: usize) bool {
 }
 
 fn openExportPopup(sess: *Session, st: *hud.State) void {
+    if (sess.song.sw_module == null and itPlacesNothing(sess)) {
+        st.setStatusImportant(EMPTY_EXPORT_MSG);
+        return;
+    }
     var est: u32 = 0;
     if (sess.song.module) |m| {
         const tl = songview.timelineOf(m, sess.song.rig.sdMask());
@@ -4436,7 +4440,7 @@ fn sheetWriteDialog(sess: *Session, st: *hud.State, dlg: *filedialog.FileDialog,
     // the DIR row names a real folder, not a relative "."
     var hb: [std.fs.max_path_bytes]u8 = undefined;
     const home = std.fs.cwd().realpath(rel, &hb) catch rel;
-    dlg.openForSaveIn(.wav, sessFileMode(sess), stem, cfg.lastDir(.wav) orelse home);
+    dlg.openForSaveIn(.wav, sessFileMode(sess), .{ .made = stem }, cfg.lastDir(.wav) orelse home);
 }
 
 /// The dialog picked a path: write it (`writeData`, the CLI's own),
@@ -11535,7 +11539,7 @@ fn openSwiSaveDialog(
     const n = @min(nm.len, stem.len);
     for (nm[0..n], 0..) |ch, j| stem[j] = std.ascii.toLower(ch);
     st.swi_save_idx = @intCast(i);
-    dlg.openForSave(.swi, sessFileMode(sess), cfg, if (n > 0) stem[0..n] else "instrument", null);
+    dlg.openForSave(.swi, sessFileMode(sess), cfg, if (n > 0) .{ .own = stem[0..n] } else .{ .made = "instrument" }, null);
 }
 
 /// Write one pool instrument out as a `.swi` file.
@@ -15954,7 +15958,7 @@ fn sessionDirty(sess: *const Session) bool {
     // swm_dirty is NOT in here: an SWM edit carries a record (the store
     // sees it), and the six that do not (the header's five fields, a new
     // subtune) set `sess.dirty` as well
-    return sess.dirty or !sess.undo.isClean();
+    return sess.dirty or sess.before_pair != null or !sess.undo.isClean();
 }
 
 /// Once a frame: end the gesture if the cursor has left it, and show
@@ -16829,12 +16833,20 @@ const Session = struct {
     /// session that arrived whole from a `.zon` — there the SID half is
     /// the guest by convention, because the IT player is the clock.
     coplay_guest: ?rescue.Guest = null,
+    /// + CO-PLAY is unsaved work (XXXV.2): the rig as it was before, until a
+    /// save holds the pair. A DROP with nothing else changed gives it back, and
+    /// the song is as it was.
+    before_pair: ?sidrig.Rig = null,
     module_path: ?[]u8 = null, // owned dupes — dialog paths are transient
     swm_path: ?[]u8 = null,
     proj_path: ?[]u8 = null, // the .zon this session saves to (F10)
     /// XXXIV.2f: the bytes in the files at those three paths, as DUET last read
     /// or wrote them. Whatever sets a path sets its mark.
     seen: seenm.Seen = .{},
+    /// ... and has a save of the `.it` or the module alone gone into its file
+    /// since it was opened? Then what he opened is not in it any more, and SAVE
+    /// AS DUET has nothing to ask about (XXXV.2).
+    wrote: struct { it: bool = false, swm: bool = false } = .{},
     /// ... and the QUALITY nobody chose for this song: a save that cannot keep
     /// another one says so (`notKept`)
     quality_was: sidrig.Quality,
@@ -16953,6 +16965,8 @@ const Session = struct {
         self.channels_was = new.rig.it_channels;
         self.told_left = false;
         self.coplay_guest = null;
+        self.before_pair = null;
+        self.wrote = .{};
         self.dirty = false;
         self.swm_dirty = false;
     }
@@ -17184,6 +17198,31 @@ const FsResolver = struct {
     }
 };
 
+/// A project does not open because a song file of it does not: which file it
+/// looks for, and where (XXXV.2). The names come first, the top row is 120 bytes.
+fn halfMissing(buf: *[400]u8, zon: []const u8, path: []const u8, err: anyerror) []const u8 {
+    var nb: [2][4 * question.Question.NAME_W]u8 = undefined;
+    const file = question.fit(&nb[0], std.fs.path.basename(path), 32);
+    const head = (if (err == error.FileNotFound)
+        std.fmt.bufPrint(buf, "OPEN FAILED: {s} plays {s}, and it is not in ", .{ question.fit(&nb[1], zon, 32), file })
+    else
+        std.fmt.bufPrint(buf, "OPEN FAILED: {s} plays {s}: {s} in ", .{ question.fit(&nb[1], zon, 32), file, readReason(err) })) catch return "OPEN FAILED";
+    var fb: [96]u8 = undefined;
+    var full: [std.fs.max_path_bytes]u8 = undefined;
+    const folder = std.fs.path.dirname(path) orelse ".";
+    const where = filedialog.shortPath(std.fs.cwd().realpath(folder, &full) catch folder, @max(24, 120 -| head.len), &fb);
+    return buf[0 .. head.len + (std.fmt.bufPrint(buf[head.len..], "{s}", .{where}) catch return head).len];
+}
+
+/// Why a file could not be read, in words (`savefile.why` has a write's).
+fn readReason(err: anyerror) []const u8 {
+    return switch (err) {
+        error.AccessDenied, error.PermissionDenied => "no permission to read it",
+        error.IsDir => "a folder has that name",
+        else => @errorName(err),
+    };
+}
+
 /// Is `err` one of the container reader's own refusals (as opposed to
 /// a song file's loader saying no)? The status line words the two
 /// differently.
@@ -17194,13 +17233,22 @@ fn isProjectError(err: anyerror) bool {
     return false;
 }
 
+/// The `.it` half of a new song: pattern 00 is in the order list, so that F5
+/// plays what was written, from the first note on (XXXV.2, m64).
+fn newModule(allocator: std.mem.Allocator) !*itf.Module {
+    return itf.Module.createSeeded(allocator, NEW_TITLE);
+}
+
+/// What a song is called until somebody names it.
+const NEW_TITLE = "untitled";
+
 /// A launch with no song gets THE DUET TEMPLATE: an untitled module
 /// with channels 05-07 reserved as SID voices 1-3 — every new song is
 /// born a duet (a typed `--sid-channels` keeps its own binding). The four
 /// songless roads — the session, `--dump-screen`, `--save-project`,
 /// `--export-swm` — take it alike.
 fn templateSong(allocator: std.mem.Allocator, song: *song_mod.Song, model: sid_eng.Model) !void {
-    song.setModule(try itf.Module.createEmpty(allocator, "untitled"));
+    song.setModule(try newModule(allocator));
     if (song.sid_chan_count == 0) song.setRig(templateRig(model));
 }
 
@@ -18436,6 +18484,7 @@ fn dropSwmHalf(allocator: std.mem.Allocator, sess: *Session) void {
     sess.swm_path = null;
     sess.seen.swm = null;
     sess.seen.chip = null;
+    sess.wrote.swm = false;
     sess.swm_dirty = false;
     sess.song.subtune = 0;
     sess.coplay_guest = null;
@@ -18457,6 +18506,7 @@ fn dropItHalf(allocator: std.mem.Allocator, sess: *Session) void {
     if (sess.module_path) |p| allocator.free(p);
     sess.module_path = null;
     sess.seen.it = null;
+    sess.wrote.it = false;
     sess.coplay_guest = null;
 }
 
@@ -18474,20 +18524,26 @@ fn dropCoplayGuest(
 ) void {
     if (sess.song.module == null or sess.song.sw_module == null) return;
     const drop_it = sess.coplay_guest == .it;
+    // the pairing is all that is unsaved, and this takes it back. (A `var`:
+    // Zig 0.15.2 makes no copy for `const before = if (..) null else
+    // sess.before_pair`, and it is null as soon as the field is.)
+    var before: ?sidrig.Rig = null;
+    if (!sess.dirty and sess.undo.isClean()) before = sess.before_pair;
     sess.eng.stop();
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
     clearGlances(sess); // half the channel map changes meaning
     sess.undo.clearAll();
     if (drop_it) dropItHalf(allocator, sess) else dropSwmHalf(allocator, sess);
+    if (before) |r| sess.song.setRig(r);
+    sess.before_pair = null;
     graphBuild(sess);
     if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
         audio_ok.* = false;
     };
     st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+    if (before == null) sess.dirty = true;
     syncStateContent(st, sess);
-    sess.dirty = true;
-    st.dirty = true;
     st.setStatus(if (drop_it)
         "DROPPED the IT half - the module plays alone again"
     else
@@ -18675,10 +18731,14 @@ fn applyOpen(
             var diag: project.Diag = .{};
             new_song = song_mod.Song.open(allocator, bytes, .zon, res.resolver(), &diag) catch |err| {
                 if (diag.full().len > 0) std.debug.print("project: {s}: {s}\n", .{ path, diag.full() });
+                if (res.err) |re| {
+                    var hb: [400]u8 = undefined;
+                    st.setStatusImportant(halfMissing(&hb, base, res.errPath(), re));
+                    toRead(st);
+                    return;
+                }
                 var nbuf: [192]u8 = undefined;
-                st.setStatus(if (res.err) |re|
-                    std.fmt.bufPrint(&nbuf, "OPEN FAILED: {s} ({})", .{ base, re }) catch "OPEN FAILED"
-                else if (diag.note().len > 0)
+                st.setStatus(if (diag.note().len > 0)
                     std.fmt.bufPrint(&nbuf, "OPEN FAILED: {s} - {s}", .{ base, diag.note() }) catch "OPEN FAILED"
                 else if (isProjectError(err))
                     std.fmt.bufPrint(&buf, "OPEN FAILED: {s} (project)", .{base}) catch "OPEN FAILED"
@@ -18717,6 +18777,8 @@ fn applyOpen(
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
     clearGlances(sess); // a new song's channels, a clean slate
+
+    if (adding) sess.before_pair = sess.song.rig;
 
     switch (kind) {
         .it => if (adding) {
@@ -18906,6 +18968,14 @@ fn poolOverCap(sess: *const Session) bool {
     return sess.song.swi_pool.count() > swexport.instCap(exportChipCount(sess.song.rig));
 }
 
+/// The `.it` of a project, as bytes: its SID columns go out pan-disabled
+/// (`sidPanMuted` says which, and why).
+fn projectIt(mem: std.mem.Allocator, song: *const song_mod.Song, m: *const itf.Module) ![]u8 {
+    var wmod = m.*; // shallow copy: chan_pan is an array (by value)
+    wmod.chan_pan = song_mod.sidPanMuted(m.chan_pan, &song.rig);
+    return itw.write(mem, &wmod);
+}
+
 /// The SAVE core: write <stem>.it + <stem>.zon side by side, and what
 /// `save` already holds with them (a co-play's module) — all of them or
 /// none (savefile.zig). The WRITTEN .it carries its SID columns pan-disabled (bit 7) so foreign
@@ -18935,18 +19005,8 @@ fn saveProjectFiles(
     zon_path: []const u8,
     it_path: []const u8,
 ) !void {
-    var wmod = m.*; // shallow copy: chan_pan is an array (by value)
-    // every chip's columns go out pan-disabled — PARKED ones too, so a
-    // chip switched off still reads as silence in a foreign tracker
-    // instead of as whatever its dialect bytes happen to mean there
-    const r = &song.rig;
-    for (r.chips) |c| {
-        for (c.chans) |ch| {
-            if (ch < itf.MAX_CHANNELS) wmod.chan_pan[ch] |= 128;
-        }
-    }
     const mem = save.mem();
-    try save.add(it_path, try itw.write(mem, &wmod));
+    try save.add(it_path, try projectIt(mem, song, m));
 
     // (XVII: the realpath dance that used to stand here — deciding
     // whether each `.swi` sat beside the `.zon` and could be written as
@@ -18967,10 +19027,21 @@ fn saveProjectFiles(
     spec.swm = swm_ref;
     // the width goes in the file only when the user moved it off
     // what the song itself would answer (IX.1)
-    spec.declare_it_channels = r.it_channels != itColsOf(m, r.itCap());
+    spec.declare_it_channels = song.rig.it_channels != itColsOf(m, song.rig.itCap());
     spec.header = if (old) |o| project.leadingComment(o) else "";
     try save.add(zon_path, try project.serialize(mem, spec));
     try save.commit();
+}
+
+/// The first save of a new song that nobody has given a title: it takes the
+/// file's name (XXXV.2). A name with more than ASCII in it is left alone, an
+/// `.it` has no letters for it. The title's 25 letters are the format's.
+fn titleFromFile(sess: *const Session, m: *itf.Module, path: []const u8) void {
+    if (sess.proj_path != null or sess.module_path != null) return;
+    if (!std.mem.eql(u8, m.name, NEW_TITLE)) return;
+    const stem = std.fs.path.stem(path);
+    for (stem) |c| if (!std.ascii.isPrint(c)) return;
+    m.name = m.arena.allocator().dupe(u8, stem[0..@min(stem.len, 25)]) catch return;
 }
 
 /// A save that failed says which file, why, and what is on disk now. False,
@@ -19080,6 +19151,7 @@ fn saveItFile(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, m: *
     save.add(path, bytes) catch |err| return saveFailed(st, "IT SAVE", &save, err);
     save.commit() catch |err| return saveFailed(st, "IT SAVE", &save, err);
     sess.seen.it = save.wrote(path);
+    sess.wrote.it = true;
     return true;
 }
 
@@ -19098,6 +19170,7 @@ fn saveSwmFile(
     addModule(&save, sess.song, sm, path, true, chip) catch |err| return saveFailed(st, "SWM SAVE", &save, err);
     save.commit() catch |err| return saveFailed(st, "SWM SAVE", &save, err);
     sawModule(sess, &save, path);
+    sess.wrote.swm = true;
     return true;
 }
 
@@ -19482,6 +19555,7 @@ fn applySave(
         if (sess.proj_path) |p| allocator.free(p);
         sess.proj_path = allocator.dupe(u8, zon_path) catch null;
         sess.dirty = false;
+        sess.before_pair = null;
         sess.undo.markSaved(); // II.4: this document is the reference now
         st.dirty = false;
         // SAVE AS DUET's seat on the PROJECT page is SAVE SWM AS's now
@@ -19531,6 +19605,8 @@ fn applySave(
         return;
     };
     defer freeSwiBank(allocator, bank);
+    const title = m.name;
+    titleFromFile(sess, m, zon_path);
     saveProjectFiles(
         &save,
         sess.song,
@@ -19547,6 +19623,7 @@ fn applySave(
         zon_path,
         it_path,
     ) catch |err| {
+        m.name = title;
         _ = saveFailed(st, "SAVE", &save, err);
         return;
     };
@@ -19564,6 +19641,7 @@ fn applySave(
     if (sess.module_path) |p| allocator.free(p);
     sess.module_path = allocator.dupe(u8, it_path) catch null;
     sess.dirty = false;
+    sess.before_pair = null; // the project holds both halves
     sess.undo.markSaved(); // II.4
     st.module_path = sess.module_path;
     st.author = sess.song.author();
@@ -20497,11 +20575,11 @@ fn saveAction(
     // a session-born song (NEW, NEW IT, NEW SWM): its first save picks the file
     const mode = sessFileMode(sess);
     if (sess.song.module == null)
-        dlg.openForSave(.swm, mode, cfg, "untitled", sessSwmExt(sess))
+        dlg.openForSave(.swm, mode, cfg, .UNTITLED, sessSwmExt(sess))
     else if (mode == .it)
-        dlg.openForSave(.module, mode, cfg, "untitled", null)
+        dlg.openForSave(.module, mode, cfg, .UNTITLED, null)
     else
-        dlg.openForSave(.project, mode, cfg, if (sess.module_path) |mp| std.fs.path.stem(mp) else "untitled", moduleExt(sess));
+        dlg.openForSave(.project, mode, cfg, .ofFile(sess.module_path), moduleExt(sess));
 }
 
 /// SAVE AS DUET (XXXIV.2h): the save dialog for a project around a lone module
@@ -20512,25 +20590,58 @@ fn openSaveAsDuet(sess: *Session, dlg: *filedialog.FileDialog, cfg: *const confi
     dlg.openForSaveDuet(
         sessFileMode(sess),
         cfg,
-        if (sess.proj_path orelse own) |p| std.fs.path.stem(p) else "untitled",
+        .ofFile(sess.proj_path orelse own),
         if (it) ".it" else sessSwmExt(sess),
         own,
     );
 }
 
 /// ... and the project its dialog picked. Another song's file is asked about
-/// there, by its name, and the song's own is no overwrite, unless something else
-/// has changed it: that question stands in front of the dialog, and NO is back
-/// in it.
+/// there, by its name. The song's own is no overwrite, unless something else has
+/// changed it, or this save would be the first to change the file he opened
+/// (XXXV.2): those questions stand in front of the dialog, and NO is back in it.
 fn saveAsDuet(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, dlg: *filedialog.FileDialog) void {
     const zon_path = dlg.pickedPath();
     var asked: Asked = .{};
     asked.look(sess, zon_path);
     const mine = &asked.changed;
-    if (mine.n == 0) return applySave(allocator, sess, st, zon_path);
     var wb: [256]u8 = undefined;
-    ask(allocator, sess, st, .{ .save_as = zon_path }, mine.text(), question.changedLine(&wb, "", mine.n, true));
+    if (mine.n > 0)
+        ask(allocator, sess, st, .{ .save_as = zon_path }, mine.text(), question.changedLine(&wb, "", mine.n, true))
+    else if (openedFile(allocator, sess, zon_path)) |file|
+        ask(allocator, sess, st, .{ .save_into = zon_path }, std.fs.path.basename(file), question.INTO_WHY)
+    else
+        return applySave(allocator, sess, st, zon_path);
     dlg.open = true;
+}
+
+/// The `.it` or the module he opened, when the project `zon_path` would put
+/// other bytes into it than DUET read there. null = nothing of his changes: it
+/// is another file, or the same bytes, or it belongs to DUET's song already.
+fn openedFile(allocator: std.mem.Allocator, sess: *const Session, zon_path: []const u8) ?[]const u8 {
+    const song = sess.song;
+    const it = song.sw_module == null;
+    if (if (it) sess.wrote.it else sess.wrote.swm) return null;
+    const own = (if (it) sess.module_path else sess.swm_path) orelse return null;
+    const was = (if (it) sess.seen.it else sess.seen.swm) orelse return null;
+    const beside = struct {
+        fn is(zon: []const u8, sm: ?*const swmod.SwModule, file: []const u8) bool {
+            var pb: [std.fs.max_path_bytes]u8 = undefined;
+            const to = if (sm) |x| swmBeside(&pb, zon, x) else std.fmt.bufPrint(&pb, "{s}.it", .{stripZonExt(zon)}) catch null;
+            return seenm.same(to orelse return false, file);
+        }
+    }.is;
+    if (!beside(zon_path, song.sw_module, own)) return null;
+    if (sess.proj_path) |p| if (beside(p, song.sw_module, own)) return null; // the open project's own
+    std.fs.cwd().access(own, .{}) catch return null; // gone: nothing to lose
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    // (one that cannot be written is the save's to say)
+    const bytes = if (song.sw_module) |sm|
+        sww.write(arena.allocator(), sm) catch return null
+    else
+        projectIt(arena.allocator(), song, song.module orelse return null) catch return null;
+    return if (std.meta.eql(seenm.Mark.of(bytes), was)) null else own;
 }
 
 /// `^S` with nothing left to ask: the song goes into its own files. False = it
@@ -20740,7 +20851,13 @@ fn applyItSaveAs(
     st: *hud.State,
     typed_path: []const u8,
 ) void {
-    if (!writeSessionIt(allocator, sess, st, typed_path)) return;
+    const m = sess.song.module orelse return;
+    const title = m.name;
+    titleFromFile(sess, m, typed_path);
+    if (!writeSessionIt(allocator, sess, st, typed_path)) {
+        m.name = title;
+        return;
+    }
     if (sess.module_path) |p| allocator.free(p);
     sess.module_path = allocator.dupe(u8, typed_path) catch null;
     st.module_path = sess.module_path;
@@ -20833,7 +20950,7 @@ fn newProject(
         st.setStatus("NEW SONG: out of memory");
         return;
     };
-    ns.module = itf.Module.createEmpty(allocator, "untitled") catch null;
+    ns.module = newModule(allocator) catch null;
     ns.setRig(templateRig(model));
     ns.sid_model = model;
     sess.eng.stop();
@@ -20849,18 +20966,17 @@ fn newProject(
     };
     st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
     syncStateContent(st, sess);
-    st.setStatus("NEW SONG: untitled duet, CH01-04 + SID CH05-07 - ORDERLIST EMPTY");
+    st.setStatus("NEW SONG: untitled duet, CH01-04 + SID CH05-07 - F5 plays pattern 00");
 }
 
-/// VIII.4: does the IT half place ANY pattern? A fresh song's orderlist
-/// is one `---` (the way Impulse Tracker opens), and F5/F7 on one would
+/// VIII.4: does the IT half place ANY pattern? A new song does (XXXV.2); one
+/// that was opened, or cleared by hand, may not, and F5/F7 on it would
 /// start a transport that ends on its first tick — a dead key with no
 /// receipt, which is the one thing a refusal must never be. F6 still
 /// plays the pattern under the cursor, so the receipt names it.
-///
-/// General on purpose: a LOADED song whose orderlist places nothing is
-/// the same fact and deserves the same sentence.
-const EMPTY_ORDERS_MSG = "ORDERLIST EMPTY: F6 plays this pattern - N on SONG places it";
+const EMPTY_ORDERS_MSG = "ORDERLIST EMPTY: F6 plays this pattern - SHIFT+N on SONG places it";
+/// ... and what EXPORT says, where a WAV of 0:00 would come out.
+const EMPTY_EXPORT_MSG = "ORDERLIST EMPTY: nothing to export - SHIFT+N on SONG places a pattern";
 
 fn itPlacesNothing(sess: *const Session) bool {
     const m = sess.song.module orelse return false;
@@ -20873,9 +20989,7 @@ fn itPlacesNothing(sess: *const Session) bool {
 /// .it. The drop-in-IT half of m64's three-NEW row: newProject's own
 /// cycle with the rig cleared instead of templated.
 ///
-/// VIII.4 — **it opens the way IT opens**: every pattern number free
-/// and the ORDERLIST EMPTY (`createEmpty`), so the first arranging
-/// gesture is `N` on the song screen, exactly as it is over there.
+/// Pattern 00 is in its order list, as in every new song (`newModule`).
 fn newItSession(
     allocator: std.mem.Allocator,
     sess: *Session,
@@ -20893,7 +21007,7 @@ fn newItSession(
         st.setStatus("NEW IT SONG: out of memory");
         return;
     };
-    ns.module = itf.Module.createEmpty(allocator, "untitled") catch null;
+    ns.module = newModule(allocator) catch null;
     ns.clearRig();
     ns.sid_model = model;
     sess.eng.stop();
@@ -20908,7 +21022,7 @@ fn newItSession(
     };
     st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
     syncStateContent(st, sess);
-    st.setStatus("NEW IT SONG: untitled, pure PCM - ORDERLIST EMPTY (N on SONG)");
+    st.setStatus("NEW IT SONG: untitled, pure PCM - F5 plays pattern 00");
 }
 
 /// NEW SWM… (IV.3, the star of the drop-in-SID-Wizard push; the picker
@@ -21149,7 +21263,7 @@ fn asks(allocator: std.mem.Allocator, sess: *const Session, st: *hud.State, next
 
 fn ask(allocator: std.mem.Allocator, sess: *const Session, st: *hud.State, next: question.Next, name: []const u8, why: []const u8) void {
     const unsaved = switch (next) {
-        .drop, .save, .save_as => false,
+        .drop, .save, .save_as, .save_into => false,
         else => sessionDirty(sess),
     };
     const q = question.Question.init(allocator, next, unsaved, name, why, st.frame_no) catch {
@@ -21196,7 +21310,7 @@ fn goOn(
         .rescue => rescueOpen(allocator, sess, st, audio_ok),
         .drop => dropCoplayGuest(allocator, sess, st, audio_ok),
         .save => _ = saveNow(allocator, sess, st),
-        .save_as => |path| {
+        .save_as, .save_into => |path| {
             dlg.close();
             applySave(allocator, sess, st, path);
         },
@@ -21223,7 +21337,12 @@ fn answered(
         .no => switch (q.next) {
             .save => st.setStatus("NOT SAVED - SAVE AS on the PROJECT page takes another name"),
             .save_as => st.setStatus("NOT SAVED - another name keeps both files"),
+            .save_into => st.setStatus("NOT SAVED"),
             else => {},
+        },
+        .other => {
+            dlg.offerTail("-duet");
+            st.setStatus("NOT SAVED YET - ENTER takes this name, or type another one");
         },
         .save => {
             // `^C` over the save dialog of an earlier SAVE: it is the same save,
@@ -22120,8 +22239,7 @@ fn projNav(
             // module — write it somewhere new (the save row's
             // conditional button)
             .save_swm_as => {
-                const def = if (sess.swm_path) |sp| std.fs.path.stem(sp) else "untitled";
-                dlg.openForSave(.swm, sessFileMode(sess), cfg, def, sessSwmExt(sess));
+                dlg.openForSave(.swm, sessFileMode(sess), cfg, .ofFile(sess.swm_path), sessSwmExt(sess));
             },
             .save => saveAction(allocator, sess, st, dlg, cfg),
             .save_as_duet => openSaveAsDuet(sess, dlg, cfg),
@@ -22130,21 +22248,13 @@ fn projNav(
                     openSaveAsDuet(sess, dlg, cfg);
                 } else if (sess.song.module == null and sess.song.sw_module != null) {
                     // the .swm editor's SAVE AS — a new .swm file
-                    const def = if (sess.swm_path) |sp| std.fs.path.stem(sp) else "untitled";
-                    dlg.openForSave(.swm, sessFileMode(sess), cfg, def, sessSwmExt(sess));
+                    dlg.openForSave(.swm, sessFileMode(sess), cfg, .ofFile(sess.swm_path), sessSwmExt(sess));
                 } else if (sessFileMode(sess) == .it) {
                     // [IT] saves .it ONLY (s42, m64's ruling) — SAVE AS
                     // included; SAVE AS DUET is the road to a project
-                    const def = if (sess.module_path) |mp| std.fs.path.stem(mp) else "untitled";
-                    dlg.openForSave(.module, sessFileMode(sess), cfg, def, null);
+                    dlg.openForSave(.module, sessFileMode(sess), cfg, .ofFile(sess.module_path), null);
                 } else {
-                    const def = if (sess.module_path) |mp|
-                        std.fs.path.stem(mp)
-                    else if (sess.swm_path) |sp|
-                        std.fs.path.stem(sp)
-                    else
-                        "untitled";
-                    dlg.openForSave(.project, sessFileMode(sess), cfg, def, moduleExt(sess));
+                    dlg.openForSave(.project, sessFileMode(sess), cfg, .ofFile(sess.module_path orelse sess.swm_path), moduleExt(sess));
                 }
             },
             // THE SOUNDS SWITCH (I.2d): IT's instrument/sample mode.
@@ -22239,13 +22349,7 @@ fn projNav(
                             sess.song.swi_pool.count(), chips, swexport.instCap(chips),
                         }) catch "EXPORT: pool over SID-Wizard's cap");
                     } else {
-                        const def = if (sess.proj_path) |pp|
-                            std.fs.path.stem(pp)
-                        else if (sess.module_path) |mp|
-                            std.fs.path.stem(mp)
-                        else
-                            "untitled";
-                        dlg.openForSave(.swm, sessFileMode(sess), cfg, def, sessSwmExt(sess));
+                        dlg.openForSave(.swm, sessFileMode(sess), cfg, .ofFile(sess.proj_path orelse sess.module_path), sessSwmExt(sess));
                     }
                 },
                 // CO-PLAY: the SID half already IS a module — the same
@@ -22253,8 +22357,7 @@ fn projNav(
                 // is also how you stop editing a file you opened from
                 // a shared/vendored directory)
                 .save_swm => {
-                    const def = if (sess.swm_path) |sp| std.fs.path.stem(sp) else "untitled";
-                    dlg.openForSave(.swm, sessFileMode(sess), cfg, def, sessSwmExt(sess));
+                    dlg.openForSave(.swm, sessFileMode(sess), cfg, .ofFile(sess.swm_path), sessSwmExt(sess));
                 },
             },
             // the 'o' key's twin (m64, s39): the button opens ANY
@@ -23032,7 +23135,12 @@ fn runSession(
                             };
                         }
                         switch (k.type) {
-                            .Escape => st.save_popup = false,
+                            // ENTER only closes: the popup opens under the
+                            // hand that has just pressed it (XXXV.2), and
+                            // may still hold it
+                            .Escape, .Enter => if (k.event == .Press) {
+                                st.save_popup = false;
+                            },
                             .Up => st.save_scroll -|= 1,
                             .Down => st.save_scroll = @min(
                                 st.save_scroll + 1,
@@ -23045,22 +23153,19 @@ fn runSession(
                             ),
                             .Home => st.save_scroll = 0,
                             .End => st.save_scroll = st.save_report.n_listed -| 1,
-                            .Enter => {
-                                // the popup opens under the hand that
-                                // just pressed ^S, and ENTER is a very
-                                // close key — so CLEAR ALL arms first
-                                // (the NEW-family gate; ^Z is still the
-                                // safety net behind it)
-                                if (!st.save_report.any()) {
-                                    st.save_popup = false;
-                                } else if (was_armed) {
+                            // CLEAR ALL: the first DEL arms it, and one that
+                            // is held is no second
+                            .Delete => if (st.save_report.any() and k.event == .Press) {
+                                if (was_armed) {
                                     clearAllUnplaced(allocator, sess, &st, &audio_ok);
                                     player_inst = sess.eng.player;
                                     sw_player = sess.eng.sw_player;
                                 } else {
                                     st.save_confirm_until = st.frame_no + hud.CONFIRM_FRAMES;
-                                    st.setStatusImportant("CLEAR ALL: ENTER again empties them (^Z takes it back)");
+                                    st.setStatusImportant("CLEAR ALL: DEL again empties them (^Z takes it back)");
                                 }
+                            } else if (was_armed) {
+                                st.save_confirm_until = st.frame_no + hud.CONFIRM_FRAMES;
                             },
                             else => {},
                         }

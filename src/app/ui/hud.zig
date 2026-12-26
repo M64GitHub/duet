@@ -648,8 +648,7 @@ pub const State = struct {
     save_cleared: usize = 0,
     save_bytes: usize = 0, // what CLEAR ALL took out of the next save
     /// The two-press arm for CLEAR ALL, on `frame_no` (CONFIRM_FRAMES),
-    /// because the popup opens under the hand that just pressed ^S and
-    /// ENTER is a very close key.
+    /// because one DEL is quickly pressed.
     save_confirm_until: u64 = 0,
     save_name_buf: [40]u8 = @splat(' '),
     save_name_len: usize = 0,
@@ -4137,7 +4136,7 @@ pub fn drawSaveReportPopup(c: *TextCanvas, st: *const State) void {
             st.save_cleared, st.save_bytes,
         }) catch "CLEARED", theme.accent_hot, theme.bg);
         c.putStr(x0 + 3, y0 + 4, "^Z puts them all back, in one step.", theme.text_dim, theme.bg);
-        const done_hint = " ^S saves again  ESC ";
+        const done_hint = " ENTER closes ";
         if (done_hint.len + 4 < w)
             c.putStr(x0 + w - done_hint.len - 3, y0 + h - 1, done_hint, theme.text_dim, theme.header_bg);
         return;
@@ -4176,11 +4175,11 @@ pub fn drawSaveReportPopup(c: *TextCanvas, st: *const State) void {
         c.putStr(x0 + 3, cost_y + 1, "SID-Wizard would have dropped these - DUET keeps them.", theme.text_dim, theme.bg);
 
     const armed = st.frame_no < st.save_confirm_until;
-    const label = if (armed) "[ ENTER AGAIN: CLEAR ALL ]" else "[ CLEAR ALL ]";
+    const label = if (armed) "[ DEL AGAIN: CLEAR ALL ]" else "[ DEL: CLEAR ALL ]";
     const bx = x0 + w - label.len - 4;
     widgets.chip(c, bx, y0 + h - 2, label, if (armed) theme.accent_pink else theme.text_bright, theme.button_bg);
 
-    const hint = " UP/DN scroll  ENTER clears all  ESC ";
+    const hint = " UP/DN scroll  DEL DEL clears all  ENTER closes ";
     if (hint.len + 4 < w)
         c.putStr(x0 + w - hint.len - 3, y0 + h - 1, hint, theme.text_dim, theme.header_bg);
 }

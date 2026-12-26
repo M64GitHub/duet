@@ -8,7 +8,8 @@
   edit   an edit no undo step carries still counts as unsaved: `^N` asks.
   save   a save that fails leaves every old file as it was, and nothing beside
          them; links, permissions and pipes stay what they are. A text output
-         (`--dump x > f`) arrives whole.
+         (`--dump x > f`) arrives whole. The name one types is the name of the
+         file, and a song sounds the same after it (XXXV.2).
   chip   a module opens on the chip its `X.swm.chip` names, on every road, and
          every save of it keeps that file true, or leaves it alone (XXXIV.2e).
 
@@ -18,6 +19,7 @@
 Songs are copied to a scratch folder first, HOME is one too. DUET_BIN drives
 another build."""
 import concurrent.futures as cf
+import glob
 import importlib.util
 import os
 import re
@@ -32,6 +34,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import ptydrive as pd  # noqa: E402
+
+import mkit as mk  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("clip_two", os.path.join(HERE, "clip-two.py"))
 ct = importlib.util.module_from_spec(spec)
@@ -102,6 +106,14 @@ class Box:
 
     def duet(self, *args):
         return Duet(self.home, *args, per=0.05, cwd=self.dir)
+
+    def copies(self):
+        """The rescue copies in this HOME."""
+        return glob.glob(os.path.join(self.home, ".local/share/duet/rescue/*/*/song.zon"))
+
+    def forget(self):
+        """It ended with unsaved work, and the next one would be offered it."""
+        shutil.rmtree(os.path.join(self.home, ".local/share/duet/rescue"), ignore_errors=True)
 
     def same(self, was, but=()):
         now = tree(self.dir)
@@ -301,6 +313,41 @@ def half(home):
     return "^O, RECENT, the command line"
 
 
+def gone(home):
+    """A project whose song file is not there says which one, and where (XXXV.2)."""
+    x, n = Box(home), 0
+    put(x.dir, "old", OLD["it"])
+    os.mkdir(os.path.join(x.home, "far"))
+    d = x.duet("old.it")
+    where = r"\S*" + re.escape(x.dir[-20:])
+    for files, zon in [("duo", None), ("swm", 'q.swm'), ("it", '../far/q.it')]:
+        for f in list(tree(x.dir)):
+            if f != "old.it":
+                os.remove(x.path(f))
+        put(x.dir, "p", OLD[files])
+        if zon:
+            zon_of(x, "p.zon", zon) if ".swm" in zon else open(x.path("p.zon"), "w").write(f'.{{ .version = 11, .name = "p", .it = "{zon}" }}\n')
+        lost = [zon] if zon else ["p.it", "p.swm"]
+        for f in lost:
+            if not zon:
+                os.rename(x.path(f), x.path("away"))
+            d.keys("^o")
+            d.see("OPEN: FILE", None)
+            os.write(d.fd, b"p.zon")
+            d.pump(0.2)
+            name = os.path.basename(f)
+            folder = where if "/" not in f else r"\S*/far"
+            d.keys("enter").see(rf"OPEN FAILED: p\.zon plays {re.escape(name)}, and it is not in {folder}$")
+            r = subprocess.run([pd.BIN, "--dump", "p.zon"], cwd=x.dir, capture_output=True, text=True)
+            if r.returncode == 0 or f"cannot read ./{f}" not in r.stderr:
+                raise Fail(f"the command line: {r.stderr}")
+            if not zon:
+                os.rename(x.path("away"), x.path(f))
+            n += 1
+    d.keys("f2 ^s").see(r"SAVED old\.it")  # the old session stood through all of it
+    return f"{n} times, and on the command line"
+
+
 def launch(home):
     """What the command line said about the chips holds for a song opened later."""
     x = Box(home)
@@ -407,7 +454,11 @@ def duet_it(home):
     resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
     a.keys("up f2 right 0 2")
     for name in "", "bksp " * 3 + "n e w ":
-        a.keys(DUET_AS + " " + name + "enter").see(r"SAVE FAILED: \w+\.it: too big for this disk - nothing changed")
+        a.keys(DUET_AS + " " + name + "enter")
+        if not name:
+            a.see(r"WRITE INTO old\.it\?", None)
+            a.keys("left enter")
+        a.see(r"SAVE FAILED: \w+\.it: too big for this disk - nothing changed")
         x.same(was)
         if "[IT]" not in a.rows()[1]:
             raise Fail(f"it is another song now: {a.rows()[1]}")
@@ -523,6 +574,86 @@ def piped(home):
             os.remove(f)
         n += 1
     return f"{n} writers: /dev/stdout, a file behind it, a named pipe"
+
+
+def named(home):
+    """XXXV.2, the save dialog: what one types is the name, whatever folder it
+    fits; a folder opens with the cursor on it; a held BKSP stays in this one."""
+    x = Box(home)
+    os.mkdir(x.path("mysongs"))
+    here = lambda: sorted(os.listdir(x.dir)) + sorted(os.listdir(x.path("mysongs")))  # noqa: E731
+    at = lambda name: rf"DIR ▾ \S*{re.escape(name)} +(OCT \d +)?\[tab"  # noqa: E731
+    d = x.duet()
+    d.keys("space f2 home z f10").see(r"❯ untitled", None)
+    d.keys("m y s o n g").see(r"❯ mysong[ █]*│", None)
+    d.see(r"▸ mysongs/", None)
+    d.keys("enter").see(r"SAVED mysong\.zon \+ mysong\.it$")
+    if here() != ["mysong.it", "mysong.zon", "mysongs"]:
+        raise Fail(f"in the folder: {here()}")
+    # an arrow or BKSP keeps the name; and a name of one's own is no suggestion
+    for keys, name in ("2", "mysong2"), ("left 2", "mysong2"), ("bksp 2", "myson2"):
+        d.keys(SAVE_AS).see(r"❯ mysong[ █]*│", None)
+        d.keys(keys).see(rf"❯ {name}[ █]*│", None)
+        d.keys("esc")
+    # DOWN is on the folder, and ENTER opens it; UP is back on the name
+    d.keys(SAVE_AS + " down up enter").see(r"mysong\.zon \+ \.it EXIST - ENTER overwrites", None)
+    d.keys("down enter").see(at("/songs/mysongs"), None)
+    d.keys("enter").see(r"SAVE: type a name first")
+    d.see(at("/songs/mysongs"), None)
+    d.keys("i n enter").see(r"SAVED in\.zon \+ in\.it$")
+    if here() != ["mysong.it", "mysong.zon", "mysongs", "in.it", "in.zon"]:
+        raise Fail(f"in the folders: {here()}")
+    # a held BKSP, and the next press
+    d.keys(SAVE_AS + " bksp " + "repbksp " * 20).see(at("/songs/mysongs"), None)
+    d.keys("bksp").see(at(x.dir[-12:]), None)
+    d.keys("n e w enter").see(r"SAVED new\.zon \+ new\.it$")
+    # a dialog that opens a file goes up with a held BKSP, as before
+    d.keys("^o bksp repbksp repbksp").see(at("/" + os.path.basename(os.path.dirname(home))), None)
+    return "typed, kept, a folder, a held BKSP"
+
+
+def panned(home):
+    """XXXV.2: samples on CH53-CH64 and no chip on: the same sound after a save
+    and a reopen. With a chip on those columns are the SID's, and go out muted."""
+    x = Box(home)
+    s = mk.Song("wide")
+    tone = s.add_sample("tone", mk.tone(period=48, cycles=900))
+    p = s.pattern(rows=64)
+    for i in range(12):
+        p.set(4 * i, 52 + i, note="C-5", ins=tone)
+    s.orders = [0]
+    s.write(x.path("p.it"))
+    with open(x.path("p.zon"), "w") as f:
+        f.write('.{ .version = 11, .name = "p", .it = "p.it" }\n')
+
+    def wav():
+        subprocess.run([pd.BIN, "--render", "o.wav", "p.zon"], cwd=x.dir, check=True, capture_output=True)
+        data = open(x.path("o.wav"), "rb").read()
+        os.remove(x.path("o.wav"))
+        return data
+
+    muted = lambda: [c + 1 for c, b in enumerate(open(x.path("p.it"), "rb").read()[0x40:0x80]) if b & 128]  # noqa: E731
+    was = wav()
+    if max(was[44:]) == 0:
+        raise Fail("the song is silent: the case shows nothing")
+    for i in range(2):  # saved, opened again, saved again
+        d = x.duet("p.zon")
+        d.see(r"\[DUET\]", 1)
+        d.keys("^s").see(r"SAVED p\.zon \+ p\.it")
+        d.pump(0.1)
+        if muted() or wav() != was:
+            raise Fail(f"save {i + 1}: muted are {muted()}, and the sound is {'the same' if wav() == was else 'another one'}")
+        d.quit()
+    for f in "p.it", "p.zon":
+        os.remove(x.path(f))
+    put(x.dir, "p", OLD["zon"])  # ... and one whose SID 1 has CH04-CH06
+    was = wav()
+    d = x.duet("p.zon")
+    d.keys("^s").see(r"SAVED p\.zon \+ p\.it")
+    d.pump(0.1)
+    if muted() != [4, 5, 6, *range(56, 65)] or wav() != was:
+        raise Fail(f"with a chip on: muted are {muted()}")
+    return "saved twice; with a chip on, its columns and the parked ones are muted"
 
 
 def both(home):
@@ -772,6 +903,7 @@ def chip_open(home):
     d.keys("a . s w s enter").see(r"CO-PLAY: a\.sws added - SID 6581 8580 \(\.chip\)")
     want(re.findall(r"\[ (6581|8580) \]", "\n".join(d.keys("f12").rows())), [A, B], "+ CO-PLAY")
     d.quit()
+    x.forget()
     chip_file(x, "a.swm", "6582")
     d = x.duet("a.swm")
     d.see(r'OPENED a\.swm - SID 8580: "6582" in a\.swm\.chip is no SID DUET knows')
@@ -965,6 +1097,7 @@ CASES |= {
     "open broken swm": (broken, ".swm"),
     "open recent": (recent,),
     "open launch": (launch,),
+    "open gone": (gone,),
     "open half": (half,),
     "open drop swm": (dropped, ".it", ".swm", "DROP SWM"),
     "open drop it": (dropped, ".swm", ".it", "DROP IT"),
@@ -983,6 +1116,8 @@ CASES |= {
     "save pipe": (piped,),
     "save text": (texts,),
     "save both": (both,),
+    "save name": (named,),
+    "save pan": (panned,),
     "save kill": (killed,),
 }
 CASES |= {f"chip {f.__name__[5:]}": (f,) for f in (

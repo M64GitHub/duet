@@ -520,10 +520,10 @@ pub const Module = struct {
         return mod;
     }
 
-    /// A fresh song with pattern `00` PLACED and materialized — the
-    /// pre-VIII.4 `createEmpty`, kept for the callers that want a
-    /// playable one-pattern fixture rather than the way the format
-    /// opens (the test roots, the synthesized `--shot` pages). Saying
+    /// A fresh song with pattern `00` PLACED and materialized: what every
+    /// new song of the app is (XXXV.2), and a playable one-pattern
+    /// fixture for the test roots, rather than the way the format
+    /// opens. Saying
     /// which one you meant is the point: an arrangement is content.
     pub fn createSeeded(gpa: std.mem.Allocator, name: []const u8) !*Module {
         const mod = try createEmpty(gpa, name);
