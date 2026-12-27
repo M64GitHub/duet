@@ -79,6 +79,11 @@ pub const Spec = struct {
     /// finalize applies the cos^2 ramp — natural end included (m64's
     /// ruling: fade is ALWAYS available).
     fade_frames: u64 = 0,
+    /// XXXV.5b THE TAIL: a song that ends by itself, before the cap, rings
+    /// on this long, counted from the very frame it ends in, and its last
+    /// quarter second fades to nothing. 0 = none, and the file ends as it
+    /// always did (`--render`). `scope` has a tail of its own.
+    tail_frames: u64 = 0,
 
     /// THE SONG the job renders (XXI.b). The job takes a SHADOW of it at
     /// `create` — the module pointers shared, every by-value part (the
@@ -188,6 +193,7 @@ pub const Job = struct {
         });
         self.eng = eng;
         eng.start(); // a render plays from its first frame
+        if (spec.tail_frames > 0) eng.setEndTail(spec.tail_frames);
         // The stem selection (M18) and M39's block scope: the Engine's
         // laws, each ending in the s104 gate prime — a masked voice is
         // BORN gated instead of singing one chunk first.
@@ -210,15 +216,15 @@ pub const Job = struct {
         var buf: [CHUNK * 2]f32 = undefined;
         var s: u32 = 0;
         while (s < spans) : (s += 1) {
-            if (eng.ended() or self.total >= self.spec.max_frames)
+            if (eng.ended() or self.total >= self.end())
                 return .{ .done = try self.finalize() };
             // the one audio path: zero, fx.begin, the player (chips
             // and synths inside its spans) or the engine alone, fx,
             // the master chain — and the tap, which nobody reads here
             eng.render(buf[0..]);
-            const remain = self.spec.max_frames - self.total;
+            const remain = self.end() - self.total;
             var take: usize = @intCast(@min(@as(u64, CHUNK), remain));
-            if (self.spec.scope != null and eng.player != null) {
+            if ((self.spec.scope != null or self.spec.tail_frames > 0) and eng.player != null) {
                 // M39: the strip ends at an exact frame — never
                 // push the chunk's silence past the cut (a bounce
                 // with trailing zeros is not loopable). frames_done
@@ -227,12 +233,39 @@ pub const Job = struct {
                 const mixed: u64 = eng.framesMixed() - self.total;
                 take = @min(take, @as(usize, @intCast(mixed)));
             }
+            if (self.tailEnd()) |e| self.fadeTail(buf[0 .. take * 2], e);
             try self.push(buf[0 .. take * 2]);
             self.total += take;
         }
-        if (eng.ended() or self.total >= self.spec.max_frames)
+        if (eng.ended() or self.total >= self.end())
             return .{ .done = try self.finalize() };
         return .running;
+    }
+
+    /// The tail's last frame, once the song has ended by itself. A song
+    /// that gets to the cap first has none: the cap ends the file.
+    fn tailEnd(self: *const Job) ?u64 {
+        if (self.spec.tail_frames == 0) return null;
+        const from = self.eng.?.tailFrom() orelse return null;
+        return if (from < self.spec.max_frames) from + self.spec.tail_frames else null;
+    }
+
+    /// Where the file ends at the latest.
+    fn end(self: *const Job) u64 {
+        return self.tailEnd() orelse self.spec.max_frames;
+    }
+
+    /// The last quarter second before `e`, down to 0 on the last frame: a
+    /// voice whose instrument never fades still ends without a click.
+    fn fadeTail(self: *const Job, chunk: []f32, e: u64) void {
+        const over = @min(self.spec.sample_rate / 4, self.spec.tail_frames);
+        for (0..chunk.len / 2) |i| {
+            const left = e - (self.total + i); // this frame counted in
+            if (left > over) continue;
+            const g: f32 = if (left == 1) 0 else fadeGain(over - left, over);
+            chunk[i * 2] *= g;
+            chunk[i * 2 + 1] *= g;
+        }
     }
 
     /// Run to completion (the CLI's loop; the popup steps instead).
@@ -295,9 +328,7 @@ pub const Job = struct {
             }
             const frames = self.tail_fill / 2;
             for (0..frames) |i| {
-                const tt = @as(f32, @floatFromInt(i + 1)) / @as(f32, @floatFromInt(frames));
-                const c = @cos(0.5 * std.math.pi * tt);
-                const g = c * c;
+                const g = fadeGain(i, frames);
                 scratch[i * 2] *= g;
                 scratch[i * 2 + 1] *= g;
             }
@@ -322,6 +353,13 @@ pub const Job = struct {
         self.alloc.destroy(self);
     }
 };
+
+/// Frame `i` of a fade over `frames`: cos^2, down to nothing at its end.
+fn fadeGain(i: u64, frames: u64) f32 {
+    const tt = @as(f32, @floatFromInt(i + 1)) / @as(f32, @floatFromInt(frames));
+    const c = @cos(0.5 * std.math.pi * tt);
+    return c * c;
+}
 
 // ------------------------------------------------------------- tests
 
@@ -634,4 +672,183 @@ test "XXI.d: duration() is what --render ends on — the job's mixed frames, its
     // by the next chunk's first tick, so that chunk (silence) is pushed
     // too: `dur + CHUNK`, never less than `dur`
     try t.expect(st.frames >= dur and st.frames <= dur + CHUNK);
+}
+
+// ---------------------------------------------- XXXV.5b THE EXPORT'S TAIL
+
+const TAIL = 96000; // 2 s
+
+/// Samples of frames `a`..`b` (exclusive), their RMS over both channels.
+fn rmsOf(data: []const f32, a: u64, b: u64) f64 {
+    var acc: f64 = 0;
+    for (data[@intCast(a * 2)..@intCast(b * 2)]) |x| acc += @as(f64, x) * x;
+    return @sqrt(acc / @as(f64, @floatFromInt((b - a) * 2)));
+}
+
+/// TAIL OFF against 2 s over one song that ends in frame `end`: the same
+/// samples up to there, then exactly the tail, silent on its last frame.
+/// Returns the tail's level from 0.1 to 0.6 s and from 1.0 to 1.6 s.
+fn expectTail(gpa: std.mem.Allocator, doc: *const song_mod.Song, end: u64) ![2]f64 {
+    const spec = Spec{ .sample_rate = 48000, .max_frames = 600 * 48000, .song = doc };
+    const off = try runMem(gpa, spec);
+    defer gpa.free(off.data);
+    var with = spec;
+    with.tail_frames = TAIL;
+    const on = try runMem(gpa, with);
+    defer gpa.free(on.data);
+    try t.expectEqual(end + TAIL, on.stats.frames);
+    try t.expectEqual((end + TAIL) * 2, on.data.len);
+    try t.expectEqualSlices(f32, off.data[0..@intCast(end * 2)], on.data[0..@intCast(end * 2)]);
+    try t.expectEqual(@as(f32, 0), on.data[on.data.len - 1]);
+    try t.expectEqual(@as(f32, 0), on.data[on.data.len - 2]);
+    // FADE on top is the file's end, as ever: the same length, quieter there
+    with.fade_frames = 48000;
+    const faded = try runMem(gpa, with);
+    defer gpa.free(faded.data);
+    try t.expectEqual(on.data.len, faded.data.len);
+    const from: usize = @intCast((end + TAIL - 48000) * 2);
+    try t.expectEqualSlices(f32, on.data[0..from], faded.data[0..from]);
+    return .{
+        rmsOf(on.data, end + 4800, end + 28800),
+        rmsOf(on.data, end + 48000, end + 76800),
+    };
+}
+
+test "XXXV.5b TAIL: a held loop that never fades ends in nothing, a plain one fades by itself" {
+    const gpa = t.allocator;
+    const doc = try testSong(gpa);
+    defer doc.destroy();
+    const m = doc.module.?;
+    m.patterns[0].rows = 16;
+    for (m.samples[0..1]) |*smp| {
+        smp.flags.loop = true;
+        smp.loop_begin = 0;
+        smp.loop_end = 2000;
+    }
+    m.patterns[0].cells[0 * itf.MAX_CHANNELS + 1] = .{};
+    // no instrument: gone within half a second
+    const plain = try expectTail(gpa, doc, 16 * 5760);
+    try t.expect(plain[0] > 0.001 and plain[1] < plain[0] / 100);
+    // an I## of fadeout 0 holds its level to the last quarter second
+    m.flags.instruments = true;
+    const ins = try m.appendInstrument("held", 1);
+    m.instruments[ins - 1].fadeout = 0;
+    m.instruments[ins - 1].vol_env.on = true;
+    m.instruments[ins - 1].vol_env.nodes = 2;
+    m.instruments[ins - 1].vol_env.points[0] = .{ .value = 64 };
+    m.instruments[ins - 1].vol_env.points[1] = .{ .tick = 100, .value = 64 };
+    m.instruments[ins - 1].vol_env.loop = true;
+    m.instruments[ins - 1].vol_env.loop_end = 1;
+    for ([_]usize{ 0, 16 }) |r| m.patterns[0].cells[r * itf.MAX_CHANNELS] = .{ .note = 61, .ins = ins };
+    const held = try expectTail(gpa, doc, 16 * 5760);
+    try t.expect(held[0] > 0.01 and held[1] > held[0] * 0.9);
+}
+
+test "XXXV.5b TAIL: a SID note, DUST, DUSK and a reverb ring over the end" {
+    const gpa = t.allocator;
+    const Kind = enum { sid, dust, dusk, reverb };
+    for ([_]Kind{ .sid, .dust, .dusk, .reverb }) |kind| {
+        const doc = try testSong(gpa);
+        defer doc.destroy();
+        const m = doc.module.?;
+        m.patterns[0].rows = 16;
+        for (m.patterns[0].cells) |*c| c.* = .{};
+        const row = 14 * itf.MAX_CHANNELS;
+        switch (kind) {
+            .sid => {
+                doc.rig.chips[0].model = .mos8580;
+                doc.swi_pool.insts[0] = swinst.defaultInstrument();
+                doc.swi_pool.insts[0].data[swinst.OFF_SR] = 0xFA; // release A: 1.5 s
+                m.patterns[0].cells[row + 52] = .{ .note = 49, .ins = 1 };
+            },
+            .dust => {
+                doc.rig.dust[0].on = true;
+                m.patterns[0].cells[row + sidrig.DUST_BASE] = .{ .note = 49, .ins = 1 };
+            },
+            .dusk => {
+                doc.rig.dusk[0].on = true;
+                m.patterns[0].cells[row + sidrig.DUSK_BASE] = .{ .note = 49, .ins = 1 };
+            },
+            .reverb => {
+                m.patterns[0].cells[row + 0] = .{ .note = 61, .ins = 1 };
+                doc.room.chan_send[0][@intFromEnum(@import("audio/fx.zig").Unit.reverb)] = 64;
+                doc.room.fx.reverb.on = true;
+            },
+        }
+        const level = try expectTail(gpa, doc, 16 * 5760);
+        errdefer std.debug.print("{s}: {d:.6} {d:.6}\n", .{ @tagName(kind), level[0], level[1] });
+        try t.expect(level[0] > 0.0001);
+        try t.expect(level[1] < level[0]);
+    }
+}
+
+test "XXXV.5b TAIL: a jump into itself, one row, every stem, and the cap" {
+    const gpa = t.allocator;
+    const doc = try testSong(gpa);
+    defer doc.destroy();
+    const m = doc.module.?;
+    // B00 on row 8: the song comes back to where it was, and that ends it
+    m.patterns[0].cells[8 * itf.MAX_CHANNELS + 2] = .{ .fx = 2, .fxparam = 0 };
+    _ = try expectTail(gpa, doc, 9 * 5760);
+    // MIX and every stem have one length
+    var spec = Spec{ .sample_rate = 48000, .max_frames = 600 * 48000, .song = doc, .tail_frames = TAIL };
+    for ([_]?Solo{ .{ .chan = 0 }, .{ .chan = 1 }, .{ .chan = 7 } }) |so| {
+        spec.solo = so;
+        const r = try runMem(gpa, spec);
+        defer gpa.free(r.data);
+        try t.expectEqual(@as(u64, 9 * 5760 + TAIL), r.stats.frames);
+    }
+    spec.solo = null;
+    // the cap in front of the song's end ends the file, and there is no tail
+    spec.max_frames = 9 * 5760 - 100;
+    const cut = try runMem(gpa, spec);
+    defer gpa.free(cut.data);
+    var plain = spec;
+    plain.tail_frames = 0;
+    const today = try runMem(gpa, plain);
+    defer gpa.free(today.data);
+    try t.expectEqual(spec.max_frames, cut.stats.frames);
+    try t.expectEqualSlices(f32, today.data, cut.data);
+    // ... and a cap inside the tail does not cut it
+    spec.max_frames = 9 * 5760 + 100;
+    const over = try runMem(gpa, spec);
+    defer gpa.free(over.data);
+    try t.expectEqual(@as(u64, 9 * 5760 + TAIL), over.stats.frames);
+    // a song of one row
+    m.patterns[0].cells[8 * itf.MAX_CHANNELS + 2] = .{};
+    m.patterns[0].rows = 1;
+    _ = try expectTail(gpa, doc, 5760);
+}
+
+test "XXXV.5b TAIL: a co-play's tune lets go with the song, and plays no row after it" {
+    const gpa = t.allocator;
+    const doc = try testSong(gpa);
+    defer doc.destroy();
+    const m = doc.module.?;
+    m.patterns[0].rows = 16;
+    for (m.patterns[0].cells) |*c| c.* = .{};
+    const sm = try swmod.createTemplate(gpa, 1);
+    doc.sw_module = sm;
+    // a note on every second row of a phrase that loops for ever
+    try t.expect(sm.setSeq(0, &[_]u8{ 1, 0xFF, 0x00 }));
+    const rows = [_]swmod.Row{ .{ .note = 0x30, .ins = 1 }, .{} };
+    try t.expect(sm.setPatternRows(0, &rows));
+    doc.adoptSwmChips();
+    const end = 16 * 5760;
+    const level = try expectTail(gpa, doc, end);
+    try t.expect(level[1] < 0.001);
+
+    const job = try Job.create(gpa, .{
+        .sample_rate = 48000,
+        .max_frames = 600 * 48000,
+        .song = doc,
+        .tail_frames = TAIL,
+    });
+    defer job.destroy();
+    const sp = job.eng.?.sw_player.?;
+    while (job.eng.?.tailFrom() == null) _ = try job.step(1);
+    const notes = sp.note_trig[0].load(.monotonic);
+    try t.expect(notes > 3);
+    _ = try job.runToEnd();
+    try t.expectEqual(notes, sp.note_trig[0].load(.monotonic));
 }

@@ -614,7 +614,8 @@ def named(home):
 
 def panned(home):
     """XXXV.2: samples on CH53-CH64 and no chip on: the same sound after a save
-    and a reopen. With a chip on those columns are the SID's, and go out muted."""
+    and a reopen. With a chip on no column from CH53 up holds samples, wherever
+    the chip stands, and all of them go out muted (XXXV.5b)."""
     x = Box(home)
     s = mk.Song("wide")
     tone = s.add_sample("tone", mk.tone(period=48, cycles=900))
@@ -651,9 +652,9 @@ def panned(home):
     d = x.duet("p.zon")
     d.keys("^s").see(r"SAVED p\.zon \+ p\.it")
     d.pump(0.1)
-    if muted() != [4, 5, 6, *range(56, 65)] or wav() != was:
+    if muted() != [4, 5, 6, *range(53, 65)] or wav() != was:
         raise Fail(f"with a chip on: muted are {muted()}")
-    return "saved twice; with a chip on, its columns and the parked ones are muted"
+    return "saved twice; with a chip on, its columns and CH53-CH64 are muted"
 
 
 def both(home):

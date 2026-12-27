@@ -3162,8 +3162,9 @@ fn openExportPopup(sess: *Session, st: *hud.State) void {
         .est_secs = est,
         .swm_only = sess.song.module == null,
         .room_armed = !sess.song.room.virgin(),
-        .glances_live = sess.solo_chans != 0 or sess.solo_strips != 0 or
-            sess.solo_voices != 0 or any_strip,
+        .strip_muted = any_strip or sess.fx_ret_mute != 0,
+        .solo_on = sess.solo_chans != 0 or sess.solo_strips != 0 or
+            sess.solo_voices != 0 or sess.fx_solo != 0,
     };
     // the console's strip list, the checklist's rows (mixerview.ctxOf's
     // derivation): CH strips, then the chips
@@ -3363,6 +3364,7 @@ fn startExport(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) voi
         .sample_rate = SAMPLE_RATE,
         .max_frames = cap,
         .fade_frames = @as(u64, ex.fade_secs) * SAMPLE_RATE,
+        .tail_frames = ex.tailFrames(SAMPLE_RATE),
         // THE SONG (XXI.b): the job shadows it — the rig is the
         // session's chip INVENTORY in every shape (X.2), the chords
         // and BOTH synth banks ride even bare (song data, not room —
@@ -3374,7 +3376,7 @@ fn startExport(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) voi
     };
     er.exact = !ex.len_auto;
     er.total_est = if (ex.len_auto and ex.ctx.est_secs > 0)
-        @as(u64, ex.ctx.est_secs) * SAMPLE_RATE
+        @as(u64, ex.ctx.est_secs) * SAMPLE_RATE + spec.tail_frames
     else
         cap;
     er.base_spec = spec;
@@ -19190,8 +19192,8 @@ fn poolOverCap(sess: *const Session) bool {
     return sess.song.swi_pool.count() > swexport.instCap(exportChipCount(sess.song.rig));
 }
 
-/// The `.it` of a project, as bytes: its SID columns go out pan-disabled
-/// (`sidPanMuted` says which, and why).
+/// The `.it` of a project, as bytes: the columns that hold no samples go out
+/// pan-disabled (`sidPanMuted` says which, and why).
 fn projectIt(mem: std.mem.Allocator, song: *const song_mod.Song, m: *const itf.Module) ![]u8 {
     var wmod = m.*; // shallow copy: chan_pan is an array (by value)
     wmod.chan_pan = song_mod.sidPanMuted(m.chan_pan, &song.rig);
@@ -19200,11 +19202,12 @@ fn projectIt(mem: std.mem.Allocator, song: *const song_mod.Song, m: *const itf.M
 
 /// The SAVE core: write <stem>.it + <stem>.zon side by side, and what
 /// `save` already holds with them (a co-play's module) — all of them or
-/// none (savefile.zig). The WRITTEN .it carries its SID columns pan-disabled (bit 7) so foreign
+/// none (savefile.zig). The WRITTEN .it carries its SID, DUST and DUSK columns
+/// pan-disabled (bit 7) so foreign
 /// trackers play silence there instead of pool-index garbage (decided
 /// with the save path — internal_docs/HISTORY.md's HANDOFF archive, item 5)
 /// — the live module is never
-/// touched; loads clear the bit again (clearSidPanMute). swi
+/// touched; an open clears the bit again (takeBackPanMute). swi
 /// references become basenames when they sit in the .zon's directory,
 /// absolute paths otherwise.
 fn saveProjectFiles(
@@ -21633,8 +21636,8 @@ fn rescueCopy(allocator: std.mem.Allocator, sess: *const Session) !rescue.Copy {
     var spec = song.saveSpec(if (song.sw_module == null) try bankFromPool(mem, &song.swi_pool, false) else &.{});
     spec.name = song.name;
     if (song.module) |m| {
-        // as it is: a project's own `.it` goes out with its SID channels muted for
-        // other trackers, and an open does not take that back for a parked chip
+        // as it is: a project's own `.it` goes out with its SID, DUST and DUSK
+        // channels muted for other trackers, and no other tracker opens this one
         files.it = try itw.write(mem, m);
         spec.it = rescue.Files.IT;
         spec.declare_it_channels = song.rig.it_channels != itColsOf(m, song.rig.itCap());

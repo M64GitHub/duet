@@ -255,6 +255,8 @@ pub const SwPlayer = struct {
     seq_req: u8 = 0,
     /// Audio-thread state: advanceSequence loops instead of walking.
     pattern_mode: bool = false,
+    /// The rows are over (`releaseAll`): the voices go on, no track reads.
+    released: bool = false,
     /// Per-track audible position (the ui_* latches, not the raw
     /// counters — those pre-advance a full row before the sound).
     track_pub: [MAX_TRACKS]std.atomic.Value(u32) =
@@ -315,6 +317,7 @@ pub const SwPlayer = struct {
         const st: u8 = if (subtune < mod.subtuneCount()) subtune else 0;
         self.subtune = st;
         self.pattern_mode = false; // a full reset returns to the SONG
+        self.released = false;
         self.n_chips = mod.chips();
         self.n_tracks = mod.tracks();
         self.chips = @splat(.{});
@@ -689,6 +692,20 @@ pub const SwPlayer = struct {
         }
     }
 
+    /// XXXV.5b — the tail of an export: a gate-off on every track, as a `$7E`
+    /// in its note column, and no row after it. The tables and the releases
+    /// run on. Not SID-Wizard's: its tunes loop. Once; a start takes it back.
+    pub fn releaseAll(self: *SwPlayer) void {
+        if (self.released) return;
+        self.released = true;
+        for (self.tracks[0..self.n_tracks], 0..) |*t, ti| {
+            // (a virgin voice has no gate to take away: tick 2's own test)
+            if (t.cur_ins == 0) continue;
+            const chip = &self.chips[chipOf(ti)];
+            chip.voices[voiceOf(ti)].gateOff(chip, voiceOf(ti));
+        }
+    }
+
     // --------------------------------------------------------- DOTRACK
 
     fn doTrack(self: *SwPlayer, ti: u8, e: anytype) void {
@@ -698,6 +715,10 @@ pub const SwPlayer = struct {
         const v = &chip.voices[vi];
         const sink_v = self.sinkFor(e, chipOf(ti));
         const sink = &sink_v;
+        if (self.released) {
+            if (t.cur_ins != 0) v.tickFull(chip, sink, vi);
+            return;
+        }
         if (t.halted) {
             // END OF TUNE: tick 1 found the $FE and took SPDCNT back to 1
             // (`dec SPDCNT,x`), so it finds it again on every call and the

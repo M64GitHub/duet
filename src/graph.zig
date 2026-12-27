@@ -146,6 +146,8 @@ pub const CoPlay = struct {
         if (self.fresh and self.ahead != self.isTight()) self.startOver();
         self.fresh = false;
         if (self.sw.pattern_request.load(.acquire)) self.startLoop();
+        // the song's own tail: the tune knows no end, the IT half's is its own
+        if (self.ring) |p| if (p.end_tail > 0 and p.tail_left != null) self.sw.releaseAll();
         self.tellHeld();
         self.sw.playerCall(self.engine);
     }
@@ -1297,6 +1299,19 @@ pub const Engine = struct {
         return if (self.player) |p| p.frames_done else 0;
     }
 
+    /// XXXV.5b THE EXPORT'S TAIL: `frames` of ringing after the song's own
+    /// end. STRUCTURAL and one-shot like `setScope`: a fresh Engine under
+    /// `.once`, before its first frame. Without an IT player it does nothing:
+    /// a lone SWM has no end.
+    pub fn setEndTail(self: *Engine, frames: u64) void {
+        if (self.player) |p| p.end_tail = frames;
+    }
+
+    /// The frame (of `framesMixed`) the rows ended in, once a tail runs.
+    pub fn tailFrom(self: *const Engine) ?u64 {
+        return if (self.player) |p| p.tail_from else null;
+    }
+
     // ------------------------------------------ the transport (XXI.d)
     // DESIGN-LIBDUET § 5.1: one verb per thing the tracker already did,
     // the mechanism unchanged — main.zig's `transportStart` /
@@ -1785,7 +1800,7 @@ pub const Engine = struct {
                 // the saved fact is the .zon's per-voice bit (the .it's
                 // bit 7 on SID-bound channels is the pan-disable
                 // interchange convention, stripped at load — see
-                // clearSidPanMute); solo still speaks CHANNELS, and the
+                // song.takeBackPanMute); solo still speaks CHANNELS, and the
                 // chip:voice -> channel truth is the RIG's binding
                 var sup = g.chip_mute[c] or
                     ((g.sid_mute | g.voice_mute) >> @intCast(c * 3 + v)) & 1 == 1;

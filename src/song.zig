@@ -262,28 +262,47 @@ pub fn measuredItChannels(r: *const sidrig.Rig, m: *const itf.Module) u8 {
     return @intCast(@max(@as(usize, 1), limit));
 }
 
-/// A hybrid .it on disk carries its SID columns pan-DISABLED (bit 7)
-/// so foreign trackers play silence there instead of garbage. Our own
-/// player honors that bit as a mute — clear it for the bound channels
-/// whenever a project declares them. Call BEFORE Player.init.
+/// The columns of a project's `.it` that hold no samples, a bit each: a live
+/// chip's, and from `Rig.itCap` on every one, the homes of the synths and the
+/// chips, a parked one too, for it keeps its notes. A co-play's chips are the
+/// module's and have no home here: with no synth on, all 64 are samples.
+fn notSamples(r: *const sidrig.Rig) u64 {
+    if (r.rigChanCount() == 0) return 0;
+    const cap = r.itCap(); // 40, 48 or 52: something is on
+    return r.sdMask() | ~@as(u64, 0) << @intCast(cap);
+}
+
+/// The channel pans as a project's `.it` carries them: the columns that hold
+/// no samples pan-DISABLED (bit 7), so that another tracker is silent there and
+/// does not play what our dialects happen to mean to it (the SID's, and since
+/// XXXV.5b DUST's and DUSK's). A column of samples is never touched: a mute
+/// there is the song's own.
+pub fn sidPanMuted(pan: [itf.MAX_CHANNELS]u8, r: *const sidrig.Rig) [itf.MAX_CHANNELS]u8 {
+    const mask = notSamples(r);
+    var out = pan;
+    for (&out, 0..) |*p, ch| {
+        if (mask >> @intCast(ch) & 1 != 0) p.* |= 128;
+    }
+    return out;
+}
+
+/// ... and its twin, for a project that was just opened: the same columns get
+/// the bit back. All of them, not only those something drives: our player
+/// takes it for a mute as soon as the column is the samples' again. Call BEFORE
+/// Player.init.
+pub fn takeBackPanMute(mod: *itf.Module, r: *const sidrig.Rig) void {
+    const mask = notSamples(r);
+    for (&mod.chan_pan, 0..) |*p, ch| {
+        if (mask >> @intCast(ch) & 1 != 0) p.* &= 0x7f;
+    }
+}
+
+/// `--sid-channels` on such an `.it` alone: the bound channels only, nothing
+/// else says what the others are.
 pub fn clearSidPanMute(mod: *itf.Module, chans: []const u8) void {
     for (chans) |ch| {
         if (ch < itf.MAX_CHANNELS) mod.chan_pan[ch] &= 0x7f;
     }
-}
-
-/// ... and its twin: the channel pans as a project's `.it` carries them. A live
-/// chip's columns are muted, and a PARKED one's where the IT side does not
-/// reach (`Rig.itCap`), so that a foreign tracker is silent there and does not
-/// play what their dialect happens to mean. A column the IT side does reach
-/// holds samples: with no chip on, CH53-CH64 used to come back muted, because an
-/// open takes the bit back for a live chip only (XXXV.2).
-pub fn sidPanMuted(pan: [itf.MAX_CHANNELS]u8, r: *const sidrig.Rig) [itf.MAX_CHANNELS]u8 {
-    var out = pan;
-    for (r.chips) |c| for (c.chans) |ch| {
-        if (ch < itf.MAX_CHANNELS and (c.model != null or ch >= r.itCap())) out[ch] |= 128;
-    };
-    return out;
 }
 
 /// The chip the whole document is born as where nothing says
@@ -624,8 +643,8 @@ pub const Song = struct {
         // content default (the boot road's derivation; the CLI's typed
         // override is the host's and lands after)
         self.sid_model = firstLiveModel(&self.rig) orelse .mos8580;
-        // saved hybrid songs carry their SID columns pan-disabled — re-enable
-        if (self.module) |m| clearSidPanMute(m, self.sid_channels[0..self.sid_chan_count]);
+        // the save muted what is not samples, for other trackers
+        if (self.module) |m| takeBackPanMute(m, &self.rig);
         return self;
     }
 
@@ -948,47 +967,131 @@ pub const Song = struct {
 
 const t = std.testing;
 
-test "XXXV.2: a save mutes the columns that are the SID's, and no column of samples" {
+/// The columns a project's `.it` carries muted, a bit each.
+fn mutedIn(pan: [itf.MAX_CHANNELS]u8) u64 {
+    var bits: u64 = 0;
+    for (pan, 0..) |p, ch| {
+        if (p & 128 != 0) bits |= @as(u64, 1) << @intCast(ch);
+    }
+    return bits;
+}
+
+test "XXXV.2, XXXV.5b: a save mutes the columns that hold no samples, and no other" {
     const pan: [itf.MAX_CHANNELS]u8 = @splat(32);
     const muted = struct {
         fn of(p: [itf.MAX_CHANNELS]u8, r: *const sidrig.Rig) u64 {
-            var bits: u64 = 0;
-            for (sidPanMuted(p, r), p, 0..) |out, was, ch| {
-                std.debug.assert(out & 127 == was & 127); // the pan itself stays
-                if (out & 128 != 0) bits |= @as(u64, 1) << @intCast(ch);
-            }
-            return bits;
+            const out = sidPanMuted(p, r);
+            for (out, p) |o, was| std.debug.assert(o & 127 == was & 127); // the pan itself stays
+            return mutedIn(out);
         }
     }.of;
-    const home = @as(u64, 0xFFF) << 52; // CH53-CH64
+    const from = struct {
+        fn ch(n: u6) u64 { // CHn to CH64
+            return ~@as(u64, 0) << (n - 1);
+        }
+    }.ch;
 
-    // no chip on: every column is the IT side's
+    // nothing on: every column is the samples'
     var r = sidrig.Rig.init();
     try t.expectEqual(0, muted(pan, &r));
-    // one chip, or only a synth slot: the IT side ends below the homes, all of them
+    // a chip, a DUST slot, a DUSK slot: from where the samples end, all of them
     r.chips[0].model = .mos8580;
-    try t.expectEqual(home, muted(pan, &r));
+    try t.expectEqual(from(53), muted(pan, &r));
+    r.dust[2].on = true;
+    try t.expectEqual(from(49), muted(pan, &r));
     r.chips[0].model = null;
-    r.dust[0].on = true;
-    try t.expectEqual(home, muted(pan, &r));
-    r.dust[0].on = false;
-    r.dusk[0].on = true;
-    try t.expectEqual(home, muted(pan, &r));
+    try t.expectEqual(from(49), muted(pan, &r));
+    r.dusk[7].on = true;
+    try t.expectEqual(from(41), muted(pan, &r));
+    r.dust[2].on = false;
+    try t.expectEqual(from(41), muted(pan, &r));
+    // parked again: samples again
+    r.dusk[7].on = false;
+    try t.expectEqual(0, muted(pan, &r));
 
-    // `--sid-channels 5,6,7` binds columns the IT side reaches: the chip's while
-    // it is on, samples when it is off
+    // `--sid-channels 5,6,7` binds columns of the samples: the chip's while it
+    // is on, samples when it is off
     r = sidrig.Rig.init();
     r.chips[0].chans = .{ 4, 5, 6 };
     r.chips[0].model = .mos8580;
-    try t.expectEqual((home & ~(@as(u64, 7) << 52)) | 0x70, muted(pan, &r));
+    try t.expectEqual(from(53) | 0x70, muted(pan, &r));
     r.chips[0].model = null;
     try t.expectEqual(0, muted(pan, &r));
 
+    // a co-play's chips are the module's, no column is theirs: 64 of samples
+    r = sidrig.Rig.init().adoptFileChips(2, .mos8580);
+    try t.expectEqual(0, muted(pan, &r));
+    r.dust[0].on = true;
+    try t.expectEqual(from(49), muted(pan, &r));
+
     // a mute of his own stays, with a chip and without
+    r = sidrig.Rig.init();
     var his = pan;
     his[60] |= 128;
     his[2] |= 128;
     try t.expectEqual((@as(u64, 1) << 60) | 4, muted(his, &r));
+    r.chips[0].model = .mos8580;
+    try t.expectEqual(from(53) | 4, muted(his, &r));
+}
+
+test "XXXV.5b: a project's marks go there and back, twice, with every slot and chip on and off" {
+    const gpa = t.allocator;
+    const itw = @import("it/writer.zig");
+    // each state is what is on: chips, DUST, DUSK
+    const states = [_]struct { u4, u4, u8 }{
+        .{ 0, 0, 0 },    .{ 1, 0, 0 }, .{ 0b1010, 0, 0 }, .{ 0, 2, 0 },
+        .{ 0, 0, 0x80 }, .{ 1, 1, 1 }, .{ 0, 5, 0x22 },
+    };
+    for (states) |on| {
+        const m = try itf.Module.createSeeded(gpa, "marks");
+        // a note in every home, whether something drives it or not
+        for (0..itf.MAX_CHANNELS) |ch| m.patterns[0].cells[ch] = .{ .note = 61, .ins = 1 };
+        m.chan_pan[4] |= 128; // a mute of his, on CH05
+        m.chan_pan[9] = 100; // SURROUND
+        var live = try Song.create(gpa);
+        defer live.destroy();
+        live.setModule(m);
+        var r = live.rig;
+        r.it_channels = 10;
+        for (&r.chips, 0..) |*c, i| c.model = if (on[0] >> @intCast(i) & 1 != 0) .mos6581 else null;
+        for (&r.dust, 0..) |*d, i| d.on = on[1] >> @intCast(i) & 1 != 0;
+        for (&r.dusk, 0..) |*d, i| d.on = on[2] >> @intCast(i) & 1 != 0;
+        live.setRig(r);
+        const pans = m.chan_pan;
+        const plain = try itw.write(gpa, m);
+        defer gpa.free(plain);
+
+        var last: ?[]u8 = null;
+        defer if (last) |b| gpa.free(b);
+        var doc = live;
+        defer if (doc != live) doc.destroy();
+        for (0..2) |_| {
+            // the save, as main.zig's `projectIt` makes it
+            var w = doc.module.?.*;
+            w.chan_pan = sidPanMuted(w.chan_pan, &doc.rig);
+            const it = try itw.write(gpa, &w);
+            if (last) |b| {
+                defer gpa.free(b);
+                try t.expectEqualSlices(u8, b, it); // the second save writes nothing new
+            }
+            last = it;
+            // the file is the module's, but for bit 7 of the pans at $40
+            try t.expectEqualSlices(u8, plain[0..0x40], it[0..0x40]);
+            try t.expectEqualSlices(u8, plain[0x80..], it[0x80..]);
+
+            var arena = std.heap.ArenaAllocator.init(gpa);
+            defer arena.deinit();
+            var spec = doc.saveSpec(&.{});
+            spec.it = "m.it";
+            const zon = try arena.allocator().dupeZ(u8, try project.serialize(arena.allocator(), spec));
+            var tr = TableResolver{ .it = it, .it_name = "m.it" };
+            const back = try Song.open(gpa, zon, .zon, tr.resolver(), null);
+            if (doc != live) doc.destroy();
+            doc = back;
+            // his mute, and nothing else: also where nothing plays now
+            try t.expectEqualSlices(u8, &pans, &doc.module.?.chan_pan);
+        }
+    }
 }
 
 test "song: a fresh document is the full S## address space, the default banks, a virgin room" {

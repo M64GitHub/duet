@@ -700,13 +700,12 @@ pub const VisitedMap = struct {
 /// family (IT key-off, the hybrid's SW release road, DUST/DUSK
 /// noteOff), then the row machine freezes while ticks keep breathing —
 /// envelopes release, tables scan, the room rings — for exactly that
-/// many frames.
+/// many frames (`Player.startTail`).
 pub const RowLimit = struct {
     pat: u32,
     last: u32,
     expect: u32,
     tail_frames: u64 = 0,
-    tail_left: ?u64 = null,
     limit_hit: ?u64 = null,
 };
 
@@ -925,6 +924,14 @@ pub const Player = struct {
     /// the four mute masks, not here. Checked in processTick at row
     /// entry, exactly where the VisitedMap checks.
     row_limit: ?RowLimit = null,
+    /// XXXV.5b THE EXPORT'S TAIL: how long the song rings on after its own
+    /// end (the visited map's), 0 = not at all. Job-owned players only, set
+    /// before the first frame, like `row_limit` (restart() wipes both).
+    end_tail: u64 = 0,
+    /// A tail that runs, whichever of the two asked for it: the frames it
+    /// still has, and the frame (of `frames_done`) it began in.
+    tail_left: ?u64 = null,
+    tail_from: ?u64 = null,
     /// Frames mixed since init/restart (audio-thread/job clock). The
     /// strip's exact cut point `RowLimit.limit_hit` is stamped in it.
     frames_done: u64 = 0,
@@ -1836,21 +1843,19 @@ pub const Player = struct {
                 const off = self.swm_tick_len * self.swm_sub_idx / self.swm_fspeed;
                 n = @min(n, @as(usize, off - self.swm_elapsed));
             }
-            if (self.row_limit) |*rl| if (rl.tail_left) |tl| {
-                // M39 RING: never mix past the tail's exact last frame
-                n = @min(n, @as(usize, @intCast(tl)));
-            };
+            // a tail: never mix past its exact last frame
+            if (self.tail_left) |tl| n = @min(n, @as(usize, @intCast(tl)));
             self.mixSpan(out[frame * 2 .. (frame + n) * 2], frame);
             frame += n;
             self.frames_done += n;
             self.samples_until_tick -= @intCast(n);
-            if (self.row_limit) |*rl| if (rl.tail_left) |*tl| {
+            if (self.tail_left) |*tl| {
                 tl.* -= n;
                 if (tl.* == 0) {
                     self.endSong();
                     break;
                 }
-            };
+            }
             if (self.swm_call_fn) |f| {
                 self.swm_elapsed += @intCast(n);
                 while (self.swm_sub_idx < self.swm_fspeed and
@@ -1950,13 +1955,14 @@ pub const Player = struct {
 
     fn processTick(self: *Player) void {
         self.tick_was_new_row = false;
-        if (self.row_limit) |*rl| if (rl.tail_left != null) {
-            // M39 RING: the strip is over — ticks keep breathing
+        if (self.tail_left != null) {
+            // M39 RING: the strip (or the song, `end_tail`) is over —
+            // ticks keep breathing
             // (updateVoices/sidTick/dustTick/duskTick still run, so
             // releases and tables ring), the row machine never moves
             // again. render()'s frame loop counts the tail down.
             return;
-        };
+        }
         for (&self.channels) |*c| c.trigger_note = false;
         self.tick_count -= 1;
         if (self.tick_count == 0) {
@@ -1992,15 +1998,7 @@ pub const Player = struct {
                             self.endSong();
                             return;
                         }
-                        rl.tail_left = rl.tail_frames;
-                        // the sweep: === on every column family, once
-                        self.bounceReleaseAll();
-                        // park the stage clocks so sidTick never sees a
-                        // "row coming" shape again (a fetch/HR in the
-                        // tail would hard-restart the very release the
-                        // tail exists to record)
-                        self.tick_count = std.math.maxInt(u32);
-                        self.row_count = std.math.maxInt(i32);
+                        self.startTail(rl.tail_frames);
                         return;
                     }
                     rl.expect +%= 1;
@@ -2017,7 +2015,7 @@ pub const Player = struct {
                 if (!self.loop_pattern and !self.loop_song) if (self.visited) |vm| {
                     if (vm.visit(self.cur_order, self.row, &self.channels)) {
                         if (self.loops_left == 0) {
-                            self.endSong();
+                            if (self.end_tail > 0) self.startTail(self.end_tail) else self.endSong();
                             return;
                         }
                         self.loops_left -= 1;
@@ -2053,6 +2051,20 @@ pub const Player = struct {
             self.ticks_since_row += 1;
             self.processLaterTick();
         }
+    }
+
+    /// The rows are over and `n` frames of ringing follow: a bounced
+    /// block's (`RowLimit`), or the song's own (`end_tail`).
+    fn startTail(self: *Player, n: u64) void {
+        self.tail_from = self.frames_done;
+        self.tail_left = n;
+        // the sweep: === on every column family, once
+        self.bounceReleaseAll();
+        // park the stage clocks so sidTick never sees a "row coming"
+        // shape again (a fetch/HR in the tail would hard-restart the
+        // very release the tail exists to record)
+        self.tick_count = std.math.maxInt(u32);
+        self.row_count = std.math.maxInt(i32);
     }
 
     /// M39: the tail's one `===` sweep — every column family releases

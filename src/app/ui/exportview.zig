@@ -89,6 +89,10 @@ fn drawSetup(c: *canvas_mod.TextCanvas, st: *const hud.State, o: Origin) void {
     else
         std.fmt.bufPrint(&buf, "{d} s", .{ex.fade_secs}) catch "?";
     widgets.valueChip(c, o.x + 32, o.y + 4, 6, fade_txt, focus == .fade, false);
+    label(c, o.x + 40, o.y + 4, "TAIL");
+    if (ex.hasTail() or focus == .tail) {
+        widgets.button(c, o.x + 45, o.y + 4, ex.tail.label(), focus == .tail);
+    } else c.putStr(o.x + 47, o.y + 4, ex.tail.label(), theme.text_dim, theme.bg);
 
     // THE HONESTY SWITCH + FORMAT. It is "the room" everywhere inside
     // this program, and on screen it is not: nothing else the user can
@@ -162,6 +166,8 @@ fn drawSetup(c: *canvas_mod.TextCanvas, st: *const hud.State, o: Origin) void {
     else
         fieldHint(ex, focus);
     c.putStr(o.x + PAD, o.y + o.h - 5, hint, theme.text_dim, theme.bg);
+    // wherever the cursor is: what he hears now and the WAV will not have
+    c.putStr(o.x + PAD, o.y + o.h - 4, ex.notInWav(), theme.mute_red, theme.bg);
 
     widgets.button(c, o.x + VAL_X, o.y + o.h - 3, "RENDER", focus == .render and !ex.in_stems);
     widgets.button(c, o.x + W - 12, o.y + o.h - 3, "CLOSE", focus == .close and !ex.in_stems);
@@ -175,7 +181,15 @@ fn fieldHint(ex: *const exportedit.State, focus: exportedit.Wid) []const u8 {
         else
             "digits m:ss - 0 or BKSP = AUTO - SH+arrows nudge",
         .fade => "fade out over the last N seconds - 0 = off",
-        // the three RINGS (s59): the KEYS come first, because the popup
+        .tail => if (ex.ctx.swm_only)
+            "SWM loops forever: LENGTH is the file, no TAIL"
+        else if (!ex.hasTail())
+            "a typed LENGTH is the whole file: no TAIL"
+        else if (ex.tail == .off)
+            "SH+arrows: CUT ends with the song - for a loop"
+        else
+            "SH+arrows: what still rings - CUT is for a loop",
+        // the RINGS (s59): the KEYS come first, because the popup
         // is 56 wide and the tail is what a long line loses
         .room => if (ex.ctx.room_armed)
             "SH+arrows: MIXER ON - EQ, comp and limiter apply"
@@ -183,10 +197,7 @@ fn fieldHint(ex: *const exportedit.State, focus: exportedit.Wid) []const u8 {
             "SH+arrows: mixer untouched - same render either way",
         .format => "SH+arrows: PCM16 to share, FLOAT32 to master from",
         .write => "SH+arrows - stems: one wav per mixer strip",
-        .render => if (ex.ctx.glances_live)
-            "note: live solo/mute is ignored, saved mutes apply"
-        else
-            "ENTER renders it - a report follows when it is done",
+        .render => "ENTER renders it - a report follows when it is done",
         .close => "ESC closes too",
     };
 }

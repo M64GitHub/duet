@@ -14,6 +14,7 @@
 const std = @import("std");
 const duet = @import("duet"); // THE LIBRARY (XXI.c) — every engine name comes through the module
 const widgets = @import("widgets.zig");
+const Tail = @import("bounceedit.zig").Tail; // BOUNCE BLOCK's steps and words
 const wav = duet.audio.wav;
 
 /// ESC while running ARMS the abort; a second ESC inside this many UI
@@ -29,13 +30,14 @@ pub const NAME_MAX = widgets.TEXT_MAX; // 26 — the IT name width, plenty
 pub const Phase = enum { setup, running, done, failed };
 pub const WriteMode = enum { mix, stems, both };
 
-pub const Wid = enum(u8) { file, length, fade, room, format, write, render, close };
+pub const Wid = enum(u8) { file, length, fade, tail, room, format, write, render, close };
 
 pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.file), .kind = .text, .row = 0, .col = 0 },
     .{ .id = @intFromEnum(Wid.length), .kind = .num, .row = 1, .col = 0 },
     .{ .id = @intFromEnum(Wid.fade), .kind = .num, .row = 1, .col = 1 },
-    // the popup's three RINGS (s59): `.cycle`, not `.button` — their
+    .{ .id = @intFromEnum(Wid.tail), .kind = .cycle, .row = 1, .col = 2 },
+    // the popup's RINGS (s59), TAIL and these three: `.cycle`, not `.button` — their
     // label IS their value, so SHIFT+arrows step them like the LENGTH
     // and FADE numbers beside them, and ENTER keeps its forward walk
     .{ .id = @intFromEnum(Wid.room), .kind = .cycle, .row = 2, .col = 0 },
@@ -76,7 +78,10 @@ pub const OpenCtx = struct {
     /// pure-SWM session: loops forever, AUTO is not on the menu
     swm_only: bool = false,
     room_armed: bool = false,
-    glances_live: bool = false,
+    /// What the WAV leaves out (XXXV.5b): a SID's, DUST's, DUSK's or a
+    /// return strip's MUTE, and every SOLO. Neither is saved with the song.
+    strip_muted: bool = false,
+    solo_on: bool = false,
     /// the console's strip list, in its own order (CH.. then SIDs)
     strips: [MAX_STRIPS]StripInfo = undefined,
     strip_count: u8 = 0,
@@ -145,6 +150,9 @@ pub const State = struct {
     len_auto: bool = true,
     len_secs: u32 = 180,
     fade_secs: u32 = 0,
+    /// How long the song rings on after its own end (XXXV.5b). It stays as
+    /// set while DUET runs and is not in the project: `open` keeps it.
+    tail: Tail = .two,
     with_room: bool = true,
     format: wav.Format = .pcm16,
     write_mode: WriteMode = .mix,
@@ -161,7 +169,8 @@ pub const State = struct {
     abort_armed: u32 = 0,
 
     pub fn open(st: *State, ctx: OpenCtx) void {
-        st.* = .{ .ctx = ctx };
+        const tail = st.tail;
+        st.* = .{ .ctx = ctx, .tail = tail };
         st.name_len = @min(ctx.name.len, NAME_MAX);
         @memcpy(st.name[0..st.name_len], ctx.name[0..st.name_len]);
         if (st.name_len == 0) {
@@ -194,6 +203,26 @@ pub const State = struct {
         return if (st.len_auto) 600 else st.len_secs;
     }
 
+    /// A song that ends by itself has a tail. A typed LENGTH is the whole
+    /// file, and a lone SWM has no other: TAIL is grey there.
+    pub fn hasTail(st: *const State) bool {
+        return st.len_auto;
+    }
+
+    /// The tail RENDER would add, in frames.
+    pub fn tailFrames(st: *const State, rate: u32) u64 {
+        return if (st.hasTail()) st.tail.frames(rate) else 0;
+    }
+
+    /// What he hears and the WAV does not: "" = nothing.
+    pub fn notInWav(st: *const State) []const u8 {
+        const c = &st.ctx;
+        if (c.strip_muted and c.solo_on) return "in the WAV a strip's MUTE and a SOLO do not count";
+        if (c.strip_muted) return "in the WAV a strip's MUTE does not count";
+        if (c.solo_on) return "in the WAV a SOLO does not count";
+        return "";
+    }
+
     pub fn key(st: *State, k: widgets.FormKey, frame: u32) ?Effect {
         switch (st.phase) {
             .setup => return st.setupKey(k),
@@ -221,15 +250,18 @@ pub const State = struct {
 
     /// FORM_WIDGETS index of RENDER — the checklist exits DOWN onto it
     /// (pinned by a test below).
-    const RENDER_INDEX: usize = 6;
+    const RENDER_INDEX: usize = 7;
 
-    /// THE POPUP'S THREE RINGS, one step. `dir` is which way to walk:
+    /// THE POPUP'S RINGS, one step. `dir` is which way to walk:
     /// ENTER's forward (+1), or whichever way a SHIFT+arrow points. ROOM
     /// and FORMAT hold two stops each, so a direction cannot change what
     /// they do — WRITE holds three and reads backwards as MIX >
     /// MIX+STEMS > STEMS, which is the point of having the key at all.
     fn stepSwitch(st: *State, id: Wid, dir: i8) void {
         switch (id) {
+            .tail => if (st.hasTail()) {
+                st.tail = st.tail.step(dir);
+            },
             .room => st.with_room = !st.with_room,
             .format => st.format = if (st.format == .pcm16) .float32 else .pcm16,
             .write => st.write_mode = if (dir >= 0) switch (st.write_mode) {
@@ -269,9 +301,9 @@ pub const State = struct {
             .activated => |id| switch (@as(Wid, @enumFromInt(id))) {
                 .render => return .start,
                 .close => return .close,
-                // ENTER is the FORWARD walk of the same three rings the
+                // ENTER is the FORWARD walk of the same rings the
                 // `.cycled` arm below steps in either direction
-                .room, .format, .write => st.stepSwitch(@enumFromInt(id), 1),
+                .tail, .room, .format, .write => st.stepSwitch(@enumFromInt(id), 1),
                 else => {},
             },
             .num_commit => |nc| switch (@as(Wid, @enumFromInt(nc.id))) {
@@ -421,6 +453,49 @@ test "export: the microwave length grammar, and 0/backspace mean AUTO" {
     _ = st.key(.{ .adjust = 10 }, 0);
     try t.expect(!st.len_auto);
     try t.expectEqual(@as(u32, 110), st.len_secs);
+}
+
+test "XXXV.5b export: TAIL steps, stays as set, and is grey beside a typed LENGTH" {
+    var st = State{};
+    st.open(.{ .name = "x", .est_secs = 100 });
+    try t.expectEqual(Tail.two, st.tail);
+    try t.expectEqual(@as(u64, 96000), st.tailFrames(48000));
+    _ = st.key(.down, 0); // LENGTH
+    _ = st.key(.right, 0); // FADE
+    _ = st.key(.right, 0); // TAIL
+    try t.expectEqual(Wid.tail, @as(Wid, @enumFromInt(st.form.focused().id)));
+    _ = st.key(.{ .adjust = -1 }, 0);
+    _ = st.key(.{ .adjust = -1 }, 0);
+    _ = st.key(.{ .adjust = -1 }, 0);
+    try t.expectEqual(Tail.off, st.tail);
+    try t.expectEqual(@as(u64, 0), st.tailFrames(48000));
+    _ = st.key(.enter, 0);
+    try t.expectEqual(Tail.half, st.tail);
+    // another song, another window: as it was set
+    st.open(.{ .name = "y", .est_secs = 5 });
+    try t.expectEqual(Tail.half, st.tail);
+    // a typed LENGTH is the length of the file: no tail, and no key moves it
+    st.len_auto = false;
+    try t.expectEqual(@as(u64, 0), st.tailFrames(48000));
+    st.stepSwitch(.tail, 1);
+    try t.expectEqual(Tail.half, st.tail);
+    st.open(.{ .name = "z", .est_secs = 0, .swm_only = true });
+    try t.expect(!st.hasTail());
+}
+
+test "XXXV.5b export: the window names what the WAV leaves out, and only that" {
+    var st = State{};
+    st.open(.{ .name = "x", .est_secs = 10 });
+    try t.expectEqualStrings("", st.notInWav());
+    st.ctx.strip_muted = true;
+    try t.expect(std.mem.indexOf(u8, st.notInWav(), "MUTE") != null);
+    try t.expect(std.mem.indexOf(u8, st.notInWav(), "SOLO") == null);
+    st.ctx.solo_on = true;
+    try t.expect(std.mem.indexOf(u8, st.notInWav(), "MUTE") != null);
+    try t.expect(std.mem.indexOf(u8, st.notInWav(), "SOLO") != null);
+    try t.expect(st.notInWav().len <= ENV_W); // the box's inner width
+    st.ctx.strip_muted = false;
+    try t.expect(std.mem.indexOf(u8, st.notInWav(), "MUTE") == null);
 }
 
 test "export: cycles — room, format, write" {
