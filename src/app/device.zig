@@ -51,10 +51,47 @@ pub const State = struct {
 pub var state: State = .{};
 
 /// OUR TEST TOOLS ARE HEARD BY NOBODY (s185): with `DUET_SILENT` in the
-/// environment the device runs, every note is rendered, metered and tapped as
-/// ever, and the speakers get zeros. tools/ptydrive.py sets it for every session
-/// a tool drives. Set before the device starts.
+/// environment every note is rendered, metered and tapped as ever, and no sound
+/// service of the machine hears of it (s189: a night of our tools, each session
+/// with a real output open, and `coreaudiod` stood at 300 %). tools/ptydrive.py
+/// sets it for every session a tool drives. Set before the device starts.
 pub var silent = false;
+
+/// ... and this is its device: a thread that asks for a buffer every 10 ms, evenly,
+/// as a real one does. (miniaudio's null backend asks for two at a time, and an
+/// edit behind the gate then meets the second one.) Late, it asks again soon,
+/// never at once.
+const Nobody = struct {
+    const FRAMES = 480;
+    var thread: ?std.Thread = null;
+    var on: std.atomic.Value(bool) = .init(false);
+
+    fn run(rate: u32) void {
+        var out: [FRAMES * 2]f32 = undefined;
+        const period = @as(u64, FRAMES) * std.time.ns_per_s / rate;
+        var clock = std.time.Timer.start() catch return;
+        var next: u64 = 0;
+        while (on.load(.acquire)) {
+            sm_audio_callback(&out, FRAMES, 2);
+            const now = clock.read();
+            next = @max(next + period, now + period / 2);
+            std.Thread.sleep(next - now);
+        }
+    }
+
+    fn start(rate: u32) !void {
+        if (thread != null) return;
+        on.store(true, .release);
+        errdefer on.store(false, .release);
+        thread = try std.Thread.spawn(.{}, run, .{rate});
+    }
+
+    fn stop() void {
+        on.store(false, .release);
+        if (thread) |th| th.join();
+        thread = null;
+    }
+};
 
 /// THE GATE (XXXV.4): the callback stays out of the Engine while a slot is
 /// written, and the device stays open. `hold` and `letGo` are the UI's half.
@@ -99,7 +136,6 @@ export fn sm_audio_callback(out: [*]f32, frame_count: u32, channels: u32) void {
             t.render(t.ctx, out[0..n]);
         } else @memset(out[0..n], 0);
     } else @memset(out[0..n], 0);
-    if (silent) @memset(out[0..n], 0); // last: whoever listens in has listened
 
     load.end(t0, frame_count, state.sample_rate.load(.monotonic));
 }
@@ -109,17 +145,19 @@ pub fn start(sample_rate: u32) !void {
     gate_dead = std.process.hasEnvVarConstant("DUET_GATE_DEAD");
     gate = .{ .silent = .init(gate.silent.load(.monotonic)) }; // a stopped device answers nobody
     state.sample_rate.store(sample_rate, .monotonic);
+    if (silent) return Nobody.start(sample_rate) catch error.AudioDeviceInit;
     if (c.sm_audio_start(sample_rate, 2) != 0) return error.AudioDeviceInit;
     state.sample_rate.store(c.sm_audio_sample_rate(), .monotonic);
 }
 
 pub fn stop() void {
+    Nobody.stop();
     c.sm_audio_stop();
 }
 
 /// Is the device actually open? (0 = not running — the shim's own answer.)
 pub fn running() bool {
-    return c.sm_audio_sample_rate() != 0;
+    return Nobody.thread != null or c.sm_audio_sample_rate() != 0;
 }
 
 /// XV THE LIVE KNOBS — the UI thread's proof that the audio thread has
