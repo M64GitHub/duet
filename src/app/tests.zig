@@ -25,6 +25,7 @@ test {
     _ = @import("ui/theme.zig"); // THE COLOUR SCHEMES (s166) — apply, names, contrast
     _ = @import("ui/motion.zig"); // THE FRAME CLOCK (XXVIII D) — settled in every dump
     _ = @import("ui/patedit.zig"); // the pattern editor reducer
+    _ = @import("ui/patchpick.zig"); // XXXV.3 THE PICKED PATCH — a step in the list, a landing, MOVE TO, CLEAR
     _ = @import("ui/patsel.zig"); // THE MARK (XII) — the grid's selection
     _ = @import("ui/fxacross.zig"); // THE FX TRANSLATE (XII.7) — the five dialects' gestures
     _ = @import("ui/opspick.zig"); // ... and the ops picker, ^P on the grid and on an instrument (XII.3, XXXIV.2)
@@ -52,6 +53,7 @@ test {
     _ = @import("ui/pcmedit.zig"); // ... and THE SAMPLE SURGERY's op engine (M40)
     _ = @import("ui/chordedit.zig"); // ... and the SWM chord table (IV.4)
     _ = @import("ui/tempoedit.zig"); // ... and the SWM tempo programs (s80)
+    _ = @import("ui/signed.zig"); // XXXV.3 `-12`, the minus first — the synth faces and the I## editor
     _ = @import("ui/dustedit.zig"); // ... and DUST's patch faces (XIII.b)
     _ = @import("ui/insimport.zig"); // ... and THE IMPORT's picker + chord plan
     _ = @import("ui/insclip.zig"); // XXXII AN INSTRUMENT, COPIED — the copy it owns, where its samples and its chord land

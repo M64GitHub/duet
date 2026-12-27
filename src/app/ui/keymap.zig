@@ -71,6 +71,9 @@ pub const Action = enum {
     /// on carries the panning table beside the orders, which is exactly
     /// what IT calls it ("Order List and Panning").
     page_song,
+    /// SHIFT+F4 — GO TO THE MIXER, one modifier from the instruments (XXXV.3).
+    /// `^UP` / `^DOWN` lead there too, and a Mac keeps those for itself.
+    page_mixer,
     /// F12 — GO TO THE PROJECT PAGE = IT's "Song Variables & Directory
     /// Configuration": the name, the author, speed/tempo, how many IT
     /// channels, which chips are on, and where the files are.
@@ -656,7 +659,10 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     // ... and F4 is IT's instrument list — one key for all four of our
     // lists, because they are four sections of one page (see the action)
     .{ .page_rack, "f4" },
-    .{ .page_song, "f11" }, // IT: F11 = order list and panning
+    // IT: F11 = order list and panning. A Mac's F11 is SHOW DESKTOP, hence
+    // the second key
+    .{ .page_song, "f11,shift+f2" },
+    .{ .page_mixer, "shift+f4" },
     .{ .page_project, "f12" }, // IT: F12 = song variables & config
     .{ .grid_cycle, "ctrl+v" },
     // SPLIT is a TOGGLE, not a member of the grid cycle: pinning
@@ -810,6 +816,7 @@ pub fn describe(a: Action) []const u8 {
         .page_pattern => "go to the PATTERN editor",
         .page_rack => "INSTRUMENTS: next list",
         .page_song => "go to the ORDER LIST",
+        .page_mixer => "go to THE MIXER",
         .page_project => "go to the PROJECT page",
         .grid_cycle => "grid IT>UNITY>POLY>SWM",
         .split_toggle => "SPLIT: pin SID columns",
@@ -914,6 +921,7 @@ const Raw = struct {
     page_pattern: ?[]const u8 = null,
     page_rack: ?[]const u8 = null,
     page_song: ?[]const u8 = null,
+    page_mixer: ?[]const u8 = null,
     page_project: ?[]const u8 = null,
     grid_cycle: ?[]const u8 = null,
     split_toggle: ?[]const u8 = null,
@@ -1111,6 +1119,10 @@ test "default layout: the F-row means what Impulse Tracker means" {
     try std.testing.expectEqual(Action.page_rack, km.action(.{ .special = .f4 }).?);
     try std.testing.expectEqual(Action.page_song, km.action(.{ .special = .f11 }).?);
     try std.testing.expectEqual(Action.page_project, km.action(.{ .special = .f12 }).?);
+    // ... and the two that a Mac does not keep for itself (XXXV.3)
+    try std.testing.expectEqual(Action.page_song, km.action(.{ .special = .shift_f2 }).?);
+    try std.testing.expectEqual(Action.page_mixer, km.action(.{ .special = .shift_f4 }).?);
+    try std.testing.expectEqualStrings("F11", km.label(.page_song));
     // F3 is DUET's one deliberate deviation (m64's ruling): IT's sample
     // list is one of the four F4 walks, and the pulse keeps the key
     try std.testing.expectEqual(Action.pulse_toggle, km.action(.{ .special = .f3 }).?);

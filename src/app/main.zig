@@ -194,6 +194,7 @@ const filedialog = @import("ui/filedialog.zig");
 const screens = @import("ui/screens.zig");
 const widgets = @import("ui/widgets.zig");
 const patedit = @import("ui/patedit.zig");
+const patchpick = @import("ui/patchpick.zig"); // XXXV.3 THE PICKED PATCH
 const patsel = @import("ui/patsel.zig");
 const fxacross = @import("ui/fxacross.zig"); // ... and THE FX TRANSLATE (XII.7)
 const opspick = @import("ui/opspick.zig"); // ... and the ops picker, ^P on the grid and on an instrument (XII.3, XXXIV.2)
@@ -11189,10 +11190,8 @@ fn rackSectionStep(st: *hud.State, dir: i8) bool {
 /// first section, and a session with a single list (a pure `.swm`: only
 /// W##) simply lands on it and stays.
 ///
-/// Coming from ANOTHER page it enters at the cycle's start rather than
-/// where the rack was left, for the same reason TAB does (s53's bug 3):
-/// a rotate key that resumes mid-cycle can never reach the sections
-/// before its resume point.
+/// Coming from ANOTHER page it lands where the rack was left (XXXV.3): this
+/// key wraps, so no list is out of its reach from there.
 fn rackRotate(st: *hud.State) void {
     if (rackSectionStep(st, 1)) return;
     // off the end: WRAP. `rackSectionStep` has already parked the
@@ -12734,12 +12733,12 @@ fn dustSlotStep(sess: *Session, st: *hud.State, dir: i32) bool {
 }
 
 /// Land the selector on an ARMED slot: the faces follow to the patch
-/// it plays, the receipt names both. Shared by the SHIFT+arrows walk
-/// and the chip's own typed digit (s92).
+/// picked for it, else the one it plays; the receipt names both. Shared by
+/// the SHIFT+arrows walk and the chip's own typed digit (s92).
 fn dustSlotSet(sess: *Session, st: *hud.State, slot: usize) void {
     var sbuf: [96]u8 = undefined;
     st.dust_slot = @intCast(slot);
-    const pi: usize = @min(st.rig.dust[slot].patch, dustm.PATCHES - 1);
+    const pi: usize = @min(st.patchFor(.dust, slot) - 1, dustm.PATCHES - 1);
     if (st.secExists(.dust)) st.selectSlot(st.secBase(.dust) + pi);
     st.ins_focus = .editor; // the faces stay under the cursor
     const nm = sess.song.dust_bank[pi].nameTrim();
@@ -13107,7 +13106,7 @@ fn duskSlotStep(sess: *Session, st: *hud.State, dir: i32) bool {
 fn duskSlotSet(sess: *Session, st: *hud.State, slot: usize) void {
     var sbuf: [96]u8 = undefined;
     st.dusk_slot = @intCast(slot);
-    const pi: usize = @min(st.rig.dusk[slot].patch, duskm.PATCHES - 1);
+    const pi: usize = @min(st.patchFor(.dusk, slot) - 1, duskm.PATCHES - 1);
     if (st.secExists(.dusk)) st.selectSlot(st.secBase(.dusk) + pi);
     st.ins_focus = .editor; // the faces stay under the cursor
     const nm = sess.song.dusk_bank[pi].nameTrim();
@@ -13368,6 +13367,7 @@ fn patchDuplicate(
     // the copy is the selection, its editor open on the NAME (the I##
     // road's own tail, one bank over)
     st.selectSlot(st.secBase(if (kind == .dust) .dust else .dusk) + to);
+    st.pickLanded();
     st.ins_focus = .editor;
     const nm: []const u8 = switch (kind) {
         .dust => blk: {
@@ -13727,6 +13727,7 @@ fn insPasteHeld(
     st.text_edit = false;
     st.ins_focus = .rack;
     st.noteInsSelection();
+    st.pickLanded();
     switch (here.kind) {
         .sample => smpedit.refocus(&st.smp_ed, &sess.song.module.?.samples[t]),
         .instrument => insedit.refocus(&st.iti_ed, &sess.song.module.?.instruments[t]),
@@ -14150,6 +14151,8 @@ fn moveApply(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, audio
     st.dirty = true;
     st.selectSlot(st.ins_sel - h.idx + there.idx);
     st.noteInsSelection();
+    if (patchBank(h.kind)) |b| st.picks.swap(b, @intCast(h.idx + 1), @intCast(there.idx + 1));
+    st.pickSeen();
     st.chord_seed_sel = st.ins_sel; // the same instrument: its chord stays up
     insTextRefocus(sess, st);
 
@@ -14269,6 +14272,7 @@ fn rackDeleteVerb(
     st.dirty = true;
     st.ins_focus = .rack;
     if (kind == .swi) st.last_sid_sel = null;
+    if (patchBank(kind)) |b| st.picks.drop(b, @intCast(idx + 1));
 
     // M27's receipt says the thing that changed about this verb: the
     // slot is EMPTY, not gone, and no other number moved.
@@ -14387,12 +14391,17 @@ fn itJamNote(sw_note: u8) u8 {
 /// Flash the selected rack entry in the status line ("INS P02 kick")
 /// — the feedback for ;/' instrument select away from the ins page.
 fn flashInsSelection(st: *hud.State) void {
-    if (st.ins_sel >= st.insCount()) return;
     var buf: [96]u8 = undefined;
     var nb: [24]u8 = undefined;
-    st.setStatus(std.fmt.bufPrint(&buf, "INS {s} {s}", .{
-        insSlotLabel(st, st.ins_sel, &nb), insSlotName(st, st.ins_sel),
-    }) catch return);
+    // (the two patch lists have numbers of their own)
+    st.setStatus((if (st.dustSelIdx()) |i|
+        std.fmt.bufPrint(&buf, "INS D{X:0>2} {s}", .{ i + 1, st.dust_bank[i].nameTrim() })
+    else if (st.duskSelIdx()) |i|
+        std.fmt.bufPrint(&buf, "INS K{X:0>2} {s}", .{ i + 1, st.dusk_bank[i].nameTrim() })
+    else if (st.ins_sel < st.insCount())
+        std.fmt.bufPrint(&buf, "INS {s} {s}", .{ insSlotLabel(st, st.ins_sel, &nb), insSlotName(st, st.ins_sel) })
+    else
+        return) catch return);
 }
 
 /// A rack entry as a PCM jam code: I## = instrument number, P## =
@@ -14819,6 +14828,8 @@ fn previewEntry(
     chan: usize,
     kind: patedit.ColKind,
     it_note: u8,
+    /// the cell's number: which patch a DUST or DUSK slot plays, 0 = its own
+    patch: u8,
     hold: ?u64,
 ) void {
     _ = player_inst;
@@ -14829,12 +14840,12 @@ fn previewEntry(
         // note is heard on the very slot that will play it, through its
         // own strip, in its own place in the room. There is no jam
         // instance anywhere in DUST, and this is why there needs to be
-        // none. (patch 0 = the slot's own patch)
-        .syn => .{ .dust = .{ .slot = @intCast(st.dustSlotOf(chan) orelse return), .note = it_note } },
+        // none.
+        .syn => .{ .dust = .{ .slot = @intCast(st.dustSlotOf(chan) orelse return), .note = it_note, .patch = patch } },
         // XIV — the same law, one bank over: the cursor's DUSK column
         // names the slot, and the jam sounds it (release tails ring
         // through their own amp ADSR, so a held key is real).
-        .dusk => .{ .dusk = .{ .slot = @intCast(st.duskSlotOf(chan) orelse return), .note = it_note } },
+        .dusk => .{ .dusk = .{ .slot = @intCast(st.duskSlotOf(chan) orelse return), .note = it_note, .patch = patch } },
         .sd => blk: {
             const stamp = st.stampFor(.sd);
             if (stamp == 0) {
@@ -15164,7 +15175,7 @@ fn applyCellWrite(
     }
     armSendUnit(sess, st, kind, w.cell);
     if (w.preview) |n|
-        previewEntry(sess, st, player_inst, jam_hold, st.cursor_chan, kind, n, hold);
+        previewEntry(sess, st, player_inst, jam_hold, st.cursor_chan, kind, n, w.cell.ins, hold);
 }
 
 /// M33 — WRITING A SEND ARMS ITS UNIT. The console's own rule (dialing
@@ -15647,7 +15658,36 @@ fn applyUndoTake(sess: *Session, st: *hud.State, audio_ok: *bool, step: undo.Tak
     if (!ok) return false; // a line is gone, and the step with it
     it = step;
     while (it.next()) |x| if (std.meta.eql(x.scope, step.scope)) undoFollow(sess, st, at, x.rec);
+    it = step;
+    while (it.next()) |x| undoPicks(sess, st, x.scope, x.rec);
     return true;
+}
+
+/// A patch slot emptied by the step is picked no more, and one it filled is,
+/// when the cursor is on it: `^Z` right after a CLEAR gives back the pick, too.
+fn undoPicks(sess: *const Session, st: *hud.State, scope: undo.Scope, rec: *const undo.Record) void {
+    switch (rec.addr) {
+        .rack_del, .rack_set, .rack_paste, .rack_import, .rack_dup, .rack_new => {},
+        else => return st.pickSeen(),
+    }
+    const kind: undo.RackKind, const i: usize = switch (scope) {
+        .dust => |n| .{ .dust, n },
+        .dusk => |n| .{ .dusk, n },
+        else => return st.pickSeen(),
+    };
+    if (slotIsBlank(sess, .{ .fam = undefined, .kind = kind, .idx = i }))
+        st.picks.drop(patchBank(kind).?, @intCast(i + 1))
+    else if (insSlotHere(sess, st)) |here| if (here.kind == kind and here.idx == i) return st.pickLanded();
+    st.pickSeen();
+}
+
+/// The bank of patches this list is; null = it holds something else.
+fn patchBank(kind: undo.RackKind) ?patchpick.Bank {
+    return switch (kind) {
+        .dust => .dust,
+        .dusk => .dusk,
+        else => null,
+    };
 }
 
 /// A MOVE taken back or done again, whole: the hand goes with the instrument,
@@ -15660,6 +15700,7 @@ fn undoHand(sess: *const Session, st: *hud.State, step: undo.Take) undo.Scope {
         if (x.rec.addr != .rack_move) continue;
         break .{ x.rec.addr.rack_move, undo.RackDel.unpack(x.rec.before.blob).?.kind };
     } else return step.scope;
+    if (patchBank(kind)) |b| st.picks.swap(b, @intCast(m.from + 1), @intCast(m.to + 1));
     const left = undo.slotScope(kind, if (step.dir == .undo) m.to else m.from);
     const now = undo.slotScope(kind, if (step.dir == .undo) m.from else m.to);
     if (rackIndex(sess, st, left)) |l| if (rackIndex(sess, st, now)) |n| {
@@ -15887,6 +15928,7 @@ fn undoTravel(
     // a MOVE on the way took the cursor to the instrument's other number: the
     // list that is up stays this line's
     if (st.page() == .instruments) if (rackIndex(sess, st, scope)) |i| st.selectSlot(i);
+    st.pickSeen();
     var buf: [96]u8 = undefined;
     var nbuf: [32]u8 = undefined;
     if (held) {
@@ -16036,11 +16078,11 @@ fn previewSwEntry(sess: *Session, st: *hud.State, jam_hold: *[96]u64, swn: u8, h
 /// ask). The key was free — the FX picker claims `.fx`, `.param` and
 /// the SW `.note` field only, so `.ins` fell through to nothing.
 ///
-/// THE WAY BACK IS TAB (m64's ruling): nothing is remembered and ESC
-/// does not retrace. The pattern cursor never moved — it is still on
-/// the cell you left — so TAB, which already means "the notes", lands
-/// exactly there. A breadcrumb would buy one keystroke and cost a
-/// second navigation model.
+/// THE WAY BACK IS F2: nothing is remembered and ESC does not retrace. The
+/// pattern cursor never moved — it is still on the cell you left — so the key
+/// that means "the notes" lands exactly there. (TAB, m64's first answer, goes
+/// to the next LIST since the rack has several, XXXV.3.) A breadcrumb would
+/// buy one keystroke and cost a second navigation model.
 ///
 /// It lands on the RACK, not inside the editor: the rack keeps the jam
 /// piano under your fingers (hear the thing you just jumped to), and
@@ -16054,6 +16096,7 @@ fn previewSwEntry(sess: *Session, st: *hud.State, jam_hold: *[96]u64, swn: u8, h
 /// BECAME the door: same key, the byte deciding, an instrument number
 /// JUMPS and everything else PICKS.
 fn insJump(sess: *Session, st: *hud.State) bool {
+    var wb: [40]u8 = undefined;
     const tgt = editTarget(st, sess);
     const space: hud.State.InsSpace = switch (tgt) {
         .none => return false,
@@ -16088,11 +16131,12 @@ fn insJump(sess: *Session, st: *hud.State) bool {
                 st.ins_focus = .rack;
                 st.toggleWork(.instruments);
                 const nm = sess.song.dust_bank[byte - 1].nameTrim();
-                st.setStatus(std.fmt.bufPrint(&sb, "D{X:0>2}{s}{s} on DUST{d} - TAB back to the pattern", .{
+                st.setStatus(std.fmt.bufPrint(&sb, "D{X:0>2}{s}{s} on DUST{d}{s}", .{
                     byte,
                     @as([]const u8, if (nm.len > 0) " " else ""),
                     nm,
                     slot + 1,
+                    wayBack(st, &wb),
                 }) catch "jumped to the DUST patch");
                 return true;
             },
@@ -16117,11 +16161,12 @@ fn insJump(sess: *Session, st: *hud.State) bool {
                 st.ins_focus = .rack;
                 st.toggleWork(.instruments);
                 const nm = sess.song.dusk_bank[byte - 1].nameTrim();
-                st.setStatus(std.fmt.bufPrint(&sb, "K{X:0>2}{s}{s} on DUSK{d} - TAB back to the pattern", .{
+                st.setStatus(std.fmt.bufPrint(&sb, "K{X:0>2}{s}{s} on DUSK{d}{s}", .{
                     byte,
                     @as([]const u8, if (nm.len > 0) " " else ""),
                     nm,
                     slot + 1,
+                    wayBack(st, &wb),
                 }) catch "jumped to the DUSK patch");
                 return true;
             },
@@ -16180,14 +16225,21 @@ fn insJump(sess: *Session, st: *hud.State) bool {
             // jump is one-way by design, so the way back is on screen
             var nb: [24]u8 = undefined;
             const nm = insSlotName(st, idx);
-            st.setStatus(std.fmt.bufPrint(&buf, "{s}{s}{s} - TAB back to the pattern", .{
+            st.setStatus(std.fmt.bufPrint(&buf, "{s}{s}{s}{s}", .{
                 insSlotLabel(st, idx, &nb),
                 @as([]const u8, if (nm.len > 0) " " else ""),
                 nm,
+                wayBack(st, &wb),
             }) catch "jumped to the instrument");
             return true;
         },
     }
+}
+
+/// ` - F2 back to the pattern`, with the key this layout has for it.
+fn wayBack(st: *const hud.State, buf: *[40]u8) []const u8 {
+    const k = st.key(.page_pattern);
+    return if (k.len == 0) "" else std.fmt.bufPrint(buf, " - {s} back to the pattern", .{k}) catch "";
 }
 
 /// The rack's own label for a unified index (`I0F` / `P02` / `S01` /
@@ -16598,6 +16650,14 @@ fn fxPickCommit(
                 applyCellWrite(sess, st, player_inst, jam_hold, t.row, t.kind, .{ .cell = cell }, null);
         },
     }
+    // ENTER took an effect: the next digits are its value (XXXV.3)
+    switch (tgt) {
+        .none => {},
+        .sw_cell => |t| st.fxPicked(.sd, patedit.swFxValued(
+            sess.song.sw_module.?.patterns[st.swm_ptns[@min(t.track, swmod.MAX_TRACKS - 1)]].rowAt(t.row),
+        )),
+        .cell => |t| st.fxPicked(t.kind, patedit.fxValued(t.kind, itCellAt(sess, st, t.row))),
+    }
     // the receipt teaches: the effect's own spelling, name and parameter
     var kbuf: [96]u8 = undefined;
     var tail: []const u8 = if (kept) |k|
@@ -16632,6 +16692,13 @@ fn patternEditChar(
     kitty: bool,
     ch: u8,
 ) bool {
+    const pass = struct {
+        // not this field's key, so it is no part of an effect being typed
+        fn f(s: *hud.State) bool {
+            s.fx_trip = .{};
+            return false;
+        }
+    }.f;
     switch (editTarget(st, sess)) {
         .none => {
             // THE END FACE has a keyboard half (M26): the shared axis
@@ -16645,9 +16712,10 @@ fn patternEditChar(
             const row = sm.patterns[st.swm_ptns[@min(t.track, swmod.MAX_TRACKS - 1)]].rowAt(t.row);
             const field = patedit.fieldAt(.sd, st.cursor_field);
             switch (patedit.swmKey(&st.ed, field, row, ch, st.jam_octave, st.stampForSw())) {
-                .pass => return false,
+                .pass => return pass(st),
                 .write => |w| {
                     applySwCellWrite(sess, st, jam_hold, t.track, t.row, w, if (kitty) null else 20);
+                    st.fxTyped(.sd, ch, patedit.swFxValued(w.row));
                     return true;
                 },
             }
@@ -16663,14 +16731,31 @@ fn patternEditChar(
             // until this (m64's first report: "C-5 ··").
             const stamp = st.stampForChan(st.cursor_chan);
             switch (patedit.key(&st.ed, t.kind, field, cell, ch, st.jam_octave, stamp)) {
-                .pass => return false,
+                .pass => return pass(st),
                 .write => |w| {
+                    const chan = st.cursor_chan;
                     applyCellWrite(sess, st, player_inst, jam_hold, t.row, t.kind, w, if (kitty) null else 20);
+                    st.fxTyped(t.kind, ch, patedit.fxValued(t.kind, w.cell));
+                    if (w.preview != null and t.kind == .it) {
+                        var sbuf: [128]u8 = undefined;
+                        if (st.silentWhy(chan, w.cell, &sbuf)) |why| st.setStatus(why);
+                    }
                     return true;
                 },
             }
         },
     }
+}
+
+/// AN EFFECT IN ONE GO (XXXV.3): may the trip outlive this key? Its own digits
+/// may (`patternEditChar` asks the field), and what only plays the song: one
+/// listens between the number and the value. A SHIFT alone is no key.
+fn goesOn(k: anytype, km: *const keymap.Keymap) bool {
+    if (k.type == .Char or k.type == .Other) return true;
+    return switch (km.action(movyToInKey(k) orelse return false) orelse return false) {
+        .play_start, .play_resume, .play_pattern, .stop, .rewind => true,
+        else => false,
+    };
 }
 
 /// The receipt for typing past a column's own phrase end (M26). Two
@@ -16944,6 +17029,9 @@ const Session = struct {
     /// the DOCUMENT, not the view — and because a headless dump builds
     /// its own State. UI-thread only: the audio thread never sees it.
     undo: undo.Store,
+    /// How many songs this session has had: what the hand keeps about ONE song
+    /// (`hud.State.picks`) goes when it moves.
+    song_no: u32 = 0,
 
     fn hybridOn(self: *const Session) bool {
         return self.eng.hybridOn();
@@ -16960,6 +17048,7 @@ const Session = struct {
     fn replaceSong(self: *Session, allocator: std.mem.Allocator, new: *song_mod.Song) void {
         self.deinitContent(allocator);
         self.song = new;
+        self.song_no +%= 1;
         self.seen = .{};
         self.quality_was = new.rig.quality;
         self.channels_was = new.rig.it_channels;
@@ -17482,10 +17571,20 @@ fn syncStateContent(st: *hud.State, sess: *Session) void {
     st.proj_form.editing = false;
     st.ins_focus = .rack; // a content swap always hands the rack back
     st.swi_ed = .{};
+    if (st.song_no != sess.song_no) {
+        // another song: what the hand kept about the old one goes, and F4
+        // lands as it does after a start (the list that is up stays up)
+        st.song_no = sess.song_no;
+        st.picks = .{};
+        st.sec_sel = @splat(0);
+        if (st.page() != .instruments) st.rack_sec = .iti;
+    }
     st.ins_sel = st.sidBase();
     if (st.ins_sel >= st.insCount()) st.ins_sel = 0;
     st.ins_scroll = 0;
     st.noteInsSelection(); // seed the per-kind LAST memory (dumps too)
+    st.pickSeen(); // a loaded .wav puts the cursor somewhere too
+    st.fx_trip = .{};
     syncPattern(st);
 }
 
@@ -18444,6 +18543,7 @@ fn applyImportPatch(
         .dust => st.secBase(.dust) + dest,
         .dusk => st.secBase(.dusk) + dest,
     });
+    st.pickLanded();
     st.ins_focus = .editor;
     switch (ref.fam) {
         .dust => {
@@ -18763,6 +18863,7 @@ fn applyOpen(
 
     // ---- the swap: device off, graph down, content in, graph up
     var imported: u8 = 0; // .wav: the new P## number (0 = table full)
+    var imported_i: u8 = 0; // ... and the I## made to play it
     var imported_w: u8 = 0; // .swi into an SWM session: the new W## (s41)
     var imported_s: ?usize = null; // ... or the S## slot it fell into
     // X.4: the half this open lets go, for the receipt
@@ -18843,7 +18944,10 @@ fn applyOpen(
                     imported = m.appendSampleAt(to, stem, base, pcm.rate, pcm.channels, pcm.frames) catch 0;
                 } else |_| {}
             }
-            if (imported > 0) slots.record(sess.song, &sess.undo, .rack_set, undoRun(st)) else slots.giveBack(sess.song);
+            if (imported > 0) {
+                imported_i = instrumentFor(sess.song, &slots, stem, imported);
+                slots.record(sess.song, &sess.undo, .rack_set, undoRun(st));
+            } else slots.giveBack(sess.song);
             imp_rate = pcm.rate;
             imp_stereo = pcm.channels == 2;
         },
@@ -18874,9 +18978,19 @@ fn applyOpen(
     var zbuf: [300]u8 = undefined;
     const whole = if (adding) "" else wholeSong(allocator, path, &zbuf);
     if (kind == .wav) {
+        if (imported_i > 0) {
+            // the cells name I## here: that one is in hand, not its sample
+            st.selectSlot(imported_i - 1);
+            st.noteInsSelection();
+        }
+        var ib: [24]u8 = undefined;
         st.setStatus(if (imported > 0)
-            std.fmt.bufPrint(&buf, "IMPORTED {s} -> P{X:0>2} ({d} Hz {s})", .{
-                base, imported, imp_rate, if (imp_stereo) "stereo" else "mono",
+            std.fmt.bufPrint(&lbuf, "IMPORTED {s} -> P{X:0>2}{s} ({d} Hz {s})", .{
+                base,
+                imported,
+                if (imported_i > 0) std.fmt.bufPrint(&ib, ", I{X:0>2} plays it", .{imported_i}) catch "" else "",
+                imp_rate,
+                if (imp_stereo) "stereo" else "mono",
             }) catch "IMPORTED"
         else
             "IMPORT FAILED: every P## slot holds a sample");
@@ -18937,6 +19051,19 @@ fn applyOpen(
     // never an instrument or a sample, and never the half a + CO-PLAY
     // added beside one
     if (!adding and (kind == .it or kind == .swm or kind == .zon)) noteRecentPath(allocator, sess, path);
+}
+
+/// A sample loaded into a song with INSTRUMENTS (XXXV.3): no cell can name a
+/// P## there, so it gets an I## in the first empty slot, every key on it, and
+/// both are one step. 0 = it needs none (the song plays samples, or an I##
+/// plays this number already) or none is free.
+fn instrumentFor(song: *song_mod.Song, slots: *stepland.Slots, name: []const u8, smp: u8) u8 {
+    const m = song.module.?;
+    if (!m.flags.instruments) return 0;
+    for (m.instruments) |*ins| for (ins.note_map) |e| if (e.sample == smp) return 0;
+    const cut = name[0..@min(name.len, 25)]; // IT's instrument name
+    slots.keep(song, .instrument, m.firstBlankInstrument() orelse return 0) catch return 0;
+    return m.appendInstrument(if (itf.nameIsBlank(cut)) "" else cut, smp) catch 0;
 }
 
 /// VIII.6 — what arming a chip COSTS. SID-Wizard's instrument cap
@@ -22989,6 +23116,10 @@ fn runSession(
                         }
                         continue;
                     }
+                    // what the key before this one did (a pick, a step away
+                    // from an effect), and whether this one goes on typing
+                    st.look();
+                    if (k.event == .Press and !goesOn(k, &km)) st.fx_trip = .{};
                     // THE QUESTION (XXXIV.2d2) stands in front of everything
                     if (st.ask) |*q| {
                         if (k.event != .Press) continue;
@@ -24297,12 +24428,12 @@ fn runSession(
                             .page_rack => {
                                 const old = st.page();
                                 if (old != .instruments) {
-                                    // in from another screen: the cycle
-                                    // STARTS, exactly as TAB's does, or
-                                    // the sections before the resume
-                                    // point are unreachable (s53's bug 3)
+                                    // in from another screen: the list and
+                                    // the slot one was on (XXXV.3). No list
+                                    // is out of reach from there, because
+                                    // this key wraps where TAB walks out.
                                     st.setPage(.instruments);
-                                    st.enterRack(true);
+                                    st.backToRack();
                                     rackSecReceipt(&st, st.rackSec());
                                 } else if (st.ins_focus != .rack) {
                                     // standing INSIDE a slot's editor:
@@ -24326,6 +24457,11 @@ fn runSession(
                                 st.setPage(.song);
                                 pageTransitions(sess, &st, old);
                             },
+                            .page_mixer => {
+                                const old = st.page();
+                                st.setPage(.mixer);
+                                pageTransitions(sess, &st, old);
+                            },
                             .page_project => {
                                 const old = st.page();
                                 st.setPage(.project);
@@ -24338,7 +24474,14 @@ fn runSession(
                                 st.help_page = helpview.pageIndexForState(&st);
                             },
                             .open_file => dlg.openFor(.any, sessFileMode(sess), sessArms(sess), &cfg),
-                            .open_instrument => dlg.openFor(.swi, sessFileMode(sess), sessArms(sess), &cfg),
+                            // a patch comes out of a project, not out of a
+                            // file of its own (XXXV.3)
+                            .open_instrument => dlg.openFor(
+                                if (st.page() == .instruments and (st.rackSec() == .dust or st.rackSec() == .dusk)) .import else .swi,
+                                sessFileMode(sess),
+                                sessArms(sess),
+                                &cfg,
+                            ),
                             .project_save => saveAction(allocator, sess, &st, &dlg, &cfg),
                             .project_new => {
                                 leave(allocator, sess, &st, &dlg, &audio_ok, model, .new);
@@ -24790,22 +24933,9 @@ fn runSession(
                             .octave_down => st.jam_octave = if (st.jam_octave > 0) st.jam_octave - 1 else 0,
                             .octave_up => st.jam_octave = @min(st.jam_octave + 1, 7),
                             // IT's ;/' — move the jam/entry instrument
-                            // without leaving the page (clamped to the
-                            // real rack)
+                            // without leaving the page
                             .ins_prev, .ins_next => {
-                                const total = st.insCount();
-                                // away from the lists the number in hand
-                                // steps, whichever IT list was looked at last
-                                if (st.jamSel() != st.ins_sel) st.selectSlot(st.jamSel());
-                                if (total > 0) {
-                                    if (act == .ins_next) {
-                                        if (st.ins_sel + 1 < total) st.ins_sel += 1;
-                                    } else if (st.ins_sel > 0) {
-                                        st.ins_sel -= 1;
-                                    }
-                                    if (st.ins_sel >= total) st.ins_sel = total - 1;
-                                    flashInsSelection(&st);
-                                }
+                                if (st.stepHand(if (act == .ins_next) 1 else -1)) flashInsSelection(&st);
                             },
                             .jam_all_off => {
                                 // every family's jam voices (XXI.d —
@@ -25400,6 +25530,7 @@ fn runSession(
             st.col_view.fieldCap(), // ^W narrowed the face under the cursor
         );
         st.noteInsSelection();
+        st.look();
 
         // keep the instrument selection inside its scrolled window —
         // the SECTION's window (s53: the arithmetic moved into

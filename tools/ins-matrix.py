@@ -183,15 +183,16 @@ G_IMP_IT = IMPORT + ["autovib", "enter", "enter"]
 
 # XXXIV.5d THE NUMBER IN HAND. In a song whose cells name I## a look at the
 # P## list, or a sample that comes in, changes nothing: a note typed after it
-# (B-4, which neither song has) gets the I## from before. The SOUNDS switch
-# and its seed put the I## in hand that plays the sample from before.
+# (B-4, which neither song has) gets the I## from before. A .wav brings an I##
+# of its own, and that one is in hand (XXXV.3). The SOUNDS switch and its seed
+# put the I## in hand that plays the sample from before.
 INS_SONG = os.path.join(CORPUS, "inst", "notemap-split.it")
 SMP_SONG = os.path.join(ROOT, "gallery", "duet", "acid-demo.it")
 TYPE = ["f2", "end", "cright", "m"]
 HAND = [
     ("look", INS_SONG, ["f4", "f4", "down"], "01"),
     ("import-it", INS_SONG, ["f4"] + G_IMP_IT + ["esc"], "01"),
-    ("load-wav", INS_SONG, ["f4"] + G_LOAD_WAV, "01"),
+    ("load-wav", INS_SONG, ["f4"] + G_LOAD_WAV, "02"),
     ("duplicate", INS_SONG, ["f4", "f4", "^d", "enter", "esc"], "01"),
     ("step", INS_SONG, ["f4", "f4", "down", "f2", "'"], "02"),  # ' steps the I##, not the P##
     ("sounds", SMP_SONG, ["f4", "down", "down", "f12"] + ["up"] * 9 + ["right", "enter", "enter"], "03"),

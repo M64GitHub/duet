@@ -32,6 +32,7 @@
 const std = @import("std");
 const duet = @import("duet"); // THE LIBRARY (XXI.c) — every engine name comes through the module
 const screens = @import("screens.zig"); // XXXI: THE BOTTOM ROW's verbs and hint
+const signed = @import("signed.zig"); // `-12`, the minus first (XXXV.3)
 const dusk = duet.sid.dusk;
 const dustedit = @import("dustedit.zig"); // convertRate — the unit changes, the speed does not
 
@@ -866,6 +867,7 @@ pub const Editor = struct {
     /// The typing session (smpedit's rules): the first digit REPLACES.
     typing: bool = false,
     digits: u8 = 0,
+    sign: signed.Sign = .{},
     name_len: u8 = 0,
 };
 
@@ -1216,18 +1218,7 @@ pub fn key(ed: *Editor, p: *const Patch, out: *Patch, ch: u8) Action {
                 ed.typing = false;
                 return .{ .write = .{ .field = s.f } };
             }
-            if (ch == '-') {
-                store(out, s.f, -value(p, s.f));
-                return .{ .write = .{ .field = s.f } };
-            }
-            if (ch < '0' or ch > '9') return .pass;
-            const d: i32 = ch - '0';
-            const old: i32 = if (ed.typing) value(p, s.f) else 0;
-            const neg = old < 0;
-            const mag = @as(i32, @intCast(@abs(old))) * 10 + d;
-            store(out, s.f, if (neg) -mag else mag);
-            ed.typing = true;
-            ed.digits +|= 1;
+            store(out, s.f, signed.key(ed, ch, value(p, s.f), 10) orelse return .pass);
             return .{ .write = .{ .field = s.f } };
         },
         // no VOICE field speaks this one; it is the MOD face's kind
@@ -1284,18 +1275,8 @@ fn modKey(ed: *Editor, p: *const Patch, out: *Patch, ch: u8) Action {
                 ed.typing = false;
                 return .{ .write = what };
             }
-            if (ch == '-' and s.kind == .sdec) {
-                modStore(out, c, -modValue(p, c));
-                return .{ .write = what };
-            }
-            if (ch < '0' or ch > '9') return .pass;
-            const d: i32 = ch - '0';
-            const old: i32 = if (ed.typing) modValue(p, c) else 0;
-            const neg = old < 0;
-            const mag = @as(i32, @intCast(@abs(old))) * 10 + d;
-            modStore(out, c, if (neg) -mag else mag);
-            ed.typing = true;
-            ed.digits +|= 1;
+            if (ch == '-' and s.kind != .sdec) return .pass;
+            modStore(out, c, signed.key(ed, ch, modValue(p, c), 10) orelse return .pass);
             return .{ .write = what };
         },
     }
@@ -1340,18 +1321,7 @@ fn macroKey(ed: *Editor, p: *const Patch, out: *Patch, ch: u8) Action {
                 ed.typing = false;
                 return .{ .write = what };
             }
-            if (ch == '-') {
-                macroStore(out, row, col, -macroValue(p, row, col));
-                return .{ .write = what };
-            }
-            if (ch < '0' or ch > '9') return .pass;
-            const d: i32 = ch - '0';
-            const old: i32 = if (ed.typing) macroValue(p, row, col) else 0;
-            const neg = old < 0;
-            const mag = @as(i32, @intCast(@abs(old))) * 10 + d;
-            macroStore(out, row, col, if (neg) -mag else mag);
-            ed.typing = true;
-            ed.digits +|= 1;
+            macroStore(out, row, col, signed.key(ed, ch, macroValue(p, row, col), 10) orelse return .pass);
             return .{ .write = what };
         },
     }
@@ -1484,21 +1454,11 @@ fn morphKey(ed: *Editor, p: *const Patch, out: *Patch, ch: u8, grew: bool) bool 
         ed.typing = false;
         return true;
     }
-    if (ch == '-') {
-        s.value = -s.value;
-        return true;
-    }
     // a morph position is a QUANTITY: decimal percent, the knob's own
     // dialect (typed input follows the display — s48)
-    if (ch < '0' or ch > '9') return false;
-    const d: i32 = ch - '0';
-    const old: i32 = if (ed.typing and !grew) p.morph_steps[ed.row].value else 0;
-    const neg = old < 0;
-    const mag = @min(@as(i32, @intCast(@abs(old))) * 10 + d, 100);
-    s.value = @intCast(if (neg) -mag else mag);
-    if (s.mode == .hold) s.mode = .absolute; // a value wants a mode
-    ed.typing = true;
-    ed.digits +|= 1;
+    const v = signed.key(ed, ch, if (grew) 0 else p.morph_steps[ed.row].value, 10) orelse return false;
+    s.value = @intCast(std.math.clamp(v, -100, 100));
+    if (ch != '-' and s.mode == .hold) s.mode = .absolute; // a value wants a mode
     return true;
 }
 
@@ -1515,18 +1475,9 @@ fn pitchKey(ed: *Editor, p: *const Patch, out: *Patch, ch: u8, grew: bool) bool 
         ed.typing = false;
         return true;
     }
-    if (ch == '-') {
-        s.value = -s.value;
-        return true;
-    }
-    if (ch < '0' or ch > '9') return false;
-    const d: i32 = ch - '0';
-    const old: i32 = if (ed.typing and !grew) p.pitch_steps[ed.row].value else 0;
-    const neg = old < 0;
-    const mag = @min(@as(i32, @intCast(@abs(old))) * 10 + d, pitchMax(s.mode));
-    s.value = @intCast(if (neg) -mag else mag);
-    ed.typing = true;
-    ed.digits +|= 1;
+    const max = pitchMax(s.mode);
+    const v = signed.key(ed, ch, if (grew) 0 else p.pitch_steps[ed.row].value, 10) orelse return false;
+    s.value = @intCast(std.math.clamp(v, -max, max));
     return true;
 }
 
@@ -1597,6 +1548,7 @@ fn filterKey(ed: *Editor, p: *const Patch, out: *Patch, ch: u8, grew: bool) bool
 /// coarse — anything holding a value answers, the enums cycle, and the
 /// append row births the step first (s80's rule).
 pub fn nudge(ed: *Editor, p: *const Patch, out: *Patch, dir: i8, coarse: bool) Action {
+    ed.sign = .{};
     out.* = p.*;
     if (offGrid(ed.zone)) return .pass;
     ed.typing = false;
@@ -1772,6 +1724,7 @@ fn stepNudge(ed: *Editor, p: *const Patch, out: *Patch, delta: i32, coarse: bool
 pub const Cmd = enum { insert_below, insert_above, delete, backspace, clear, toggle_follow };
 
 pub fn command(ed: *Editor, p: *const Patch, out: *Patch, cmd: Cmd) Action {
+    ed.sign = .{};
     out.* = p.*;
     if (offGrid(ed.zone)) return .pass;
     if (ed.face == .macro) return .pass;
@@ -2863,4 +2816,47 @@ test "s102: onTextField — NAME and the macro LABEL are text, the rest is the p
         }
     }
     try t.expect(found_text); // the face HAS a label cell to protect
+}
+
+test "XXXV.3: -12 as it is printed, on every face that has a signed number" {
+    var p = dusk.defaultPatch();
+    p.voices = 8;
+    var out = p;
+    const T = struct {
+        fn type_(ed: *Editor, q: *Patch, o: *Patch, keys: []const u8) !void {
+            refocus(ed, q);
+            for (keys) |ch| {
+                if (key(ed, q, o, ch) != .write) return error.NotTaken;
+                q.* = o.*;
+            }
+        }
+    };
+    for (FIELDS) |s| {
+        if (s.kind != .sdec) continue;
+        var ed = Editor{ .face = .voice, .zone = .fields, .cur = indexOf(s.f) };
+        for ([_]i32{ 0, 7, -7 }) |from| {
+            store(&p, s.f, from);
+            try T.type_(&ed, &p, &out, "-12");
+            try t.expectEqual(@as(i32, -12), value(&p, s.f));
+        }
+    }
+    p.routes[0].dst = .pitch;
+    var ed = Editor{ .face = .mod, .zone = .fields, .mod_row = modRowOf(.route, 0), .mod_col = 2 };
+    try T.type_(&ed, &p, &out, "-12");
+    try t.expectEqual(@as(i16, -12), p.routes[0].amount);
+    p.macros[0] = .{ .dest = .pitch, .min = 0, .max = 5 };
+    ed = .{ .face = .macro, .zone = .fields, .mac_row = 1, .mac_col = @intFromEnum(MacroCol.min) };
+    try T.type_(&ed, &p, &out, "-12");
+    try t.expectEqual(@as(i16, -12), p.macros[0].min);
+    ed = .{ .face = .tables, .zone = .fields, .tab = .pitch, .col = 1 };
+    try T.type_(&ed, &p, &out, "-12");
+    try t.expectEqual(@as(i16, -12), p.pitch_steps[0].value);
+    // a morph step on `hold` takes a mode with its number, not with the minus
+    ed.tab = .morph;
+    p.morph_steps[0].mode = .hold;
+    try T.type_(&ed, &p, &out, "-");
+    try t.expectEqual(.hold, p.morph_steps[0].mode);
+    try T.type_(&ed, &p, &out, "-12");
+    try t.expectEqual(@as(i16, -12), p.morph_steps[0].value);
+    try t.expectEqual(.absolute, p.morph_steps[0].mode);
 }

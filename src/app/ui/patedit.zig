@@ -680,6 +680,67 @@ pub fn transpose(ed: *Editor, cell: itf.Cell, delta: i8, stamp: u8) ?Write {
     return .{ .cell = c, .preview = n };
 }
 
+// ------------------------------------------------- AN EFFECT IN ONE GO
+//
+// `0828` is typed as it is printed (XXXV.3): the number done, the cursor
+// steps to its value; two digits of the value done, it is back on the number.
+// The caller asks after a key it has STORED, never in the dry probe.
+
+/// Does this cell's effect take a value? A SID one from $20 up is all number.
+pub fn fxValued(kind: ColKind, cell: itf.Cell) bool {
+    if (cell.fx == 0) return false;
+    return kind != .sd or decodeSdFx(cell) != .small;
+}
+
+pub fn swFxValued(row: swmod.Row) bool {
+    return row.fx > 0 and row.fx < 0x20;
+}
+
+/// THE TRIP from the number to the value and home again.
+pub const Trip = struct {
+    at: Place = .{},
+    /// Digits typed into the field the cursor is in: 0 or 1, a second one ends it.
+    digits: u8 = 0,
+    /// Typing brought the cursor to the value, so typing takes it back.
+    away: bool = false,
+
+    /// Where it goes on. `pat` is the pattern, or an SW track's phrase.
+    pub const Place = struct { page: u8 = 0, pat: usize = 0, chan: usize = 0, row: usize = 0, field: usize = 0 };
+    pub const Step = enum { stay, to_value, home };
+
+    /// `ch` has gone into `field` at `at`; `valued` asks what stands there now.
+    pub fn typed(self: *Trip, at: Place, kind: ColKind, field: Field, ch: u8, valued: bool) Step {
+        self.look(at);
+        if ((field != .fx and field != .param) or ch == '.') {
+            self.* = .{};
+            return .stay;
+        }
+        self.at = at;
+        self.digits += 1;
+        // an IT effect is one letter, everything else two digits
+        const whole = field == .fx and kind != .sd;
+        if (self.digits < 2 and !whole) return .stay;
+        if (field == .fx) return self.numberDone(at, valued);
+        const home = self.away;
+        self.* = .{};
+        return if (home) .home else .stay;
+    }
+
+    /// The number stands there, typed or picked from the list.
+    pub fn numberDone(self: *Trip, at: Place, valued: bool) Step {
+        self.* = .{};
+        if (!valued) return .stay;
+        self.* = .{ .at = at, .away = true };
+        self.at.field += 1;
+        return .to_value;
+    }
+
+    /// The cursor stands here now: anywhere else than the trip, and it is over.
+    pub fn look(self: *Trip, at: Place) void {
+        if (!std.meta.eql(self.at, at)) self.* = .{};
+    }
+};
+
 // ------------------------------------------------- SHIFT+arrows, by field
 //
 // "CHANGE THE VALUE UNDER THE CURSOR" (the LSDJ law) READS THE FIELD
@@ -1412,5 +1473,240 @@ test "s181 nudge: a send's amount stops at 100 and keeps its unit" {
             try t.expectEqual(@as(?Write, null), nudge(&ed, k[0], .fx, c, up, 0));
             try t.expect(nudgeWhy(k[0], .fx, c) != null);
         }
+    }
+}
+
+// ------------------------------------------------- XXXV.3, an effect in one go
+
+/// A column of its own under a cursor: what `main.zig` does with a key, without
+/// the song. `sw` = a SID-Wizard track, the fifth kind.
+const Typist = struct {
+    kind: ColKind,
+    sw: bool = false,
+    cells: [4]itf.Cell = @splat(.{}),
+    rows: [4]swmod.Row = @splat(.{}),
+    row: usize = 0,
+    field: usize = 0,
+    page: u8 = 0,
+    trip: Trip = .{},
+    ed: Editor = .{},
+
+    fn at(self: *const Typist) Trip.Place {
+        return .{ .page = self.page, .row = self.row, .field = self.field };
+    }
+    fn go(self: *Typist, step: Trip.Step) void {
+        switch (step) {
+            .stay => {},
+            .to_value => self.field += 1,
+            .home => self.field -= 1,
+        }
+    }
+    fn types(self: *Typist, keys: []const u8) !void {
+        for (keys) |ch| {
+            const f = fieldAt(self.kind, self.field);
+            const valued = if (self.sw) blk: {
+                self.rows[self.row] = swmKey(&self.ed, f, self.rows[self.row], ch, 3, 0).write.row;
+                break :blk swFxValued(self.rows[self.row]);
+            } else blk: {
+                self.cells[self.row] = key(&self.ed, self.kind, f, self.cells[self.row], ch, 3, 0).write.cell;
+                break :blk fxValued(self.kind, self.cells[self.row]);
+            };
+            self.go(self.trip.typed(self.at(), self.kind, f, ch, valued));
+        }
+    }
+    /// The cursor goes there by hand, whatever comes in between.
+    fn walk(self: *Typist, row: usize, field: Field) void {
+        self.row = row;
+        self.field = std.mem.indexOfScalar(Field, fields(self.kind), field).?;
+        self.trip.look(self.at());
+    }
+    fn stands(self: *const Typist, field: Field, fx: u8, val: u8) !void {
+        const got: [2]u8 = if (self.sw)
+            .{ self.rows[self.row].fx, self.rows[self.row].val }
+        else switch (self.kind) {
+            .sd => switch (decodeSdFx(self.cells[self.row])) {
+                .none => .{ 0, 0 },
+                .big => |b| .{ b.fx, b.val },
+                .small => |s| .{ s, 0 },
+                .duet => |d| .{ 0xF0 + @as(u8, @intFromEnum(d.unit)), d.val },
+            },
+            else => .{ self.cells[self.row].fx, self.cells[self.row].fxparam },
+        };
+        try std.testing.expectEqual([2]u8{ fx, val }, got);
+        try std.testing.expectEqual(field, fieldAt(self.kind, self.field));
+    }
+};
+
+fn typists(comptime f: anytype) !void {
+    for ([_]Typist{ .{ .kind = .sd }, .{ .kind = .sd, .sw = true } }) |x| {
+        var ty = x;
+        ty.walk(0, .fx);
+        try f.sid(&ty);
+    }
+    for ([_]ColKind{ .it, .syn, .dusk }) |k| {
+        var ty = Typist{ .kind = k };
+        ty.walk(0, .fx);
+        try f.letter(&ty);
+    }
+}
+
+test "XXXV.3: 0828 DOWN 0A10, H46 DOWN C00 - an effect in one go, in all five kinds of column" {
+    try typists(struct {
+        fn sid(ty: *Typist) !void {
+            try ty.types("08");
+            try ty.stands(.param, 0x08, 0);
+            try ty.types("28");
+            try ty.stands(.fx, 0x08, 0x28);
+            ty.walk(1, .fx);
+            try ty.types("0A10");
+            try ty.stands(.fx, 0x0A, 0x10);
+            try ty.types("1F07"); // over it, at once
+            try ty.stands(.fx, 0x1F, 0x07);
+            // no value to go to
+            ty.walk(2, .fx);
+            try ty.types("95");
+            try ty.stands(.fx, 0x95, 0);
+            try ty.types("D4");
+            try ty.stands(.fx, 0xD4, 0);
+            try ty.types("0828"); // and one with a value over that
+            try ty.stands(.fx, 0x08, 0x28);
+            // 00 is no effect
+            ty.walk(3, .fx);
+            try ty.types("00");
+            try ty.stands(.fx, 0, 0);
+        }
+        fn letter(ty: *Typist) !void {
+            try ty.types("H");
+            try ty.stands(.param, 8, 0);
+            try ty.types("46");
+            try ty.stands(.fx, 8, 0x46);
+            ty.walk(1, .fx);
+            try ty.types("C00");
+            try ty.stands(.fx, 3, 0);
+            try ty.types("H12"); // over it: two digits replace both
+            try ty.stands(.fx, 8, 0x12);
+        }
+    });
+}
+
+test "XXXV.3: a send is an effect with a value, on both sides" {
+    var sd = Typist{ .kind = .sd };
+    sd.walk(0, .fx);
+    try sd.types("1864"); // send A at 100
+    try sd.stands(.fx, 0xF0, 100);
+}
+
+test "XXXV.3: whoever goes to the value by hand stays on it, and half a number is none" {
+    try typists(struct {
+        fn sid(ty: *Typist) !void {
+            try ty.types("0828");
+            ty.walk(0, .param); // RIGHT
+            try ty.types("31");
+            try ty.stands(.param, 0x08, 0x31);
+            try ty.types("4");
+            try ty.stands(.param, 0x08, 0x14); // the shift entry it always was
+            // half a number, away and back: the next digit is a first one
+            ty.walk(1, .fx);
+            try ty.types("0");
+            ty.walk(2, .fx);
+            ty.walk(1, .fx);
+            try ty.types("8");
+            try ty.stands(.fx, 0x08, 0);
+            // half a value, away and back: it was no visit by typing any more
+            ty.walk(2, .fx);
+            try ty.types("082");
+            ty.walk(2, .fx);
+            ty.walk(2, .param);
+            try ty.types("33");
+            try ty.stands(.param, 0x08, 0x33);
+        }
+        fn letter(ty: *Typist) !void {
+            ty.walk(0, .param);
+            try ty.types("46");
+            try ty.stands(.param, 0, 0x46);
+        }
+    });
+}
+
+test "XXXV.3: what ends the trip" {
+    try typists(struct {
+        fn sid(ty: *Typist) !void {
+            // `.` on the value: it is cleared, and the cursor stays from here on
+            try ty.types("082");
+            try ty.types(".");
+            try ty.stands(.param, 0x08, 0);
+            try ty.types("44");
+            try ty.stands(.param, 0x08, 0x44);
+            // ... and on half a number
+            ty.walk(1, .fx);
+            try ty.types("0.8");
+            try ty.stands(.fx, 0x08, 0);
+            try ends(ty, "08");
+        }
+        fn letter(ty: *Typist) !void {
+            try ty.types("H.");
+            try ty.stands(.param, 8, 0);
+            try ty.types("44");
+            try ty.stands(.param, 8, 0x44);
+            try ends(ty, "H");
+        }
+        /// Another row, another page, another pattern, a key that is not its own.
+        fn ends(ty: *Typist, fx: []const u8) !void {
+            for (0..4) |how| {
+                ty.walk(0, .fx);
+                try ty.types(fx);
+                switch (how) {
+                    0 => {
+                        ty.walk(1, .param); // DOWN
+                        ty.walk(0, .param); // UP
+                    },
+                    1 => {
+                        ty.page = 1;
+                        ty.trip.look(ty.at());
+                        ty.page = 0;
+                        ty.trip.look(ty.at());
+                    },
+                    2 => ty.trip.look(.{ .pat = 7, .row = ty.row, .field = ty.field }),
+                    else => ty.trip = .{}, // an undo, a new song
+                }
+                try ty.types("12");
+                try std.testing.expectEqual(Field.param, fieldAt(ty.kind, ty.field));
+            }
+            // and none of it: home
+            ty.walk(0, .fx);
+            try ty.types(fx);
+            for (0..100) |_| ty.trip.look(ty.at()); // however long it takes
+            try ty.types("12");
+            try std.testing.expectEqual(Field.fx, fieldAt(ty.kind, ty.field));
+        }
+    });
+}
+
+test "XXXV.3: an effect taken from the list, then its value" {
+    try typists(struct {
+        fn sid(ty: *Typist) !void {
+            if (ty.sw) ty.rows[0].fx = 0x08 else ty.cells[0].fx = 0x08;
+            ty.go(ty.trip.numberDone(ty.at(), true));
+            try ty.types("28");
+            try ty.stands(.fx, 0x08, 0x28);
+            ty.go(ty.trip.numberDone(ty.at(), false)); // $95 has none
+            try std.testing.expectEqual(Field.fx, fieldAt(ty.kind, ty.field));
+        }
+        fn letter(ty: *Typist) !void {
+            ty.cells[0].fx = 8;
+            ty.go(ty.trip.numberDone(ty.at(), true));
+            try ty.types("28");
+            try ty.stands(.fx, 8, 0x28);
+        }
+    });
+}
+
+test "XXXV.3: a note, a volume and an instrument number start no trip" {
+    var ty = Typist{ .kind = .it };
+    for ([_]Field{ .ins, .vol }) |f| {
+        ty.walk(0, f);
+        try ty.types("0123");
+        try std.testing.expectEqual(f, fieldAt(.it, ty.field));
+        try std.testing.expectEqual(Trip{}, ty.trip);
     }
 }

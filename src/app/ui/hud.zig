@@ -30,6 +30,7 @@ const fxedit = @import("fxedit.zig"); // THE SEND FX (M32) — the console's twi
 const widgets = @import("widgets.zig");
 const patedit = @import("patedit.zig");
 const patsel = @import("patsel.zig"); // THE MARK (XII)
+const patchpick = @import("patchpick.zig"); // XXXV.3 THE PICKED PATCH: what a typed DUST or DUSK note says
 const opspick = @import("opspick.zig"); // ... and its ops picker (XII.3)
 const clipfile = @import("../clipfile.zig"); // XXXIV.3 ONE CLIPBOARD: the header an item wears, its history
 const clipitem = @import("../clipitem.zig"); // ... and what a ring is called
@@ -854,6 +855,12 @@ pub const State = struct {
     /// THE SLOT SELECTOR, DUSK's own (the §6.1 law one bank over):
     /// which armed slot the K## editor looks through and the jam sounds.
     dusk_slot: u8 = 0,
+    /// THE PICKED PATCH (XXXV.3), per slot of both synths: what a note typed in
+    /// its column says. `song_no` is the song they were picked in.
+    picks: patchpick.Picks = .{},
+    song_no: u32 = 0,
+    /// AN EFFECT IN ONE GO (XXXV.3): from its number to its value and back.
+    fx_trip: patedit.Trip = .{},
     /// The K## editor's cursor (the faces; VOICE + TABLES live since
     /// XIV.b).
     dusk_ed: duskedit.Editor = .{},
@@ -1152,21 +1159,138 @@ pub const State = struct {
     }
 
     /// The instrument number note entry writes on THIS channel. Every
-    /// dialect but one answers from the kind alone (`stampFor`); a SYN
-    /// column's answer is the SLOT'S OWN CURRENT PATCH (XIII), so that
-    /// a typed note replays the sound you just heard instead of
-    /// whatever the slot happens to point at later.
+    /// dialect but one answers from the kind alone (`stampFor`); a DUST or
+    /// DUSK column's answer is the patch PICKED for its slot (XXXV.3), else
+    /// the slot's own.
     pub fn stampForChan(self: *const State, chan: usize) u8 {
-        const kind = self.colKindOf(chan);
-        if (kind == .syn) {
-            const slot = self.dustSlotOf(chan) orelse return 0;
-            return self.rig.dust[slot].patch +| 1; // D01..D20, 1-based
+        return switch (self.colKindOf(chan)) {
+            .syn => self.patchFor(.dust, self.dustSlotOf(chan) orelse return 0),
+            .dusk => self.patchFor(.dusk, self.duskSlotOf(chan) orelse return 0),
+            else => |kind| self.stampFor(kind),
+        };
+    }
+
+    /// The patch a slot's column writes, and its strip shows: D01.. / K01..,
+    /// 1-based.
+    pub fn patchFor(self: *const State, bank: patchpick.Bank, slot: usize) u8 {
+        return self.picks.of(bank, slot) orelse switch (bank) {
+            .dust => self.rig.dust[slot].patch,
+            .dusk => self.rig.dusk[slot].patch,
+        } +| 1;
+    }
+
+    /// Which patch the rack's cursor is on, for which slot; null = the page or
+    /// the list is another.
+    fn patchHere(self: *const State) ?patchpick.Here {
+        if (self.page() != .instruments) return null;
+        return switch (self.rackSec()) {
+            .dust => .{ .bank = .dust, .slot = self.dust_slot, .patch = @intCast((self.dustSelIdx() orelse return null) + 1) },
+            .dusk => .{ .bank = .dusk, .slot = self.dusk_slot, .patch = @intCast((self.duskSelIdx() orelse return null) + 1) },
+            else => null,
+        };
+    }
+
+    /// The patch under the rack's cursor has just landed there: it is picked.
+    pub fn pickLanded(self: *State) void {
+        if (self.patchHere()) |h| self.picks.take(h);
+    }
+
+    /// The cursor was put where it is, and that was no choice of the user's.
+    pub fn pickSeen(self: *State) void {
+        self.picks.seen = self.patchHere();
+    }
+
+    /// WHAT THE KEYS DID, looked at before the next one and once a frame: a
+    /// step inside a patch list is a pick, a step away from an effect ends its
+    /// trip.
+    pub fn look(self: *State) void {
+        self.picks.look(self.patchHere());
+        self.fx_trip.look(self.fxPlace());
+    }
+
+    fn fxPlace(self: *const State) patedit.Trip.Place {
+        const trk = if (self.swm == null) null else self.colSwTrack(self.cursor_chan);
+        return .{
+            .page = @intFromEnum(self.page()),
+            .pat = if (trk) |x| self.swm_ptns[@min(x, swmod.MAX_TRACKS - 1)] else self.pattern_idx,
+            .chan = self.cursor_chan,
+            .row = self.cursor_row,
+            .field = self.cursor_field,
+        };
+    }
+
+    /// `ch` has been written into the field under the cursor; `valued` says
+    /// whether the effect that stands there now takes a value.
+    pub fn fxTyped(self: *State, kind: patedit.ColKind, ch: u8, valued: bool) void {
+        self.fxGo(self.fx_trip.typed(self.fxPlace(), kind, patedit.fieldAt(kind, self.cursor_field), ch, valued));
+    }
+
+    /// ... and one picked from the effect list, with the cursor on its number.
+    pub fn fxPicked(self: *State, kind: patedit.ColKind, valued: bool) void {
+        if (patedit.fieldAt(kind, self.cursor_field) != .fx) return;
+        self.fxGo(self.fx_trip.numberDone(self.fxPlace(), valued));
+    }
+
+    fn fxGo(self: *State, step: patedit.Trip.Step) void {
+        switch (step) {
+            .stay => {},
+            .to_value => self.cursor_field += 1,
+            .home => self.cursor_field -= 1,
         }
-        if (kind == .dusk) {
-            const slot = self.duskSlotOf(chan) orelse return 0;
-            return self.rig.dusk[slot].patch +| 1; // K01..K20, 1-based
+    }
+
+    /// WHY A TYPED NOTE CANNOT SOUND (XXXV.3), null when it can: its P## or I##
+    /// is empty, or the I## has no sample on that key. It looks right on the
+    /// grid, and that is where a first evening ends. (A SID column without a
+    /// sound says so itself, `previewEntry`.)
+    pub fn silentWhy(self: *const State, chan: usize, cell: itf.Cell, buf: []u8) ?[]const u8 {
+        const m = self.module orelse return null;
+        if (cell.ins == 0 or cell.note == 0 or cell.note > 120) return null;
+        const by_ins = m.flags.instruments;
+        const tag: u8 = if (by_ins) 'I' else 'P';
+        const list: RackSec = if (by_ins) .iti else .smp;
+        const i: usize = cell.ins - 1;
+        const blank = if (by_ins) i >= m.instruments.len or m.instruments[i].isBlank() else self.smpSilent(cell.ins);
+        // F4 goes to the list one was on, and that can be another one
+        const f4 = self.key(.page_rack);
+        const there = f4.len > 0 and self.rackSec() == list;
+        const go = if (there) f4 else "ENTER on the number";
+        if (!blank) {
+            if (!by_ins or !self.smpSilent(m.instruments[i].note_map[cell.note - 1].sample)) return null;
+            return std.fmt.bufPrint(buf, "SILENT: I{X:0>2} has no sample on this key - {s} goes to the {s}, MAP gives it one", .{
+                cell.ins, go, @as([]const u8, if (there) "list" else "slot"),
+            }) catch null;
         }
-        return self.stampFor(kind);
+        if (self.sidInHand()) |at| if (self.firstSidChip()) |chip| {
+            return std.fmt.bufPrint(buf, "SILENT: CH{d:0>2} plays samples, and {c}{X:0>2} is empty - your S{X:0>2} plays in {d}:1 ({s})", .{
+                chan + 1, tag, cell.ins, at - self.sidBase() + 1, chip + 1, self.key(.zone_next),
+            }) catch null;
+        };
+        const load = self.key(.open_instrument);
+        return std.fmt.bufPrint(buf, "SILENT: {c}{X:0>2} is empty - {s} goes to the {s}, {s} loads a sound", .{
+            tag, cell.ins, go, @as([]const u8, if (there) "list" else "slot"), if (load.len > 0) load else "LOAD",
+        }) catch null;
+    }
+
+    /// The S## a note in a SID column would get, when it holds a sound, else the
+    /// first that does.
+    fn sidInHand(self: *const State) ?usize {
+        if (self.last_sid_sel) |i| if (i -% self.sidBase() < self.sid_pool.len and !self.sid_pool[i - self.sidBase()].isBlank()) return i;
+        return self.firstFilledPool();
+    }
+
+    /// No PCM behind this P## number (0 = none is named).
+    fn smpSilent(self: *const State, n: u8) bool {
+        const m = self.module.?;
+        return n == 0 or n > m.samples.len or m.samples[n - 1].data.len == 0;
+    }
+
+    /// The first SID chip with columns in this song.
+    fn firstSidChip(self: *const State) ?usize {
+        for (self.sid_voice_chan, 0..) |chans, ci| {
+            for (chans) |ch| if (ch < 64 and self.isSidChan(ch)) return ci;
+        }
+        return null;
     }
 
     /// Total entries in the unified instrument list: IT instruments,
@@ -1619,6 +1743,13 @@ pub const State = struct {
             );
             return;
         }
+    }
+
+    /// ... AND F4 COMES BACK WHERE ONE WAS (XXXV.3): it wraps, so no list is
+    /// out of its reach from there.
+    pub fn backToRack(self: *State) void {
+        if (self.secShowable(self.rackSec())) self.ins_focus = .rack else self.enterRack(true);
+        self.syncRackSel();
     }
 
     /// KEEP THE CURSOR IN THE SCROLLED WINDOW — in the SECTION'S rows.
@@ -2198,6 +2329,50 @@ pub const State = struct {
         if (self.page() == .instruments or self.ins_sel >= self.sidBase()) return self.ins_sel;
         // (none yet: the rack is on the list this song's cells do not name)
         return self.pcmHand() orelse self.firstSounding(self.module.?.flags.instruments) orelse self.ins_sel;
+    }
+
+    /// `;` AND `'`: the next number, inside its list (XXXV.3). On the grid that
+    /// is the number a note typed in this column gets, the one the footer
+    /// shows; in JAM and on every other page what the piano plays. The rack
+    /// turns to it. False = this column has no list.
+    pub fn stepHand(self: *State, dir: i2) bool {
+        const chan = self.cursor_chan;
+        const at: usize = if (self.page() != .pattern or !self.edit_mode)
+            self.jamSel()
+        else if (self.colSwTrack(chan) != null)
+            self.last_swm_sel orelse self.secBase(.bank)
+        else switch (self.colKindOf(chan)) {
+            .it => self.jamHand(),
+            .sd => self.last_sid_sel orelse self.firstFilledPool() orelse self.sidBase(),
+            .syn, .dusk => blk: {
+                const dust = self.dustSlotOf(chan);
+                const slot = dust orelse self.duskSlotOf(chan).?;
+                // the strip goes to that slot: the pick is made for it
+                if (dust != null) self.dust_slot = @intCast(slot) else self.dusk_slot = @intCast(slot);
+                const sec: RackSec = if (dust != null) .dust else .dusk;
+                break :blk self.secBase(sec) + self.patchFor(if (dust != null) .dust else .dusk, slot) - 1;
+            },
+        };
+        const sec = self.secOf(at);
+        const n = self.secSlots(sec);
+        if (n == 0) return false;
+        const base = self.secBase(sec);
+        const i = @min(at -| base, n - 1);
+        self.selectSlot(base + if (dir > 0) @min(i + 1, n - 1) else i -| 1);
+        if (self.page() == .pattern and self.edit_mode) switch (sec) {
+            .dust => self.picks.take(.{ .bank = .dust, .slot = self.dust_slot, .patch = @intCast(self.ins_sel - base + 1) }),
+            .dusk => self.picks.take(.{ .bank = .dusk, .slot = self.dusk_slot, .patch = @intCast(self.ins_sel - base + 1) }),
+            else => {},
+        };
+        self.noteInsSelection();
+        return true;
+    }
+
+    /// The IT number in hand; before one was picked the first that sounds.
+    fn jamHand(self: *const State) usize {
+        const m = self.module orelse return self.ins_sel;
+        return self.pcmHand() orelse self.firstSounding(m.flags.instruments) orelse
+            self.secBase(if (m.flags.instruments) .iti else .smp);
     }
 
     fn firstSounding(self: *const State, ins: bool) ?usize {
@@ -2987,7 +3162,7 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
         rx -|= 4;
         c.putStr(rx, h - 1, &wb, wcol, theme.header_bg);
     }
-    if (st.module != null and st.swmView() == null and rx > hint_end + 8) {
+    if (st.module != null and st.swmView() == null and rx > hint_end + 4) {
         // "P03 S01" — what note entry writes per column kind, as the
         // cell will show it (hex); a dim half has nothing to write
         var pb: [3]u8 = .{ '-', '-', '-' };
@@ -3004,6 +3179,17 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
             _ = std.fmt.bufPrint(&sb, "S{X:0>2}", .{sn}) catch {};
             scol = theme.sid_hdr;
         }
+        // ... and in a DUST or DUSK column that column's own patch, behind the
+        // two, or alone where the row has no room for all three
+        const kind = st.colKindOf(st.cursor_chan);
+        if (kind == .syn or kind == .dusk) {
+            var yb: [3]u8 = undefined;
+            const text = std.fmt.bufPrint(&yb, "{c}{X:0>2}", .{ @as(u8, if (kind == .syn) 'D' else 'K'), st.stampForChan(st.cursor_chan) }) catch "";
+            rx -|= 3;
+            c.putStr(rx, h - 1, text, theme.accent_hot, theme.header_bg);
+            rx -|= 1;
+        }
+        if (rx <= hint_end + 8) return;
         rx -|= 7;
         c.putStr(rx, h - 1, &pb, pcol, theme.header_bg);
         c.putStr(rx + 4, h - 1, &sb, scol, theme.header_bg);
@@ -5234,6 +5420,237 @@ test "XXXIV.5d: the footer says the number a note gets, in the cell's own hex" {
         defer t.allocator.free(got);
         try t.expect(std.mem.indexOf(u8, got, say[2]) != null);
     }
+}
+
+/// A duet with everything in it: samples, a filled S## pool on SID 1, DUST 1
+/// and 2, DUSK 1.
+const FullDuet = struct {
+    m: itf.Module,
+    pool: [36]swinst.SwInstrument,
+    dust: [dustm.PATCHES]dustm.Patch,
+    dusk: [duskm.PATCHES]duskm.Patch,
+    km: kb_mod.Keymap,
+    st: State,
+
+    fn init(self: *FullDuet) !void {
+        const gpa = std.testing.allocator;
+        self.m = .{ .gpa = gpa, .arena = std.heap.ArenaAllocator.init(gpa) };
+        try self.m.initInstruments(&.{});
+        try self.m.initSamples(&.{});
+        self.m.flags.instruments = false;
+        self.pool = @splat(swinst.blankInstrument());
+        self.pool[1].data[swinst.OFF_AD] ^= 0x35; // S02 holds something, S01 not
+        self.dust = @splat(dustm.defaultPatch());
+        self.dusk = @splat(duskm.defaultPatch());
+        self.km = kb_mod.default();
+        self.st = State{ .km = &self.km };
+        const st = &self.st;
+        st.module = &self.m;
+        st.sid_pool = &self.pool;
+        st.dust_bank = &self.dust;
+        st.dusk_bank = &self.dusk;
+        st.rig.chips[0].model = .mos8580;
+        st.rig.chips[0].chans = sidrig.homeChans(0);
+        for (0..2) |i| st.rig.dust[i].on = true;
+        st.rig.dust[0].patch = 1; // it plays D02
+        st.rig.dusk[0].on = true;
+        st.sid_mask = st.rig.sdMask();
+        st.syn_mask = st.rig.dustMask();
+        st.dusk_mask = st.rig.duskMask();
+        st.sid_voice_chan[0] = st.rig.chips[0].chans;
+        st.setPage(.pattern);
+        st.selectSlot(st.secBase(.smp));
+        st.noteInsSelection();
+        st.last_sid_sel = null; // the S## list was not looked at yet
+        st.look();
+    }
+
+    fn deinit(self: *FullDuet) void {
+        self.m.arena.deinit();
+    }
+
+    /// The cursor goes to this slot of a list, as DOWN does.
+    fn list(self: *FullDuet, sec: RackSec, slot: usize) void {
+        const st = &self.st;
+        st.setPage(.instruments);
+        if (st.rackSec() != sec) st.selectSlot(st.secBase(sec));
+        st.look(); // in
+        st.ins_sel = st.secBase(sec) + slot;
+        st.look();
+    }
+};
+
+test "XXXV.3: a typed DUST or DUSK note says the picked patch, else the slot's own" {
+    const t = std.testing;
+    var d: FullDuet = undefined;
+    try d.init();
+    defer d.deinit();
+    const st = &d.st;
+    const dust1 = sidrig.DUST_BASE;
+    const dusk1 = sidrig.DUSK_BASE;
+    try t.expectEqual(2, st.stampForChan(dust1)); // its own
+    try t.expectEqual(1, st.stampForChan(dust1 + 1));
+    try t.expectEqual(1, st.stampForChan(dusk1));
+
+    d.list(.dust, 2);
+    try t.expectEqual(3, st.stampForChan(dust1));
+    try t.expectEqual(1, st.stampForChan(dust1 + 1)); // DUST2 was not on the strip
+    try t.expectEqual(1, st.rig.dust[0].patch); // the song says what it said
+    d.list(.dusk, 6);
+    try t.expectEqual(7, st.stampForChan(dusk1));
+
+    // ENTER on `05` in DUST2's column goes there and picks nothing
+    st.setPage(.pattern);
+    st.look();
+    st.dust_slot = 1;
+    st.selectSlot(st.secBase(.dust) + 4);
+    st.setPage(.instruments);
+    st.look();
+    try t.expectEqual(1, st.stampForChan(dust1 + 1));
+    st.pickLanded(); // ... and an import there does
+    try t.expectEqual(5, st.stampForChan(dust1 + 1));
+    try t.expectEqual(3, st.stampForChan(dust1));
+    // a move the user did not make is none, whatever it does to the cursor
+    st.selectSlot(st.secBase(.dust) + 9);
+    st.pickSeen();
+    st.look();
+    try t.expectEqual(5, st.stampForChan(dust1 + 1));
+}
+
+test "XXXV.3: the footer shows the column's patch, and never runs into the hint" {
+    const t = std.testing;
+    var d: FullDuet = undefined;
+    try d.init();
+    defer d.deinit();
+    const st = &d.st;
+    d.list(.dust, 2);
+    d.list(.dusk, 11);
+    st.setPage(.pattern);
+    st.setKeyHint("F5 play  F7 cont  F6 pattern  F8 stop  ? help  TAB pat/ins  ^UP/DN");
+    for ([_]usize{ 80, 100, 140 }) |w| for ([_]bool{ true, false }) |edit| {
+        var c = try TextCanvas.init(t.allocator, w, 24);
+        defer c.deinit();
+        st.edit_mode = edit;
+        const cases = [_]struct { usize, []const u8 }{
+            .{ sidrig.DUST_BASE, "D03" }, .{ sidrig.DUSK_BASE, "K0C" }, .{ 0, "" },
+        };
+        for (cases) |x| {
+            st.cursor_chan = x[0];
+            c.clear();
+            drawText(&c, st);
+            const all = try c.dumpAlloc(t.allocator);
+            defer t.allocator.free(all);
+            const row = std.mem.trimRight(u8, all, " \n");
+            const foot = row[(std.mem.lastIndexOfScalar(u8, row, '\n') orelse 0) + 1 ..];
+            // the hint whole, and air behind it
+            const at = std.mem.indexOf(u8, foot, st.keyHint()) orelse return error.HintCut;
+            const rest = foot[at + st.keyHint().len ..];
+            if (rest.len > 0) try t.expectEqual(' ', rest[0]);
+            if (x[1].len > 0 and (edit or w > 80)) try t.expect(std.mem.indexOf(u8, rest, x[1]) != null);
+            if (x[1].len == 0) try t.expect(std.mem.indexOfAny(u8, rest, "DK") == null);
+            // all three where there is room
+            if (w >= 100) try t.expect(std.mem.indexOf(u8, rest, "S02") != null);
+        }
+    };
+}
+
+test "XXXV.3: a typed note that cannot sound says why, one that sounds says nothing" {
+    var d: FullDuet = undefined;
+    try d.init();
+    defer d.deinit();
+    const st = &d.st;
+    const m = &d.m;
+    const say = struct {
+        fn f(s: *const State, note: u8, ins: u8, want: ?[]const u8) !void {
+            var buf: [128]u8 = undefined;
+            const got = s.silentWhy(0, .{ .note = note, .ins = ins }, &buf);
+            if (want) |w| try std.testing.expectEqualStrings(w, got.?) else try std.testing.expectEqual(null, got);
+        }
+    }.f;
+    try say(st, 49, 1, "SILENT: CH01 plays samples, and P01 is empty - your S02 plays in 1:1 (ALT+RIGHT)");
+    // no SID sound of one's own: the way to the list, when F4 leads there
+    d.pool[1] = d.pool[0];
+    st.selectSlot(st.secBase(.smp));
+    try say(st, 49, 1, "SILENT: P01 is empty - F4 goes to the list, I loads a sound");
+    st.selectSlot(st.secBase(.dust));
+    try say(st, 49, 0x1F, "SILENT: P1F is empty - ENTER on the number goes to the slot, I loads a sound");
+    st.selectSlot(st.secBase(.smp));
+    // no number, a note off, a sample: nothing to say
+    try say(st, 49, 0, null);
+    try say(st, itf.NOTE_OFF, 1, null);
+    _ = try m.appendSampleAt(0, "kick", "kick.wav", 44100, 1, &.{ 1, 2, 3 });
+    try say(st, 49, 1, null);
+    // the same for I##, and a key of it without a sample
+    m.flags.instruments = true;
+    st.selectSlot(0);
+    try say(st, 49, 1, "SILENT: I01 is empty - F4 goes to the list, I loads a sound");
+    _ = try m.appendInstrument("kick", 1);
+    try say(st, 49, 1, null);
+    m.instruments[0].note_map[48].sample = 0;
+    try say(st, 49, 1, "SILENT: I01 has no sample on this key - F4 goes to the list, MAP gives it one");
+    try say(st, 50, 1, null);
+    m.instruments[0].note_map[48].sample = 9; // P09 is empty
+    try say(st, 49, 1, "SILENT: I01 has no sample on this key - F4 goes to the list, MAP gives it one");
+}
+
+test "XXXV.3: `;` and `'` step the number the footer shows, inside its list" {
+    const t = std.testing;
+    var d: FullDuet = undefined;
+    try d.init();
+    defer d.deinit();
+    const st = &d.st;
+    // P01 has nothing before it, whatever list stands in front of the samples
+    try t.expect(st.stepHand(-1));
+    try t.expectEqual(1, st.stampForChan(0));
+    try t.expect(st.stepHand(1) and st.stepHand(1));
+    try t.expectEqual(3, st.stampForChan(0));
+    // a SID column steps the SID instrument, and the sample stays
+    st.cursor_chan = st.rig.chips[0].chans[0];
+    try t.expectEqual(2, st.stampForChan(st.cursor_chan));
+    try t.expect(st.stepHand(1));
+    try t.expectEqual(3, st.stampForChan(st.cursor_chan));
+    try t.expectEqual(3, st.stampForChan(0));
+    // a DUST column its pick, from the slot's own on
+    st.cursor_chan = sidrig.DUST_BASE;
+    try t.expect(st.stepHand(1));
+    try t.expectEqual(3, st.stampForChan(st.cursor_chan));
+    try t.expectEqual(1, st.stampForChan(sidrig.DUST_BASE + 1));
+    for (0..40) |_| _ = st.stepHand(1);
+    try t.expectEqual(dustm.PATCHES, st.stampForChan(st.cursor_chan)); // and no further
+    // on a list the list: all six, first to last
+    st.setPage(.instruments);
+    for ([_]RackSec{ .smp, .pool, .dust, .dusk }) |sec| {
+        st.selectSlot(st.secBase(sec));
+        try t.expect(st.stepHand(-1));
+        try t.expectEqual(st.secBase(sec), st.ins_sel);
+        for (0..st.secSlots(sec) + 3) |_| _ = st.stepHand(1);
+        try t.expectEqual(st.rackLast(), st.ins_sel);
+        try t.expectEqual(sec, st.rackSec());
+    }
+}
+
+test "XXXV.3: F4 comes back to the list and the slot one was on" {
+    const t = std.testing;
+    var d: FullDuet = undefined;
+    try d.init();
+    defer d.deinit();
+    const st = &d.st;
+    d.list(.pool, 1);
+    st.ins_focus = .editor;
+    st.setPage(.pattern);
+    st.noteInsSelection();
+    st.setPage(.instruments);
+    st.backToRack();
+    try t.expectEqual(RackSec.pool, st.rackSec());
+    try t.expectEqual(st.secBase(.pool) + 1, st.ins_sel);
+    try t.expectEqual(InsFocus.rack, st.ins_focus);
+    // the list went with its synth: the first one there is
+    d.list(.dusk, 3);
+    st.rig.dusk[0].on = false;
+    st.setPage(.pattern);
+    st.backToRack();
+    try t.expectEqual(RackSec.smp, st.rackSec());
+    try t.expectEqual(st.secBase(.smp), st.ins_sel);
 }
 
 test "clampRackScroll counts in the SECTION's rows, not the rack's" {

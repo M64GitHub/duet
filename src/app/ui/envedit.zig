@@ -89,17 +89,20 @@ pub const Cursor = struct {
     typing: bool = false,
     digits: u8 = 0,
     typed: u32 = 0,
+    /// A minus typed before the first digit (ui/signed.zig has the rule).
+    minus: bool = false,
 };
 
 pub fn endSession(cur: *Cursor) void {
     cur.typing = false;
     cur.digits = 0;
     cur.typed = 0;
+    cur.minus = false;
 }
 
 /// A box BKSP emptied draws blank (the smpedit rule).
 pub fn entryEmpty(cur: *const Cursor) bool {
-    return cur.typing and cur.digits == 0;
+    return cur.typing and cur.digits == 0 and !cur.minus;
 }
 
 /// A loaded OFF envelope is never truly empty: the LOADER floors
@@ -203,12 +206,13 @@ pub fn key(cur: *Cursor, env: *const Env, kind: Kind, ch: u8) Action {
     if (env.nodes == 0)
         return .{ .refuse = "empty envelope - 'e' arms it with 2 nodes" };
     if (ch == '-') {
-        // the sign is a toggle, the pitch-pan precedent — vol has none
+        // `-12` as it is printed, and behind the digits the other sign —
+        // vol has none
         if (kind == .vol or cur.col != 1) return .pass;
-        const v: i32 = env.points[cur.node].value;
-        if (v == 0) return .pass;
-        endSession(cur);
-        return write(withValue(env, cur.node, -v, kind));
+        if (!cur.typing) endSession(cur);
+        cur.minus = !cur.minus;
+        cur.typing = true;
+        return write(withValue(env, cur.node, -@as(i32, env.points[cur.node].value), kind));
     }
     if (cur.col == 0 and cur.node == 0)
         return .{ .refuse = "node 0 anchors tick 0 - its VALUE edits, its tick is the origin" };
@@ -224,24 +228,24 @@ pub fn key(cur: *Cursor, env: *const Env, kind: Kind, ch: u8) Action {
         break :blk &armed_base;
     } else env;
     if (ch == '.') {
+        endSession(cur);
         cur.typing = true;
-        cur.digits = 0;
-        cur.typed = 0;
         if (cur.col == 0)
             return write(withTick(base, cur.node, tickLo(base, cur.node)));
         return write(withValue(base, cur.node, 0, kind));
     }
     const d = digit(ch).?;
     const fresh = !cur.typing or cur.digits == 0;
+    // the sign the box shows; on a 0 the minus that was typed
+    const now: i32 = base.points[cur.node].value;
+    cur.minus = kind != .vol and cur.typing and if (fresh or now == 0) cur.minus else now < 0;
     cur.typed = if (fresh) d else @min(cur.typed * 10 + d, 99999);
     cur.typing = true;
     cur.digits = if (fresh) 1 else cur.digits + 1;
     if (cur.col == 0)
         return write(withTick(base, cur.node, @intCast(cur.typed)));
-    // the value column: a negative value's sign survives typing
-    const neg = kind != .vol and base.points[cur.node].value < 0 and !fresh;
     const mag: i32 = @intCast(cur.typed);
-    return write(withValue(base, cur.node, if (neg) -mag else mag, kind));
+    return write(withValue(base, cur.node, if (cur.minus) -mag else mag, kind));
 }
 
 /// SHIFT+ARROWS: drag the node the way the arrow points — dtick along
@@ -337,7 +341,11 @@ pub fn insert(cur: *Cursor, env: *const Env, kind: Kind) Action {
 /// otherwise. Node 0 and the 2-node floor refuse — with the way out.
 pub fn backspace(cur: *Cursor, env: *const Env, kind: Kind) Action {
     if (cur.typing) {
-        if (cur.digits == 0) return .pass; // already empty
+        if (cur.digits == 0) { // already empty, or only the minus was there
+            if (cur.minus) endSession(cur);
+            return .pass;
+        }
+        if (cur.digits == 1) cur.minus = false; // it goes with the last digit
         cur.digits -= 1;
         cur.typed /= 10;
         if (cur.col == 0) {
@@ -693,6 +701,28 @@ test "'-' flips a signed value and vol refuses the sign" {
     const e = try applied(key(&cur, &pan, .pan, '-'));
     try t.expectEqual(@as(i8, -12), e.points[1].value);
     try t.expect(key(&cur, &pan, .vol, '-') == .pass);
+}
+
+test "XXXV.3: a node's value typed as -12, the minus first" {
+    for ([_]i8{ 0, 7, -7 }) |from| {
+        var cur = Cursor{ .node = 1, .col = 1 };
+        var env = testEnv();
+        env.points[1].value = from;
+        for ("-12") |ch| env = try applied(key(&cur, &env, .pan, ch));
+        try t.expectEqual(@as(i8, -12), env.points[1].value);
+        env = try applied(key(&cur, &env, .pan, '-')); // behind it, the other sign
+        try t.expectEqual(@as(i8, 12), env.points[1].value);
+        endSession(&cur);
+        for ("12") |ch| env = try applied(key(&cur, &env, .pan, ch));
+        try t.expectEqual(@as(i8, 12), env.points[1].value);
+        // a minus alone, taken back: no node goes with it
+        endSession(&cur);
+        env = try applied(key(&cur, &env, .pan, '-'));
+        try t.expect(!entryEmpty(&cur));
+        try t.expect(backspace(&cur, &env, .pan) == .pass);
+        env = try applied(key(&cur, &env, .pan, '3'));
+        try t.expectEqual(@as(i8, 3), env.points[1].value);
+    }
 }
 
 test "insert: midpoint node, bands keep wrapping what they wrapped" {

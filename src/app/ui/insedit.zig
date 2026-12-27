@@ -32,6 +32,7 @@ const std = @import("std");
 const duet = @import("duet"); // THE LIBRARY (XXI.c) — every engine name comes through the module
 const itf = duet.it.format;
 const envedit = @import("envedit.zig");
+const signed = @import("signed.zig"); // `-12`, the minus first (XXXV.3)
 const screens = @import("screens.zig");
 
 pub const Ins = itf.Instrument;
@@ -222,12 +223,13 @@ pub const Editor = struct {
     name_len: u8 = 0,
     typing: bool = false,
     digits: u8 = 0,
+    sign: signed.Sign = .{},
 };
 
 pub fn entryEmpty(ed: *const Editor) bool {
     if (ed.on_strip) return false;
     if (ed.sub.kind() != null) return envedit.entryEmpty(&ed.env);
-    if (!ed.typing or ed.digits != 0) return false;
+    if (!ed.typing or ed.digits != 0 or ed.sign.minus) return false;
     if (ed.sub == .map) return ed.map_col == 0;
     return ed.sub == .general and slotOf(ed.cur.idx).kind != .name;
 }
@@ -518,17 +520,17 @@ pub fn key(ed: *Editor, ins: *const Ins, ctx: Ctx, ch: u8) Action {
         p.name.len = ed.name_len;
         return .{ .write = p };
     }
-    if (ch == '-' and s.kind == .signed) {
-        // the sign is a toggle: pitch-pan drifts the OTHER way
-        ed.typing = false;
-        ed.digits = 0;
-        return one(s.f, -value(ins, s.f));
-    }
     const cur = value(ins, s.f);
     if (ch == '.') {
         ed.typing = true;
         ed.digits = 0;
+        ed.sign = .{};
         return one(s.f, 0);
+    }
+    if (s.kind == .signed) {
+        // the other sign: pitch-pan drifts the OTHER way
+        const v = signed.key(ed, ch, cur, 10) orelse return .pass;
+        return one(s.f, std.math.clamp(v, -maxOf(s), maxOf(s)));
     }
     const d = digit(ch) orelse return .pass;
     if (s.kind == .cycle or s.kind == .flag) {
@@ -539,16 +541,14 @@ pub fn key(ed: *Editor, ins: *const Ins, ctx: Ctx, ch: u8) Action {
         return one(s.f, d);
     }
     // decimal entry, the spreadsheet rule (smpedit): first digit
-    // replaces, the rest append; a negative value's sign survives typing
+    // replaces, the rest append
     const fresh = !ed.typing or ed.digits == 0;
-    const neg = cur < 0 and !fresh;
     const base: i64 = if (fresh) 0 else @abs(cur);
     const raw: i64 = base * 10 + d;
     ed.typing = true;
     ed.digits = if (fresh) 1 else ed.digits + 1;
     const lim: i64 = @intCast(maxOf(s));
-    const mag: i64 = @min(raw, lim);
-    return one(s.f, @intCast(if (neg) -mag else mag));
+    return one(s.f, @intCast(@min(raw, lim)));
 }
 
 /// The map's alphabet: digits build a SAMPLE number on column 0, '.'
@@ -560,6 +560,7 @@ fn mapKey(ed: *Editor, ins: *const Ins, ctx: Ctx, ch: u8) Action {
         if (ed.map_col != 0) return .pass;
         ed.typing = true;
         ed.digits = 0;
+        ed.sign = .{};
         return mapOne(ed, e.note, 0);
     }
     const d = digit(ch) orelse return .pass;
@@ -627,6 +628,7 @@ pub fn command(ed: *Editor, ins: *const Ins, cmd: Cmd) Action {
                 if (ed.map_col != 0) return .pass;
                 if (!ed.typing) ed.digits = digitCount(e.sample);
                 ed.typing = true;
+                ed.sign = .{};
                 if (ed.digits == 0) return .pass;
                 ed.digits -= 1;
                 return mapOne(ed, e.note, e.sample / 10);
@@ -661,8 +663,14 @@ pub fn command(ed: *Editor, ins: *const Ins, cmd: Cmd) Action {
                 return .{ .write = p };
             }
             if (s.kind == .cycle or s.kind == .flag) return .pass;
+            if (ed.typing and ed.digits == 0 and ed.sign.minus) {
+                ed.typing = false; // only the minus was there
+                ed.sign = .{};
+                return .pass;
+            }
             if (!ed.typing) ed.digits = digitCount(value(ins, s.f));
             ed.typing = true;
+            if (ed.digits <= 1) ed.sign = .{}; // the minus goes with the last digit
             if (ed.digits == 0) return .pass;
             ed.digits -= 1;
             return one(s.f, @divTrunc(value(ins, s.f), 10));
@@ -1065,6 +1073,32 @@ test "pitch-pan separation: '-' flips, nudges clamp at ±32" {
     var i: usize = 0;
     while (i < 5) : (i += 1) _ = try expectWrite(&ins, nudge(&ed, &ins, CTX, -16));
     try t.expectEqual(@as(i8, -32), ins.pps); // clamped, not wrapped
+}
+
+test "XXXV.3: -12 as it is printed, on the pitch-pan field and in a pan envelope" {
+    var ins = testIns();
+    var ed = Editor{};
+    ed.cur.idx = indexOf(.pps);
+    for ([_]i8{ 0, 7, -7 }) |from| {
+        ins.pps = from;
+        refocus(&ed, &ins);
+        for ("-12") |ch| try expectWrite(&ins, key(&ed, &ins, CTX, ch));
+        try t.expectEqual(@as(i8, -12), ins.pps);
+        // BKSP takes the digits and then the minus, so what follows is a number
+        try expectWrite(&ins, command(&ed, &ins, .backspace));
+        try t.expectEqual(@as(i8, -1), ins.pps);
+        try expectWrite(&ins, command(&ed, &ins, .backspace));
+        try expectWrite(&ins, key(&ed, &ins, CTX, '5'));
+        try t.expectEqual(@as(i8, 5), ins.pps);
+    }
+    // the box shows the number a lone minus has turned, never a blank
+    refocus(&ed, &ins);
+    try expectWrite(&ins, key(&ed, &ins, CTX, '-'));
+    try t.expectEqual(@as(i8, -5), ins.pps);
+    try t.expect(!entryEmpty(&ed));
+    try t.expect(command(&ed, &ins, .backspace) == .pass);
+    try expectWrite(&ins, key(&ed, &ins, CTX, '9'));
+    try t.expectEqual(@as(i8, 9), ins.pps);
 }
 
 test "NNA cycles on ENTER, and a digit picks a state directly" {

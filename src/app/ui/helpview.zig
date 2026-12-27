@@ -472,7 +472,7 @@ const GLOBAL = [_]Section{
         at(.swm, go(.{ .act = .page_song }, &.{.song_swm})),
         at(.co, go(.{ .act = .page_song }, &.{ .song, .song_swm })),
         go(.{ .either = .{ .page_pattern, .page_rack } }, &.{ .pattern, .instruments }),
-        go(.{ .fixed = "" }, &.{ .mixer, .mixer_fx }),
+        go(.{ .act = .page_mixer }, &.{ .mixer, .mixer_fx }),
         go(.{ .fixed = "" }, &.{.visualizer}),
         two(.screen_up, .screen_down, "page up / down this list"),
         act(.screen_next, "PATTERN, or other half"),
@@ -1492,7 +1492,8 @@ test "XXXIV.5c: no song's help names what the song does not have" {
     const DUETS = " zon sid dust dusk synth ";
     const rows = [_]Row{
         .{ 0, "loop pattern on screen", IT },                              .{ 0, "loop phrases on screen", SWM },
-        .{ 0, "F11       SONG\n", " it it-smp zon sid dust dusk synth " }, .{ 0, "F11       SWM SONG\n", SWM },
+        .{ 0, "F11 SH+F2 SONG\n", " it it-smp zon sid dust dusk synth " }, .{ 0, "F11 SH+F2 SWM SONG\n", SWM },
+        .{ 0, "SH+F4     THE MIXER", IT ++ SWM },
         .{ 0, "SONG │ SWM SONG", " co " },                               .{ 0, "save the .it\n", " it it-smp " },
         .{ 0, "save .zon + .it\n", DUETS },                                .{ 0, "save .zon + .it + module", " co " },
         .{ 0, "save the module", " swm " },                                .{ 0, "save .zon + module", " swm-zon " },

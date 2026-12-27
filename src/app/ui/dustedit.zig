@@ -37,6 +37,7 @@
 const std = @import("std");
 const duet = @import("duet"); // THE LIBRARY (XXI.c) — every engine name comes through the module
 const screens = @import("screens.zig"); // XXXI: THE BOTTOM ROW's verbs and hint
+const signed = @import("signed.zig"); // `-12`, the minus first (XXXV.3)
 const dust = duet.sid.dust;
 
 pub const Patch = dust.Patch;
@@ -1310,18 +1311,8 @@ fn fmKey(ed: *Editor, p: *const Patch, out: *Patch, ch: u8) Action {
                 ed.typing = false;
                 return .{ .write = .fm };
             }
-            if (ch == '-' and s.kind == .sdec) {
-                fmStore(out, c, -fmValue(p, c));
-                return .{ .write = .fm };
-            }
-            if (ch < '0' or ch > '9') return .pass;
-            const d: i32 = ch - '0';
-            const old: i32 = if (ed.typing) fmValue(p, c) else 0;
-            const neg = old < 0;
-            const mag = @as(i32, @intCast(@abs(old))) * 10 + d;
-            fmStore(out, c, if (neg) -mag else mag);
-            ed.typing = true;
-            ed.digits +|= 1;
+            if (ch == '-' and s.kind != .sdec) return .pass;
+            fmStore(out, c, signed.key(ed, ch, fmValue(p, c), 10) orelse return .pass);
             return .{ .write = .fm };
         },
     }
@@ -1510,6 +1501,7 @@ pub const Editor = struct {
     /// the rest shift in.
     typing: bool = false,
     digits: u8 = 0,
+    sign: signed.Sign = .{},
     name_len: u8 = 0,
 };
 
@@ -1904,18 +1896,8 @@ fn modKey(ed: *Editor, p: *const Patch, out: *Patch, ch: u8) Action {
                 ed.typing = false;
                 return .{ .write = what };
             }
-            if (ch == '-' and s.kind == .sdec) {
-                modStore(out, c, -modValue(p, c));
-                return .{ .write = what };
-            }
-            if (ch < '0' or ch > '9') return .pass;
-            const d: i32 = ch - '0';
-            const old: i32 = if (ed.typing) modValue(p, c) else 0;
-            const neg = old < 0;
-            const mag = @as(i32, @intCast(@abs(old))) * 10 + d;
-            modStore(out, c, if (neg) -mag else mag);
-            ed.typing = true;
-            ed.digits +|= 1;
+            if (ch == '-' and s.kind != .sdec) return .pass;
+            modStore(out, c, signed.key(ed, ch, modValue(p, c), 10) orelse return .pass);
             return .{ .write = what };
         },
     }
@@ -1959,18 +1941,7 @@ fn macroKey(ed: *Editor, p: *const Patch, out: *Patch, ch: u8) Action {
                 ed.typing = false;
                 return .{ .write = what };
             }
-            if (ch == '-') {
-                macroStore(out, row, col, -macroValue(p, row, col));
-                return .{ .write = what };
-            }
-            if (ch < '0' or ch > '9') return .pass;
-            const d: i32 = ch - '0';
-            const old: i32 = if (ed.typing) macroValue(p, row, col) else 0;
-            const neg = old < 0;
-            const mag = @as(i32, @intCast(@abs(old))) * 10 + d;
-            macroStore(out, row, col, if (neg) -mag else mag);
-            ed.typing = true;
-            ed.digits +|= 1;
+            macroStore(out, row, col, signed.key(ed, ch, macroValue(p, row, col), 10) orelse return .pass);
             return .{ .write = what };
         },
     }
@@ -2093,19 +2064,8 @@ fn voiceKey(ed: *Editor, p: *const Patch, out: *Patch, ch: u8) Action {
                 ed.typing = false;
                 return .{ .write = .{ .field = s.f } };
             }
-            if (ch == '-' and s.kind == .sdec) {
-                store(out, s.f, -value(p, s.f));
-                return .{ .write = .{ .field = s.f } };
-            }
-            if (ch < '0' or ch > '9') return .pass;
-            const d: i32 = ch - '0';
-            const old: i32 = if (ed.typing) value(p, s.f) else 0;
-            const neg = old < 0;
-            const mag = @as(i32, @intCast(@abs(old))) * 10 + d;
-            const v = if (neg) -mag else mag;
-            store(out, s.f, clampTo(v, s));
-            ed.typing = true;
-            ed.digits +|= 1;
+            if (ch == '-' and s.kind != .sdec) return .pass;
+            store(out, s.f, clampTo(signed.key(ed, ch, value(p, s.f), 10) orelse return .pass, s));
             return .{ .write = .{ .field = s.f } };
         },
     }
@@ -2273,18 +2233,9 @@ fn pitchKey(ed: *Editor, p: *const Patch, out: *Patch, ch: u8, grew: bool) bool 
         ed.typing = false;
         return true;
     }
-    if (ch == '-') {
-        s.value = -s.value;
-        return true;
-    }
-    if (ch < '0' or ch > '9') return false;
-    const d: i32 = ch - '0';
-    const old: i32 = if (ed.typing and !grew) p.pitch[ed.row].value else 0;
-    const neg = old < 0;
-    const mag = @min(@as(i32, @intCast(@abs(old))) * 10 + d, pitchMax(s.mode));
-    s.value = @intCast(if (neg) -mag else mag);
-    ed.typing = true;
-    ed.digits +|= 1;
+    const max = pitchMax(s.mode);
+    const v = signed.key(ed, ch, if (grew) 0 else p.pitch[ed.row].value, 10) orelse return false;
+    s.value = @intCast(std.math.clamp(v, -max, max));
     return true;
 }
 
@@ -2309,18 +2260,9 @@ fn pulseKey(ed: *Editor, p: *const Patch, out: *Patch, ch: u8, grew: bool) bool 
         ed.typing = false;
         return true;
     }
-    if (ch == '-') {
-        s.value = -s.value;
-        return true;
-    }
     // a pulse width IS a register: hex, and contiguous (m64, s83)
-    const d = hexNibble(ch) orelse return false;
-    const old: i32 = if (ed.typing and !grew) p.pulse[ed.row].value else 0;
-    const neg = old < 0;
-    const mag = @min((@as(i32, @intCast(@abs(old))) << 4) | @as(i32, d), @as(i32, 4095));
-    s.value = @intCast(if (neg) -mag else mag);
-    ed.typing = true;
-    ed.digits +|= 1;
+    const v = signed.key(ed, ch, if (grew) 0 else p.pulse[ed.row].value, 16) orelse return false;
+    s.value = @intCast(std.math.clamp(v, -4095, 4095));
     return true;
 }
 
@@ -2386,6 +2328,7 @@ fn filterKey(ed: *Editor, p: *const Patch, out: *Patch, ch: u8, grew: bool) bool
 /// including the enums (they cycle) and the append row (it births the
 /// step first — s80's rule).
 pub fn nudge(ed: *Editor, p: *const Patch, out: *Patch, delta: i32, coarse: bool) Action {
+    ed.sign = .{};
     out.* = p.*;
     if (offGrid(ed.zone)) return .pass;
     ed.typing = false;
@@ -2545,6 +2488,7 @@ fn stepNudge(ed: *Editor, p: *const Patch, out: *Patch, delta: i32, coarse: bool
 pub const Cmd = enum { insert_below, insert_above, delete, backspace, clear, toggle_follow };
 
 pub fn command(ed: *Editor, p: *const Patch, out: *Patch, cmd: Cmd) Action {
+    ed.sign = .{};
     out.* = p.*;
     if (offGrid(ed.zone)) return .pass;
     if (ed.face == .macro) {
@@ -4422,4 +4366,62 @@ test "dustedit: Phase 3's SID IN row - sources cycle, amounts rail, the greys fo
     ed = fmEd(FM_SIDIN_ROW, 4);
     _ = command(&ed, &p, &out, .backspace);
     try t.expectEqual(dust.FmSrc.none, out.fm.sync_src);
+}
+
+test "XXXV.3: -12 as it is printed, on every face that has a signed number" {
+    var p = dust.defaultPatch();
+    var out = p;
+    const T = struct {
+        fn type_(ed: *Editor, q: *Patch, o: *Patch, keys: []const u8) !void {
+            refocus(ed, q);
+            for (keys) |ch| {
+                if (key(ed, q, o, ch) != .write) return error.NotTaken;
+                q.* = o.*;
+            }
+        }
+    };
+    for (FIELDS) |s| {
+        if (s.kind != .sdec) continue;
+        var ed = Editor{ .cur = indexOf(s.f) };
+        for ([_]i32{ 0, 7, -7 }) |from| {
+            store(&p, s.f, from);
+            try T.type_(&ed, &p, &out, "-12");
+            try t.expectEqual(@as(i32, -12), value(&p, s.f));
+        }
+    }
+    // MOD: an LFO's DEPTH and a route's amount
+    var ed = Editor{ .face = .mod, .mod_col = @intFromEnum(LfoCol.depth) };
+    try T.type_(&ed, &p, &out, "-12");
+    try t.expectEqual(@as(i32, -12), modValue(&p, modAt(0, @intFromEnum(LfoCol.depth))));
+    p.routes[0].dst = .freq_1;
+    ed = .{ .face = .mod, .mod_row = modRowOf(.route, 0), .mod_col = @intFromEnum(RouteCol.amount) };
+    try T.type_(&ed, &p, &out, "-12");
+    try t.expectEqual(@as(i16, -12), p.routes[0].amount);
+    // MACRO: MIN
+    p.macros[0] = .{ .dest = .freq_1, .min = 0, .max = 5 };
+    ed = .{ .face = .macro, .mac_row = 1, .mac_col = @intFromEnum(MacroCol.min) };
+    try T.type_(&ed, &p, &out, "-12");
+    try t.expectEqual(@as(i16, -12), p.macros[0].min);
+    // TABLES: a step that is there, and one that the minus gives birth to
+    ed = .{ .face = .tables, .tab = .pitch, .col = 1 };
+    p.pitch_clock.len = 0;
+    for (0..2) |row| {
+        ed.row = @intCast(row);
+        try T.type_(&ed, &p, &out, "-12");
+        try t.expectEqual(@as(i16, -12), p.pitch[row].value);
+    }
+    ed = .{ .face = .tables, .tab = .pulse, .col = 1 };
+    p.pulse[0].mode = .delta;
+    try T.type_(&ed, &p, &out, "-1F");
+    try t.expectEqual(@as(i16, -0x1F), p.pulse[0].value);
+    // FM: a feedback of -1.50
+    p.fm.on = true;
+    ed = fmEd(FM_OP_ROW, @intFromEnum(FmCol.fdbk));
+    try T.type_(&ed, &p, &out, "-150");
+    try t.expectApproxEqAbs(@as(f32, -1.5), p.fm.fb[0], 1e-6);
+    // BKSP takes the minus with it
+    _ = command(&ed, &p, &out, .backspace);
+    p = out;
+    _ = key(&ed, &p, &out, '5');
+    try t.expectApproxEqAbs(@as(f32, 0.05), out.fm.fb[0], 1e-6);
 }
