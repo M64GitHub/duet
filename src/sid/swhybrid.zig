@@ -25,6 +25,15 @@
 //! verbatim but stay inert until a project-level chord table exists
 //! (loose .swi rigs keep the single-return DEFAULT_CHORDS).
 //!
+//! TIGHT (XXXV.3b, the project's `sid_timing`): SID-Wizard's note is
+//! silent in its first tick, so on the row it is heard one tick after a
+//! sample. With the switch on, a note of that kind makes the same calls
+//! one tick sooner — fetch at 3 ticks before the row, restart at 2, start
+//! at 1 — and the row's own tick is its first tone. An instrument that
+//! sounds at once, a glide, a legato, `===` and an effect alone stay on
+//! the row. What the ring hears stays on the row, too. Off, not one call
+//! is another.
+//!
 //! Pure Zig (no C imports) so player.zig can depend on it and
 //! `zig build test` stays reSID-free. Register writes go through a
 //! runtime fn pointer (engine, trace, or test capture).
@@ -67,6 +76,15 @@ pub const TickIn = struct {
     fetch: ?[3]RowIn = null, // peeked next-row cells (stage A), once per row
     fetch_mask: u8 = 2, // HR ctrl mask for the fetch tick (3 = compressed)
     hr1: bool = false, // stage B tick (HR ctrl mask 1)
+    /// TIGHT: the switch as it stands on this tick.
+    tight: bool = false,
+    /// How many ticks away the next NEW row is (1 = the next tick);
+    /// 255 = further than anybody looks, or an SEx repeat comes first.
+    until: u8 = 255,
+    /// The coming row's cells on its last three ticks, for the notes that
+    /// start before it. Null: nothing may start early (the switch is off,
+    /// the song ends, a bounced block ends).
+    ahead: ?[3]RowIn = null,
 };
 
 pub const WriteFn = *const fn (ctx: *anyopaque, addr: u8, val: u8) void;
@@ -91,6 +109,23 @@ const Pending = struct {
     row_cell: RowIn = .{}, // latched cell for a delayed dispatch
 };
 
+/// TIGHT: how far the coming row's note has come before its row.
+const Road = enum {
+    none, // the usual road's, or nothing fetched yet
+    late, // a note took this voice's tick: its restart is one tick, mask 3
+    restart, // fetched: the restart's second tick is next
+    start, // nothing left but its start
+};
+
+/// TIGHT: a note that has started and is not on its own tick yet. The next
+/// tick is: its first tone, and the ring and the note flash hear of it.
+const Begun = struct {
+    cell: RowIn,
+    delayed: bool, // an SDx note: its tick is inside the row
+    evs: [3]Ev = undefined, // a note, the ins column's byte, the FX
+    n: u8 = 0,
+};
+
 /// XXI.d — what the ring hears from an SD column: the driver's own
 /// decision at a cell's dispatch, in the dialect's bytes.
 pub const EvKind = enum(u8) { note_on, note_off, effect };
@@ -113,6 +148,12 @@ pub const HybridSid = struct {
     /// instrument (player.asm 2058-2061, same rule as swplayer).
     cur_ins: [3]u8 = @splat(0),
     pend: [3]Pending = @splat(.{}),
+    /// TIGHT, per voice: the coming note's road, and the note that has
+    /// started a tick before its own.
+    road: [3]Road = @splat(.none),
+    begun: [3]?Begun = @splat(null),
+    /// ... whose start is under way: what it tells is kept for its tick.
+    starting: ?*Begun = null,
 
     write_fn: WriteFn = nullWrite,
     write_ctx: *anyopaque = &null_ctx,
@@ -164,6 +205,8 @@ pub const HybridSid = struct {
         for (&self.chip.voices) |*v| v.sid_amount = self.sid_amount;
         self.cur_ins = @splat(0);
         self.pend = @splat(.{});
+        self.road = @splat(.none);
+        self.begun = @splat(null);
         self.pool = keep_pool;
         self.write_fn = keep_fn;
         self.write_ctx = keep_ctx;
@@ -177,8 +220,42 @@ pub const HybridSid = struct {
         return &self.pool[num - 1];
     }
 
-    inline fn event(self: *const HybridSid, vi: u8, ev: Ev) void {
+    /// What a cell's dispatch tells. A note that starts early is told of on
+    /// its own tick, where its tone is.
+    fn event(self: *HybridSid, vi: u8, ev: Ev) void {
+        if (self.starting) |b| {
+            b.evs[b.n] = ev;
+            b.n += 1;
+            return;
+        }
+        if (ev.kind == .note_on) {
+            // the UI's note flash counts NOTES, not gates (s117):
+            // the porta row, the glide, the L= legato and the plain
+            // start all play this note (swplayer's own placement) — and
+            // the ring's note_on with it (XXI.d), the same law
+            const nt = &self.note_trig[vi];
+            nt.store(nt.load(.monotonic) +% 1, .monotonic);
+        }
         if (self.event_fn) |f| f(self.event_ctx, self.event_idx, vi, ev);
+    }
+
+    /// Is a note on its way to an early start? Then it goes on, whatever
+    /// the switch says by now.
+    pub fn underway(self: *const HybridSid) bool {
+        for (self.road) |r| if (r != .none) return true;
+        return false;
+    }
+
+    /// The transport stands still and the chips have been silenced. A note
+    /// that had started and not sounded starts again on its own tick, the
+    /// way it does with the switch off.
+    pub fn parked(self: *HybridSid) void {
+        for (&self.begun, &self.pend) |*b, *p| {
+            if (b.*) |n| if (n.delayed) {
+                p.* = .{ .start_wait = 1, .row_cell = n.cell };
+            };
+            b.* = null;
+        }
     }
 
     /// One tracker tick for the whole chip: per-voice transport role +
@@ -201,23 +278,36 @@ pub const HybridSid = struct {
     }
 
     fn voiceTick(self: *HybridSid, vi: u8, in: *const TickIn, sink: *const Sink) void {
-        const v = &self.chip.voices[vi];
         var action: ChainAction = .full;
+        const began = self.arrive(vi, in); // TIGHT: this row's note has started
+        const early = self.comesEarly(vi, in); // ... and the next row's will
+        if (!early) self.road[vi] = .none;
 
         // stage A: peeked row arrives — arm pending, HR phase (SW tick 0).
         // Ordered before dispatch so a compressed row+fetch tick (speed 2)
         // lets the dispatched note's ADSR win the tick. An SDx wait in
         // flight keeps its slot (the delayed note beats the next row's HR).
         const fetched_now = in.fetch != null;
-        if (in.fetch) |cells| {
+        if (early and in.until == 2) {
+            // TIGHT: the restart's last tick before the start. Fetched just
+            // now, it is one tick for both of them, as at speed 1.
+            switch (self.road[vi]) {
+                .restart => action = self.hrPhase(vi, 1, sink),
+                .start => {}, // given up for the delayed note before it
+                .none, .late => if (!self.waits(vi, in)) {
+                    self.arm(vi, in.ahead.?[vi]);
+                    action = self.hrPhase(vi, 3, sink);
+                },
+            }
+            self.road[vi] = .start;
+        } else if (early and in.until == 1 and self.road[vi] == .start and !self.waits(vi, in)) {
+            // TIGHT: the note starts, and the row's own tick is its first tone
+            self.road[vi] = .none;
+            self.pend[vi] = .{};
+            return self.chain(vi, self.startEarly(vi, in.ahead.?[vi], false, sink), sink);
+        } else if (in.fetch) |cells| {
             if (self.pend[vi].start_wait == 0) {
-                const c = cells[vi];
-                self.pend[vi] = .{
-                    .armed = true,
-                    .note = if (c.note >= 1 and c.note <= 120) mapNote(c.note) else 0,
-                    .ins = c.ins,
-                    .fx = c.fx,
-                };
+                self.arm(vi, cells[vi]);
                 action = self.hrPhase(vi, in.fetch_mask, sink);
             }
         } else if (in.hr1 and self.pend[vi].armed) {
@@ -225,9 +315,13 @@ pub const HybridSid = struct {
             action = self.hrPhase(vi, 1, sink);
         }
 
+        var struck = false; // a note starts on this tick, on its own
         if (in.new_row) {
             const cell = in.row[vi];
-            if (cell.delay != 0) {
+            if (began) {
+                action = .full; // its first tone; the cell is done
+                if (!fetched_now) self.pend[vi] = .{};
+            } else if (cell.delay != 0) {
                 // SDx: defer the cell; old note's tables only while waiting
                 // (like the HR-hold frames — our extension, SW has no SDx)
                 self.pend[vi] = .{
@@ -239,8 +333,9 @@ pub const HybridSid = struct {
                         .val = cell.val,
                     },
                 };
-                action = .tables_only;
+                action = self.delayed(vi, in, sink);
             } else {
+                struck = self.restarts(vi, cell);
                 action = self.dispatchCell(vi, cell, sink);
                 // consume the pending this row was armed with — but a fetch
                 // that arrived THIS tick belongs to the next row already
@@ -249,13 +344,33 @@ pub const HybridSid = struct {
         } else if (self.pend[vi].start_wait > 0) {
             self.pend[vi].start_wait -= 1;
             if (self.pend[vi].start_wait == 0) {
+                struck = self.restarts(vi, self.pend[vi].row_cell);
                 action = self.dispatchCell(vi, self.pend[vi].row_cell, sink);
                 self.pend[vi] = .{};
             } else {
-                action = .tables_only;
+                action = self.delayed(vi, in, sink);
             }
         }
 
+        if (early and in.until == 3) {
+            // TIGHT's stage A, behind what this tick has of its own (at
+            // speed 3 that is the row's cell, one tick before it as ever)
+            if (self.pend[vi].start_wait != 0 or self.begun[vi] != null) {
+                self.road[vi] = .start; // the delayed note keeps the slot
+            } else if (struck) {
+                self.road[vi] = .late; // and a note its first tick
+            } else {
+                self.arm(vi, in.ahead.?[vi]);
+                action = self.hrPhase(vi, 2, sink);
+                self.road[vi] = .restart;
+            }
+        }
+        self.chain(vi, action, sink);
+    }
+
+    /// The voice's tables for this tick.
+    fn chain(self: *HybridSid, vi: u8, action: ChainAction, sink: *const Sink) void {
+        const v = &self.chip.voices[vi];
         // CNTPLAY guard: no chain until an instrument was ever selected.
         // Unlike SwPlayer this also covers HRENDER, and deliberately: the
         // 6502's unguarded entries run over "instrument 0", which is an
@@ -268,6 +383,89 @@ pub const HybridSid = struct {
             .tables_only => v.tickTablesOnly(&self.chip, sink, vi, null),
             .none => {},
         }
+    }
+
+    /// The peeked cell becomes the pending note.
+    fn arm(self: *HybridSid, vi: u8, c: RowIn) void {
+        self.pend[vi] = .{
+            .armed = true,
+            .note = if (c.note >= 1 and c.note <= 120) mapNote(c.note) else 0,
+            .ins = c.ins,
+            .fx = c.fx,
+        };
+    }
+
+    // -------------------------------------------------------------- TIGHT
+
+    /// Does this cell strike its note anew? Not a tone portamento, a pending
+    /// note slide or a legato: their tone sounds already, and it would
+    /// change its pitch before the row.
+    fn restarts(self: *const HybridSid, vi: u8, c: RowIn) bool {
+        return c.note >= 1 and c.note <= 120 and c.fx != 0x03 and c.ins != 0x3F and
+            self.chip.voices[vi].slidevib != 0xFF;
+    }
+
+    /// THE RULE: a note whose first tick makes no tone of its own starts
+    /// one tick early. `cur` is the instrument a cell without a number plays.
+    fn startsSilent(self: *const HybridSid, vi: u8, c: RowIn, cur: u8) bool {
+        if (!self.restarts(vi, c)) return false;
+        const i = self.instrument(if (c.ins != 0 and c.ins < 0x3F) c.ins else cur) orelse return false;
+        // no first-frame waveform: the note before it stands there, gate
+        // off, and this one's tone comes with its table
+        if (i.byte(swinst.OFF_CTRL) & 8 == 0) return true;
+        // a filter program of its own (`filterArbitrate`) runs from the
+        // second tick: until then the filter is the note's before it
+        const flt = self.chip.read(i, i.byte(swinst.OFF_FLT_PTR));
+        if (flt != 0x00 and flt != 0xFF) return true;
+        const wf = i.byte(swinst.OFF_FRAME1_WF);
+        return wf & 0x08 != 0 or wf & 0xF0 == 0; // test bit, or no waveform
+    }
+
+    /// Does the coming row's note take the early road? A delayed one does
+    /// not: it has its own row's ticks for that (`delayed`).
+    fn comesEarly(self: *const HybridSid, vi: u8, in: *const TickIn) bool {
+        const c = (in.ahead orelse return false)[vi];
+        if (!in.tight and self.road[vi] == .none) return false;
+        if (c.delay != 0) return false;
+        const r = in.row[vi]; // the row of this very tick may name another
+        const named = in.new_row and r.delay == 0 and r.ins != 0 and r.ins < 0x3F;
+        return self.startsSilent(vi, c, if (named) r.ins else self.cur_ins[vi]);
+    }
+
+    /// Is an SDx note of this voice still to come?
+    fn waits(self: *const HybridSid, vi: u8, in: *const TickIn) bool {
+        return self.pend[vi].start_wait != 0 or (in.new_row and in.row[vi].delay != 0);
+    }
+
+    /// One tick of an SDx wait. TIGHT: a note that is silent at first starts
+    /// one tick before the end of it — not on a row's last tick, because the
+    /// next row takes a note that has waited that long.
+    fn delayed(self: *HybridSid, vi: u8, in: *const TickIn, sink: *const Sink) ChainAction {
+        const p = &self.pend[vi];
+        if (!in.tight or p.start_wait != 1 or in.until == 1) return .tables_only;
+        const cell = p.row_cell;
+        if (!self.startsSilent(vi, cell, self.cur_ins[vi])) return .tables_only;
+        p.* = .{};
+        return self.startEarly(vi, cell, true, sink);
+    }
+
+    /// Start a note one tick before its own.
+    fn startEarly(self: *HybridSid, vi: u8, cell: RowIn, is_delayed: bool, sink: *const Sink) ChainAction {
+        self.begun[vi] = .{ .cell = cell, .delayed = is_delayed };
+        self.starting = &self.begun[vi].?;
+        defer self.starting = null;
+        return self.dispatchCell(vi, cell, sink);
+    }
+
+    /// A note that started a tick ago is on its own tick now: tell of it.
+    /// True when it is this row's cell. A row that is another by now (an
+    /// edit in that one tick) is played as it stands.
+    fn arrive(self: *HybridSid, vi: u8, in: *const TickIn) bool {
+        const b = self.begun[vi] orelse return false;
+        self.begun[vi] = null;
+        if (!b.delayed and !(in.new_row and std.meta.eql(in.row[vi], b.cell))) return false;
+        for (b.evs[0..b.n]) |ev| self.event(vi, ev);
+        return !b.delayed;
     }
 
     /// HARDRST mirror (swplayer.hardRestartPhase): the guards read the
@@ -340,13 +538,7 @@ pub const HybridSid = struct {
                 // real note: DPITCH first — it is also the porta target
                 const swn = mapNote(cell.note);
                 v.dpitch = swn +% inst_.byte(swinst.OFF_OCTAVE);
-                // the UI's note flash counts NOTES, not gates (s117):
-                // the porta row, the glide, the L= legato and the plain
-                // start all play this note, so the tick is here, before
-                // the roads part (swplayer's own placement) — and the
-                // ring's note_on with it (XXI.d), the same law
-                const nt = &self.note_trig[vi];
-                nt.store(nt.load(.monotonic) +% 1, .monotonic);
+                // before the roads part: every one of them plays this note
                 self.event(vi, .{ .kind = .note_on, .a = cell.note, .b = cell.ins });
                 if (cell.fx == 0x03) { // tone portamento row: no sound init
                     self.insPtFx(vi, cell, sink); // (big-FX $03 sets slidevib/speed)
@@ -741,4 +933,47 @@ test "SDx defer carries the FX: AD override lands at the delayed dispatch" {
     try std.testing.expect(cap.regs[5] != 0xAA);
     h.tick(&.{}); // wait tick 2: dispatch — noteStart ADSR, then FX over it
     try std.testing.expectEqual(@as(u8, 0xAA), cap.regs[5]);
+}
+
+test "TIGHT's rule: which instruments make no tone in a note's first tick" {
+    const gpa = std.testing.allocator;
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swi/arp-major.swi", 4096);
+    defer gpa.free(bytes);
+    var pool = [_]swinst.SwInstrument{try swinst.parseSwiFile(bytes)};
+    const i = &pool[0]; // WF1 $09, no filter program
+    const h = HybridSid{ .pool = &pool };
+    const note = RowIn{ .note = 61, .ins = 1 };
+    const flt = i.byte(swinst.OFF_FLT_PTR);
+    try std.testing.expectEqual(@as(u8, 0xFF), i.byte(flt));
+    const Case = struct { wf: u8, on: bool = true, flt: ?u8 = null, early: bool };
+    for ([_]Case{
+        .{ .wf = 0x09, .early = true }, // gate and test bit
+        .{ .wf = 0x00, .early = true }, // no waveform
+        .{ .wf = 0x01, .early = true },
+        .{ .wf = 0x81, .early = false }, // a tone at once
+        .{ .wf = 0x11, .early = false },
+        .{ .wf = 0x19, .early = true }, // a waveform under the test bit
+        .{ .wf = 0x11, .on = false, .early = true }, // WF1 switched off
+        .{ .wf = 0x11, .flt = 0x9F, .early = true }, // a filter program of its own
+        .{ .wf = 0x11, .flt = 0x00, .early = false }, // passive: another voice's filter
+        .{ .wf = 0x09, .flt = 0x00, .early = true },
+    }) |c| {
+        i.data[swinst.OFF_FRAME1_WF] = c.wf;
+        i.data[swinst.OFF_CTRL] = (i.data[swinst.OFF_CTRL] & ~@as(u8, 8)) | @as(u8, if (c.on) 8 else 0);
+        i.data[flt] = c.flt orelse 0xFF;
+        try std.testing.expectEqual(c.early, h.startsSilent(0, note, 0));
+        try std.testing.expectEqual(c.early, h.startsSilent(0, .{ .note = 61 }, 1)); // no number: the voice's own
+    }
+    // no note to start, or none that starts anew
+    i.data[swinst.OFF_FRAME1_WF] = 0x09;
+    for ([_]RowIn{
+        .{},
+        .{ .ins = 1 },
+        .{ .note = NOTE_OFF, .ins = 1 },
+        .{ .note = NOTE_CUT },
+        .{ .note = NOTE_FADE },
+        .{ .note = 61, .ins = 1, .fx = 0x03 },
+        .{ .note = 61, .ins = 0x3F },
+        .{ .note = 61, .ins = 9 },
+    }) |c| try std.testing.expect(!h.startsSilent(0, c, 1));
 }

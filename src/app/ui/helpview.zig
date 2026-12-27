@@ -537,6 +537,7 @@ const PROJ = [_]Section{
         at(.it_only, fix("DUST, DUSK", "need a project: SAVE AS DUET first")),
         at(.duet, fix(count("DUST 1-{d}", .{sidrig.MAX_DUST}), "off > 8580 > 6581; on = 1 column, D## list")),
         at(.duet, fix(count("DUSK 1-{d}", .{sidrig.MAX_DUSK}), "off / on; on = 1 column, K## list")),
+        at(.chips, fix("SID TIMING", "TIGHT: samples and SID hit together; EXACT: SID-Wizard's")),
         fix("QUALITY", "FAST > INTERP > RESAMPLE: cleaner SID, more CPU"),
         fix("CPU %", "header, top right; 100% = dropouts"),
         fix("COLOURS", count("{d} schemes, kept for this machine", .{theme.SCHEMES.len})),

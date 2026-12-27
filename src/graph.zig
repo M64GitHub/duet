@@ -119,10 +119,32 @@ pub const LiveRig = struct {
 pub const CoPlay = struct {
     sw: *swplayer.SwPlayer,
     engine: *sid_eng.SidEngine,
+    /// TIGHT (XXXV.3b): the project's switch. Here it moves the whole tune
+    /// one tick ahead of the IT half, by a tick more of pre-roll, so it is
+    /// read where the pre-roll is: at a start.
+    tight: ?*const std.atomic.Value(bool) = null,
+    /// ... as this start took it, and whether the tune still stands there.
+    ahead: bool = false,
+    fresh: bool = false,
+    /// THE RING STAYS ON THE ROW: a tune that is a tick ahead tells what it
+    /// does one tick later, where its tone is. `held` is one full tick of
+    /// every track (a row, a note, two effect bytes) with the call it was
+    /// made in; `ring` is null while the first pre-roll runs.
+    ring: ?*pl.Player = null,
+    calls: u32 = 0,
+    held: [4 * swmod.MAX_TRACKS]Held = undefined,
+    n_held: usize = 0,
+
+    const Held = struct { call: u32, ev: swplayer.Ev };
 
     pub fn call(ctx: *anyopaque) void {
         const self: *CoPlay = @ptrCast(@alignCast(ctx));
         self.drainReset();
+        // the switch was turned since the pre-roll, and nothing has played
+        if (self.fresh and self.ahead != self.isTight()) self.startOver();
+        self.fresh = false;
+        if (self.sw.pattern_request.load(.acquire)) self.startLoop();
+        self.tellHeld();
         self.sw.playerCall(self.engine);
     }
     pub fn render(ctx: *anyopaque, out: []f32, taps: fxm.Taps, level: f32) void {
@@ -133,13 +155,30 @@ pub const CoPlay = struct {
         self.engine.renderAt(out, taps, level);
     }
     fn drainReset(self: *CoPlay) void {
-        if (self.sw.reset_request.swap(false, .acq_rel)) {
-            self.sw.setSubtune(self.sw.subtune);
-            // gate-offs on EVERY chip the module has: release tails ring
-            // out (a co-played .sws left three voices sustaining)
-            swplayer.silence(self.sw, self.engine);
-            self.leadRoll();
+        if (self.sw.reset_request.swap(false, .acq_rel)) self.startOver();
+    }
+    fn startOver(self: *CoPlay) void {
+        self.sw.setSubtune(self.sw.subtune);
+        // gate-offs on EVERY chip the module has: release tails ring
+        // out (a co-played .sws left three voices sustaining)
+        swplayer.silence(self.sw, self.engine);
+        self.leadRoll();
+    }
+    /// F6's phrases start over, a start like the others. TIGHT gives them the
+    /// whole pre-roll, the first call of it takes the request. EXACT leaves
+    /// them as they always were: no pre-roll, so two ticks behind the IT half.
+    fn startLoop(self: *CoPlay) void {
+        self.ahead = self.isTight();
+        self.calls = 0;
+        self.n_held = 0;
+        if (!self.ahead) return;
+        for (0..4 * @as(u32, self.sw.module.header.fspeed) - 1) |_| {
+            self.tellHeld();
+            self.sw.playerCall(self.engine);
         }
+    }
+    fn isTight(self: *const CoPlay) bool {
+        return if (self.tight) |w| w.load(.monotonic) else false;
     }
     /// SW starts a row's note on SPDCNT tick 2 (tick 0/1 are the
     /// fetch/HR spread) — the same two ticks M7's hybrid runs early.
@@ -154,10 +193,42 @@ pub const CoPlay = struct {
     /// frCount), so the pre-roll has to STOP one call short of the third
     /// group — then the next call, the one Player issues ON the tracker
     /// tick boundary, is that third full tick. Unchanged at 1x (2 calls).
+    ///
+    /// TIGHT: one tick more. The first row's notes have made their silent
+    /// first tick when the IT half begins, and every call behind it is the
+    /// call it was, one tick ahead.
     fn leadRoll(self: *CoPlay) void {
-        const n = 3 * @as(u32, self.sw.module.header.fspeed) - 1;
+        self.ahead = self.isTight();
+        self.fresh = true;
+        self.calls = 0;
+        self.n_held = 0;
+        const n = (3 + @as(u32, @intFromBool(self.ahead))) * self.sw.module.header.fspeed - 1;
         var i: u32 = 0;
-        while (i < n) : (i += 1) self.sw.callUngated(self.engine);
+        while (i < n) : (i += 1) {
+            self.tellHeld();
+            self.sw.callUngated(self.engine);
+        }
+    }
+
+    /// The transport's `EventFn`: on to the ring, or kept for a tick.
+    fn swEvent(ctx: *anyopaque, ev: swplayer.Ev) void {
+        const self: *CoPlay = @ptrCast(@alignCast(ctx));
+        if (!self.ahead) return self.tell(ev);
+        if (self.n_held == self.held.len) return; // (a tick has no more)
+        self.held[self.n_held] = .{ .call = self.calls, .ev = ev };
+        self.n_held += 1;
+    }
+    /// The next call begins: what was made a tick before it is told now.
+    fn tellHeld(self: *CoPlay) void {
+        self.calls +%= 1;
+        var k: usize = 0;
+        while (k < self.n_held and self.calls -% self.held[k].call >= self.sw.module.header.fspeed) : (k += 1)
+            self.tell(self.held[k].ev);
+        std.mem.copyForwards(Held, self.held[0 .. self.n_held - k], self.held[k..self.n_held]);
+        self.n_held -= k;
+    }
+    fn tell(self: *CoPlay, ev: swplayer.Ev) void {
+        if (self.ring) |p| pl.Player.swEvent(p, ev);
     }
 };
 
@@ -167,7 +238,11 @@ pub fn wireCoPlay(p: *pl.Player, cp: *CoPlay, fspeed: u8) void {
     p.swm_fspeed = fspeed;
     p.sid_render_fn = CoPlay.render;
     p.sid_render_ctx = cp;
+    // XXI.d: the SW rows ride the IT player's clock
+    cp.sw.event_fn = CoPlay.swEvent;
+    cp.sw.event_ctx = cp;
     cp.leadRoll(); // initial start is a "reset" too: align note-starts
+    cp.ring = p; // (from here on: the first pre-roll tells nothing)
 }
 
 /// Bind a project rig to the player and the engine: one reSID instance,
@@ -533,6 +608,9 @@ pub const Engine = struct {
     sw_player: ?*swplayer.SwPlayer = null,
     coplay: ?*CoPlay = null,
     live: LiveRig = .{},
+    /// TIGHT (XXXV.3b): the rig's `timing` as the render thread reads it,
+    /// once a tick for the SD columns, at a start for a co-play's tune.
+    tight: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     /// DUST (XIII) — allocated on FIRST ARM and kept for the Engine's
     /// life (a megabyte of chip state is not worth rebuilding for a
     /// file open); re-armed at every build. BORN UNARMED = born
@@ -673,6 +751,7 @@ pub const Engine = struct {
         const rig = &song.rig;
         const sw_rig = &self.sw_rig;
         const sid = &self.sid;
+        self.tight.store(rig.timing == .tight, .monotonic);
 
         if (song.module) |m| {
             const p = try a.create(pl.Player);
@@ -694,6 +773,7 @@ pub const Engine = struct {
             p.events = &self.events;
             p.markers = &song.markers;
             p.n_markers = &song.n_markers;
+            p.tight = &self.tight;
         }
         // THE JAM READS THE LIVE ARRAYS, both of them (s44): the loose pool
         // (S##) and the module's own bank (W##), in the rack's order. They
@@ -770,12 +850,9 @@ pub const Engine = struct {
                     // M8 co-playback: NO song lane — the IT player fires the
                     // SWM calls from its tick spans and renders the engine
                     const cp = try a.create(CoPlay);
-                    cp.* = .{ .sw = sp, .engine = sid };
+                    cp.* = .{ .sw = sp, .engine = sid, .tight = &self.tight };
                     self.coplay = cp;
                     wireCoPlay(self.player.?, cp, song.sw_module.?.header.fspeed);
-                    // XXI.d: the SW rows ride the IT player's clock
-                    sp.event_fn = pl.Player.swEvent;
-                    sp.event_ctx = self.player.?;
                     sw_rig.it_playing = &self.player.?.playing;
                     sw_rig.setMode(.hybrid);
                 } else {
@@ -1387,8 +1464,8 @@ pub const Engine = struct {
     // ---------------------------------------- the knobs and the keyboard
 
     /// XV THE LIVE KNOBS' engine half (main.zig's `publishRigModels` +
-    /// the pan stores, moved): every chip's model and pan, and DUST's
-    /// slot models (the SLOT's chip, m64's s109 ruling) — atomic bytes
+    /// the pan stores, moved): every chip's model and pan, DUST's slot
+    /// models (the SLOT's chip, m64's s109 ruling) and TIGHT — atomic bytes
     /// the render thread applies at its next span head. No device stop,
     /// no handshake, heard mid-note. STRICTLY for a rig whose LIVE set
     /// did not change: which chips and slots exist is `rebuild`'s.
@@ -1400,6 +1477,7 @@ pub const Engine = struct {
         if (self.dust) |d| for (r.dust, 0..) |ds, i| {
             d.setModelAt(i, ds.model);
         };
+        self.tight.store(r.timing == .tight, .monotonic);
     }
 
     /// THE RACK-SILENCE HANDSHAKE's engine half (XV, `hushedResample`):
@@ -2166,7 +2244,7 @@ test "host: setMute/setSolo by target recompose the four masks" {
 }
 
 /// Which family sounds in the chunk-law song below.
-const ChunkFamily = enum { sw, dust, dust_notes, dusk, pcm };
+const ChunkFamily = enum { sw, sw_tight, dust, dust_notes, dusk, pcm };
 
 /// A one-family song — SW: the default instrument on chip 0's first
 /// column with the beeps beside it; DUST: D01 on SYN1 (a reSID of its
@@ -2180,7 +2258,7 @@ fn chunkRatio(gpa: std.mem.Allocator, family: ChunkFamily, chunk: usize) !f64 {
     defer big.destroy();
     const small = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000 });
     defer small.destroy();
-    if (family == .sw) try t.expect(big.hybridOn());
+    if (family == .sw or family == .sw_tight) try t.expect(big.hybridOn());
     big.start();
     small.start();
     const a = try gpa.alloc(f32, 4096 * 4 * 2);
@@ -2212,6 +2290,15 @@ fn familySong(gpa: std.mem.Allocator, family: ChunkFamily) !*song_mod.Song {
             doc.swi_pool.insts[0] = swinst.defaultInstrument();
             m.patterns[0].cells[0 * itf.MAX_CHANNELS + 52] = .{ .note = 49, .ins = 1 };
             m.patterns[0].cells[8 * itf.MAX_CHANNELS + 53] = .{ .note = 61, .ins = 1 };
+        },
+        .sw_tight => {
+            // XXXV.3b: a start a tick before its row and one inside it
+            m.speed = 3;
+            doc.rig.chips[0].model = .mos8580;
+            doc.rig.timing = .tight;
+            doc.swi_pool.insts[0] = swinst.defaultInstrument();
+            for (0..5) |row| m.patterns[0].cells[row * itf.MAX_CHANNELS + 52 + row % 2] = .{ .note = 49, .ins = 1 };
+            m.patterns[0].cells[3 * itf.MAX_CHANNELS + 54] = .{ .note = 61, .ins = 1, .fx = 19, .fxparam = 0xD2 };
         },
         .dust => {
             doc.rig.dust[0] = .{ .on = true, .patch = 0 };
@@ -2270,6 +2357,11 @@ test "host: THE CHUNK LAW at a chip — exact at ANY buffer size (s135, THE CHIP
     // at a tick's 960/1920) is never taken. Identical to the bit.
     const gpa = t.allocator;
     for (CHUNK_SIZES) |chunk| try t.expectEqual(@as(f64, 0), try chunkRatio(gpa, .sw, chunk));
+}
+
+test "XXXV.3b: THE CHUNK LAW at a chip with TIGHT on" {
+    const gpa = t.allocator;
+    for (CHUNK_SIZES) |chunk| try t.expectEqual(@as(f64, 0), try chunkRatio(gpa, .sw_tight, chunk));
 }
 
 test "host: THE CHUNK LAW at a DUST slot — the same chip, the same law (s135)" {

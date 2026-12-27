@@ -22009,6 +22009,21 @@ fn stepQuality(
     }) catch "SID QUALITY changed");
 }
 
+/// SID TIMING (XXXV.3b): EXACT or TIGHT, for the project. One atomic word —
+/// the SID columns take it at the next tick, a co-play's tune at its next
+/// start.
+fn flipTiming(sess: *Session, st: *hud.State) void {
+    var new = sess.song.rig;
+    new.timing = new.timing.flip();
+    publishRigLive(sess, st, new);
+    var sbuf: [112]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&sbuf, "SID TIMING: {s} - {s}{s}", .{
+        new.timing.word(),
+        @as([]const u8, if (new.timing == .tight) "samples and SID hit together" else "SID-Wizard's own"),
+        @as([]const u8, if (sess.song.sw_module != null and st.playing) ", from the next start" else ""),
+    }) catch "SID TIMING changed");
+}
+
 /// The k-th LIVE chip's index in the rig — the channel table's SID rows
 /// are the live ones in rig order, so a row number has to walk past the
 /// parked ones to name a chip. null when the table and the rig have
@@ -22463,6 +22478,7 @@ fn projNav(
                 projview.widDusk(id).?,
             ),
             .quality => stepQuality(sess, st, 1),
+            .timing => flipTiming(sess, st),
             .scheme => stepScheme(st, cfg, 1),
             .export_wav => openExportPopup(sess, st),
             .export_swm => switch (swmVerb(sess)) {
@@ -22686,6 +22702,7 @@ fn projNav(
                 st,
                 if (cy.delta >= 0) 1 else -1,
             ),
+            .timing => flipTiming(sess, st),
             .scheme => stepScheme(st, cfg, if (cy.delta >= 0) 1 else -1),
             // XV: the DUST switch is a THREE-stop ring now (off > 8580 >
             // 6581 > off), so SHIFT+arrows walk it both ways exactly as

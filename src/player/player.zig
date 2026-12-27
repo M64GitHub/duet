@@ -993,6 +993,9 @@ pub const Player = struct {
     sid_render_fn: ?*const fn (ctx: *anyopaque, out: []f32, taps: fxm.Taps, level: f32) void = null,
     sid_render_ctx: *anyopaque = undefined,
     sid_fetch_armed: bool = false, // stage A done for the upcoming row
+    /// TIGHT (XXXV.3b): the project's switch, read once a tick. The word is
+    /// the Engine's, so the UI turns it while the song plays; null = EXACT.
+    tight: ?*const std.atomic.Value(bool) = null,
     tick_was_new_row: bool = false,
     /// M39: bounceReleaseAll armed an === row for the chips; sidTick
     /// delivers it on its natural call so the boundary gets exactly ONE
@@ -1245,6 +1248,7 @@ pub const Player = struct {
         const sid_voice_chan = self.sid_voice_chan;
         const sid_render_fn = self.sid_render_fn;
         const sid_render_ctx = self.sid_render_ctx;
+        const tight = self.tight;
         const dust_slots = self.dust;
         const dust_mask = self.dust_mask;
         const dust_render_fn = self.dust_render_fn;
@@ -1308,6 +1312,7 @@ pub const Player = struct {
         self.sid_voice_chan = sid_voice_chan;
         self.sid_render_fn = sid_render_fn;
         self.sid_render_ctx = sid_render_ctx;
+        self.tight = tight;
         self.dust = dust_slots;
         self.dust_mask = dust_mask;
         self.dust_render_fn = dust_render_fn;
@@ -1706,6 +1711,7 @@ pub const Player = struct {
             // as mid-song), but the word the UI reads is published now,
             // from a read-only look at where that walk will land.
             if (ord_req != 0 or pat_req != 0) self.publishParked();
+            for (self.sids) |maybe| if (maybe) |hs| hs.parked(); // TIGHT
             // stopped: PCM jam voices keep sounding on their own clock;
             // SID renders inside (jam lanes fire, release tails ring)
             if (self.anyJamVoice()) {
@@ -2250,6 +2256,10 @@ pub const Player = struct {
     /// three cells. That is also what keeps a two-chip rig phase-locked:
     /// chip 2's note start lands on the identical sample boundary as
     /// chip 1's, because there is only one clock in the building.
+    ///
+    /// TIGHT (XXXV.3b) looks a tick further: from three ticks before the
+    /// row on, each voice gets the row's cells and decides for its own note
+    /// whether it makes the same calls one tick sooner (swhybrid.zig).
     fn sidTick(self: *Player) void {
         if (self.sweep_sd_off) {
             // M39: the tail's === row rides this tick's one hybrid call
@@ -2286,10 +2296,13 @@ pub const Player = struct {
         }
         const peek = if (want_fetch) self.peekNextPosition() else null;
         if (want_fetch and peek != null) self.sid_fetch_armed = true;
+        const until: u8 = if (self.row_count <= 1) @intCast(@min(self.tick_count, 255)) else 255;
+        const tight = if (self.tight) |t| t.load(.monotonic) else false;
+        const ahead = if (until <= 3 and (tight or self.sidUnderway())) self.peekAhead() else null;
 
         for (self.sids, 0..) |maybe, ci| {
             const hs = maybe orelse continue;
-            var in = swhy.TickIn{ .hr1 = hr1, .fetch_mask = fetch_mask };
+            var in = swhy.TickIn{ .hr1 = hr1, .fetch_mask = fetch_mask, .tight = tight, .until = until };
             const map = &self.sid_voice_chan[ci];
             if (new_row) {
                 in.new_row = true;
@@ -2310,8 +2323,37 @@ pub const Player = struct {
                 }
                 in.fetch = cells;
             }
+            if (ahead) |np| {
+                const pat = &self.mod.patterns[np.pattern];
+                var cells: [3]swhy.RowIn = @splat(.{});
+                for (0..3) |v| {
+                    const c = map[v];
+                    if (c >= itf.MAX_CHANNELS) continue;
+                    const cell = pat.at(np.row, c);
+                    // SDx as `processRowEffects` reads it (SD0 is SD1)
+                    const sdx = cell.fx == fxIdx('S') and cell.fxparam >> 4 == 0xD;
+                    cells[v] = sdRowIn(cell, if (sdx) @max(cell.fxparam & 0xF, 1) else 0);
+                }
+                in.ahead = cells;
+            }
             hs.tick(&in);
         }
+    }
+
+    fn sidUnderway(self: *const Player) bool {
+        for (self.sids) |maybe| if (maybe) |hs| if (hs.underway()) return true;
+        return false;
+    }
+
+    /// The coming row for the notes that start BEFORE it (TIGHT): none where
+    /// the song ends, and none behind a bounced block. The restart of today's
+    /// road runs for the row behind a block all the same, as it always did.
+    fn peekAhead(self: *const Player) ?NextPos {
+        const np = self.peekNextPosition() orelse return null;
+        if (self.row_limit) |rl| {
+            if (np.pattern != rl.pat or np.row != rl.expect or rl.expect > rl.last) return null;
+        }
+        return np;
     }
 
     /// An SD cell as the hybrid driver's RowIn: note/ins verbatim, the

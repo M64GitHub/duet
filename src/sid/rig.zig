@@ -315,6 +315,50 @@ pub const Quality = enum(u8) {
     }
 };
 
+/// WHEN A SID NOTE'S TONE COMES (XXXV.3b) — the project's switch and no
+/// chip's, saved beside QUALITY. A SID-Wizard note is silent in its first
+/// tick, so on a row with a sample it is heard one tick (20 ms at tempo 125)
+/// after it.
+///
+///   exact   SID-Wizard's own timing, call for call: what DUET has always
+///           played, what a lone `.swm` always plays, and the default
+///   tight   the TONE is on the row: in a duet a note whose first tick is
+///           silent starts one tick early (swhybrid.zig), in a co-play the
+///           whole tune does (graph.zig's CoPlay)
+///
+/// It is never on by itself, and an exported `.swm` is the same file either
+/// way: a module holds rows, no timing.
+pub const Timing = enum(u8) {
+    exact = 0,
+    tight = 1,
+
+    /// The switch's word.
+    pub fn word(self: Timing) []const u8 {
+        return switch (self) {
+            .exact => "EXACT",
+            .tight => "TIGHT",
+        };
+    }
+
+    /// The .zon spelling.
+    pub fn name(self: Timing) []const u8 {
+        return switch (self) {
+            .exact => "exact",
+            .tight => "tight",
+        };
+    }
+
+    pub fn parse(s: []const u8) ?Timing {
+        if (std.mem.eql(u8, s, "exact")) return .exact;
+        if (std.mem.eql(u8, s, "tight")) return .tight;
+        return null;
+    }
+
+    pub fn flip(self: Timing) Timing {
+        return if (self == .exact) .tight else .exact;
+    }
+};
+
 pub const Error = error{
     /// More live IT columns than the SD home leaves room for.
     ItChannelsOverCap,
@@ -367,6 +411,8 @@ pub const Rig = struct {
     /// what every reSID instance in the session is built with. It is
     /// inventory the same way the chips are: what the rig SOUNDS like.
     quality: Quality = .interpolate,
+    /// ... and when a SID note's tone comes (XXXV.3b): the project's, too.
+    timing: Timing = .exact,
     /// THE DUST SLOTS (block XIII). Four, at channels 48..51, and BORN
     /// UNARMED: a rig with no slot on is byte-for-byte the rig DUET had
     /// before the synth existed — every derivation below returns

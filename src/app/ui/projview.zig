@@ -126,6 +126,11 @@ pub const Wid = enum(u8) {
     /// vertical slack left at the 80x24 floor (s60's ladder is fully
     /// spent there), and because it belongs to the table it labels.
     quality,
+    /// SID TIMING (XXXV.3b): EXACT / TIGHT, when a SID note's tone comes —
+    /// the project's and no chip's, like QUALITY. A row of its own under the
+    /// chips (the header row is full at 80 columns), and only where there is
+    /// a SID half beside samples (`timingRows`).
+    timing,
     // one MODEL switch + one PAN switch per chip, in rig order
     chip0,
     chip1,
@@ -297,6 +302,8 @@ pub fn hiddenMask(st: *const hud.State) u64 {
         // ladder — not drawn means not focusable.
         if (widDusk(w.id) != null and duskRows(st) == 0)
             m |= @as(u64, 1) << @intCast(i);
+        if (w.id == @intFromEnum(Wid.timing) and timingRows(st) == 0)
+            m |= @as(u64, 1) << @intCast(i);
         // XXXIII: one row per entry the list HOLDS — the rest are not
         // drawn, so the cursor walking DOWN stops on the last file
         if (widRec(w.id)) |r| if (r >= st.recent.len) {
@@ -407,27 +414,29 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.pan2), .kind = .cycle, .row = 9, .col = 1 },
     .{ .id = @intFromEnum(Wid.chip3), .kind = .cycle, .row = 10, .col = 0 },
     .{ .id = @intFromEnum(Wid.pan3), .kind = .cycle, .row = 10, .col = 1 },
+    // ... the SID half's timing under them (XXXV.3b)
+    .{ .id = @intFromEnum(Wid.timing), .kind = .cycle, .row = 11, .col = 0 },
     // ... and DUST's four slots under them (XIII). Same table, same
     // walk: a SYN slot is a chip you cannot buy anywhere else.
-    .{ .id = @intFromEnum(Wid.syn0), .kind = .cycle, .row = 11, .col = 0 },
-    .{ .id = @intFromEnum(Wid.syn1), .kind = .cycle, .row = 11, .col = 1 },
-    .{ .id = @intFromEnum(Wid.syn2), .kind = .cycle, .row = 11, .col = 2 },
-    .{ .id = @intFromEnum(Wid.syn3), .kind = .cycle, .row = 11, .col = 3 },
+    .{ .id = @intFromEnum(Wid.syn0), .kind = .cycle, .row = 12, .col = 0 },
+    .{ .id = @intFromEnum(Wid.syn1), .kind = .cycle, .row = 12, .col = 1 },
+    .{ .id = @intFromEnum(Wid.syn2), .kind = .cycle, .row = 12, .col = 2 },
+    .{ .id = @intFromEnum(Wid.syn3), .kind = .cycle, .row = 12, .col = 3 },
     // ... and DUSK's eight under them (XIV), TWO ROWS OF FOUR since
     // s108 — the DUST row's own grid, one block down. The form rows are
     // the DRAWN rows, so DOWN from DUSK1 lands on DUSK5, which is the
     // cell directly under it.
-    .{ .id = @intFromEnum(Wid.dusk0), .kind = .cycle, .row = 12, .col = 0 },
-    .{ .id = @intFromEnum(Wid.dusk1), .kind = .cycle, .row = 12, .col = 1 },
-    .{ .id = @intFromEnum(Wid.dusk2), .kind = .cycle, .row = 12, .col = 2 },
-    .{ .id = @intFromEnum(Wid.dusk3), .kind = .cycle, .row = 12, .col = 3 },
-    .{ .id = @intFromEnum(Wid.dusk4), .kind = .cycle, .row = 13, .col = 0 },
-    .{ .id = @intFromEnum(Wid.dusk5), .kind = .cycle, .row = 13, .col = 1 },
-    .{ .id = @intFromEnum(Wid.dusk6), .kind = .cycle, .row = 13, .col = 2 },
-    .{ .id = @intFromEnum(Wid.dusk7), .kind = .cycle, .row = 13, .col = 3 },
+    .{ .id = @intFromEnum(Wid.dusk0), .kind = .cycle, .row = 13, .col = 0 },
+    .{ .id = @intFromEnum(Wid.dusk1), .kind = .cycle, .row = 13, .col = 1 },
+    .{ .id = @intFromEnum(Wid.dusk2), .kind = .cycle, .row = 13, .col = 2 },
+    .{ .id = @intFromEnum(Wid.dusk3), .kind = .cycle, .row = 13, .col = 3 },
+    .{ .id = @intFromEnum(Wid.dusk4), .kind = .cycle, .row = 14, .col = 0 },
+    .{ .id = @intFromEnum(Wid.dusk5), .kind = .cycle, .row = 14, .col = 1 },
+    .{ .id = @intFromEnum(Wid.dusk6), .kind = .cycle, .row = 14, .col = 2 },
+    .{ .id = @intFromEnum(Wid.dusk7), .kind = .cycle, .row = 14, .col = 3 },
     // XXXIII THE RECENT LIST, under FILES: one row per entry, newest
     // first (the rows past the list's length are hidden)
-} ++ recentRows(14);
+} ++ recentRows(15);
 
 /// The RECENT list's twelve rows from form row `first` down, column 0.
 fn recentRows(comptime first: u8) [N_RECENT]widgets.FormWidget {
@@ -542,8 +551,8 @@ pub fn layout(shape: Shape, chip_rows: usize) Layout {
     return layoutRows(shape, chip_rows, 0);
 }
 
-/// ... and with the synth rows under the chips (XIII DUST, XIV DUSK).
-/// `syn_rows` is 0 in every shape that cannot arm a slot.
+/// ... and with the rows under the chips: SID TIMING and the synths' (XIII
+/// DUST, XIV DUSK). `syn_rows` counts them all.
 pub fn layoutRows(shape: Shape, chip_rows: usize, syn_rows: usize) Layout {
     // the TALLEST inventory each shape has (the duet's is co-play's
     // three rows), and the empty list's one line
@@ -620,7 +629,7 @@ pub fn layoutFor(st: *const hud.State) Layout {
     return layoutInv(
         .duet,
         fileOwnedChips(st) orelse sidrig.MAX_SIDS,
-        synRows(st) + duskRows(st),
+        timingRows(st) + synRows(st) + duskRows(st),
         invFor(st),
         st.recent.len,
     );
@@ -630,6 +639,19 @@ pub fn layoutFor(st: *const hud.State) Layout {
 /// the drawing both have to agree on.
 fn invFor(st: *const hud.State) usize {
     return invRows(if (st.module == null) .swm else .duet, st.swm != null);
+}
+
+/// XXXV.3b — is there a SID half that can stand beside samples: SID columns,
+/// or a co-play's module? A lone module plays its own timing and has no
+/// switch, an `.it` without a chip has no SID.
+pub fn timingRows(st: *const hud.State) usize {
+    if (st.module == null) return 0;
+    return @intFromBool(st.swm != null or st.rig.sdChanCount() > 0);
+}
+
+/// The first row under the chips: SID TIMING's, or what comes after it.
+fn underChips(st: *const hud.State) usize {
+    return 1 + (fileOwnedChips(st) orelse sidrig.MAX_SIDS);
 }
 
 /// HOW MANY SYN ROWS THIS SESSION'S SETUP TABLE DRAWS (XIII): one for
@@ -666,8 +688,8 @@ pub fn maxScroll(st: *const hud.State, h: usize) usize {
 pub fn widY(st: *const hud.State, L: Layout, id: u8) usize {
     if (widRec(id)) |r| return L.recent + r;
     if (widChip(id)) |ci| return L.sids + 1 + ci;
-    if (widSyn(id) != null) return L.sids + 1 + sidrig.MAX_SIDS;
-    if (widDusk(id)) |d| return L.sids + 1 + sidrig.MAX_SIDS + synRows(st) + d / SLOTS_PER_ROW;
+    if (widSyn(id) != null) return L.sids + underChips(st) + timingRows(st);
+    if (widDusk(id)) |d| return L.sids + underChips(st) + timingRows(st) + synRows(st) + d / SLOTS_PER_ROW;
     return switch (@as(Wid, @enumFromInt(id))) {
         .name, .sw_name, .ins_mode, .scheme => L.name,
         .author, .sw_author, .gv, .mv => L.author,
@@ -676,6 +698,7 @@ pub fn widY(st: *const hud.State, L: Layout, id: u8) usize {
         .recent, .save, .save_as, .save_swm_as, .save_as_duet => L.verbs + 1,
         .export_wav, .export_swm => L.verbs + 2,
         .home_rig, .quality => L.sids,
+        .timing => L.sids + underChips(st),
         else => L.name,
     };
 }
@@ -1001,6 +1024,14 @@ fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize, syn_n: u
         }
     }
 
+    // ---- SID TIMING (XXXV.3b), the project's word on all of them ----
+    const under = y0 + underChips(st) + timingRows(st);
+    if (timingRows(st) > 0) {
+        const y = y0 + underChips(st);
+        c.putStr(X, y, "SID TIMING", theme.sid_hdr, theme.bg);
+        widgets.button(c, VAL_X + 1, y, st.rig.timing.word(), fw == .timing);
+    }
+
     // ---- DUST's four slots (XIII), under the chips ------------------
     // A SYN slot is a WHOLE reSID instance driven from software, so it
     // is rig inventory and it lives in the rig's own table. One switch
@@ -1014,7 +1045,7 @@ fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize, syn_n: u
         // would cost the 80x24 floor its FILES chapter. The cap is
         // still visible without hunting for it, which is why the
         // parked ones are drawn at all.
-        const y = y0 + 1 + sidrig.MAX_SIDS;
+        const y = under;
         c.putStr(X, y, "DUST", theme.sid_hdr, theme.bg);
         var sbuf: [8]u8 = undefined;
         for (0..sidrig.MAX_DUST) |i| {
@@ -1042,7 +1073,7 @@ fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize, syn_n: u
         // switches you had to COUNT along to know which slot you were
         // arming. Four to a row is the same cell the block above uses,
         // so the two synths read as one table with one column rhythm.
-        const y = y0 + 1 + sidrig.MAX_SIDS + syn_n;
+        const y = under + syn_n;
         c.putStr(X, y, "DUSK", theme.sid_hdr, theme.bg);
         var dbuf2: [8]u8 = undefined;
         for (0..sidrig.MAX_DUSK) |i| {
@@ -1078,7 +1109,7 @@ fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize, syn_n: u
                 else
                     "MODEL: .chip file" ++ DOT ++ "PAN: not saved"),
             }) catch "";
-        putJoined(c, X + 2, y0 + cn + 1, s, theme.text_dim);
+        putJoined(c, X + 2, under, s, theme.text_dim);
         return;
     }
     const s = if (n == 0 and dust_n0 > 0)
@@ -1118,7 +1149,7 @@ fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize, syn_n: u
             "a whole SID each, driven by software" ++ DOT ++ "IT cap {d}", .{
             dust_n, plural(dust_n), st.rig.itCap(),
         }) catch "";
-        putJoined(c, X + 2, y0 + 2 + sidrig.MAX_SIDS, ds, theme.text_dim);
+        putJoined(c, X + 2, under + 1, ds, theme.text_dim);
     }
     // XIV — DUSK's own sentence, when its ladder kept the row: under
     // BOTH switch rows since s108, which is the only rung that has it
@@ -1129,9 +1160,9 @@ fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize, syn_n: u
             "IT's samples as morphing wavetables" ++ DOT ++ "IT cap {d}", .{
             kn, plural(kn), st.rig.itCap(),
         }) catch "";
-        putJoined(c, X + 2, y0 + 1 + sidrig.MAX_SIDS + syn_n + 2, ks, theme.text_dim);
+        putJoined(c, X + 2, under + syn_n + 2, ks, theme.text_dim);
     }
-    putJoined(c, X + 2, y0 + 1 + sidrig.MAX_SIDS + syn_n + dusk_n_rows, s, theme.text_dim);
+    putJoined(c, X + 2, under + syn_n + dusk_n_rows, s, theme.text_dim);
 }
 
 /// Non-empty cells sitting in a parked chip's columns.
@@ -1457,6 +1488,20 @@ fn drawFieldHint(c: *TextCanvas, st: *const hud.State, buf: []u8) void {
     c.putStr(X + 2, c.h - 2, hint[0..@min(hint.len, c.w -| (X + 2))], theme.text, theme.bg);
 }
 
+/// SID TIMING's line: what the word on the switch means — and in a co-play
+/// that plays, when a turn of it is heard (its tune moves as a whole, so that
+/// is decided where it starts).
+fn timingHint(st: *const hud.State) []const u8 {
+    if (st.swm != null and st.playing) return switch (st.rig.timing) {
+        .exact => "SID-Wizard's own timing - turned now, it counts from the next start",
+        .tight => "samples and SID hit together - turned now, it counts from the next start",
+    };
+    return switch (st.rig.timing) {
+        .exact => "SID-Wizard's own timing - SHIFT+Left/Right or ENTER turns it to TIGHT",
+        .tight => "samples and SID hit together, an exported .swm keeps SID-Wizard's timing",
+    };
+}
+
 /// XIII — the ARM switch's own line: what a DUST slot is, which
 /// column it takes, and (while it is off) what it will cost.
 ///
@@ -1612,6 +1657,7 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
             "SHIFT+Left/Right walks FAST > INTERP > RESAMPLE - {s}",
             .{st.rig.quality.blurb()},
         ) catch "QUALITY: how reSID makes 48 kHz from the chip's 1 MHz",
+        .timing => timingHint(st),
         .pan0, .pan1, .pan2, .pan3 => if (fileOwnedChips(st) != null)
             "SHIFT+Left/Right nudges 5, SHIFT+Up/Down jumps a stop - a .swm stores no pan, DUET does"
         else
@@ -2126,6 +2172,48 @@ test "the sampling switch is never hidden - the rig can always be re-sampled" {
     st.rig.chips[0].chans = .{ 4, 5, 6 }; // free-form: away from home
     try tst.expect(rigIsAway(&st.rig));
     try tst.expect((hiddenMask(&st) >> @intCast(qi)) & 1 == 0);
+}
+
+test "SID TIMING is there for a SID half beside samples and nowhere else, its lines whole at 80 columns" {
+    const m = try itf.Module.createEmpty(tst.allocator, "a");
+    defer m.deinit();
+    const sm = try swmod.createTemplate(tst.allocator, 2);
+    defer sm.deinit();
+    const Say = struct { it: bool, swm: bool = false, chip: bool = false, dusk: bool = false, row: bool };
+    for ([_]Say{
+        .{ .it = true, .row = false }, // an .it, and a duet with every chip off
+        .{ .it = true, .chip = true, .row = true },
+        .{ .it = true, .chip = true, .dusk = true, .row = true },
+        .{ .it = true, .dusk = true, .row = false },
+        .{ .it = true, .swm = true, .row = true }, // a co-play
+        .{ .it = false, .swm = true, .row = false }, // a lone module
+    }) |say| {
+        var st = hud.State{};
+        st.rig = sidrig.Rig.init();
+        st.module = if (say.it) m else null;
+        st.swm = if (say.swm) sm else null;
+        if (say.swm) st.rig = st.rig.adoptFileChips(2, .mos8580);
+        if (say.chip) try st.rig.setModel(0, .mos8580);
+        if (say.dusk) try st.rig.setDusk(0, true);
+        st.proj_form = .{ .widgets = if (say.it) &FORM_WIDGETS else &FORM_WIDGETS_SWM };
+        var shown = false;
+        for (st.proj_form.widgets, 0..) |w, i| {
+            if (w.id == @intFromEnum(Wid.timing)) shown = hiddenMask(&st) >> @intCast(i) & 1 == 0;
+        }
+        try tst.expectEqual(say.row, shown);
+        // its row is the one under the last chip, and pushes the rest down
+        const L = layoutFor(&st);
+        const chips = fileOwnedChips(&st) orelse sidrig.MAX_SIDS;
+        if (say.row) try tst.expectEqual(L.sids + chips + 1, widY(&st, L, @intFromEnum(Wid.timing)));
+        if (say.it and !say.swm)
+            try tst.expectEqual(L.sids + chips + 1 + @intFromBool(say.row), widY(&st, L, @intFromEnum(Wid.syn0)));
+        try tst.expect(L.sids + chips + 1 + timingRows(&st) + synRows(&st) + duskRows(&st) < L.files_rule);
+        for ([_]bool{ false, true }) |playing| for ([_]sidrig.Timing{ .exact, .tight }) |timing| {
+            st.playing = playing;
+            st.rig.timing = timing;
+            try tst.expect(timingHint(&st).len <= 80 - (X + 2));
+        };
+    }
 }
 
 test "s122: the mask reaches the WHOLE form - the synth switches past index 31 hide too" {

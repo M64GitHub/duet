@@ -107,7 +107,11 @@ const events = @import("events.zig"); // THE MARKERS' type (XXI.d, v12)
 /// `.retrig = .note` (every note strikes the operators). Absent it is
 /// `.gate`, what every file before it plays; an older build would drop the
 /// word and let the bells of a melody fade.
-pub const VERSION = 17;
+/// v18 (XXXV.3b): **TIGHT** — `.sid_timing = "tight"`: samples and SID
+/// hit together. Absent it is EXACT, SID-Wizard's own timing, what every file
+/// before it plays; an older build would drop the word and play the SID half
+/// a tick late.
+pub const VERSION = 18;
 
 /// THE S## ADDRESS SPACE, on disk. 36 = `swexport.MAX_SW_INSTRUMENTS` =
 /// `SwiPool.CAP` in main.zig; it is spelled here rather than imported
@@ -212,6 +216,9 @@ const Raw = struct {
     /// DUET has always played, so every project written before this
     /// sounds exactly as it did.
     sid_quality: ?[]const u8 = null,
+    /// v18 (XXXV.3b): when a SID note's tone comes, "tight" or "exact".
+    /// Absent = EXACT.
+    sid_timing: ?[]const u8 = null,
     /// How many channels Ctrl+Left/Right hops in the pattern editor.
     /// A view preference, but a per-SONG one: the stride that fits a
     /// grid follows from how that grid is laid out. Absent = 1.
@@ -973,6 +980,8 @@ pub const Error = error{
     ProjectBadModel,
     /// `.sid_quality` spelled as something reSID has no method for.
     ProjectBadQuality,
+    /// `.sid_timing` that is neither "exact" nor "tight".
+    ProjectBadTiming,
     /// XVII — a `.swi_bank` slot whose `.data` is not hex, or is hex
     /// that is not a `.swi`. The bank is the instruments themselves now,
     /// so this refuses instead of emptying the slot (`buildSwiBank`).
@@ -1252,6 +1261,9 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8, diag: ?*Diag) Error!Proj
     if (raw.sid_quality) |q| {
         if (sidrig.Quality.parse(q) == null) return error.ProjectBadQuality;
     }
+    if (raw.sid_timing) |w| {
+        if (sidrig.Timing.parse(w) == null) return error.ProjectBadTiming;
+    }
     if (raw.dust) |d| {
         if (d.slots.len > sidrig.MAX_DUST) return error.ProjectBadChannels;
         for (d.slots) |sl| {
@@ -1396,6 +1408,7 @@ fn buildRig(raw: *const Raw) sidrig.Rig {
     // the chips sound like. Absent, or unparseable in a hand-edited
     // file, leaves the default the loader already validated (s64).
     if (raw.sid_quality) |q| r.quality = sidrig.Quality.parse(q) orelse r.quality;
+    if (raw.sid_timing) |w| r.timing = sidrig.Timing.parse(w) orelse r.timing;
 
     if (raw.sids.len > 0) {
         for (raw.sids, 0..) |c, i| {
@@ -2171,6 +2184,8 @@ pub fn serialize(gpa: std.mem.Allocator, spec: SaveSpec) SaveError![]u8 {
         /// that never touched the switch keeps the bytes it had, so
         /// every round-trip pinned before this session still matches.
         sid_quality: ?[]const u8 = null,
+        /// ... and this one only when it is TIGHT.
+        sid_timing: ?[]const u8 = null,
         chan_hop: ?u8 = null,
         pat_hop: ?u8 = null,
         mixer: ?OutMixer = null,
@@ -2777,6 +2792,7 @@ pub fn serialize(gpa: std.mem.Allocator, spec: SaveSpec) SaveError![]u8 {
             spec.rig.quality.name()
         else
             null,
+        .sid_timing = if (spec.rig.timing == .tight) spec.rig.timing.name() else null,
         // the default hop writes nothing: a file gains a line only when
         // the song asked for one
         .chan_hop = if (spec.chan_hop != DEFAULT_CHAN_HOP) clampHop(spec.chan_hop) else null,
@@ -3702,6 +3718,47 @@ test "project: the sampling knob round-trips, and the default writes nothing" {
     try std.testing.expectError(Error.ProjectBadQuality, testLoad(gpa, path));
 }
 
+// XXXV.3b — TIGHT. The word stands in the file only when it is on, so a
+// project that never turned it is the file it was, but for the version.
+test "project: TIGHT round-trips, EXACT writes nothing, and a v17 file is EXACT" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &buf);
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&pbuf, "{s}/t.zon", .{dir});
+
+    var rig = sidrig.Rig.init();
+    try rig.setModel(0, .mos8580);
+    try std.testing.expectEqual(sidrig.Timing.exact, rig.timing); // never on by itself
+    for ([_]sidrig.Timing{ .tight, .exact }) |want| {
+        rig.timing = want;
+        try testSave(gpa, path, .{ .name = "t", .it = "t.it", .rig = rig });
+        const w = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
+        defer gpa.free(w);
+        try std.testing.expectEqual(want == .tight, std.mem.indexOf(u8, w, ".sid_timing = \"tight\"") != null);
+        try std.testing.expectEqual(want == .tight, std.mem.indexOf(u8, w, "sid_timing") != null);
+        var p = try testLoad(gpa, path);
+        defer p.deinit();
+        try std.testing.expectEqual(want, p.rig.timing);
+    }
+    // a file from before the switch, opened and saved
+    try std.fs.cwd().writeFile(.{ .sub_path = path, .data = ".{ .version = 17, .it = \"t.it\", .sids = .{.{ .model = \"8580\" }} }" });
+    {
+        var p = try testLoad(gpa, path);
+        defer p.deinit();
+        try std.testing.expectEqual(sidrig.Timing.exact, p.rig.timing);
+        try testSave(gpa, path, .{ .name = "t", .it = "t.it", .rig = p.rig });
+        const w = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
+        defer gpa.free(w);
+        try std.testing.expect(std.mem.indexOf(u8, w, "sid_timing") == null);
+    }
+    // a word it does not know is refused, not played as one of the two
+    try std.fs.cwd().writeFile(.{ .sub_path = path, .data = ".{ .it = \"t.it\", .sid_timing = \"tigth\" }" });
+    try std.testing.expectError(Error.ProjectBadTiming, testLoad(gpa, path));
+}
+
 // XIII.a — the `.dust` block's first form. Three laws in one test:
 // BORN UNARMED writes nothing, an armed slot round-trips with its patch
 // pointer, and the IT side is clamped under the slots' fixed home the
@@ -3893,7 +3950,7 @@ test "project: the DUSK tables and alias round-trip, and virgin tables write not
     const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
     defer gpa.free(written);
     // the virgin patch stays quiet about what nobody wrote
-    try std.testing.expect(std.mem.indexOf(u8, written, ".version = 17") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, ".version = 18") != null);
 
     try std.testing.expect(std.mem.indexOf(u8, written, "PLAIN") != null);
     const plain_at = std.mem.indexOf(u8, written, "PLAIN").?;
@@ -4814,7 +4871,7 @@ test "project: XIII.f — a too-new file refuses BY VERSION, whatever vocabulary
     // when VERSION moves, or this test rots into testing nothing)
     try std.testing.expectError(error.ProjectVersionTooNew, parseInline(gpa,
         \\.{
-        \\    .version = 18,
+        \\    .version = 19,
         \\    .it = "x.it",
         \\    .dust = .{ .patches = .{.{ .idx = 1, .amp_src = .env_from_the_future }} },
         \\}
@@ -4952,7 +5009,7 @@ test "v13: DUST's FM section round-trips, stamps engine 2, and a patch without i
     // only the FM patch carries the section, and only it is engine 2
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, written, ".fm ="));
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, written, ".engine = 2"));
-    try std.testing.expect(std.mem.indexOf(u8, written, ".version = 17") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, ".version = 18") != null);
 
     var p = try testLoad(gpa, fpath);
     defer p.deinit();
@@ -4986,7 +5043,7 @@ test "v14/v16: a route and a binding into DUST's FM round-trip by name" {
     try rig.setDust(0, true);
     const v = try serialize(gpa, .{ .name = "fmd", .it = "fmd.it", .rig = rig, .dust_bank = &bank });
     defer gpa.free(v);
-    try std.testing.expect(std.mem.indexOf(u8, v, ".version = 17") != null);
+    try std.testing.expect(std.mem.indexOf(u8, v, ".version = 18") != null);
     try std.testing.expect(std.mem.indexOf(u8, v, ".fm_link_2") != null);
     try std.testing.expect(std.mem.indexOf(u8, v, ".fm_ratio_4") != null);
     const vz = try gpa.dupeZ(u8, v);
@@ -5015,7 +5072,7 @@ test "v15: the FM section's SID IN row round-trips, and an untouched one writes 
     try rig.setDust(0, true);
     const v = try serialize(gpa, .{ .name = "sidin", .it = "s.it", .rig = rig, .dust_bank = &bank });
     defer gpa.free(v);
-    try std.testing.expect(std.mem.indexOf(u8, v, ".version = 17") != null);
+    try std.testing.expect(std.mem.indexOf(u8, v, ".version = 18") != null);
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, v, ".sync_src"));
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, v, ".pw_src"));
     const vz = try gpa.dupeZ(u8, v);
@@ -5068,7 +5125,7 @@ test "v12: the markers round-trip, the grid's numbers on disk, a table absent wr
     };
     const v = try serialize(gpa, .{ .name = "sync", .it = "song.it", .markers = &table });
     defer gpa.free(v);
-    try std.testing.expect(std.mem.indexOf(u8, v, ".version = 17") != null);
+    try std.testing.expect(std.mem.indexOf(u8, v, ".version = 18") != null);
     try std.testing.expect(std.mem.indexOf(u8, v, ".markers = .{") != null);
     try std.testing.expect(std.mem.indexOf(u8, v, ".chan = 4") != null); // 1-based on disk
     try std.testing.expect(std.mem.indexOf(u8, v, ".value = 512") != null);
