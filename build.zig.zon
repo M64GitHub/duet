@@ -1,6 +1,6 @@
 .{
     .name = .duetracker,
-    .version = "0.1.0-alpha", // mirrored in src/version.zig (STRING)
+    .version = "0.9.0", // src/version.zig is the truth: tools/version.py
     // renamed from sid_movy: same random id (low half), new name checksum
     .fingerprint = 0x28b611e824bda375,
     .minimum_zig_version = "0.15.2",

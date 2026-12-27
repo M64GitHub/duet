@@ -55,7 +55,7 @@ class Duet:
         self.dec = pd.codecs.getincrementaldecoder("utf-8")("replace")
         self.answered = False
         Duet.live.append(self)
-        self.see(r"DUET 0\.")
+        self.see(r"DUET \d+\.")
 
     def pump(self, t):
         """Read every session for `t` seconds. One that nobody reads fills

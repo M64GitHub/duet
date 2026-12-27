@@ -167,7 +167,7 @@ ab() {
     if [ "$et" -ne "$eh" ]; then echo "EXIT-DIFF  $ab_label  (tag=$et head=$eh)"; fail=$((fail + 1)); return; fi
     if [ "$et" -ne 0 ]; then skipped=$((skipped + 1)); printf '%s(%s) ' "$ab_label" "$et" >> "$OUT/skiplist"; return; fi
     if [ -e "$t" ] || [ -e "$h" ]; then
-        cmp -s "$t" "$h" || {
+        cmp -s "$t" "$h" || { [ "$ab_label" = gui-shot ] && same_shot "$t" "$h"; } || {
             if is_known "$ab_label"; then
                 echo "KNOWN-DIFF $ab_label  (explained in tools/lib-ab.sh)"; known=$((known + 1))
                 printf '%s ' "$ab_label" >> "$OUT/knownlist"
@@ -176,6 +176,28 @@ ab() {
             fi
         }
     fi
+}
+
+# THE VERSION IS NO DIFFERENCE (s189): it moves with every step, and every page dump's title bar prints it
+# (`DUET 0.9  ::`), the picture too (row 0, the columns 6-9 of --gui-shot's 120x40 grid, both files masked).
+same_text() {
+    sed -E 's/^( ?DUET) [0-9]+\.[0-9]+ */\1 /' "$1" > "$OUT/m1"; sed -E 's/^( ?DUET) [0-9]+\.[0-9]+ */\1 /' "$2" > "$OUT/m2"
+    cmp -s "$OUT/m1" "$OUT/m2"
+}
+same_shot() {
+    python3 - "$1" "$2" <<'PY'
+import struct, sys
+def masked(p):
+    b = bytearray(open(p, "rb").read())
+    off, w, h, bpp = struct.unpack_from("<I", b, 10)[0], *struct.unpack_from("<ii", b, 18), struct.unpack_from("<H", b, 28)[0]
+    step, row = bpp // 8, (w * bpp // 8 + 3) & ~3
+    cw, ch = w // 120, abs(h) // 40
+    for y in range(ch):
+        at = off + (y if h < 0 else abs(h) - 1 - y) * row
+        b[at + 6 * cw * step:at + 10 * cw * step] = bytes(4 * cw * step)
+    return b
+sys.exit(masked(sys.argv[1]) != masked(sys.argv[2]))
+PY
 }
 
 # abtxt LABEL RELOUT EXE ARGS...  (stdout+stderr captured; cmp when exit 0)
@@ -188,7 +210,7 @@ abtxt() {
     n=$((n + 1))
     if [ "$et" -ne "$eh" ]; then echo "EXIT-DIFF  $ax_label  (tag=$et head=$eh)"; fail=$((fail + 1)); return; fi
     if [ "$et" -ne 0 ]; then skipped=$((skipped + 1)); printf '%s(%s) ' "$ax_label" "$et" >> "$OUT/skiplist"; return; fi
-    cmp -s "$t" "$h" || {
+    cmp -s "$t" "$h" || same_text "$t" "$h" || {
         if is_known "$ax_label"; then
             echo "KNOWN-DIFF $ax_label  (explained in tools/lib-ab.sh)"; known=$((known + 1))
             printf '%s ' "$ax_label" >> "$OUT/knownlist"
