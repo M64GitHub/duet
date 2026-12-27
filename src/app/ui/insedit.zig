@@ -712,7 +712,7 @@ pub fn nudge(ed: *Editor, ins: *const Ins, ctx: Ctx, delta: i16) Action {
         ed.typing = false;
         ed.digits = 0;
         if (ed.map_col == 0) {
-            const step: i32 = if (coarse) dir * 10 else dir;
+            const step: i32 = if (coarse) dir * 16 else dir; // a hex number's first digit
             const nv = std.math.clamp(@as(i32, e.sample) + step, 0, @as(i32, ctx.samples));
             if (nv == e.sample) return .pass;
             return mapOne(ed, e.note, @intCast(nv));
@@ -1164,6 +1164,11 @@ test "XXXV.5: the map's sample number is typed, taken back and refused in hex" {
     try expectWrite(&ins, key(&ed, &ins, ctx, '1'));
     const no = key(&ed, &ins, ctx, 'b');
     try t.expectEqualStrings("the last sample is P1A - there is no P1B", no.refuse);
+    try t.expectEqual(@as(u8, 0x01), ins.note_map[60].sample);
+    // SHIFT+UP/DOWN is the first digit, as on every hex number
+    try expectWrite(&ins, nudge(&ed, &ins, ctx, 16));
+    try t.expectEqual(@as(u8, 0x11), ins.note_map[60].sample);
+    try expectWrite(&ins, nudge(&ed, &ins, ctx, -16));
     try t.expectEqual(@as(u8, 0x01), ins.note_map[60].sample);
     // no other letter is a digit, and the note column has none at all
     for ("ghzBF") |ch| try t.expect(key(&ed, &ins, ctx, ch) == .pass);

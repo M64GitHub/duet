@@ -303,6 +303,7 @@ pub const DUET_FX = [_]Entry{
 /// player runs is offered (the $17-$1B precedent); of S9x that is
 /// S90/S91 and S9E/S9F, the rest of it does nothing.
 pub const IT_SXX = [_]Entry{
+    .{ .code = 0x10, .label = "S1x", .family = true, .name = "GLISSANDO", .desc = "x = 0 off, 1 on: a Gxx glide then goes in semitones" },
     .{ .code = 0x30, .label = "S3x", .family = true, .name = "SET VIBRATO WAVEFORM", .desc = "x = 0 sine, 1 ramp down, 2 square, 3 random" },
     .{ .code = 0x40, .label = "S4x", .family = true, .name = "SET TREMOLO WAVEFORM", .desc = "x = 0 sine, 1 ramp down, 2 square, 3 random" },
     .{ .code = 0x50, .label = "S5x", .family = true, .name = "SET PANBRELLO WAVEFORM", .desc = "x = 0 sine, 1 ramp down, 2 square, 3 random - Yxy reads it" },
@@ -1294,5 +1295,8 @@ test "S9x stands in the S list between its neighbours and keeps the digit" {
         try t.expectEqualStrings("S9x", selected(&st).label);
         try t.expectEqual(b, applyIt(.it_sxx, .{ .fx = IT_S, .fxparam = b }, selected(&st)).fxparam);
     }
+    // ... and S1x, which plays since s165, is the first of them
+    preselect(&st, 0x11);
+    try t.expectEqualStrings("GLISSANDO", selected(&st).name);
     for (IT_SXX[1..], IT_SXX[0 .. IT_SXX.len - 1]) |b, a| try t.expect(a.code < b.code);
 }
