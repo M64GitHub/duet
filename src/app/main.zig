@@ -12733,12 +12733,12 @@ fn dustSlotStep(sess: *Session, st: *hud.State, dir: i32) bool {
 }
 
 /// Land the selector on an ARMED slot: the faces follow to the patch
-/// picked for it, else the one it plays; the receipt names both. Shared by
-/// the SHIFT+arrows walk and the chip's own typed digit (s92).
+/// it plays, the receipt names both. Shared by the SHIFT+arrows walk
+/// and the chip's own typed digit (s92).
 fn dustSlotSet(sess: *Session, st: *hud.State, slot: usize) void {
     var sbuf: [96]u8 = undefined;
     st.dust_slot = @intCast(slot);
-    const pi: usize = @min(st.patchFor(.dust, slot) - 1, dustm.PATCHES - 1);
+    const pi: usize = @min(st.rig.dust[slot].patch, dustm.PATCHES - 1);
     if (st.secExists(.dust)) st.selectSlot(st.secBase(.dust) + pi);
     st.ins_focus = .editor; // the faces stay under the cursor
     const nm = sess.song.dust_bank[pi].nameTrim();
@@ -13106,7 +13106,7 @@ fn duskSlotStep(sess: *Session, st: *hud.State, dir: i32) bool {
 fn duskSlotSet(sess: *Session, st: *hud.State, slot: usize) void {
     var sbuf: [96]u8 = undefined;
     st.dusk_slot = @intCast(slot);
-    const pi: usize = @min(st.patchFor(.dusk, slot) - 1, duskm.PATCHES - 1);
+    const pi: usize = @min(st.rig.dusk[slot].patch, duskm.PATCHES - 1);
     if (st.secExists(.dusk)) st.selectSlot(st.secBase(.dusk) + pi);
     st.ins_focus = .editor; // the faces stay under the cursor
     const nm = sess.song.dusk_bank[pi].nameTrim();
@@ -13367,7 +13367,6 @@ fn patchDuplicate(
     // the copy is the selection, its editor open on the NAME (the I##
     // road's own tail, one bank over)
     st.selectSlot(st.secBase(if (kind == .dust) .dust else .dusk) + to);
-    st.pickLanded();
     st.ins_focus = .editor;
     const nm: []const u8 = switch (kind) {
         .dust => blk: {
@@ -13727,7 +13726,6 @@ fn insPasteHeld(
     st.text_edit = false;
     st.ins_focus = .rack;
     st.noteInsSelection();
-    st.pickLanded();
     switch (here.kind) {
         .sample => smpedit.refocus(&st.smp_ed, &sess.song.module.?.samples[t]),
         .instrument => insedit.refocus(&st.iti_ed, &sess.song.module.?.instruments[t]),
@@ -14152,7 +14150,6 @@ fn moveApply(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, audio
     st.selectSlot(st.ins_sel - h.idx + there.idx);
     st.noteInsSelection();
     if (patchBank(h.kind)) |b| st.picks.swap(b, @intCast(h.idx + 1), @intCast(there.idx + 1));
-    st.pickSeen();
     st.chord_seed_sel = st.ins_sel; // the same instrument: its chord stays up
     insTextRefocus(sess, st);
 
@@ -14735,8 +14732,20 @@ fn jamPianoOn(
     // the note through the Engine's keyboard road of its family (XXI.d
     // `noteOn`); the hold deadline is the terminal's business
     const held: ?graph.Jam = switch (resolveJamTarget(sess, st)) {
-        .dust => |d| .{ .dust = .{ .slot = @intCast(d.slot), .note = it_note, .patch = d.patch } },
-        .dusk => |d| .{ .dusk = .{ .slot = @intCast(d.slot), .note = it_note, .patch = d.patch } },
+        .dust => |d| .{ .dust = .{
+            .slot = @intCast(d.slot),
+            .note = it_note,
+            // on the grid (0) it is the patch the bottom line shows, the one a
+            // typed note gets (XXXV.3)
+            .patch = if (d.patch != 0) d.patch else st.patchFor(.dust, d.slot),
+        } },
+        .dusk => |d| .{ .dusk = .{
+            .slot = @intCast(d.slot),
+            .note = it_note,
+            // on the grid (0) it is the patch the bottom line shows, the one a
+            // typed note gets (XXXV.3)
+            .patch = if (d.patch != 0) d.patch else st.patchFor(.dusk, d.slot),
+        } },
         .pcm => |ins_code| .{ .pcm = .{ .note = it_note, .ins = ins_code } },
         .sw => |idx| .{ .sw = .{ .note = swn, .ins = idx } },
         // a D##/K## with no armed slot behind it: say so rather than
@@ -15663,22 +15672,19 @@ fn applyUndoTake(sess: *Session, st: *hud.State, audio_ok: *bool, step: undo.Tak
     return true;
 }
 
-/// A patch slot emptied by the step is picked no more, and one it filled is,
-/// when the cursor is on it: `^Z` right after a CLEAR gives back the pick, too.
+/// A patch slot emptied by the step is in no hand any more.
 fn undoPicks(sess: *const Session, st: *hud.State, scope: undo.Scope, rec: *const undo.Record) void {
     switch (rec.addr) {
         .rack_del, .rack_set, .rack_paste, .rack_import, .rack_dup, .rack_new => {},
-        else => return st.pickSeen(),
+        else => return,
     }
     const kind: undo.RackKind, const i: usize = switch (scope) {
         .dust => |n| .{ .dust, n },
         .dusk => |n| .{ .dusk, n },
-        else => return st.pickSeen(),
+        else => return,
     };
     if (slotIsBlank(sess, .{ .fam = undefined, .kind = kind, .idx = i }))
-        st.picks.drop(patchBank(kind).?, @intCast(i + 1))
-    else if (insSlotHere(sess, st)) |here| if (here.kind == kind and here.idx == i) return st.pickLanded();
-    st.pickSeen();
+        st.picks.drop(patchBank(kind).?, @intCast(i + 1));
 }
 
 /// The bank of patches this list is; null = it holds something else.
@@ -15928,7 +15934,6 @@ fn undoTravel(
     // a MOVE on the way took the cursor to the instrument's other number: the
     // list that is up stays this line's
     if (st.page() == .instruments) if (rackIndex(sess, st, scope)) |i| st.selectSlot(i);
-    st.pickSeen();
     var buf: [96]u8 = undefined;
     var nbuf: [32]u8 = undefined;
     if (held) {
@@ -17583,7 +17588,6 @@ fn syncStateContent(st: *hud.State, sess: *Session) void {
     if (st.ins_sel >= st.insCount()) st.ins_sel = 0;
     st.ins_scroll = 0;
     st.noteInsSelection(); // seed the per-kind LAST memory (dumps too)
-    st.pickSeen(); // a loaded .wav puts the cursor somewhere too
     st.fx_trip = .{};
     syncPattern(st);
 }
@@ -18543,7 +18547,6 @@ fn applyImportPatch(
         .dust => st.secBase(.dust) + dest,
         .dusk => st.secBase(.dusk) + dest,
     });
-    st.pickLanded();
     st.ins_focus = .editor;
     switch (ref.fam) {
         .dust => {

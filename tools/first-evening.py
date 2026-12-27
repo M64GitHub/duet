@@ -219,14 +219,17 @@ def pick_typed_notes(home):
     s.keys("aright home z").foot("D01").cell("DUST1", 0, "C-4 01 ··· ···")
     s.keys("cright home z").foot("D02").cell("DUST2", 0, "C-4 02 ··· ···")
     to_list(s, "D").keys("home down down f2")  # D03 for the slot on the strip, DUST1
-    s.keys("x").cell("DUST2", 1, "D-4 02 ··· ···").foot("D02")
+    s.keys("x").cell("DUST2", 1, "D-4 03 ··· ···").foot("D03")  # whichever slot is on the strip (m64)
     s.keys("cleft x").cell("DUST1", 2, "D-4 03 ··· ···").foot("D03")
     to_list(s, "K").keys("home down down f2 aleft x").cell("DUSK1", 3, "D-4 03 ··· ···").foot("K03")
-    # a look is no choice: into the list and out again
+    # into the list and out again: it is the one the cursor stands on
     to_list(s, "D").keys("f2 aright c").cell("DUST1", 4, "E-4 03 ··· ···")
-    # nor is ENTER on a number
-    s.keys("home right enter", r"D01 ONE on DUST1 - F2 back to the pattern").keys("f2 left end v").foot("D03")
-    return "DUST and DUSK, per slot; coming into the list picks nothing"
+    # and so is the one ENTER on a number went to
+    s.keys("home right enter", r"D01 ONE on DUST1 - F2 back to the pattern").keys("f2 left end v").foot("D01")
+    # nobody has moved in the list: what it stands on
+    s = Desk(home, "rack.zon", name="still")
+    to_list(s, "D").keys("f2 + aright aright cright home z").cell("DUST2", 0, "C-4 01 ··· ···").foot("D01")
+    return "DUST and DUSK: what the list's cursor stands on, in every column"
 
 
 @case
@@ -243,11 +246,11 @@ def pick_on_the_strip(home):
     s = Desk(home, "rack.zon")
     to_list(s, "D").keys("home down down")  # D03 for DUST1
     s.keys("right up sright", r"DUST2 - the tabs show D02 TWO")
-    s.keys("esc down down")  # D04 for DUST2
-    s.keys("right sleft", r"DUST1 - the tabs show D03 THREE").keys("sright", r"DUST2 - the tabs show D04 FOUR")
-    s.keys("f2 + aright aright z").cell("DUST1", 0, "C-4 03 ··· ···")
-    s.keys("cright z").cell("DUST2", 1, "C-4 04 ··· ···")
-    return "the strip shows each slot's pick, and picks nothing"
+    s.keys("esc down down")  # D04
+    s.keys("right sleft", r"DUST1 - the tabs show D01 ONE").keys("sright", r"DUST2 - the tabs show D02 TWO")
+    s.keys("f2 + aright aright z").cell("DUST1", 0, "C-4 02 ··· ···")
+    s.keys("cright z").cell("DUST2", 1, "C-4 02 ··· ···")
+    return "the strip shows the slot's own patch, and that is the one in hand then"
 
 
 @case
@@ -258,9 +261,9 @@ def pick_what_lands(home):
     to_list(s, "D").keys("i").d.see(r"IMPORT FROM", None)
     s.keys("p a t c h e s . z enter").keys("enter", r"D05 IMPORTED IMPBASS").keys("esc esc")
     note(s, "DUST1", "05")
-    # its undo leaves the pick on nothing: the slot's own
+    # its undo empties the slot, and the cursor still stands on it
     to_list(s, "D").keys("^z", r"undo D05 IMPORT")
-    note(s, "DUST1", "01")
+    note(s, "DUST1", "05")
     to_list(s, "D").keys("^y", r"redo D05 IMPORT")
     note(s, "DUST1", "05")
     # DUPLICATE
@@ -269,9 +272,9 @@ def pick_what_lands(home):
     # PASTE, in the slot the cursor stands on
     to_list(s, "D").keys("home alt+c down down down down down down alt+p", r"D07 <- ")
     note(s, "DUST1", "07")
-    # CLEAR, and the pick with the patch; ^Z brings both back
+    # CLEAR the same, and ^Z
     to_list(s, "D").keys("home down down bksp", r"CLEARED D03 \"THREE\"")
-    note(s, "DUST1", "01")
+    note(s, "DUST1", "03")
     to_list(s, "D").keys("^z", r"undo D03 ")
     note(s, "DUST1", "03")
     # a K## the same

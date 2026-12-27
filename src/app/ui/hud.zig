@@ -855,8 +855,8 @@ pub const State = struct {
     /// THE SLOT SELECTOR, DUSK's own (the §6.1 law one bank over):
     /// which armed slot the K## editor looks through and the jam sounds.
     dusk_slot: u8 = 0,
-    /// THE PICKED PATCH (XXXV.3), per slot of both synths: what a note typed in
-    /// its column says. `song_no` is the song they were picked in.
+    /// THE PATCH IN HAND (XXXV.3), one for each synth: what a note typed in its
+    /// columns says. `song_no` is the song it was picked in.
     picks: patchpick.Picks = .{},
     song_no: u32 = 0,
     /// AN EFFECT IN ONE GO (XXXV.3): from its number to its value and back.
@@ -1173,7 +1173,7 @@ pub const State = struct {
     /// The patch a slot's column writes, and its strip shows: D01.. / K01..,
     /// 1-based.
     pub fn patchFor(self: *const State, bank: patchpick.Bank, slot: usize) u8 {
-        return self.picks.of(bank, slot) orelse switch (bank) {
+        return self.picks.of(bank) orelse switch (bank) {
             .dust => self.rig.dust[slot].patch,
             .dusk => self.rig.dusk[slot].patch,
         } +| 1;
@@ -1184,25 +1184,15 @@ pub const State = struct {
     fn patchHere(self: *const State) ?patchpick.Here {
         if (self.page() != .instruments) return null;
         return switch (self.rackSec()) {
-            .dust => .{ .bank = .dust, .slot = self.dust_slot, .patch = @intCast((self.dustSelIdx() orelse return null) + 1) },
-            .dusk => .{ .bank = .dusk, .slot = self.dusk_slot, .patch = @intCast((self.duskSelIdx() orelse return null) + 1) },
+            .dust => .{ .bank = .dust, .patch = @intCast((self.dustSelIdx() orelse return null) + 1) },
+            .dusk => .{ .bank = .dusk, .patch = @intCast((self.duskSelIdx() orelse return null) + 1) },
             else => null,
         };
     }
 
-    /// The patch under the rack's cursor has just landed there: it is picked.
-    pub fn pickLanded(self: *State) void {
-        if (self.patchHere()) |h| self.picks.take(h);
-    }
-
-    /// The cursor was put where it is, and that was no choice of the user's.
-    pub fn pickSeen(self: *State) void {
-        self.picks.seen = self.patchHere();
-    }
-
-    /// WHAT THE KEYS DID, looked at before the next one and once a frame: a
-    /// step inside a patch list is a pick, a step away from an effect ends its
-    /// trip.
+    /// WHAT THE KEYS DID, looked at before the next one and once a frame: the
+    /// patch under the cursor of its list is in hand, and a step away from an
+    /// effect ends its trip.
     pub fn look(self: *State) void {
         self.picks.look(self.patchHere());
         self.fx_trip.look(self.fxPlace());
@@ -2347,7 +2337,7 @@ pub const State = struct {
             .syn, .dusk => blk: {
                 const dust = self.dustSlotOf(chan);
                 const slot = dust orelse self.duskSlotOf(chan).?;
-                // the strip goes to that slot: the pick is made for it
+                // the strip goes to that slot: the piano plays it there
                 if (dust != null) self.dust_slot = @intCast(slot) else self.dusk_slot = @intCast(slot);
                 const sec: RackSec = if (dust != null) .dust else .dusk;
                 break :blk self.secBase(sec) + self.patchFor(if (dust != null) .dust else .dusk, slot) - 1;
@@ -2360,8 +2350,8 @@ pub const State = struct {
         const i = @min(at -| base, n - 1);
         self.selectSlot(base + if (dir > 0) @min(i + 1, n - 1) else i -| 1);
         if (self.page() == .pattern and self.edit_mode) switch (sec) {
-            .dust => self.picks.take(.{ .bank = .dust, .slot = self.dust_slot, .patch = @intCast(self.ins_sel - base + 1) }),
-            .dusk => self.picks.take(.{ .bank = .dusk, .slot = self.dusk_slot, .patch = @intCast(self.ins_sel - base + 1) }),
+            .dust => self.picks.look(.{ .bank = .dust, .patch = @intCast(self.ins_sel - base + 1) }),
+            .dusk => self.picks.look(.{ .bank = .dusk, .patch = @intCast(self.ins_sel - base + 1) }),
             else => {},
         };
         self.noteInsSelection();
@@ -5480,7 +5470,7 @@ const FullDuet = struct {
     }
 };
 
-test "XXXV.3: a typed DUST or DUSK note says the picked patch, else the slot's own" {
+test "XXXV.3: a typed DUST or DUSK note says the patch in hand, else the slot's own" {
     const t = std.testing;
     var d: FullDuet = undefined;
     try d.init();
@@ -5494,27 +5484,23 @@ test "XXXV.3: a typed DUST or DUSK note says the picked patch, else the slot's o
 
     d.list(.dust, 2);
     try t.expectEqual(3, st.stampForChan(dust1));
-    try t.expectEqual(1, st.stampForChan(dust1 + 1)); // DUST2 was not on the strip
+    try t.expectEqual(3, st.stampForChan(dust1 + 1)); // whichever slot is on the strip
     try t.expectEqual(1, st.rig.dust[0].patch); // the song says what it said
+    try t.expectEqual(1, st.stampForChan(dusk1)); // the other synth's list was not up
     d.list(.dusk, 6);
     try t.expectEqual(7, st.stampForChan(dusk1));
 
-    // ENTER on `05` in DUST2's column goes there and picks nothing
+    // ENTER on `05` in a cell goes there, and back on the grid it is in hand
     st.setPage(.pattern);
     st.look();
-    st.dust_slot = 1;
     st.selectSlot(st.secBase(.dust) + 4);
     st.setPage(.instruments);
     st.look();
-    try t.expectEqual(1, st.stampForChan(dust1 + 1));
-    st.pickLanded(); // ... and an import there does
-    try t.expectEqual(5, st.stampForChan(dust1 + 1));
-    try t.expectEqual(3, st.stampForChan(dust1));
-    // a move the user did not make is none, whatever it does to the cursor
-    st.selectSlot(st.secBase(.dust) + 9);
-    st.pickSeen();
+    st.setPage(.pattern);
     st.look();
+    try t.expectEqual(5, st.stampForChan(dust1));
     try t.expectEqual(5, st.stampForChan(dust1 + 1));
+    try t.expectEqual(7, st.stampForChan(dusk1));
 }
 
 test "XXXV.3: the footer shows the column's patch, and never runs into the hint" {
@@ -5610,11 +5596,11 @@ test "XXXV.3: `;` and `'` step the number the footer shows, inside its list" {
     try t.expect(st.stepHand(1));
     try t.expectEqual(3, st.stampForChan(st.cursor_chan));
     try t.expectEqual(3, st.stampForChan(0));
-    // a DUST column its pick, from the slot's own on
+    // a DUST column its patch, from the slot's own on, and DUST2 says it as well
     st.cursor_chan = sidrig.DUST_BASE;
     try t.expect(st.stepHand(1));
     try t.expectEqual(3, st.stampForChan(st.cursor_chan));
-    try t.expectEqual(1, st.stampForChan(sidrig.DUST_BASE + 1));
+    try t.expectEqual(3, st.stampForChan(sidrig.DUST_BASE + 1));
     for (0..40) |_| _ = st.stepHand(1);
     try t.expectEqual(dustm.PATCHES, st.stampForChan(st.cursor_chan)); // and no further
     // on a list the list: all six, first to last
