@@ -48,6 +48,8 @@ OFFER, BACK = "DUET ENDED WITH UNSAVED WORK", " IS BACK - not saved yet, ^S save
 FOLDER = ".local/share/duet/rescue"
 NEXT = 5.6  # `02` is two keys: the copy is made at the first one, and again 5 seconds later
 GUI = os.path.join(os.path.dirname(pd.BIN), "duet-gui")
+# no window of ours on the screen: it would take the keys m64 types just then
+os.environ.update(SDL_VIDEODRIVER="dummy", SDL_VIDEO_DRIVER="dummy")
 TOP = nl.TOP + "down down down "  # the row of OPEN and the NEWs
 
 
@@ -756,7 +758,7 @@ def window(home):
     x = Box(home)
     path = x.put(SWM + "60minuteman.swm")
     x.put("tests/corpus/swi/agogo.swi")
-    env = dict(os.environ, HOME=x.home, SDL_VIDEODRIVER="dummy", SDL_VIDEO_DRIVER="dummy")
+    env = dict(os.environ, HOME=x.home)
     p = subprocess.Popen([GUI, path, "agogo.swi"], env=env, cwd=x.dir, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     try:
         end = time.time() + 8
