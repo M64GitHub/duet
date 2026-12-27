@@ -3365,6 +3365,7 @@ fn startExport(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) voi
         .max_frames = cap,
         .fade_frames = @as(u64, ex.fade_secs) * SAMPLE_RATE,
         .tail_frames = ex.tailFrames(SAMPLE_RATE),
+        .exact_end = true,
         // THE SONG (XXI.b): the job shadows it — the rig is the
         // session's chip INVENTORY in every shape (X.2), the chords
         // and BOTH synth banks ride even bare (song data, not room —

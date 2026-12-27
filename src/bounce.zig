@@ -84,6 +84,10 @@ pub const Spec = struct {
     /// quarter second fades to nothing. 0 = none, and the file ends as it
     /// always did (`--render`). `scope` has a tail of its own.
     tail_frames: u64 = 0,
+    /// A song that ends by itself ends the file on its very last frame: EXPORT
+    /// AUDIO's, whose CUT is for a loop. False = `--render`'s, whole chunks, up
+    /// to 85 ms of nothing after the song. A scope and a tail are always exact.
+    exact_end: bool = false,
 
     /// THE SONG the job renders (XXI.b). The job takes a SHADOW of it at
     /// `create` — the module pointers shared, every by-value part (the
@@ -224,7 +228,7 @@ pub const Job = struct {
             eng.render(buf[0..]);
             const remain = self.end() - self.total;
             var take: usize = @intCast(@min(@as(u64, CHUNK), remain));
-            if ((self.spec.scope != null or self.spec.tail_frames > 0) and eng.player != null) {
+            if ((self.spec.scope != null or self.spec.tail_frames > 0 or self.spec.exact_end) and eng.player != null) {
                 // M39: the strip ends at an exact frame — never
                 // push the chunk's silence past the cut (a bounce
                 // with trailing zeros is not loopable). frames_done
@@ -699,6 +703,13 @@ fn expectTail(gpa: std.mem.Allocator, doc: *const song_mod.Song, end: u64) ![2]f
     try t.expectEqual(end + TAIL, on.stats.frames);
     try t.expectEqual((end + TAIL) * 2, on.data.len);
     try t.expectEqualSlices(f32, off.data[0..@intCast(end * 2)], on.data[0..@intCast(end * 2)]);
+    // CUT, for a loop: the same samples, and not one frame after the song
+    var exact = spec;
+    exact.exact_end = true;
+    const cut = try runMem(gpa, exact);
+    defer gpa.free(cut.data);
+    try t.expectEqual(end, cut.stats.frames);
+    try t.expectEqualSlices(f32, off.data[0..@intCast(end * 2)], cut.data);
     try t.expectEqual(@as(f32, 0), on.data[on.data.len - 1]);
     try t.expectEqual(@as(f32, 0), on.data[on.data.len - 2]);
     // FADE on top is the file's end, as ever: the same length, quieter there

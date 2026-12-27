@@ -70,18 +70,18 @@ def tail_and_cut(home):
     s.d.keys("^s").see("SAVED", None)
     n, b = wav(export(s, "rack.wav", RENDER))
     cut = wav(export(s, "rack-2.wav", "down right right sleft sleft sleft down down down enter"))
-    if cut != rendered(s, "rack.zon"):
-        raise Fail("CUT is not what --render writes")
-    end = n - 96000
-    if not cut[0] - 4096 <= end <= cut[0]:
-        raise Fail(f"{n} frames beside {cut[0]}")
+    end, cli = n - 96000, rendered(s, "rack.zon")
+    if cut[0] != end or not end <= cli[0] <= end + 4096:
+        raise Fail(f"{n} frames with the tail, {cut[0]} without, {cli[0]} from --render")
+    if cut[1] != cli[1][: end * 4]:
+        raise Fail("CUT is not what --render writes, up to the song's end")
     if b[: end * 4] != cut[1][: end * 4]:
         raise Fail("the song itself changed")
     if b[-4:] != b"\0" * 4 or not any(b[end * 4 : (end + 9600) * 4]):
         raise Fail("no tail, or it does not end in nothing")
     # it stays as it was set, for the next window too
     s.d.keys("^e").see(r"TAIL[ \[]+CUT", None)
-    return f"{end} + 96000 frames; CUT is --render's file, {cut[0]}"
+    return f"{end} + 96000 frames; CUT is --render's file without its {cli[0] - end} frames of silence"
 
 
 @case
