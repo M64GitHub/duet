@@ -22,6 +22,7 @@ const itf = duet.it.format; // the tests' empty song (XXXIII's scroll walk)
 const sidrig = duet.sid.rig;
 const chordedit = @import("chordedit.zig"); // XVII.A3 — the PROJECT row's chord count
 const configm = @import("../config.zig"); // XXXIII — the RECENT list's length, and `~` for its folders
+const keymap = @import("keymap.zig");
 const TextCanvas = @import("canvas.zig").TextCanvas;
 
 const X: usize = 3;
@@ -400,7 +401,8 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.home_rig), .kind = .button, .row = 6, .col = 0 },
     // ... and the SAMPLING switch shares that row: the SIDS header line
     // carries the table's two page-level controls, one at each end
-    .{ .id = @intFromEnum(Wid.quality), .kind = .cycle, .row = 6, .col = 1 },
+    // ... and DOWN goes to the table's first switch, MODEL, not to PAN
+    .{ .id = @intFromEnum(Wid.quality), .kind = .cycle, .row = 6, .col = 1, .down_col = 0 },
     // THE SIDS TABLE — one row per chip, and the rows exist whether the
     // chip is live or not so the CAP is visible without being hunted for.
     // Both switches are `.cycle`: their label IS their value, so SHIFT+
@@ -1491,11 +1493,18 @@ fn drawFieldHint(c: *TextCanvas, st: *const hud.State, buf: []u8) void {
 /// SID TIMING's line: what the word on the switch means — and in a co-play
 /// that plays, when a turn of it is heard (its tune moves as a whole, so that
 /// is decided where it starts).
-fn timingHint(st: *const hud.State) []const u8 {
+fn timingHint(st: *const hud.State, buf: []u8) []const u8 {
     if (st.swm != null and st.playing) return switch (st.rig.timing) {
         .exact => "SID-Wizard's own timing - turned now, it counts from the next start",
         .tight => "samples and SID hit together - turned now, it counts from the next start",
     };
+    // the key that does it on every page, where the line holds it
+    const k = st.key(.sid_timing);
+    const with = switch (st.rig.timing) {
+        .exact => std.fmt.bufPrint(buf, "SID-Wizard's own timing - ENTER turns it to TIGHT, {s} on every page", .{k}),
+        .tight => std.fmt.bufPrint(buf, "samples and SID hit together (not in an exported .swm) - {s} turns it", .{k}),
+    } catch "";
+    if (k.len > 0 and with.len > 0 and with.len <= 80 - (X + 2)) return with;
     return switch (st.rig.timing) {
         .exact => "SID-Wizard's own timing - SHIFT+Left/Right or ENTER turns it to TIGHT",
         .tight => "samples and SID hit together, an exported .swm keeps SID-Wizard's timing",
@@ -1657,7 +1666,7 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
             "SHIFT+Left/Right walks FAST > INTERP > RESAMPLE - {s}",
             .{st.rig.quality.blurb()},
         ) catch "QUALITY: how reSID makes 48 kHz from the chip's 1 MHz",
-        .timing => timingHint(st),
+        .timing => timingHint(st, buf),
         .pan0, .pan1, .pan2, .pan3 => if (fileOwnedChips(st) != null)
             "SHIFT+Left/Right nudges 5, SHIFT+Up/Down jumps a stop - a .swm stores no pan, DUET does"
         else
@@ -2211,7 +2220,18 @@ test "SID TIMING is there for a SID half beside samples and nowhere else, its li
         for ([_]bool{ false, true }) |playing| for ([_]sidrig.Timing{ .exact, .tight }) |timing| {
             st.playing = playing;
             st.rig.timing = timing;
-            try tst.expect(timingHint(&st).len <= 80 - (X + 2));
+            // ... with the layout's key in it, with a long one and with none
+            for ([_][]const u8{ "SHIFT+F12", "ALT+SHIFT+Q", "" }) |k| {
+                const km = try keymap.loadSlice(tst.allocator, if (k.len == 0)
+                    ".{ .sid_timing = \"none\" }"
+                else if (k.len == 9) ".{}" else ".{ .sid_timing = \"alt+shift+q\" }");
+                st.km = &km;
+                defer st.km = null;
+                var buf: [192]u8 = undefined;
+                const says = timingHint(&st, &buf);
+                try tst.expect(says.len > 0 and says.len <= 80 - (X + 2));
+                if (k.len == 9 and !(say.swm and playing)) try tst.expect(std.mem.indexOf(u8, says, k) != null);
+            }
         };
     }
 }

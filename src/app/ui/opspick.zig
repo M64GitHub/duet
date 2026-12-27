@@ -250,21 +250,21 @@ pub const PLACE_W: usize = 62;
 pub const BLOCK_ROWS = [_]Entry{
     .{ .op = .{ .block = .copy }, .name = "COPY", .act = .block_copy, .desc = "take the block - to paste here or in another DUET" },
     .{ .op = .{ .block = .cut }, .name = "CUT", .act = .block_cut, .desc = "copy it, then empty it" },
-    .{ .op = .{ .block = .paste }, .name = "PASTE", .act = .block_paste, .desc = "the clipboard at the cursor, on the fields it was cut from" },
+    .{ .op = .{ .block = .paste }, .name = "PASTE", .act = .block_paste, .desc = "the clipboard at the cursor, on the fields it came from" },
     .{ .op = .{ .block = .history }, .name = "PASTE FROM HISTORY...", .act = .clip_history, .desc = "pick one of the last 16 copies, from any DUET" },
     .{ .op = .{ .block = .mix }, .name = "MIX PASTE", .act = .block_mix, .desc = "paste into the GAPS only - what is already playing stays" },
-    .{ .op = .{ .block = .translate }, .name = "TRANSLATE PASTE", .act = .block_translate, .desc = "paste across a seam with the EFFECTS translated - a report says what crossed" },
+    .{ .op = .{ .block = .translate }, .name = "TRANSLATE PASTE", .act = .block_translate, .desc = "paste across a seam, effects translated, with a report" },
     .{ .op = .{ .block = .clear }, .name = "CLEAR", .key = "DEL", .desc = "empty every field the block covers" },
     .{ .op = .{ .block = .semi_up }, .name = "TRANSPOSE +1", .act = .block_semi_up, .desc = "every note up a semitone" },
     .{ .op = .{ .block = .semi_down }, .name = "TRANSPOSE -1", .act = .block_semi_down, .desc = "every note down a semitone" },
     .{ .op = .{ .block = .oct_up }, .name = "OCTAVE +1", .act = .block_oct_up, .desc = "every note up twelve semitones" },
     .{ .op = .{ .block = .oct_down }, .name = "OCTAVE -1", .act = .block_oct_down, .desc = "every note down twelve semitones" },
     .{ .op = .{ .block = .set_ins }, .name = "SET INSTRUMENT", .act = .block_set_ins, .desc = "re-voice every note to the selected instrument" },
-    .{ .op = .{ .block = .interpolate }, .name = "INTERPOLATE", .desc = "ramp each column from its first value to its last - the gap fills itself" },
+    .{ .op = .{ .block = .interpolate }, .name = "INTERPOLATE", .desc = "ramp each column from its first value to its last" },
     .{ .op = .{ .block = .reverse }, .name = "REVERSE ROWS", .desc = "last row first, first row last" },
-    .{ .op = .{ .block = .roll_up }, .name = "ROLL UP", .desc = "rotate the rows up inside the block; the top wraps to the bottom" },
+    .{ .op = .{ .block = .roll_up }, .name = "ROLL UP", .desc = "rotate the rows up; the top wraps to the bottom" },
     .{ .op = .{ .block = .roll_down }, .name = "ROLL DOWN", .desc = "rotate the rows down; the bottom wraps to the top" },
-    .{ .op = .{ .block = .bounce }, .name = "BOUNCE TO AUDIO", .act = .export_sample, .it_only = true, .desc = "render the block - listen, save a wav, or fill a P## sample" },
+    .{ .op = .{ .block = .bounce }, .name = "BOUNCE TO AUDIO", .act = .export_sample, .it_only = true, .desc = "render the block: listen, save a wav, or fill a P##" },
     // NO DOUBLE/HALVE LENGTH. They shipped in s68 and came straight
     // back out: our "stretch inside the block's own rows" dropped every
     // second note off the block's end, which is a delete wearing a
@@ -529,6 +529,15 @@ test "XII: every op the picker lists is reachable and described" {
         var seen: usize = 0;
         for (BLOCK_ROWS) |e| seen += @intFromBool(e.op.block == op);
         try t.expectEqual(@as(usize, 1), seen);
+    }
+}
+
+test "XXXV.5: every sentence of the grid's list fits its box, and so does its key" {
+    const km = kb.default();
+    for (&BLOCK_ROWS) |*e| {
+        errdefer std.debug.print("{s}: {d} of {d}\n", .{ e.name, e.desc.len, BLOCK_W - 6 });
+        try t.expect(e.desc.len <= BLOCK_W - 6);
+        try t.expect(e.name.len + e.keyLabel(&km).len + 8 <= BLOCK_W);
     }
 }
 

@@ -806,7 +806,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         (if (st.iti_ed.on_strip)
             "LEFT/RIGHT turn the page  DOWN edits  ESC back"
         else if (st.iti_ed.sub == .map)
-            "arrows  digits sample  SH+arrows transpose  a spread  ESC back"
+            "arrows  0-F sample  SH+arrows transpose  SHIFT+A spread  ESC back"
         else if (st.iti_ed.sub.kind() != null)
             "arrows  digits type  SH+arrows drag  ENTER +node  BKSP -node"
         else

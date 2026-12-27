@@ -74,10 +74,15 @@ pub const Action = enum {
     /// SHIFT+F4 — GO TO THE MIXER, one modifier from the instruments (XXXV.3).
     /// `^UP` / `^DOWN` lead there too, and a Mac keeps those for itself.
     page_mixer,
+    /// SHIFT+F3 — GO TO THE VISUALIZER (XXXV.5), for the same Mac.
+    page_viz,
     /// F12 — GO TO THE PROJECT PAGE = IT's "Song Variables & Directory
     /// Configuration": the name, the author, speed/tempo, how many IT
     /// channels, which chips are on, and where the files are.
     page_project,
+    /// SHIFT+F12 — SID TIMING, EXACT or TIGHT, from any page: what ENTER does
+    /// on the PROJECT page's switch, to be heard while the song plays.
+    sid_timing,
     grid_cycle, // co-play pattern grid: IT > UNITY > POLY > SWM
     split_toggle, // pin the SD block to the right edge (session 17)
     col_view, // channel width: FULL > NOTE+INS > NOTE (session 19)
@@ -663,7 +668,9 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     // the second key
     .{ .page_song, "f11,shift+f2" },
     .{ .page_mixer, "shift+f4" },
+    .{ .page_viz, "shift+f3" },
     .{ .page_project, "f12" }, // IT: F12 = song variables & config
+    .{ .sid_timing, "shift+f12" }, // ... and its one switch for the ear
     .{ .grid_cycle, "ctrl+v" },
     // SPLIT is a TOGGLE, not a member of the grid cycle: pinning
     // is orthogonal to IT/UNITY/POLY/SWM, so folding it in would
@@ -817,7 +824,9 @@ pub fn describe(a: Action) []const u8 {
         .page_rack => "INSTRUMENTS: next list",
         .page_song => "go to the ORDER LIST",
         .page_mixer => "go to THE MIXER",
+        .page_viz => "go to the VISUALIZER",
         .page_project => "go to the PROJECT page",
+        .sid_timing => "SID TIMING: EXACT / TIGHT",
         .grid_cycle => "grid IT>UNITY>POLY>SWM",
         .split_toggle => "SPLIT: pin SID columns",
         .col_view => "channel width (3 looks)",
@@ -922,7 +931,9 @@ const Raw = struct {
     page_rack: ?[]const u8 = null,
     page_song: ?[]const u8 = null,
     page_mixer: ?[]const u8 = null,
+    page_viz: ?[]const u8 = null,
     page_project: ?[]const u8 = null,
+    sid_timing: ?[]const u8 = null,
     grid_cycle: ?[]const u8 = null,
     split_toggle: ?[]const u8 = null,
     col_view: ?[]const u8 = null,
@@ -1123,6 +1134,9 @@ test "default layout: the F-row means what Impulse Tracker means" {
     try std.testing.expectEqual(Action.page_song, km.action(.{ .special = .shift_f2 }).?);
     try std.testing.expectEqual(Action.page_mixer, km.action(.{ .special = .shift_f4 }).?);
     try std.testing.expectEqualStrings("F11", km.label(.page_song));
+    // ... and XXXV.5's two
+    try std.testing.expectEqual(Action.page_viz, km.action(.{ .special = .shift_f3 }).?);
+    try std.testing.expectEqual(Action.sid_timing, km.action(.{ .special = .shift_f12 }).?);
     // F3 is DUET's one deliberate deviation (m64's ruling): IT's sample
     // list is one of the four F4 walks, and the pulse keeps the key
     try std.testing.expectEqual(Action.pulse_toggle, km.action(.{ .special = .f3 }).?);
@@ -1184,6 +1198,30 @@ test "modified F-keys parse, rebind and unbind like any other key" {
     try std.testing.expectEqual(@as(?Action, null), km.action(.{ .special = .alt_f3 }));
     // ... and the ALT row's other seven are untouched
     try std.testing.expectEqual(Action.chan_mute_4, km.action(.{ .special = .alt_f4 }).?);
+}
+
+test "XXXV.5: both layouts have the two new keys, and a file that uses one keeps it" {
+    const gpa = std.testing.allocator;
+    for ([_][]const u8{ "docs/keymaps/impulse.zon", "docs/keymaps/sidwizard.zon" }) |path| {
+        const km = try loadFile(gpa, path);
+        try std.testing.expectEqual(Action.page_viz, km.action(.{ .special = .shift_f3 }).?);
+        try std.testing.expectEqual(Action.sid_timing, km.action(.{ .special = .shift_f12 }).?);
+        try std.testing.expectEqualStrings("SHIFT+F3", km.labelAll(.page_viz));
+        try std.testing.expectEqualStrings("SHIFT+F12", km.labelAll(.sid_timing));
+    }
+    const km = try loadSlice(gpa,
+        \\.{ .stop = "f8,shift+f3", .rewind = "shift+f12" }
+    );
+    try std.testing.expectEqual(Action.stop, km.action(.{ .special = .shift_f3 }).?);
+    try std.testing.expectEqual(Action.rewind, km.action(.{ .special = .shift_f12 }).?);
+    try std.testing.expectEqualStrings("", km.label(.page_viz));
+    try std.testing.expectEqualStrings("", km.label(.sid_timing));
+    // ... and says where the new ones shall be
+    const moved = try loadSlice(gpa,
+        \\.{ .stop = "shift+f3", .page_viz = "shift+f5", .sid_timing = "none" }
+    );
+    try std.testing.expectEqual(Action.page_viz, moved.action(.{ .special = .shift_f5 }).?);
+    try std.testing.expectEqual(@as(?Action, null), moved.action(.{ .special = .shift_f12 }));
 }
 
 test "zon overlay rebinds, unbinds, and renames (sidwizard)" {

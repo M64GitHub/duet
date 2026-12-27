@@ -689,7 +689,7 @@ def texts(home):
     put(x.dir, "a", OLD["it"] + OLD["swm"])
     for name in "agogo", "arp-filtupd":
         shutil.copyfile(os.path.join(pd.ROOT, CORPUS, "swi", name + ".swi"), x.path(name + ".swi"))
-    modes = ["--dump a.swm", "--dump a.it", "--dump-pat 1 a.swm", "--dump-pat 1 a.it", "--help",
+    modes = ["--dump a.swm", "--dump a.it", "--dump-pat 1 a.swm", "--dump-pat 1 a.it", "--help all",
              "--swi-dump agogo.swi arp-filtupd.swi", "--dump-screen a.it", "--dump-screen --page proj a.swm"]
     for mode in modes:
         run_ = lambda out: subprocess.run([pd.BIN, *mode.split()], cwd=x.dir, check=True, stdout=out, stderr=subprocess.DEVNULL)  # noqa: E731,B023

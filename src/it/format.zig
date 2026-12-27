@@ -1037,7 +1037,11 @@ pub fn volText(volcmd: VolCmd, param: u8, out: *[3]u8) []const u8 {
 /// which are ours (`openmpt123 --render`, one file per byte, RMS held
 /// against an untouched reference):
 ///
-///   `$1B` `$1E` `$1F`  inert at every parameter        -> OURS
+///   `$1B`             inert at every parameter        -> OURS
+///   `$1E` `$1F`       inert when they were chosen     -> OURS
+///                     (libopenmpt 0.8.9 plays them as a FINE TUNE on a
+///                     sounding channel: `c`/`d` detune a melody there,
+///                     accepted, GOTCHAS and SETTLED)
 ///   `$1C`             OpenMPT's `\` smooth MIDI macro  -> taken
 ///   `$1D`             a LIVE command over there: `$28`
 ///                     dips the channel and `$64` SILENCES it -> taken

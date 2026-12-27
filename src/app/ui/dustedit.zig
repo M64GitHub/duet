@@ -1345,7 +1345,7 @@ fn describeFm(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
         .on => if (p.fm.on)
             "FM on: the operators below play this patch (saved v2)"
         else
-            "FM off: plain DUST, saved v1 - 1 or SHIFT+arrows turns it on",
+            "FM off: plain DUST, saved v1 - ENTER, 1 or SHIFT+arrows turns it on",
         .algo => "a new ALGO resets the LINK amounts and HEARD levels",
         .retrig => switch (p.fm.retrig) {
             .gate => "a note over a held one does not strike the operators",
@@ -2726,7 +2726,7 @@ fn describeField(p: *const Patch, f: Field) []const u8 {
         .on1, .on2, .on3 => "is this voice part of the patch at all",
         .cutoff => "the filter cutoff a note STARTS from, hex 000-7FF ($D415/6)",
         .res => "filter resonance, 0-F ($D417 high nibble)",
-        .route => "which voices go through the filter: bit per voice (1 V1, 2 V2, 4 V3)",
+        .route => "voices into the filter (1 V1, 2 V2, 4 V3) - SILENT without LP, BP or HP",
         .lp => "low-pass on the way out ($D418 bit 4)",
         .bp => "band-pass ($D418 bit 5)",
         .hp => "high-pass ($D418 bit 6)",

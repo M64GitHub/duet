@@ -231,17 +231,17 @@ fn slotText(
         },
         .mute => switch (ref) {
             .chan => |c| return if (m != null and
-                m.?.chan_pan[c] & ordedit.PAN_MUTE_BIT != 0) "MUTE" else "on",
-            .chip => |c| return if (st.mix_strip_mute[1 + c]) "MUTE" else "on",
+                m.?.chan_pan[c] & ordedit.PAN_MUTE_BIT != 0) "MUTE" else "off",
+            .chip => |c| return if (st.mix_strip_mute[1 + c]) "MUTE" else "off",
             .syn => |s| return if (st.mix_strip_mute[mixedit.synStripIndex(s)])
                 "MUTE"
             else
-                "on",
+                "off",
             .dusk => |s| return if (st.mix_strip_mute[mixedit.duskStripIndex(s)])
                 "MUTE"
             else
-                "on",
-            .it_sum => return if (st.mix_strip_mute[0]) "MUTE" else "on",
+                "off",
+            .it_sum => return if (st.mix_strip_mute[0]) "MUTE" else "off",
             .master, .dyn => return "",
         },
         .solo => switch (ref) {

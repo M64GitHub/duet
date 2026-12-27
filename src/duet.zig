@@ -135,4 +135,5 @@ test {
     _ = @import("options.zig"); // THE COMPILE-TIME SIZES: the defaults' pin (XXIX.B5)
     _ = @import("grid.zig"); // THE GRID SPELLING's own pins (XXIII.d)
     _ = @import("sheet.zig"); // THE WAV SHEET's pure pins (XXXI)
+    _ = @import("version.zig"); // ... and what `--version` prints (XXXV.5)
 }

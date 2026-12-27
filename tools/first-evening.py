@@ -2,7 +2,8 @@
 """THE FIRST EVENING (XXXV.3), through the real keys: where the manual saw a
 beginner stop. An effect typed in one go, the picked patch, the note that says
 why it is silent, the keys a Mac does not take, `-12`, a .wav among instruments,
-`;` and `'`.
+`;` and `'`. XXXV.5's right words, too: the grey effects, SHIFT+F3, SHIFT+F12, the
+MAP in hex, a phrase of a lone .swm, `--help` on one screen.
 
   python3 tools/first-evening.py              # every case; exit 0 = all pass
   python3 tools/first-evening.py --only pick
@@ -17,6 +18,7 @@ import os
 import re
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import time
@@ -32,6 +34,7 @@ pd, Box, Duet, Fail = nl.pd, nl.Box, nl.Duet, nl.Fail
 COR = os.path.join(pd.ROOT, "tests", "corpus")
 SHIFT = pd.E + "[57441;2u"  # a SHIFT alone, as kitty tells it
 pd.KEYS["shift"] = SHIFT
+pd.KEYS["shift+a"] = pd.E + "[97;2u"  # a capital as kitty tells it: the small letter and a flag
 SWI = "a1042e0f000c0064060001dc141500000009310000ffffefc000bf04041001041e4241535347554954"
 # every kind of column in one song: IT, DUSK 1, DUST 1 and 2, SID 1
 RACK = """.{ .version = 11, .name = "first evening", .it = "rack.it", .it_channels = 2,
@@ -467,6 +470,178 @@ def step_the_number(home):
     # on a list its own, and it stops at the ends
     to_list(s, "D").keys("home ;", r"INS D01").keys("'", r"INS D02 TWO")
     return "each column its own number, the one the bottom line shows"
+
+
+# ---------------------------------------------------- XXXV.5, the right words
+
+TEMPO = r"nothing here: the tempo is the IT song's \(Axx, Txx\)"
+EXTRA = r"vv = frames - EXTRA driver only, does nothing here"
+
+
+@case
+def words_in_the_list(home):
+    """The picker's line for a cell, by the column it stands in; ENTER says the same."""
+    s = Desk(home, "rack.zon").keys("f2 + aright aright aright right right")
+    line = lambda want: s.d.see(want, None)  # noqa: E731
+    for typed, want in (
+        ("1 0 0 4", TEMPO), ("1 5 0 1", TEMPO), ("1 d 0 2", EXTRA), ("1 e 0 2", EXTRA), ("e 4", r"does nothing - in SID-Wizard's own player as well"),
+        ("1 6 1 0", r"vv = 00 rising / 10 delayed / 20 down / 30 up"), ("0 d 0 8", r"vv = detune, as it is \(Dx is times 8\)"),
+        ("5 3", r"x = sustain level - a short note never gets there"),
+    ):
+        s.keys(f"home {typed} home enter")
+        line(want)
+        s.keys("esc home del")
+    s.keys("home 1 0 0 4 home enter enter", r"MAIN TEMPO: nothing here")
+    return "ten SID effects in a column, and the receipt"
+
+
+@case
+def words_on_a_track(home):
+    line = lambda want: s.d.see(want, None)  # noqa: E731
+    # on a track the tempo effects are real, and the sends' door is not
+    s = Desk(home, "tune.swm", name="y").keys("f2 ^g 7 e enter right right 1 0 0 4 home enter")
+    line(r"vv = frames per row, every track")
+    s.keys("end")
+    line(r"nothing here: a \.swm row has no byte for a send")
+    s.keys("esc home del 1 d 0 2 home enter")
+    line(EXTRA)
+    return "the tempo is real there, a send is not"
+
+
+@case
+def words_of_letters(home):
+    line = lambda want: s.d.see(want, None)  # noqa: E731
+    s = Desk(home, "rack.zon", name="z").keys("f2 + right right right s 9 1 home enter")
+    line(r"ENTER opens the S list")
+    s.keys("enter")
+    line(r"x = 0/1 surround off/on, E/F sample forward/backward")
+    s.keys("esc esc home del u home enter")
+    line(r"xy = as Hxy at a quarter of its swing, the same memory")
+    for col, name in ("aright", "DUSK"), ("aright aright", "DUST"):
+        s.d.quit()
+        s = Desk(home, "rack.zon", name=name).keys(f"f2 + {col} right right right f home enter")
+        line(rf"THE {name} COLUMN'S EFFECTS")
+        line(r"xx = cents per TICK, until this column's next cell")
+        s.keys("up down down")
+        line(r"xx = cents per TICK, as Fxx - 00 repeats the last one")
+    return "S9x, U, a slide on both synths"
+
+
+PAGES = {"f12": "PROJECT", "f11": "SONG", "f2": "PATTERN", "f4": "INSTRUMENTS|##", "f4 right": "INSTRUMENTS|##", "sf4": "THE MIXER", "sf4 tab": "MIXER", "sf3": "VISUALIZER"}
+
+
+def every_page(*layout):
+    def run(home):
+        """SHIFT+F12 on every page of a song that plays, and SHIFT+F3 from each."""
+        s = Desk(home, "rack.zon", *layout, first="f1" if layout else "f5")
+        word = "TIGHT"
+        for go in "f12", "f11", "f2", "f4", "f4 right", "sf4", "sf4 tab", "sf3":
+            if layout:  # its transport has those two
+                go = re.sub(r"\bf2\b", "tab", re.sub(r"(?<!s)f4\b", "stab", go))
+            s.keys(go).keys("sf12").d.see(rf"SID TIMING: {word}")
+            word = "EXACT" if word == "TIGHT" else "TIGHT"
+            s.keys("sf3").says("VISUALIZER")
+        return "from eight pages, while it plays"
+
+    return run
+
+
+CASES["keys-every-page"] = every_page()
+CASES["keys-every-page-sw"] = every_page("--keys", os.path.join(pd.ROOT, "docs/keymaps/sidwizard.zon"))
+
+
+@case
+def keys_timing_says(home):
+    # the page has the key in the switch's line, and the switch has turned
+    s = Desk(home, "rack.zon", name="p").keys("sf12", "SID TIMING: TIGHT").keys("f12")
+    s.d.see(r"SID TIMING\W+TIGHT", None)
+    s.keys("q").d.see("UNSAVED CHANGES", None)
+    s.d.quit()
+    # nothing to turn: one line, and nothing is unsaved
+    for song, say in ("ins.it", r"SID TIMING: no SID columns in this song"), ("tune.swm", r"SID TIMING: a lone module has SID-Wizard's own"):
+        s = Desk(home, song, name=song[:3]).keys("sf12", say).keys("esc")
+        s.d.see(r"REALLY QUIT\?", None)
+        s.d.quit()
+    # a layout file that has one of them for something else keeps it
+    mine = os.path.join(home, "mine.zon")
+    with open(mine, "w") as f:
+        f.write('.{ .page_mixer = "shift+f3", .page_song = "shift+f12" }')
+    Desk(home, "rack.zon", "--keys", mine, name="m").keys("sf3").says("THE MIXER").keys("sf12").says("SONG")
+    return "the switch's line, what has no switch says why, a layout file keeps its key"
+
+
+@case
+def map_in_hex(home):
+    s = Desk(home, "ins.it", "--ins-page", "map")
+    s.keys("0 a").says(r"C-5 plays P0A ", row=-2).keys("1 a").says(r"C-5 plays P1A ", row=-2)
+    s.keys("down 1 a").says(r"C#5 plays P1A ", row=-2).keys("bksp").says(r"C#5 plays P01 ", row=-2)
+    s.keys("down 1 b").says(r"D-5 plays P1B ", row=-2)
+    s.keys("right a", r"SHIFT\+A spreads this row").says(r"D-5 plays P1B ", row=-2)
+    s.keys("up").says(r"C#5 plays P01 ", row=-2).keys("shift+a down").says(r"D-5 plays P01 ", row=-2)
+    s.keys("left 0 2 A up").says(r"C#5 plays P02 ", row=-2)
+    return "typing, BKSP, SHIFT+A in both columns and in both spellings"
+
+
+@case
+def phrase_in_its_column(home):
+    s = Desk(home, "tune.swm")
+    for track in 3, 1, 2:
+        for go in "enter", "senter":
+            s.keys("f11 home down " + "left " * 3 + "right " * (track - 1) + go).says(":: PATTERN")
+            was = s.d.rows()
+            s.keys("home m")
+            now = s.d.rows()
+            x = [i for i, (p, q) in enumerate(zip(was[4].ljust(140), now[4].ljust(140))) if p != q]
+            heads = [m.start() for m in re.finditer(r"SW\d\d", was[2])]
+            at = sum(h <= x[0] for h in heads) if x else 0
+            if at != track:
+                raise Fail(f"{go} on track {track}: the note went into column {at}")
+            s.keys("^z", "undo")
+    return "ENTER and SHIFT+ENTER, three tracks"
+
+
+@case
+def quality_down_is_model(home):
+    s = Desk(home, "rack.zon").keys("f12")
+    for _ in range(30):
+        if re.search(r"FAST > INTERP", s.d.rows()[-2]):
+            break
+        s.keys("down right" if "EXPORT" in s.d.rows()[-2] else "down")
+    s.says(r"FAST > INTERP", row=-2).keys("down").says(r"off > 8580 > 6581", row=-2)
+    return "DOWN from QUALITY is SID 1's MODEL"
+
+
+@case
+def help_on_one_screen(home):
+    number = re.search(r'STRING = "([^"]+)"', open(os.path.join(pd.ROOT, "src/version.zig")).read()).group(1)
+    exes = [pd.BIN] + [e for e in [pd.BIN + "-gui"] if os.path.exists(e)]
+
+    def said(*args):
+        out = [subprocess.run([e, *args], capture_output=True, text=True) for e in exes]
+        if any(o.returncode or o.stderr or o.stdout != out[0].stdout for o in out):
+            raise Fail(f"{args}: {[(o.returncode, o.stderr[:80]) for o in out]}, or the two exes differ")
+        return out[0].stdout
+
+    short, full = said("--help"), said("--help", "all")
+    lines = short.splitlines()
+    if len(lines) > 22 or max(map(len, lines)) > 80:
+        raise Fail(f"{len(lines)} lines, {max(map(len, lines))} columns")
+    for want in ("▄▄▄", f"v{number}", "song.it", "tune.swm", "inst.swi", "project.zon", "--play", "--render", "writes over",
+                 "--seconds", "--stems", "--scheme", "--version"):
+        if want not in short:
+            raise Fail(f"no {want} in the short help")
+    if lines[-1] != "duet --help all shows everything" or said("-h") != short or said("-h", "all") != full:
+        raise Fail("the last line, or -h is not --help")
+    if len(full.splitlines()) < 190 or "--gui-shot" not in full or f"v{number}" not in full:
+        raise Fail("--help all is not the whole list")
+    for args in ("-v",), ("--version",), ("--play", "-v"), ("x.it", "--version", "--help"):
+        if said(*args) != f"duet {number}\n":
+            raise Fail(f"{args} says {said(*args)!r}")
+    for args in ("--page",), ("--page", "nope"), ("--nope",):
+        err = subprocess.run([pd.BIN, *args], capture_output=True, text=True)
+        if err.returncode != 2 or "`duet --help all`" not in err.stderr:
+            raise Fail(f"{args}: {err.stderr}")
+    return f"{len(lines)} lines, {max(map(len, lines))} columns; -v; {len(exes)} exe(s)"
 
 
 def run(name):

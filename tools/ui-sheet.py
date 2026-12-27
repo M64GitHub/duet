@@ -107,7 +107,7 @@ def knows_recent(bindir):
     """Does this build have `--recent-list`? A 'before' binary from
     ahead of XXXIII does not, and gets no list rather than a refusal."""
     if bindir not in _knows_recent:
-        r = subprocess.run([os.path.join(bindir, "duet-gui"), "--help"], capture_output=True, text=True)
+        r = subprocess.run([os.path.join(bindir, "duet-gui"), "--help", "all"], capture_output=True, text=True)
         _knows_recent[bindir] = "--recent-list" in (r.stdout + r.stderr)
     return _knows_recent[bindir]
 

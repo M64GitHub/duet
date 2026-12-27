@@ -64,6 +64,8 @@ pub const FormWidget = struct {
     kind: FormKind,
     row: u8,
     col: u8,
+    /// The column DOWN aims at, where it is not this one.
+    down_col: ?u8 = null,
 };
 
 pub const FormKey = union(enum) {
@@ -249,6 +251,7 @@ pub const Form = struct {
     fn move(self: *Form, dr: i8, dc: i8) FormEvent {
         const pending = self.commitNum();
         const cur = self.focused();
+        const aim = if (dr > 0) cur.down_col orelse cur.col else cur.col;
         var best: ?usize = null;
         for (self.widgets, 0..) |w, i| {
             if (i == self.focus or self.isHidden(i)) continue;
@@ -259,7 +262,7 @@ pub const Form = struct {
                     const bw = self.widgets[b];
                     const better_row = if (dr > 0) w.row < bw.row else w.row > bw.row;
                     const same_row = w.row == bw.row;
-                    const closer_col = absDiff(w.col, cur.col) < absDiff(bw.col, cur.col);
+                    const closer_col = absDiff(w.col, aim) < absDiff(bw.col, aim);
                     if (better_row or (same_row and closer_col)) best = i;
                 } else best = i;
             } else {

@@ -11,7 +11,7 @@
 
 const std = @import("std");
 
-pub const STRING = "0.10.0";
+pub const STRING = "0.11.0";
 
 /// What the title bar wears beside the wordmark: `0.9`. A version is
 /// identity, not news, and the bar's columns belong to the page name and
@@ -22,3 +22,17 @@ pub const BAR = blk: {
     if (end > 4) @compileError("the title bar has room for four characters of version");
     break :blk STRING[0..end];
 };
+
+/// What `-v` and `--version` print, in both exes: for a script, and for the
+/// first question of a bug report.
+pub const LINE = "duet " ++ STRING ++ "\n";
+
+test "XXXV.5: the version line is the word, a space and the number, and nothing else" {
+    const t = std.testing;
+    var parts = std.mem.splitScalar(u8, LINE, ' ');
+    try t.expectEqualStrings("duet", parts.next().?);
+    try t.expectEqualStrings(STRING, std.mem.trimRight(u8, parts.next().?, "\n"));
+    try t.expect(parts.next() == null);
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, LINE, "\n"));
+    try t.expect(std.mem.startsWith(u8, STRING, BAR));
+}

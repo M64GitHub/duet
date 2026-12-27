@@ -155,7 +155,7 @@ pub const Addr = union(enum) {
     /// One note-map row (the played note, 0..119). The value is the
     /// row's two bytes packed as a word: note << 8 | sample.
     ii_map: u8,
-    /// The whole 120-entry map as a blob ('a' spreads one row's
+    /// The whole 120-entry map as a blob (SHIFT+A spreads one row's
     /// relation over every key — no patch is smaller than the map).
     ii_map_all,
     /// One of the instrument's three envelopes (0 vol, 1 pan, 2

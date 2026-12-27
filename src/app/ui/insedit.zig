@@ -224,6 +224,8 @@ pub const Editor = struct {
     typing: bool = false,
     digits: u8 = 0,
     sign: signed.Sign = .{},
+    /// A refusal with a number in it, which outlives the call that made it.
+    why: [64]u8 = undefined,
 };
 
 pub fn entryEmpty(ed: *const Editor) bool {
@@ -239,6 +241,11 @@ fn digitCount(v: i32) u8 {
     var x: u32 = @abs(v);
     while (x >= 10) : (x /= 10) n += 1;
     return n;
+}
+
+/// ... and a sample's number, which is hex like every P##.
+fn hexDigits(v: u8) u8 {
+    return if (v > 0xF) 2 else 1;
 }
 
 /// Re-derive what hangs off where the cursor is. Call after any jump
@@ -551,11 +558,11 @@ pub fn key(ed: *Editor, ins: *const Ins, ctx: Ctx, ch: u8) Action {
     return one(s.f, @intCast(@min(raw, lim)));
 }
 
-/// The map's alphabet: digits build a SAMPLE number on column 0, '.'
-/// clears it, 'a' spreads the row's relation over all 120 keys.
+/// The map's alphabet: hex digits build a SAMPLE number on column 0, '.'
+/// clears it, SHIFT+A spreads the row's relation over all 120 keys.
 fn mapKey(ed: *Editor, ins: *const Ins, ctx: Ctx, ch: u8) Action {
     const e = ins.note_map[ed.map_row];
-    if (ch == 'a' or ch == 'A') return spread(ed, ins);
+    if (ch == 'A') return spread(ed, ins);
     if (ch == '.') {
         if (ed.map_col != 0) return .pass;
         ed.typing = true;
@@ -563,10 +570,16 @@ fn mapKey(ed: *Editor, ins: *const Ins, ctx: Ctx, ch: u8) Action {
         ed.sign = .{};
         return mapOne(ed, e.note, 0);
     }
-    const d = digit(ch) orelse return .pass;
-    if (ed.map_col != 0) return .pass; // the note column nudges, not types
-    const fresh = !ed.typing or ed.digits == 0;
-    const raw: u32 = if (fresh) @intCast(d) else @as(u32, e.sample) * 10 + @as(u32, @intCast(d));
+    if (ed.map_col != 0) // the note column nudges, not types
+        return if (ch == 'a') .{ .refuse = "SHIFT+A spreads this row to every key" } else .pass;
+    const d: u32 = switch (ch) {
+        '0'...'9' => ch - '0',
+        'a'...'f' => ch - 'a' + 10,
+        else => return .pass,
+    };
+    // two digits are a whole number: the next one begins another
+    const fresh = !ed.typing or ed.digits == 0 or ed.digits >= 2;
+    const raw: u32 = if (fresh) d else @as(u32, e.sample) * 16 + d;
     ed.typing = true;
     ed.digits = if (fresh) 1 else ed.digits + 1;
     if (raw > ctx.samples) {
@@ -574,15 +587,14 @@ fn mapKey(ed: *Editor, ins: *const Ins, ctx: Ctx, ch: u8) Action {
         // song screen's pattern-number rule) — but keep the session, so
         // typing "1" then "7" in a 3-sample song leaves 1, not 17
         ed.digits -|= 1;
-        var why: [64]u8 = undefined;
-        return .{ .refuse = std.fmt.bufPrint(&why, "the song has {d} sample{s} - P{d} is not one of them", .{
-            ctx.samples, if (ctx.samples == 1) "" else "s", raw,
+        return .{ .refuse = std.fmt.bufPrint(&ed.why, "the last sample is P{X:0>2} - there is no P{X:0>2}", .{
+            ctx.samples, raw,
         }) catch "no such sample" };
     }
     return mapOne(ed, e.note, @intCast(raw));
 }
 
-/// 'a' — apply the cursor row's {sample, transpose} relation to every
+/// SHIFT+A — apply the cursor row's {sample, transpose} relation to every
 /// key: THE way a one-sample instrument gets its whole map after the
 /// sample number is typed once.
 fn spread(ed: *Editor, ins: *const Ins) Action {
@@ -626,12 +638,12 @@ pub fn command(ed: *Editor, ins: *const Ins, cmd: Cmd) Action {
             },
             .backspace => {
                 if (ed.map_col != 0) return .pass;
-                if (!ed.typing) ed.digits = digitCount(e.sample);
+                if (!ed.typing) ed.digits = hexDigits(e.sample);
                 ed.typing = true;
                 ed.sign = .{};
                 if (ed.digits == 0) return .pass;
                 ed.digits -= 1;
-                return mapOne(ed, e.note, e.sample / 10);
+                return mapOne(ed, e.note, e.sample / 16);
             },
         }
     }
@@ -868,9 +880,9 @@ fn describeMap(ins: *const Ins, ed: *const Editor, buf: []u8) []const u8 {
     var kb: [3]u8 = undefined;
     _ = itf.noteText(@intCast(@as(u32, ed.map_row) + 1), &kb);
     if (entryEmpty(ed))
-        return fmt(buf, "{s}: empty - type the sample number (0 = none)", .{&kb});
+        return fmt(buf, "{s}: empty - type the sample's number, hex (0 = none)", .{&kb});
     if (e.sample == 0)
-        return fmt(buf, "{s} plays NOTHING (sample 0) - type a sample number", .{&kb});
+        return fmt(buf, "{s} plays NOTHING (sample 0) - type a sample's number, hex", .{&kb});
     var nb: [3]u8 = undefined;
     _ = itf.noteText(@intCast(@as(u32, e.note) + 1), &nb);
     const off = @as(i32, e.note) - @as(i32, ed.map_row);
@@ -887,7 +899,7 @@ fn describeMap(ins: *const Ins, ed: *const Editor, buf: []u8) []const u8 {
             if (@abs(off) == 1) "" else "s",
             @as([]const u8, if (off > 0) "up" else "down"),
         }) catch "shifted";
-    return fmt(buf, "{s} plays P{X:0>2} at {s} ({s}) - 'a' spreads this to every key", .{
+    return fmt(buf, "{s} plays P{X:0>2} at {s} ({s}) - SHIFT+A spreads this to every key", .{
         &kb, e.sample, &nb, rel_s,
     });
 }
@@ -1125,6 +1137,42 @@ test "map: digits type the sample, and the song's count is the ceiling" {
     try t.expectEqual(@as(u8, 0), ins.note_map[60].sample);
 }
 
+test "XXXV.5: the map's sample number is typed, taken back and refused in hex" {
+    const ctx = Ctx{ .samples = 0x1A };
+    var ins = testIns();
+    var ed = Editor{ .sub = .map, .map_row = 60 };
+    const Say = struct { keys: []const u8, want: u8 };
+    for ([_]Say{ .{ .keys = "0a", .want = 0x0A }, .{ .keys = "1a", .want = 0x1A }, .{ .keys = "f", .want = 0x0F }, .{ .keys = "10", .want = 0x10 } }) |say| {
+        ed.typing = false;
+        for (say.keys) |ch| try expectWrite(&ins, key(&ed, &ins, ctx, ch));
+        try t.expectEqual(say.want, ins.note_map[60].sample);
+    }
+    // two digits are a number, so one typed over another needs no BKSP
+    for ("0a1a") |ch| try expectWrite(&ins, key(&ed, &ins, ctx, ch));
+    try t.expectEqual(@as(u8, 0x1A), ins.note_map[60].sample);
+    for ("10") |ch| try expectWrite(&ins, key(&ed, &ins, ctx, ch));
+    // BKSP: one hex digit, on a number typed just now and on one that stood there
+    try expectWrite(&ins, command(&ed, &ins, .backspace));
+    try t.expectEqual(@as(u8, 0x01), ins.note_map[60].sample);
+    ins.note_map[60].sample = 0x1A;
+    ed.typing = false;
+    try expectWrite(&ins, command(&ed, &ins, .backspace));
+    try t.expectEqual(@as(u8, 0x01), ins.note_map[60].sample);
+    try expectWrite(&ins, key(&ed, &ins, ctx, '9')); // ... and typing goes on there
+    try t.expectEqual(@as(u8, 0x19), ins.note_map[60].sample);
+    ed.typing = false;
+    try expectWrite(&ins, key(&ed, &ins, ctx, '1'));
+    const no = key(&ed, &ins, ctx, 'b');
+    try t.expectEqualStrings("the last sample is P1A - there is no P1B", no.refuse);
+    try t.expectEqual(@as(u8, 0x01), ins.note_map[60].sample);
+    // no other letter is a digit, and the note column has none at all
+    for ("ghzBF") |ch| try t.expect(key(&ed, &ins, ctx, ch) == .pass);
+    ed.map_col = 1;
+    for ("019bcdef") |ch| try t.expect(key(&ed, &ins, ctx, ch) == .pass);
+    try t.expect(std.mem.indexOf(u8, key(&ed, &ins, ctx, 'a').refuse, "SHIFT+A") != null);
+    try t.expectEqual(@as(u8, 0x01), ins.note_map[60].sample);
+}
+
 test "map: shift-nudges transpose the played note, ENTER resets it" {
     var ins = testIns();
     var ed = Editor{ .sub = .map, .map_row = 60, .map_col = 1 };
@@ -1142,14 +1190,18 @@ test "map: shift-nudges transpose the played note, ENTER resets it" {
     try t.expectEqual(@as(u8, 119), ins.note_map[119].note);
 }
 
-test "'a' spreads the cursor row's relation over all 120 keys" {
+test "SHIFT+A spreads the cursor row's relation over all 120 keys, from both columns" {
     var ins = testIns();
     var ed = Editor{ .sub = .map, .map_row = 60 };
     // give C-5 the relation: sample 2, an octave down
     try expectWrite(&ins, key(&ed, &ins, CTX, '2'));
     ed.map_col = 1;
     try expectWrite(&ins, nudge(&ed, &ins, CTX, -16));
-    try expectWrite(&ins, key(&ed, &ins, CTX, 'a'));
+    var other = ins;
+    try expectWrite(&ins, key(&ed, &ins, CTX, 'A'));
+    ed.map_col = 0;
+    try expectWrite(&other, key(&ed, &other, CTX, 'A'));
+    for (ins.note_map, other.note_map) |a, b| try t.expectEqual(a, b);
     try t.expectEqual(@as(u8, 2), ins.note_map[0].sample);
     try t.expectEqual(@as(u8, 0), ins.note_map[0].note); // clamped at 0
     try t.expectEqual(@as(u8, 48), ins.note_map[60].note);

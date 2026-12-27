@@ -4845,7 +4845,7 @@ pub fn drawFxPopup(c: *TextCanvas, st: *const State) void {
     if (!st.fx_popup) return;
     // the IT lists teach in whole words ("SB0 marks the row, SBx jumps
     // back to it x times") — six more columns, still inside the floor
-    const w: usize = if (st.fxpick.kind.isIt()) fxpick.IT_POPUP_W else 58;
+    const w = fxpick.popupW(st.fxpick.kind);
     const es = fxpick.list(st.fxpick.kind);
     const max_vis = c.h -| 8;
     const vis = @min(es.len, @max(max_vis, 4));
@@ -4889,10 +4889,10 @@ pub fn drawFxPopup(c: *TextCanvas, st: *const State) void {
         const e = es[idx];
         const y = y0 + 1 + i;
         const on = idx == st.fxpick.sel;
-        // XIV.f — a DIMMED row (§8's Gxx ruling): grey, still landable
-        // (the cell is data; the patch it plays through can change)
-        const dim = !e.marker and st.fxpick.dim_code != null and
-            e.code == st.fxpick.dim_code.?;
+        // XIV.f — a DIMMED row (§8's Gxx ruling, and what does nothing in
+        // this column): grey, still landable (the cell is data; the patch
+        // it plays through can change)
+        const dim = st.fxpick.dimmed(e) != null;
         const fg = if (on) theme.bg else if (dim) theme.text_dim else theme.text;
         const bg = if (on) theme.focus_bg else theme.bg;
         // the enum-addressed lists (DUST's two, DUSK's two) have no
@@ -4921,11 +4921,9 @@ pub fn drawFxPopup(c: *TextCanvas, st: *const State) void {
     // dimmed row teaches the DIM'S REASON instead: the line is what
     // the honesty is for.
     const sel = fxpick.selected(&st.fxpick);
-    const sel_dim = !sel.marker and st.fxpick.dim_code != null and
-        sel.code == st.fxpick.dim_code.?;
-    const desc = if (sel_dim) st.fxpick.dim_reason else sel.desc;
-    const room = w - 6;
-    c.putStr(x0 + 3, y0 + h - 3, desc[0..@min(desc.len, room)], theme.text_dim, theme.bg);
+    const desc = st.fxpick.dimmed(sel) orelse sel.desc;
+    for (fxpick.descRows(desc, fxpick.descRoom(st.fxpick.kind)), 0..) |r, k|
+        c.putStr(x0 + 3, y0 + h - 3 + k, r, theme.text_dim, theme.bg);
     // a DRILL row says so (ENTER walks in there, it does not enter a
     // byte); one level down, ESC is the way back up
     const hint = if (sel.drill != null)

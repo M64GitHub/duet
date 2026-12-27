@@ -1920,10 +1920,10 @@ pub const Slot = struct {
         if (c.note != 0 and c.fx != FX_G)
             self.event(.{ .kind = if (c.note <= 120) .note_on else .note_off, .a = c.note, .b = c.ins });
         var glide_to: ?u8 = null;
-        // A ROW WITHOUT A SLIDE STOPS THE SLIDE. IT's own model: these
-        // commands run for the row that carries them, and the pitch
-        // they reached is where it stays (each instance keeps its own
-        // `fx_cents`).
+        // THE COLUMN'S NEXT CELL STOPS THE SLIDE, an empty row does not: the
+        // player hands us no empty row, so a slide goes on over them (m64
+        // ruled it stays so, SETTLED). The pitch it reached is where it stays
+        // (each instance keeps its own `fx_cents`).
         self.fx_kind = .none;
         switch (c.fx) {
             FX_E, FX_F, FX_G => {

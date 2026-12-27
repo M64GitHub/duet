@@ -442,7 +442,7 @@ fn drawBlock(
 }
 
 /// The return rows the ROOM does not hold: the three glances, in the
-/// console's own words (`MUTE`/`on`, `SOLO`/`-`).
+/// console's own words (`MUTE`/`off`, `SOLO`/`-`).
 fn retValueText(
     st: *const hud.State,
     u: fx.Unit,
@@ -452,7 +452,7 @@ fn retValueText(
     const ui = @intFromEnum(u);
     return switch (slot) {
         .ret_meter => if (st.fx_meter_out[ui]) "OUT" else "IN",
-        .ret_mute => if (st.fx_ret_mute[ui]) "MUTE" else "on",
+        .ret_mute => if (st.fx_ret_mute[ui]) "MUTE" else "off",
         .ret_solo => if (st.fx_solo[ui]) "SOLO" else "-",
         else => fxedit.valueText(&st.mix_room.fx, u, slot, buf),
     };

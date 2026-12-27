@@ -88,7 +88,7 @@ pub const BIG_FX = [_]Entry{
     .{ .code = 0x0A, .name = "PW TABLE JUMP", .desc = "vv = row into the instrument's pulse table" },
     .{ .code = 0x0B, .name = "FLT TABLE JUMP", .desc = "vv = row into the filter table" },
     .{ .code = 0x0C, .name = "CHORD/ARP SPEED", .desc = "vv = arp speed, and the step lands instantly" },
-    .{ .code = 0x0D, .name = "DETUNE", .desc = "vv = detune, applied as vv * 8" },
+    .{ .code = 0x0D, .name = "DETUNE", .desc = "vv = detune, as it is (Dx is times 8)" },
     .{ .code = 0x0E, .name = "SET PULSE WIDTH", .desc = "vv low nibble = PW bits 8-11 (low 8 bits keep)" },
     .{ .code = 0x0F, .name = "SET CUTOFF", .desc = "vv = filter cutoff high byte" },
     .{ .code = 0x10, .name = "MAIN TEMPO", .desc = "vv = frames per row, every track" },
@@ -97,10 +97,10 @@ pub const BIG_FX = [_]Entry{
     .{ .code = 0x13, .name = "TRACK TEMPO", .desc = "vv = frames per row, THIS track" },
     .{ .code = 0x14, .name = "TRACK FUNKTEMPO", .desc = "vv = nibble pair, this track" },
     .{ .code = 0x15, .name = "TRACK TEMPO PROG", .desc = "vv = program number, this track" },
-    .{ .code = 0x16, .name = "VIBRATO TYPE", .desc = "vv = 0 rising / 1 delayed / 2 down / 3 up" },
+    .{ .code = 0x16, .name = "VIBRATO TYPE", .desc = "vv = 00 rising / 10 delayed / 20 down / 30 up" },
     .{ .code = 0x1C, .name = "CUTOFF SHIFT", .desc = "vv = signed cutoff-hi shift, added every frame" },
-    .{ .code = 0x1D, .name = "TRACK DELAY", .desc = "vv = frames (EXTRA driver only - NORMAL ignores)" },
-    .{ .code = 0x1E, .name = "NOTE DELAY", .desc = "vv = frames, max tempo-3 (EXTRA driver only)" },
+    .{ .code = 0x1D, .name = "TRACK DELAY", .desc = "vv = frames - EXTRA driver only, does nothing here" },
+    .{ .code = 0x1E, .name = "NOTE DELAY", .desc = "vv = frames - EXTRA driver only, does nothing here" },
     .{ .code = 0x1F, .name = "SET $D417", .desc = "vv = routing low nibble / resonance high" },
 };
 
@@ -110,7 +110,7 @@ pub const SMALL_FX = [_]Entry{
     .{ .code = 0x20, .name = "ATTACK x", .desc = "x = attack nibble, merged with the instrument's AD", .family = true },
     .{ .code = 0x30, .name = "DECAY x", .desc = "x = decay nibble", .family = true },
     .{ .code = 0x40, .name = "WAVEFORM x", .desc = "x = wf hi-nibble: 8 noise / 4 pulse / 2 saw / 1 tri", .family = true },
-    .{ .code = 0x50, .name = "SUSTAIN x", .desc = "x = sustain = the note's volume", .family = true },
+    .{ .code = 0x50, .name = "SUSTAIN x", .desc = "x = sustain level - a short note never gets there", .family = true },
     .{ .code = 0x60, .name = "RELEASE x", .desc = "x = release nibble", .family = true },
     .{ .code = 0x70, .name = "CHORD x", .desc = "x = chord 01-0F - needs the arp column's $7F call", .family = true },
     .{ .code = 0x80, .name = "VIB AMPLITUDE x", .desc = "x = vibrato amplitude", .family = true },
@@ -119,7 +119,7 @@ pub const SMALL_FX = [_]Entry{
     .{ .code = 0xB0, .name = "FILTER BAND x", .desc = "x = band bits: 1 low / 2 band / 4 high", .family = true },
     .{ .code = 0xC0, .name = "CHORD SPEED x", .desc = "x = arp speed, instant step", .family = true },
     .{ .code = 0xD0, .name = "DETUNE x", .desc = "x = detune, applied as x * 8", .family = true },
-    .{ .code = 0xE0, .name = "CTRL NIBBLE x", .desc = "x = test/ring/sync control bits", .family = true },
+    .{ .code = 0xE0, .name = "CTRL NIBBLE x", .desc = "does nothing - in SID-Wizard's own player as well", .family = true },
     .{ .code = 0xF0, .name = "RESONANCE x", .desc = "x = filter resonance", .family = true },
 };
 
@@ -203,12 +203,28 @@ pub const IT_S: u8 = 'S' - 'A' + 1;
 /// Both numbers live here so a description can never quietly outgrow
 /// the box that shows it — the unit test holds them to it.
 pub const IT_POPUP_W: usize = 64;
-pub const DESC_ROOM: usize = IT_POPUP_W - 6;
+pub const SW_POPUP_W: usize = 58;
+
+/// How wide a list's popup is, and the room its teaching line has there.
+pub fn popupW(kind: Kind) usize {
+    return if (kind.isIt()) IT_POPUP_W else SW_POPUP_W;
+}
+pub fn descRoom(kind: Kind) usize {
+    return popupW(kind) - 6;
+}
+
+/// The teaching line as the popup draws it: what is longer than its room
+/// goes on in the row under it, from a word's start. Only the synths' source
+/// and destination lists have such lines, whose words the patch editors share.
+pub fn descRows(desc: []const u8, room: usize) [2][]const u8 {
+    if (desc.len <= room) return .{ desc, "" };
+    const cut = std.mem.lastIndexOfScalar(u8, desc[0 .. room + 1], ' ') orelse return .{ desc[0..room], desc[room..] };
+    return .{ desc[0..cut], desc[cut + 1 ..] };
+}
 
 /// The IT effect column: the WHOLE alphabet, in order, because that is
 /// what the column is (`code` = the file's own 1..26). Descriptions
-/// name what our player does — Y and U's finer step are honest about
-/// not being played rather than quietly listed as if they were.
+/// name what our player does.
 pub const IT_FX = [_]Entry{
     .{ .code = 1, .label = "A", .name = "SET SPEED", .desc = "xx = ticks per row; this row already runs at it" },
     .{ .code = 2, .label = "B", .name = "JUMP TO ORDER", .desc = "xx = the order to play next, from its row 0" },
@@ -230,7 +246,7 @@ pub const IT_FX = [_]Entry{
     .{ .code = 18, .label = "R", .name = "TREMOLO", .desc = "xy = speed x, depth y - the vibrato of the VOLUME" },
     .{ .code = IT_S, .label = "S", .name = "SPECIAL (the S family)", .desc = "the sub-command is x - ENTER opens the S list", .drill = .it_sxx },
     .{ .code = 20, .label = "T", .name = "TEMPO", .desc = "xx >= $20 sets BPM; T0y slides down, T1y up, per tick" },
-    .{ .code = 21, .label = "U", .name = "FINE VIBRATO", .desc = "xy = speed x, depth y - runs as Hxy here, not finer" },
+    .{ .code = 21, .label = "U", .name = "FINE VIBRATO", .desc = "xy = as Hxy at a quarter of its swing, the same memory" },
     .{ .code = 22, .label = "V", .name = "GLOBAL VOLUME", .desc = "xx = 0-128, the whole song at once" },
     .{ .code = 23, .label = "W", .name = "GLOBAL VOL SLIDE", .desc = "xy = up x / down y per tick; WxF WFy once, fine" },
     .{ .code = 24, .label = "X", .name = "SET PAN", .desc = "xx = $00 left .. $80 middle .. $FF right" },
@@ -284,9 +300,8 @@ pub const DUET_FX = [_]Entry{
 
 /// The S family: the sub-command is the parameter's HIGH nibble, so a
 /// pick keeps the low nibble the value already dialed. Only what this
-/// player runs is offered (the $17-$1B precedent) — S0/S1/S2/S9 are
-/// IT's dead or unimplemented corners (S5x joined the list at s147,
-/// with Yxy).
+/// player runs is offered (the $17-$1B precedent); of S9x that is
+/// S90/S91 and S9E/S9F, the rest of it does nothing.
 pub const IT_SXX = [_]Entry{
     .{ .code = 0x30, .label = "S3x", .family = true, .name = "SET VIBRATO WAVEFORM", .desc = "x = 0 sine, 1 ramp down, 2 square, 3 random" },
     .{ .code = 0x40, .label = "S4x", .family = true, .name = "SET TREMOLO WAVEFORM", .desc = "x = 0 sine, 1 ramp down, 2 square, 3 random" },
@@ -294,6 +309,7 @@ pub const IT_SXX = [_]Entry{
     .{ .code = 0x60, .label = "S6x", .family = true, .name = "TICK DELAY", .desc = "x = extra ticks added to THIS row" },
     .{ .code = 0x70, .label = "S7x", .family = true, .name = "PAST NOTE / ENVELOPE", .desc = "x = 0 cut 1 off 2 fade, 3-6 NNA, 7-C envelopes" },
     .{ .code = 0x80, .label = "S8x", .family = true, .name = "SET PAN", .desc = "x = 0 left .. F right (the coarse 16-step pan)" },
+    .{ .code = 0x90, .label = "S9x", .family = true, .name = "SURROUND / DIRECTION", .desc = "x = 0/1 surround off/on, E/F sample forward/backward" },
     .{ .code = 0xA0, .label = "SAx", .family = true, .name = "HIGH OFFSET", .desc = "x = Oxx's high bits: adds x * 64k samples" },
     .{ .code = 0xB0, .label = "SBx", .family = true, .name = "PATTERN LOOP", .desc = "SB0 marks the row, SBx jumps back to it x times" },
     .{ .code = 0xC0, .label = "SCx", .family = true, .name = "NOTE CUT", .desc = "x = the tick this note's volume drops to zero" },
@@ -330,8 +346,8 @@ pub const IT_VOL = [_]Entry{
 /// oracle-pinned); here the dialect is ours, so they are free (§5.2).
 pub const DUST_FX = [_]Entry{
     .{ .code = 'G' - 'A' + 1, .label = "Gxx", .name = "GLIDE TO NOTE", .desc = "xx = cents per TICK toward the cell's note, no retrigger" },
-    .{ .code = 'F' - 'A' + 1, .label = "Fxx", .name = "PITCH SLIDE UP", .desc = "xx = cents per TICK, while the command is on the row" },
-    .{ .code = 'E' - 'A' + 1, .label = "Exx", .name = "PITCH SLIDE DOWN", .desc = "xx = cents per TICK - 00 repeats this column's last one" },
+    .{ .code = 'F' - 'A' + 1, .label = "Fxx", .name = "PITCH SLIDE UP", .desc = "xx = cents per TICK, until this column's next cell" },
+    .{ .code = 'E' - 'A' + 1, .label = "Exx", .name = "PITCH SLIDE DOWN", .desc = "xx = cents per TICK, as Fxx - 00 repeats the last one" },
     .{ .code = 'Z' - 'A' + 1, .label = "Zxx", .name = "MACRO VALUE", .desc = "xx = 00-7F into the macro SFx picked; MACRO binds it" },
     .{ .code = 'S' - 'A' + 1, .label = "Sxx", .marker = true, .name = "THE S FAMILY", .desc = "ENTER opens it: SFx picks a macro, SDx delays the note", .drill = .dust_sxx },
     DUET_ROW,
@@ -341,7 +357,7 @@ pub const DUST_FX = [_]Entry{
 /// than two. IT's other nine are PCM voice behaviour a synth slot has
 /// no equivalent for — offering them would be a list of refusals.
 pub const DUST_SXX = [_]Entry{
-    .{ .code = 0xF0, .label = "SFx", .family = true, .name = "SELECT MACRO", .desc = "x picks the macro Zxx sends into - SF0 = M01, sixteen slots" },
+    .{ .code = 0xF0, .label = "SFx", .family = true, .name = "SELECT MACRO", .desc = "x picks the macro Zxx sends into - SF0 = M01, SFF = M16" },
     .{ .code = 0xD0, .label = "SDx", .family = true, .name = "NOTE DELAY", .desc = "x = ticks the WHOLE cell waits; the restart follows it" },
 };
 
@@ -354,8 +370,8 @@ pub const DUST_SXX = [_]Entry{
 /// typed; a typed one retriggers as a plain chord).
 pub const DUSK_FX = [_]Entry{
     .{ .code = 'G' - 'A' + 1, .label = "Gxx", .name = "GLIDE TO NOTE", .desc = "xx = cents per TICK toward the cell's note, no retrigger" },
-    .{ .code = 'F' - 'A' + 1, .label = "Fxx", .name = "PITCH SLIDE UP", .desc = "xx = cents per TICK, while the command is on the row" },
-    .{ .code = 'E' - 'A' + 1, .label = "Exx", .name = "PITCH SLIDE DOWN", .desc = "xx = cents per TICK - 00 repeats this column's last one" },
+    .{ .code = 'F' - 'A' + 1, .label = "Fxx", .name = "PITCH SLIDE UP", .desc = "xx = cents per TICK, until this column's next cell" },
+    .{ .code = 'E' - 'A' + 1, .label = "Exx", .name = "PITCH SLIDE DOWN", .desc = "xx = cents per TICK, as Fxx - 00 repeats the last one" },
     .{ .code = 'Z' - 'A' + 1, .label = "Zxx", .name = "MACRO VALUE", .desc = "xx = 00-7F into the macro SFx picked; MACRO binds it" },
     .{ .code = 'S' - 'A' + 1, .label = "Sxx", .marker = true, .name = "THE S FAMILY", .desc = "ENTER opens it: SFx picks a macro, SDx delays the note", .drill = .dusk_sxx },
     DUET_ROW,
@@ -364,7 +380,7 @@ pub const DUSK_FX = [_]Entry{
 /// ... and its `S` family: the same two sub-commands (a DUSK slot has
 /// no hard restart, so `SDx` is the plain wait).
 pub const DUSK_SXX = [_]Entry{
-    .{ .code = 0xF0, .label = "SFx", .family = true, .name = "SELECT MACRO", .desc = "x picks the macro Zxx sends into - SF0 = M01, sixteen slots" },
+    .{ .code = 0xF0, .label = "SFx", .family = true, .name = "SELECT MACRO", .desc = "x picks the macro Zxx sends into - SF0 = M01, SFF = M16" },
     .{ .code = 0xD0, .label = "SDx", .family = true, .name = "NOTE DELAY", .desc = "x = ticks the WHOLE cell waits before it lands" },
 };
 
@@ -694,10 +710,28 @@ pub fn applySw(cur: u8, e: Entry) u8 {
     return e.code;
 }
 
+/// Where the SID list was opened. One list serves a duet's SID column and
+/// a `.swm`'s track, and some of its rows do nothing in one or in both.
+pub const Home = enum { other, sid_col, track };
+
+/// Does this row of the SID list do nothing there? Then its line says why.
+/// The hybrid player is the judge of a column and the SID-Wizard player of a
+/// track: a test below runs both over every row.
+fn deadIn(home: Home, e: Entry) ?[]const u8 {
+    if (home == .other) return null;
+    if (e.marker) return if (home == .track) "nothing here: a .swm row has no byte for a send" else null;
+    if (e.code == 0x1D or e.code == 0x1E or e.code == 0xE0) return e.desc;
+    if (home == .sid_col and e.code >= 0x10 and e.code <= 0x15)
+        return "nothing here: the tempo is the IT song's (Axx, Txx)";
+    return null;
+}
+
 pub const State = struct {
     kind: Kind = .fx,
     sel: usize = 0,
     scroll: usize = 0,
+    /// Set by the OPEN road, like `dim_code`: which player hears the pick.
+    home: Home = .other,
     /// The list ESC returns to — set when a DRILL walked us one level
     /// down, so the walk is reversible (null = ESC closes the popup).
     back: ?Kind = null,
@@ -711,6 +745,13 @@ pub const State = struct {
     /// the patch it plays through can change after the cell is typed.
     dim_code: ?u8 = null,
     dim_reason: []const u8 = "",
+
+    /// Null = the row does what it says. Else it is drawn GREY, and this
+    /// is its line: why it does nothing in the column one stands in.
+    pub fn dimmed(self: *const State, e: Entry) ?[]const u8 {
+        if (self.dim_code) |c| if (!e.marker and e.code == c) return self.dim_reason;
+        return if (self.kind == .fx) deadIn(self.home, e) else null;
+    }
 };
 
 /// Land the selection on the entry matching an EXISTING cell byte, so
@@ -782,9 +823,6 @@ test "the lists carry the researched vocabulary, aliases excluded" {
     try t.expectEqual(@as(usize, 26), BIG_FX.len);
     try t.expectEqual(@as(usize, 14), SMALL_FX.len);
     try t.expectEqual(@as(usize, 8), NOTE_FX.len);
-    // ... and every row has to FIT the SW popup's teaching line (width
-    // 58 - 6), the same bar INS_FX is held to
-    for (FX_LIST) |e| try t.expect(e.desc.len <= 52);
 }
 
 // VII.5: the ins column carries a NARROWER vocabulary than the fx one —
@@ -808,8 +846,6 @@ test "the ins list is the tie plus the four families $40-$7F, shared with SMALL_
         }
         try t.expect(found);
     }
-    // every row has to FIT the SW popup's teaching line (width 58 - 6)
-    for (INS_FX) |e| try t.expect(e.desc.len <= 52);
     // the ins byte's own split: nothing here can be mistaken for an
     // instrument number ($01-$3E) or run past the file's bit-7 flag
     for (INS_FX) |e| try t.expect(e.code >= 0x3F and e.code <= 0x7F);
@@ -834,7 +870,6 @@ test "the vibrato drill reaches all sixteen amplitudes" {
         try t.expect(!e.family); // each row IS one byte, whole
         try t.expect(e.drill == null); // ... and the walk stops here
         try t.expectEqual(@as(usize, 0), e.label.len); // spelled as hex
-        try t.expect(e.desc.len <= 52);
     }
     // the $6x row is the DOOR, and it stays a family so that reopening
     // the picker on a placed $6A still lands on it
@@ -894,7 +929,6 @@ test "M33: the DUET FX door stands in both dialects and addresses no byte" {
         try t.expectEqual(@as(u8, @intCast(i)), e.code);
         try t.expectEqual(fxm.SEND_LETTERS[i], e.label[0]);
         try t.expect(!e.family and e.drill == null and !e.marker);
-        try t.expect(e.desc.len <= DESC_ROOM);
     }
 
     // A DOOR IS NOT AN EFFECT: preselect must never land on one — the
@@ -945,7 +979,6 @@ test "the IT letters are the WHOLE alphabet, in the file's own order" {
         try t.expectEqual(@as(u8, 'A' + @as(u8, @intCast(i))), e.label[0]);
         try t.expect(!e.family); // the letters are not nibble families
         try t.expect(!e.marker);
-        try t.expect(e.desc.len <= DESC_ROOM); // it must FIT the teaching line
     }
     try t.expect(IT_FX[26].marker);
     try t.expectEqual(Kind.duet, IT_FX[26].drill.?);
@@ -958,7 +991,6 @@ test "the IT letters are the WHOLE alphabet, in the file's own order" {
         try t.expect(e.family);
         try t.expectEqual(@as(u8, 0), e.code & 0x0F);
         try t.expectEqual(@as(u8, 'S'), e.label[0]);
-        try t.expect(e.desc.len <= DESC_ROOM);
     }
     // the volume rows ARE the stored commands, all ten of them
     try t.expectEqual(@as(usize, 10), IT_VOL.len);
@@ -968,7 +1000,6 @@ test "the IT letters are the WHOLE alphabet, in the file's own order" {
         var buf: [3]u8 = undefined;
         // the label is the letter the pattern grid draws for it
         try t.expectEqual(itf.volText(vc, 0, &buf)[0], e.label[0]);
-        try t.expect(e.desc.len <= DESC_ROOM);
     }
 }
 
@@ -1090,10 +1121,9 @@ test "move clamps and the scroll follows the selection" {
     try t.expectEqual(@as(usize, 10), st.sel);
 }
 
-test "s143c: the special-byte lists - columns, bytes, the teaching bar" {
+test "s143c: the special-byte lists - columns and bytes" {
     for ([_][]const Entry{ &SW_WF, &SW_PW, &SW_FLT, &CHORD_MARK }) |es| {
         for (es) |e| {
-            try t.expect(e.desc.len <= 52); // the SW popup's teaching line
             try t.expect(!e.family and e.drill == null and !e.marker);
             try t.expect(e.col <= 2);
         }
@@ -1129,4 +1159,140 @@ test "s143c: the special-byte lists - columns, bytes, the teaching bar" {
     try t.expect(swTableKind(.header) == null);
     try t.expect(isSwTable(.sw_flt) and !isSwTable(.chord_mark) and !isSwTable(.fx));
     try t.expect(!Kind.sw_wf.isIt() and !Kind.chord_mark.isIt());
+}
+
+test "every list's lines fit its own popup, the grey rows' too" {
+    for (std.enums.values(Kind)) |k| for (list(k)) |e| {
+        errdefer std.debug.print("{s} {s}: {d} of {d}\n", .{ @tagName(k), e.name, e.desc.len, descRoom(k) });
+        // one row, and the enum lists two (`descRows`)
+        const rows = descRows(e.desc, descRoom(k));
+        try t.expect(rows[0].len > 0 and rows[0].len <= descRoom(k) and rows[1].len <= descRoom(k));
+        if (!isEnumList(k)) try t.expectEqual(@as(usize, 0), rows[1].len);
+        for (std.enums.values(Home)) |h| {
+            const why = (State{ .kind = k, .home = h }).dimmed(e) orelse continue;
+            try t.expect(why.len > 0 and why.len <= descRoom(k));
+        }
+    };
+}
+
+/// Every write a player makes, with the call it was made in.
+const Tape = struct {
+    recs: std.ArrayList(u32) = .{},
+    call: u32 = 0,
+    pub fn write(self: *Tape, sid: usize, addr: u8, val: u8) void {
+        std.debug.assert(sid == 0);
+        self.recs.append(t.allocator, self.call << 16 | @as(u32, addr) << 8 | val) catch @panic("oom");
+    }
+    fn hybrid(ctx: *anyopaque, addr: u8, val: u8) void {
+        write(@ptrCast(@alignCast(ctx)), 0, addr, val);
+    }
+};
+
+/// The bytes a row of the list can store: a family rides its nibble, a big
+/// effect has a value of its own.
+const TRY_VALS = [_]u8{ 0x04, 0x13, 0x25, 0x36, 0x47, 0x9A };
+fn tryCell(e: Entry, k: usize) struct { fx: u8, val: u8 } {
+    const v = TRY_VALS[k];
+    return if (e.family) .{ .fx = e.code | (v & 0x0F), .val = 0 } else .{ .fx = e.code, .val = v };
+}
+
+test "a SID column's grey rows are exactly what its player ignores" {
+    const swhy = duet.sid.swhybrid;
+    const mod = try duet.sid.swmod.createTemplate(t.allocator, 1);
+    defer mod.deinit();
+    const run = struct {
+        fn f(pool: []duet.sid.swinst.SwInstrument, cell: swhy.RowIn, tape: *Tape) @FieldType(swhy.HybridSid, "chip") {
+            var h = swhy.HybridSid{ .pool = pool, .write_fn = Tape.hybrid, .write_ctx = tape };
+            for (0..16) |i| {
+                var in = swhy.TickIn{ .new_row = i % 4 == 0 };
+                if (i == 0) in.row[0] = .{ .note = 61, .ins = 1 };
+                if (i == 4) in.row[0] = cell; // no note: a hard restart reads the byte
+                h.tick(&in);
+                tape.call += 1;
+            }
+            return h.chip;
+        }
+    }.f;
+    var plain = Tape{};
+    defer plain.recs.deinit(t.allocator);
+    const rest = run(mod.instruments, .{}, &plain);
+    try t.expect(plain.recs.items.len > 20);
+    var grey: usize = 0;
+    for (FX_LIST) |e| {
+        if (e.marker) continue; // the sends are the mixer's, and real here
+        var ignored = true;
+        for (0..TRY_VALS.len) |k| {
+            const c = tryCell(e, k);
+            var tape = Tape{};
+            defer tape.recs.deinit(t.allocator);
+            const chip = run(mod.instruments, .{ .fx = c.fx, .val = c.val }, &tape);
+            if (!std.meta.eql(rest, chip) or !std.mem.eql(u32, plain.recs.items, tape.recs.items)) ignored = false;
+        }
+        errdefer std.debug.print("{X:0>2} {s}: ignored {}\n", .{ e.code, e.name, ignored });
+        try t.expectEqual(ignored, (State{ .home = .sid_col }).dimmed(e) != null);
+        // ... and what the time belongs to does not leave in an export
+        const time = ignored and !e.family;
+        try t.expectEqual(time, !e.family and duet.sid.swexport.tempoFamilyBigFx(e.code));
+        grey += @intFromBool(ignored);
+    }
+    try t.expect(grey > 0 and grey < FX_LIST.len / 2);
+    try t.expect((State{ .home = .sid_col }).dimmed(DUET_ROW_SD) == null);
+}
+
+test "a .swm track's grey rows are exactly what SID-Wizard's player ignores" {
+    const swmod = duet.sid.swmod;
+    const SwPlayer = duet.sid.swplayer.SwPlayer;
+    const mod = try swmod.createTemplate(t.allocator, 1);
+    defer mod.deinit();
+    try t.expect(mod.setTempoTable(&[_]u8{ 0x04, 0x85 }));
+    const Heard = struct {
+        chip: @TypeOf(@as(SwPlayer, undefined).chips[0]),
+        tempo: @FieldType(SwPlayer, "tempo_tbl"),
+        base: [3]u8,
+    };
+    const run = struct {
+        fn f(m: *swmod.SwModule, row: swmod.Row, tape: *Tape) !Heard {
+            var rows: [8]swmod.Row = @splat(.{});
+            rows[0] = .{ .note = 0x30, .ins = 1 };
+            rows[1] = row;
+            try t.expect(m.setPatternRows(0, &rows));
+            var p = SwPlayer.init(m, 0);
+            for (0..32) |_| {
+                p.callUngated(tape);
+                tape.call += 1;
+            }
+            return .{ .chip = p.chips[0], .tempo = p.tempo_tbl, .base = .{ p.tracks[0].tmp_base, p.tracks[1].tmp_base, p.tracks[2].tmp_base } };
+        }
+    }.f;
+    var plain = Tape{};
+    defer plain.recs.deinit(t.allocator);
+    const rest = try run(mod, .{}, &plain);
+    try t.expect(plain.recs.items.len > 20);
+    for (FX_LIST) |e| {
+        const grey = (State{ .home = .track }).dimmed(e) != null;
+        if (e.marker) {
+            try t.expect(grey); // a send has no byte there
+            continue;
+        }
+        var ignored = true;
+        for (0..TRY_VALS.len) |k| {
+            const c = tryCell(e, k);
+            var tape = Tape{};
+            defer tape.recs.deinit(t.allocator);
+            const heard = try run(mod, .{ .fx = c.fx, .val = c.val }, &tape);
+            if (!std.meta.eql(rest, heard) or !std.mem.eql(u32, plain.recs.items, tape.recs.items)) ignored = false;
+        }
+        errdefer std.debug.print("{X:0>2} {s}: ignored {}\n", .{ e.code, e.name, ignored });
+        try t.expectEqual(ignored, grey);
+    }
+}
+
+test "S9x stands in the S list between its neighbours and keeps the digit" {
+    var st = State{ .kind = .it_sxx };
+    for ([_]u8{ 0x90, 0x91, 0x9E, 0x9F }) |b| {
+        preselect(&st, b);
+        try t.expectEqualStrings("S9x", selected(&st).label);
+        try t.expectEqual(b, applyIt(.it_sxx, .{ .fx = IT_S, .fxparam = b }, selected(&st)).fxparam);
+    }
+    for (IT_SXX[1..], IT_SXX[0 .. IT_SXX.len - 1]) |b, a| try t.expect(a.code < b.code);
 }

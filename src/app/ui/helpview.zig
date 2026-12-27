@@ -440,6 +440,7 @@ const GLOBAL = [_]Section{
         at(.swm, act(.play_pattern, "loop phrases on screen")),
         act(.stop, "stop, silence all notes"),
         act(.rewind, "stop, back to start"),
+        at(.chips, act(.sid_timing, "SID TIMING EXACT / TIGHT")),
     } },
     .{ .title = "FILES", .lines = &.{
         act(.open_file, "open a song"),
@@ -473,7 +474,7 @@ const GLOBAL = [_]Section{
         at(.co, go(.{ .act = .page_song }, &.{ .song, .song_swm })),
         go(.{ .either = .{ .page_pattern, .page_rack } }, &.{ .pattern, .instruments }),
         go(.{ .act = .page_mixer }, &.{ .mixer, .mixer_fx }),
-        go(.{ .fixed = "" }, &.{.visualizer}),
+        go(.{ .act = .page_viz }, &.{.visualizer}),
         two(.screen_up, .screen_down, "page up / down this list"),
         act(.screen_next, "PATTERN, or other half"),
         act(.screen_prev, "INSTRUMENTS, or other half"),
@@ -699,7 +700,7 @@ const PATTERN = [_]Section{
     .{ .title = "ROWS (in EDIT)", .right = true, .lines = &.{
         fix("DEL BKSP", "delete row, this column"),
         fix("INS", "insert row (or SH+BKSP)"),
-        fix("ALT+..", "the same, all columns"),
+        fix("ALT+..", "the same, song's whole row"),
     } },
     .{ .title = "BLOCK (more: BLOCK tab)", .right = true, .lines = &.{
         act(.mark_begin, "mark from here"),
@@ -760,7 +761,7 @@ const INS = [_]Section{
         fix("", "GENERAL MAP VOL PAN PITCH"),
         fix("ENTER", "edit name, next choice"),
         fix("SH+ARROWS", "value"),
-        fix("a", "MAP: sample on every key"),
+        fix("SH+A", "MAP: sample on every key"),
     } },
     .{ .title = "ENVELOPE (VOL PAN PITCH)", .on = .iti, .right = true, .lines = &.{
         fix("UP/DN", "node"),

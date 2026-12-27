@@ -40,6 +40,14 @@ const SCHEME_LIST = blk: {
     }
     break :blk out;
 };
+/// ... and as many of them as a line of 80 has room for behind `used` columns.
+fn schemesIn(comptime used: usize) []const u8 {
+    comptime {
+        if (used + SCHEME_LIST.len <= 80) return SCHEME_LIST;
+        const cut = std.mem.lastIndexOfScalar(u8, SCHEME_LIST[0 .. 80 - used - 2], '|').?;
+        return SCHEME_LIST[0..cut] ++ "|..";
+    }
+}
 /// `--scheme` named one: the config's pick does not override it (s166).
 var scheme_cli = false;
 /// `--gui-shot`: a scripted frame, which never reads the config's scheme.
@@ -593,7 +601,10 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     while (i < args.len) : (i += 1) {
         const a = args[i];
         if (std.mem.eql(u8, a, "--help") or std.mem.eql(u8, a, "-h")) {
-            return printHelp(allocator);
+            return printHelp(allocator, i + 1 < args.len and std.mem.eql(u8, args[i + 1], "all"));
+        } else if (std.mem.eql(u8, a, "--version") or std.mem.eql(u8, a, "-v")) {
+            var out = textOut();
+            return out.interface.writeAll(version.LINE);
         } else if (std.mem.eql(u8, a, "--play")) {
             start_play = true;
         } else if (frontend == .gui and std.mem.eql(u8, a, "--gui-shot")) {
@@ -1165,7 +1176,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             grid = .swm; // alias for --view swm
             view_set = true;
         } else if (std.mem.eql(u8, a, "--page")) {
-            if (i + 1 >= args.len) return usageError("--page <p> — `duet --help` lists every page and popup name");
+            if (i + 1 >= args.len) return usageError("--page <p> — `duet --help all` lists every page and popup name");
             const pg = args[i + 1];
             page_set = true;
             start_page = if (std.mem.eql(u8, pg, "ins"))
@@ -1274,7 +1285,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             else
                 // a name that is not a page used to land on the pattern
                 // page without a word (s123)
-                return usageError("--page: not a page or popup name - `duet --help` lists every one");
+                return usageError("--page: not a page or popup name - `duet --help all` lists every one");
             i += 1;
         } else if (std.mem.eql(u8, a, "--viz")) {
             // pick the visualization AND land on the visualizer screen
@@ -5079,7 +5090,7 @@ fn usageError(what: []const u8) noreturn {
     std.debug.print(
         "duet: bad/missing argument: {s}\n" ++
             "usage: duet [song.it] [tune.swm] [inst.swi ...] [project.zon] [options]\n" ++
-            "       `duet --help` lists all options\n",
+            "       `duet --help all` lists all options\n",
         .{what},
     );
     std.process.exit(2);
@@ -5092,8 +5103,10 @@ fn textOut() std.fs.File.Writer {
     return std.fs.File.stdout().writerStreaming(&.{});
 }
 
-/// --help / -h: the logo masthead (1:1 half-blocks) + the option list.
-fn printHelp(allocator: std.mem.Allocator) !void {
+/// --help / -h: the logo masthead (1:1 half-blocks) and what a first evening
+/// needs, on ONE screen: 22 lines of 80, or the shell's prompt pushes the logo
+/// out of it. `--help all`: the option list.
+fn printHelp(allocator: std.mem.Allocator, all: bool) !void {
     var bw = textOut();
     const w = &bw.interface;
     const color = std.fs.File.stdout().isTty() and
@@ -5102,6 +5115,25 @@ fn printHelp(allocator: std.mem.Allocator) !void {
     try w.writeAll("\n");
     try logoview.writeHelpLogo(w, color, "  ");
     try w.print("\n  IMPULSE // SID TERMINAL TRACKER  ·  v{s}\n", .{version.STRING});
+    if (!all) return w.writeAll(
+        \\
+        \\usage: duet [files...] [options]
+        \\  song.it              an Impulse Tracker module
+        \\  tune.swm             a SID-Wizard module (.sws .swt .swq: with 2 3 4 SIDs)
+        \\  inst.swi             a SID-Wizard instrument, copied into the song
+        \\  project.zon          a DUET project, with everything it holds
+        \\
+        \\  --play               start playing at once
+        \\  --render <out.wav>   the song as a .wav - writes over a file that is there
+        \\  --seconds <n|mm:ss>  with --render: at most this long
+        \\  --stems              with --render: one more .wav for every mixer strip
+        \\  --scheme <name>      the colours:
+        ++ " " ++ comptime schemesIn(36) ++ "\n" ++
+        \\  -v, --version        the version, one line
+        \\
+        \\duet --help all shows everything
+        \\
+    );
     try w.writeAll(
         \\
         \\usage: duet [files...] [options]
@@ -5276,7 +5308,8 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --audio-test         audio device + callback stats
         \\  --bench              times each mix stage offline, in multiples of
         \\                       real time, on one core
-        \\  -h, --help           this help
+        \\  -h, --help           the first page; -h all, --help all: this list
+        \\  -v, --version        the version, one line and nothing else
         \\
         \\duet-gui only (the window, headless):
         \\  --gui-shot <n> <out.bmp>
@@ -5887,7 +5920,7 @@ fn runDumpScreen(
     if (fxreport_popup) fxReportTwin(&st);
     // --page fx / --fx-list: the picker's list, headless (see runSession)
     if (fx_list) |k| {
-        st.fxpick = .{ .kind = k };
+        st.fxpick = .{ .kind = k, .home = if (mod == null and sw_module != null) .track else .sid_col };
         st.fx_popup = true;
     }
     if (undo_popup) {
@@ -10474,16 +10507,14 @@ fn swmSongNav(sess: *Session, st: *hud.State, k: anytype) bool {
     return seqRun(sess, st, sm, rows, seqedit.key(seq, st.seq_pos, ctx, ek), ek);
 }
 
-/// THE HAND GOES WHERE THE PHRASE IS (XXXV.4). Beside an IT song `pattern_idx`
-/// is that song's pattern and stays; the phrase has a column of its own on the
-/// grid that shows both, and on the .swm's. A lone .swm: the phrase IS the
-/// pattern.
+/// THE HAND GOES WHERE THE PHRASE IS (XXXV.4; in a lone .swm too since XXXV.5).
+/// Beside an IT song `pattern_idx` is that song's pattern and stays; the phrase
+/// has a column of its own on the grid that shows both, and on the .swm's. In a
+/// lone .swm the phrase IS the pattern.
 fn phraseHand(st: *hud.State, idx: usize) void {
-    if (st.module == null) {
-        st.pattern_idx = idx;
-        return;
-    }
-    if (st.swmView() == null and !st.unityOn()) st.grid = .unity; // the IT grid shows no phrase
+    if (st.module == null)
+        st.pattern_idx = idx
+    else if (st.swmView() == null and !st.unityOn()) st.grid = .unity; // the IT grid shows no phrase
     st.cursor_chan = st.seq_track + if (st.unityOn()) st.unityItChans() else 0;
     st.cursor_field = 0;
 }
@@ -16313,6 +16344,7 @@ fn openFxPicker(sess: *Session, st: *hud.State) bool {
     };
     // reopening on a placed effect starts where the cell is
     fxPickShow(st, pick, fxPickCur(sess, st, tgt, pick));
+    st.fxpick.home = if (on_sw) .track else .sid_col;
     return true;
 }
 
@@ -16366,6 +16398,7 @@ fn fxPickShow(st: *hud.State, kind: fxpick.Kind, cur: u8) void {
     // (the drill saves and restores it around this call)
     st.fxpick.dim_code = null;
     st.fxpick.dim_reason = "";
+    st.fxpick.home = .other;
     fxpick.preselect(&st.fxpick, cur);
     st.fxpick.scroll = st.fxpick.sel -| (FX_VIS / 2);
     st.fx_popup = true;
@@ -16399,9 +16432,11 @@ fn fxPickDrill(sess: *Session, st: *hud.State, sub: fxpick.Kind) void {
     // and the sub-lists' codes cannot collide with it)
     const dim_code = st.fxpick.dim_code;
     const dim_reason = st.fxpick.dim_reason;
+    const home = st.fxpick.home;
     fxPickShow(st, sub, cur);
     st.fxpick.dim_code = dim_code;
     st.fxpick.dim_reason = dim_reason;
+    st.fxpick.home = home;
     st.fxpick.back = from;
     st.fxpick.back_sel = from_sel;
 }
@@ -16626,10 +16661,11 @@ fn fxPickCommit(
             }) catch "";
         }
     }
+    const desc = st.fxpick.dimmed(e) orelse e.desc; // ... or why it does nothing
     st.setStatus(if (e.label.len != 0)
-        std.fmt.bufPrint(&buf, "{s} {s}: {s}{s}", .{ e.label, e.name, e.desc, tail }) catch e.name
+        std.fmt.bufPrint(&buf, "{s} {s}: {s}{s}", .{ e.label, e.name, desc, tail }) catch e.name
     else
-        std.fmt.bufPrint(&buf, "{s}: {s}{s}", .{ e.name, e.desc, tail }) catch e.name);
+        std.fmt.bufPrint(&buf, "{s}: {s}{s}", .{ e.name, desc, tail }) catch e.name);
 }
 
 /// EDIT mode: one printable char through the field router. True when
@@ -22959,7 +22995,7 @@ fn runSession(
     // under a fresh boot's cursor is empty, so the live ENTER lands on
     // the same top row); the keypress road itself is ptydrive's job.
     if (start_fx) |k| {
-        st.fxpick = .{ .kind = k };
+        st.fxpick = .{ .kind = k, .home = if (st.module == null and st.swm != null) .track else .sid_col };
         st.fx_popup = true;
     }
     // --import-src: THE IMPORT's picker, opened exactly the way the
@@ -24530,11 +24566,24 @@ fn runSession(
                                 st.setPage(.mixer);
                                 pageTransitions(sess, &st, old);
                             },
+                            .page_viz => {
+                                const old = st.page();
+                                st.setPage(.visualizer);
+                                pageTransitions(sess, &st, old);
+                            },
                             .page_project => {
                                 const old = st.page();
                                 st.setPage(.project);
                                 pageTransitions(sess, &st, old);
                             },
+                            // the switch's ENTER, from any page (XXXV.5)
+                            .sid_timing => if (projview.timingRows(&st) > 0)
+                                flipTiming(sess, &st)
+                            else
+                                st.setStatus(if (st.module == null)
+                                    "SID TIMING: a lone module has SID-Wizard's own"
+                                else
+                                    "SID TIMING: no SID columns in this song"),
                             .help => {
                                 st.help_open = true;
                                 // jump to the current view's page (m64);
