@@ -1677,23 +1677,32 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
             "{s} - SHIFT+Left/Right walks the schemes, kept for this machine",
             .{theme.SCHEMES[theme.active].blurb},
         ) catch "the screen's colours - kept on this machine, never in the song",
-        // THE HONEST LINE (IX.3): the count is a DISPLAY cap — the player
-        // has never read it — so a parked column with notes in it still
-        // sounds while nothing on screen draws it. Say so, permanently,
-        // on the page that owns the number; the nudge receipt scrolls
-        // away and this does not.
+        // THE HONEST LINE (IX.3): below CH41 the count is a DISPLAY cap,
+        // so a parked column with notes in it still sounds while nothing on
+        // screen draws it. From CH41 up it is a switched-off slot's, and
+        // silent (XXXV.7). Say so, permanently, on the page that owns the
+        // number; the nudge receipt scrolls away and this does not.
         .it_chans => blk: {
             const m = st.module orelse
                 break :blk "IT CHANNELS: PCM columns on the grid  -  ALT+UP/DOWN on the pattern page";
-            const parked = m.channelsWithCells(st.rig.it_channels, sidrig.MAX_CHANNELS);
-            break :blk if (parked > 0) std.fmt.bufPrint(
+            const plays = m.channelsWithCells(st.rig.hiddenMask());
+            const quiet = m.channelsWithCells(st.rig.silentMask());
+            if (plays > 0 and quiet > 0) break :blk std.fmt.bufPrint(
+                buf,
+                "IT CHANNELS: columns on the grid  -  parked: {d} STILL PLAY, {d} silent",
+                .{ plays, quiet },
+            ) catch null;
+            if (plays > 0) break :blk std.fmt.bufPrint(
                 buf,
                 "IT CHANNELS: columns on the grid  -  {d} parked channel{s} above it STILL PLAY",
-                .{ parked, @as([]const u8, if (parked == 1) "" else "s") },
-            ) catch null else @as(
-                ?[]const u8,
-                "IT CHANNELS: PCM columns on the grid  -  nothing above it holds a note (ALT+UP/DOWN too)",
-            );
+                .{ plays, plural(plays) },
+            ) catch null;
+            if (quiet > 0) break :blk std.fmt.bufPrint(
+                buf,
+                "IT CHANNELS: PCM columns on the grid  -  {d} parked channel{s} above it: silent",
+                .{ quiet, plural(quiet) },
+            ) catch null;
+            break :blk "IT CHANNELS: PCM columns on the grid  -  nothing above it holds a note (ALT+UP/DOWN too)";
         },
         .chan_hop => std.fmt.bufPrint(
             buf,

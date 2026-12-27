@@ -107,6 +107,16 @@ class Desk:
             raise Fail(f"{col} row {n:02X}: `{got}`, wanted `{want}`")
         return self
 
+    def field(self, hint):
+        """The PROJECT page's field whose line says this. Rows come and go with a
+        chip, so nobody counts them."""
+        self.keys("f12" + " up" * 16)
+        for _ in range(18):
+            self.d.keys("down").pump(0.03)
+            if any("▸" in x and hint in x for x in self.d.rows()):
+                return self.d
+        raise Fail(f"no field says {hint}")
+
     def foot(self, want):
         return self.says(rf"(?<!\S){want}(?!\S)", row=-1)
 

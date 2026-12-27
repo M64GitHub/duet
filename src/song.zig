@@ -199,10 +199,12 @@ pub fn templateRig(model: sid_eng.Model) sidrig.Rig {
 /// The legacy single-chip rig: `--sid-channels 4,5,6` and every
 /// pre-session-17 project file. Chip 0 is bound free-form wherever the
 /// flag pointed it; chips 1-3 stay parked. `it_channels` is what the
-/// module actually uses, clamped under the SD home.
+/// module actually uses, clamped under the SD home while there is a chip.
 pub fn legacyRig(chans: [3]u8, count: usize, model: sid_eng.Model, it_chans: usize) sidrig.Rig {
     var r = sidrig.Rig.init();
-    var limit = @min(it_chans, sidrig.IT_CAP);
+    // with no chip there is no SD home to stay under (XXXV.7: 52 here hid
+    // CH53-CH64 of a 64-channel `.it`)
+    var limit = @min(it_chans, if (count > 0) sidrig.IT_CAP else sidrig.MAX_CHANNELS);
     if (count > 0) {
         // The PCM columns are the ones BELOW the SD block. A free-form
         // rig puts its voices mid-grid (the template's own SD05-07 sit at
@@ -232,10 +234,13 @@ pub fn forceChipModels(r: *sidrig.Rig, model: sid_eng.Model) void {
 
 /// A MODULE'S PCM WIDTH, and the one place the two answers live
 /// (IX.1, m64's ruling): a song **with** content opens at the columns
-/// it uses, a song **without** any opens at the fresh default. `cap` is
-/// what the live rig leaves free — `IT_CAP` while a chip is on, the
-/// whole grid otherwise.
-pub fn itColsOf(m: *const itf.Module, cap: usize) u8 {
+/// it uses, a song **without** any opens at the fresh default. The cap is
+/// what the live rig leaves free (`Rig.itCap`).
+pub fn itColsOf(m: *const itf.Module, r: *const sidrig.Rig) u8 {
+    const cap = r.itCap();
+    // a co-play's grid ends before the song does: full, and it all plays
+    // (`Rig.notSamples`)
+    if (r.rigChanCount() == 0 and (m.contentChannels() orelse 0) > cap) return @intCast(cap);
     // measured BELOW the cap: the cells above it are the SID, DUST and
     // DUSK columns' own, kept in the `.it` at the channels they stand on
     const want: usize = if (m.contentChannelsBelow(cap)) |n|
@@ -252,7 +257,7 @@ pub fn itColsOf(m: *const itf.Module, cap: usize) u8 {
 /// answer alike for a project that does not declare `.it_channels`
 /// (the twin used to keep the project reader's inference instead).
 pub fn measuredItChannels(r: *const sidrig.Rig, m: *const itf.Module) u8 {
-    var limit: usize = itColsOf(m, r.itCap());
+    var limit: usize = itColsOf(m, r);
     for (r.chips) |c| {
         if (c.model == null) continue;
         for (c.chans) |ch| {
@@ -262,24 +267,14 @@ pub fn measuredItChannels(r: *const sidrig.Rig, m: *const itf.Module) u8 {
     return @intCast(@max(@as(usize, 1), limit));
 }
 
-/// The columns of a project's `.it` that hold no samples, a bit each: a live
-/// chip's, and from `Rig.itCap` on every one, the homes of the synths and the
-/// chips, a parked one too, for it keeps its notes. A co-play's chips are the
-/// module's and have no home here: with no synth on, all 64 are samples.
-fn notSamples(r: *const sidrig.Rig) u64 {
-    if (r.rigChanCount() == 0) return 0;
-    const cap = r.itCap(); // 40, 48 or 52: something is on
-    return r.sdMask() | ~@as(u64, 0) << @intCast(cap);
-}
-
 /// The channel pans as a project's `.it` carries them: the columns that hold
 /// no samples pan-DISABLED (bit 7), so that another tracker is silent there and
 /// does not play what our dialects happen to mean to it (the SID's, and since
-/// XXXV.5b DUST's and DUSK's). A column of samples is never touched: a mute
-/// there is the song's own.
-pub fn sidPanMuted(pan: [itf.MAX_CHANNELS]u8, r: *const sidrig.Rig) [itf.MAX_CHANNELS]u8 {
-    const mask = notSamples(r);
-    var out = pan;
+/// XXXV.5b DUST's and DUSK's; since XXXV.7 a switched-off slot's too). A column
+/// of samples is never touched: a mute there is the song's own.
+pub fn sidPanMuted(m: *const itf.Module, r: *const sidrig.Rig) [itf.MAX_CHANNELS]u8 {
+    const mask = marked(m, r);
+    var out = m.chan_pan;
     for (&out, 0..) |*p, ch| {
         if (mask >> @intCast(ch) & 1 != 0) p.* |= 128;
     }
@@ -288,13 +283,27 @@ pub fn sidPanMuted(pan: [itf.MAX_CHANNELS]u8, r: *const sidrig.Rig) [itf.MAX_CHA
 
 /// ... and its twin, for a project that was just opened: the same columns get
 /// the bit back. All of them, not only those something drives: our player
-/// takes it for a mute as soon as the column is the samples' again. Call BEFORE
+/// takes it for a mute as soon as the column is the samples' again. 0.11.0 and
+/// 0.12.0 marked fewer columns, and none that is not in here. Call BEFORE
 /// Player.init.
-pub fn takeBackPanMute(mod: *itf.Module, r: *const sidrig.Rig) void {
-    const mask = notSamples(r);
-    for (&mod.chan_pan, 0..) |*p, ch| {
+pub fn takeBackPanMute(m: *itf.Module, r: *const sidrig.Rig) void {
+    const mask = marked(m, r);
+    for (&m.chan_pan, 0..) |*p, ch| {
         if (mask >> @intCast(ch) & 1 != 0) p.* &= 0x7f;
     }
+}
+
+/// Which ones: with anything on, all from where the samples end at the latest
+/// (`Rig.itCap`); besides those, a parked column that holds something. An empty
+/// one is silent everywhere, and a song with no slot in it stays the file it is.
+fn marked(m: *const itf.Module, r: *const sidrig.Rig) u64 {
+    var mask = if (r.rigChanCount() == 0) 0 else r.drivenMask() | ~@as(u64, 0) << @intCast(r.itCap());
+    const parked = r.silentMask() & ~mask;
+    for (0..itf.MAX_CHANNELS) |ch| {
+        const bit = @as(u64, 1) << @intCast(ch);
+        if (parked & bit != 0 and m.channelHasCells(ch)) mask |= bit;
+    }
+    return mask;
 }
 
 /// `--sid-channels` on such an `.it` alone: the bound channels only, nothing
@@ -773,7 +782,7 @@ pub const Song = struct {
     pub fn clearRig(self: *Song) void {
         var r = sidrig.Rig.init(); // no chips left, so the cap is the whole grid
         r.it_channels = if (self.module) |m|
-            itColsOf(m, r.itCap())
+            itColsOf(m, &r)
         else
             sidrig.DEFAULT_IT_CHANNELS;
         self.setRig(r);
@@ -977,11 +986,12 @@ fn mutedIn(pan: [itf.MAX_CHANNELS]u8) u64 {
 }
 
 test "XXXV.2, XXXV.5b: a save mutes the columns that hold no samples, and no other" {
-    const pan: [itf.MAX_CHANNELS]u8 = @splat(32);
+    const m = try itf.Module.createSeeded(t.allocator, "marks");
+    defer m.deinit();
     const muted = struct {
-        fn of(p: [itf.MAX_CHANNELS]u8, r: *const sidrig.Rig) u64 {
-            const out = sidPanMuted(p, r);
-            for (out, p) |o, was| std.debug.assert(o & 127 == was & 127); // the pan itself stays
+        fn of(mod: *const itf.Module, r: *const sidrig.Rig) u64 {
+            const out = sidPanMuted(mod, r);
+            for (out, mod.chan_pan) |o, was| std.debug.assert(o & 127 == was & 127); // the pan itself stays
             return mutedIn(out);
         }
     }.of;
@@ -993,45 +1003,69 @@ test "XXXV.2, XXXV.5b: a save mutes the columns that hold no samples, and no oth
 
     // nothing on: every column is the samples'
     var r = sidrig.Rig.init();
-    try t.expectEqual(0, muted(pan, &r));
+    try t.expectEqual(0, muted(m, &r));
     // a chip, a DUST slot, a DUSK slot: from where the samples end, all of them
     r.chips[0].model = .mos8580;
-    try t.expectEqual(from(53), muted(pan, &r));
+    try t.expectEqual(from(53), muted(m, &r));
     r.dust[2].on = true;
-    try t.expectEqual(from(49), muted(pan, &r));
+    try t.expectEqual(from(49), muted(m, &r));
     r.chips[0].model = null;
-    try t.expectEqual(from(49), muted(pan, &r));
+    try t.expectEqual(from(49), muted(m, &r));
     r.dusk[7].on = true;
-    try t.expectEqual(from(41), muted(pan, &r));
+    try t.expectEqual(from(41), muted(m, &r));
     r.dust[2].on = false;
-    try t.expectEqual(from(41), muted(pan, &r));
+    try t.expectEqual(from(41), muted(m, &r));
     // parked again: samples again
     r.dusk[7].on = false;
-    try t.expectEqual(0, muted(pan, &r));
+    try t.expectEqual(0, muted(m, &r));
 
     // `--sid-channels 5,6,7` binds columns of the samples: the chip's while it
     // is on, samples when it is off
     r = sidrig.Rig.init();
     r.chips[0].chans = .{ 4, 5, 6 };
     r.chips[0].model = .mos8580;
-    try t.expectEqual(from(53) | 0x70, muted(pan, &r));
+    try t.expectEqual(from(53) | 0x70, muted(m, &r));
     r.chips[0].model = null;
-    try t.expectEqual(0, muted(pan, &r));
+    try t.expectEqual(0, muted(m, &r));
 
     // a co-play's chips are the module's, no column is theirs: 64 of samples
     r = sidrig.Rig.init().adoptFileChips(2, .mos8580);
-    try t.expectEqual(0, muted(pan, &r));
+    try t.expectEqual(0, muted(m, &r));
     r.dust[0].on = true;
-    try t.expectEqual(from(49), muted(pan, &r));
+    try t.expectEqual(from(49), muted(m, &r));
 
-    // a mute of his own stays, with a chip and without
+    // XXXV.7: a parked column that holds a note is muted, whatever is on; an
+    // empty one is not, nor one the grid shows, nor one below CH41
+    const bit = struct {
+        fn ch(n: u6) u64 {
+            return @as(u64, 1) << (n - 1);
+        }
+    }.ch;
+    for ([_]usize{ 29, 41, 55 }) |ch| m.patterns[0].cells[ch] = .{ .note = 61, .ins = 1 };
     r = sidrig.Rig.init();
-    var his = pan;
-    his[60] |= 128;
-    his[2] |= 128;
-    try t.expectEqual((@as(u64, 1) << 60) | 4, muted(his, &r));
+    try t.expectEqual(bit(42) | bit(56), muted(m, &r));
+    r.it_channels = 42;
+    try t.expectEqual(bit(56), muted(m, &r));
+    r.it_channels = 64;
+    try t.expectEqual(0, muted(m, &r));
+    r = sidrig.Rig.init();
+    r.dust[0].on = true; // DUSK2 parked: 0.12.0 left it
+    try t.expectEqual(bit(42) | from(49), muted(m, &r));
+    r = sidrig.Rig.init().adoptFileChips(1, .mos8580); // a duet's SIDs off, a module beside it
+    try t.expectEqual(bit(42) | bit(56), muted(m, &r));
+    r.it_channels = 52; // ... and a wide song beside one
+    try t.expectEqual(0, muted(m, &r));
+
+    // a mute of the song's own stays, with a chip and without
+    for ([_]usize{ 29, 41, 55 }) |ch| m.patterns[0].cells[ch] = .{};
+    r = sidrig.Rig.init();
+    m.chan_pan[60] |= 128;
+    m.chan_pan[2] |= 128;
+    try t.expectEqual(bit(61) | bit(3), muted(m, &r));
+    takeBackPanMute(m, &r);
+    try t.expectEqual(bit(61) | bit(3), mutedIn(m.chan_pan));
     r.chips[0].model = .mos8580;
-    try t.expectEqual(from(53) | 4, muted(his, &r));
+    try t.expectEqual(from(53) | bit(3), muted(m, &r));
 }
 
 test "XXXV.5b: a project's marks go there and back, twice, with every slot and chip on and off" {
@@ -1041,6 +1075,7 @@ test "XXXV.5b: a project's marks go there and back, twice, with every slot and c
     const states = [_]struct { u4, u4, u8 }{
         .{ 0, 0, 0 },    .{ 1, 0, 0 }, .{ 0b1010, 0, 0 }, .{ 0, 2, 0 },
         .{ 0, 0, 0x80 }, .{ 1, 1, 1 }, .{ 0, 5, 0x22 },
+        .{ 0, 1, 0 }, // DUST on, DUSK parked: 0.12.0 left CH41-CH48 unmarked
     };
     for (states) |on| {
         const m = try itf.Module.createSeeded(gpa, "marks");
@@ -1068,7 +1103,7 @@ test "XXXV.5b: a project's marks go there and back, twice, with every slot and c
         for (0..2) |_| {
             // the save, as main.zig's `projectIt` makes it
             var w = doc.module.?.*;
-            w.chan_pan = sidPanMuted(w.chan_pan, &doc.rig);
+            w.chan_pan = sidPanMuted(doc.module.?, &doc.rig);
             const it = try itw.write(gpa, &w);
             if (last) |b| {
                 defer gpa.free(b);
@@ -1083,6 +1118,7 @@ test "XXXV.5b: a project's marks go there and back, twice, with every slot and c
             defer arena.deinit();
             var spec = doc.saveSpec(&.{});
             spec.it = "m.it";
+            spec.declare_it_channels = doc.rig.it_channels != itColsOf(doc.module.?, &doc.rig);
             const zon = try arena.allocator().dupeZ(u8, try project.serialize(arena.allocator(), spec));
             var tr = TableResolver{ .it = it, .it_name = "m.it" };
             const back = try Song.open(gpa, zon, .zon, tr.resolver(), null);
@@ -1090,8 +1126,107 @@ test "XXXV.5b: a project's marks go there and back, twice, with every slot and c
             doc = back;
             // his mute, and nothing else: also where nothing plays now
             try t.expectEqualSlices(u8, &pans, &doc.module.?.chan_pan);
+            try t.expectEqual(live.rig.it_channels, doc.rig.it_channels);
+            // what is parked is marked, whatever is on
+            try t.expectEqual(doc.rig.notSamples() | 1 << 4, mutedIn(sidPanMuted(doc.module.?, &doc.rig)));
         }
     }
+}
+
+/// What 0.11.0 and 0.12.0 marked, word for word: theirs were fewer.
+const OldMarks = struct {
+    fn v0_11(r: *const sidrig.Rig) u64 {
+        var bits: u64 = 0;
+        for (r.chips) |c| for (c.chans) |ch| {
+            if (ch < itf.MAX_CHANNELS and (c.model != null or ch >= r.itCap())) bits |= @as(u64, 1) << @intCast(ch);
+        };
+        return bits;
+    }
+    fn v0_12(r: *const sidrig.Rig) u64 {
+        if (r.rigChanCount() == 0) return 0;
+        return r.sdMask() | ~@as(u64, 0) << @intCast(r.itCap());
+    }
+};
+
+test "XXXV.7: a file with the marks of 0.11.0 or 0.12.0 opens with every one of them taken back" {
+    const gpa = t.allocator;
+    const itw = @import("it/writer.zig");
+    for ([_]*const fn (*const sidrig.Rig) u64{ OldMarks.v0_11, OldMarks.v0_12 }) |marks| {
+        const Case = struct { chips: u4 = 0, dust: u4 = 0, dusk: u8 = 0, swm: bool = false, low: bool = false, wide: u8 = 4 };
+        for ([_]Case{
+            .{},
+            .{ .chips = 1 },
+            .{ .chips = 0b1010 },
+            .{ .dust = 1 },
+            .{ .dusk = 4 },
+            .{ .chips = 15, .dust = 15, .dusk = 0xFF },
+            .{ .chips = 1, .low = true }, // on CH05-CH07
+            .{ .low = true },
+            .{ .swm = true },
+            .{ .swm = true, .wide = 52 },
+            .{ .chips = 1, .wide = 50 },
+            .{ .dust = 2, .wide = 45 },
+        }) |on| {
+            const m = try itf.Module.createSeeded(gpa, "old");
+            const doc = try Song.create(gpa);
+            defer doc.destroy();
+            doc.setModule(m);
+            for (0..itf.MAX_CHANNELS) |ch| m.patterns[0].cells[ch] = .{ .note = 61, .ins = 1 };
+            m.chan_pan[1] |= 128; // the song's own mute
+            var r = doc.rig;
+            if (on.low) r.chips[0].chans = .{ 4, 5, 6 };
+            for (&r.chips, 0..) |*c, i| c.model = if (on.chips >> @intCast(i) & 1 != 0) .mos8580 else null;
+            for (&r.dust, 0..) |*d, i| d.on = on.dust >> @intCast(i) & 1 != 0;
+            for (&r.dusk, 0..) |*d, i| d.on = on.dusk >> @intCast(i) & 1 != 0;
+            r.it_channels = on.wide;
+            if (on.swm) {
+                doc.setSwm(try swmod.createTemplate(gpa, 2));
+                r = r.adoptFileChips(2, .mos8580);
+            }
+            try r.validate();
+            doc.setRig(r);
+            const pans = m.chan_pan;
+            for (&m.chan_pan, 0..) |*p, ch| if (marks(&r) >> @intCast(ch) & 1 != 0) {
+                p.* |= 128;
+            };
+            const it = try itw.write(gpa, m);
+            defer gpa.free(it);
+            var arena = std.heap.ArenaAllocator.init(gpa);
+            defer arena.deinit();
+            var spec = doc.saveSpec(&.{});
+            spec.it = "m.it";
+            spec.declare_it_channels = true;
+            var tr = TableResolver{ .it = it, .it_name = "m.it" };
+            if (on.swm) {
+                spec.swm = "m.sws";
+                tr.swm = try @import("sid/swwriter.zig").write(arena.allocator(), doc.sw_module.?);
+                tr.swm_name = "m.sws";
+            }
+            const zon = try arena.allocator().dupeZ(u8, try project.serialize(arena.allocator(), spec));
+            const back = try Song.open(gpa, zon, .zon, tr.resolver(), null);
+            defer back.destroy();
+            try t.expectEqual(r.it_channels, back.rig.it_channels);
+            try t.expectEqualSlices(u8, &pans, &back.module.?.chan_pan);
+        }
+    }
+}
+
+test "XXXV.7: a co-play's width - a song that goes past CH52 fills the grid, a parked SID's notes do not widen it" {
+    const gpa = t.allocator;
+    const m = try itf.Module.createSeeded(gpa, "wide");
+    defer m.deinit();
+    m.patterns[0].cells[9] = .{ .note = 61, .ins = 1 };
+    var r = sidrig.Rig.init().adoptFileChips(1, .mos8580);
+    try t.expectEqual(@as(u8, 10), itColsOf(m, &r));
+    m.patterns[0].cells[55] = .{ .note = 61, .ins = 1 }; // CH56, with a gap before it
+    try t.expectEqual(@as(u8, 52), itColsOf(m, &r));
+    r.it_channels = 52;
+    try t.expectEqual(0, r.silentMask());
+    // the SIDs of a duet switched off, then the module: the width it had is not
+    // what the notes say, so a save spells it out
+    r.it_channels = 10;
+    try t.expect(r.it_channels != itColsOf(m, &r));
+    try t.expect(r.silentMask() >> 55 & 1 != 0);
 }
 
 test "song: a fresh document is the full S## address space, the default banks, a virgin room" {
@@ -1272,6 +1407,8 @@ test "XXIX.B3: openIt is the plain IT session and nothing else — the loader's 
     for ([_]struct { cell_chan: ?usize, width: u8 }{
         .{ .cell_chan = 9, .width = 10 }, // row 0, channel 10
         .{ .cell_chan = null, .width = 4 }, // nothing typed in
+        // 52 until XXXV.7, with no chip in sight: CH53-CH64 were off the grid
+        .{ .cell_chan = 63, .width = 64 },
     }) |case| {
         const src = try itf.Module.createSeeded(gpa, "b3-it");
         if (case.cell_chan) |ch| src.patterns[0].cells[ch] = .{ .note = 60, .ins = 1 };
@@ -1432,11 +1569,14 @@ test "XXIX.B3: every road gives back all it took when an allocation fails — th
 const TableResolver = struct {
     it: ?[]const u8 = null,
     it_name: []const u8 = "",
+    swm: ?[]const u8 = null,
+    swm_name: []const u8 = "",
     asked: usize = 0,
     fn fetch(ctx: *anyopaque, name: []const u8) ?[]const u8 {
         const self: *TableResolver = @ptrCast(@alignCast(ctx));
         self.asked += 1;
         if (std.mem.eql(u8, name, self.it_name)) return self.it;
+        if (std.mem.eql(u8, name, self.swm_name)) return self.swm;
         return null;
     }
     fn resolver(self: *TableResolver) Resolver {

@@ -173,6 +173,40 @@ def silent_elsewhere(home):
 
 
 @case
+def switched_off_and_on_again(home):
+    """XXXV.7: a SID's break and a DUST note, every slot off, a save, an open: as
+    long as before, the two columns with notes marked. All on again: the file
+    from before."""
+    sid = "off > 8580 > 6581 > off (ENTER"
+    s = Desk(home, "rack.zon")
+    s.keys("f2 aright aright aright right right 0 3 2 0 aleft down z")
+    s.d.keys("^s").see("SAVED", None)
+    first, whole = open(s.box.path("rack.it"), "rb").read(), rendered(s, "rack.zon")[0]
+    s.field(sid).keys("sleft").see("SID 1 OFF")
+    s.field("DUST1:").keys("sright").see("DUST1 OFF")
+    s.d.keys("right sright").see("DUST2 OFF")
+    s.field("DUSK1:").keys("enter").see("DUSK1 OFF")
+    s.d.keys("^s").see("SAVED", None)
+    if pans(s.box.path("rack.it")) != [49, 53]:
+        raise Fail(str(pans(s.box.path("rack.it"))))
+    alone, off = rendered(s, "rack.zon"), open(s.box.path("rack.it"), "rb").read()
+    if alone[0] != whole:
+        raise Fail(f"{whole} frames with the slots, {alone[0]} without")
+    if off[0x80:] != first[0x80:]:
+        raise Fail("a parked cell changed in the file")
+    s.d.quit()
+    s.d = s.box.duet("rack.zon")
+    s.keys("f8 f8").field(sid).keys("sright").see("SID 1 ON")
+    s.field("DUST1:").keys("sleft").see("DUST1 ON")
+    s.d.keys("right sleft").see("DUST2 ON")
+    s.field("DUSK1:").keys("enter").see("DUSK1 ON")
+    s.d.keys("^s").see("SAVED", None)
+    if open(s.box.path("rack.it"), "rb").read() != first or rendered(s, "rack.zon")[0] != whole:
+        raise Fail("on again, it is another song")
+    return f"{whole} frames on, off and on again"
+
+
+@case
 def a_co_play_keeps_its_samples(home):
     for f in "coplay/co-demo.zon", "coplay/co-demo.it", "swm/congabeat.swm":
         os.makedirs(os.path.join(home, os.path.dirname(f)), exist_ok=True)

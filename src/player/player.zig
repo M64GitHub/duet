@@ -998,6 +998,13 @@ pub const Player = struct {
     sid_mask: u64 = 0, // bit per pattern channel designated SID
     /// [chip][voice] -> pattern channel (255 = unbound).
     sid_voice_chan: [rig.MAX_SIDS][3]u8 = @splat(@splat(255)),
+    /// THE COLUMNS THAT HOLD NO SAMPLES (XXXV.7, `rig.Rig.notSamples`): the
+    /// word is the Engine's, so the UI moves the border while the song plays.
+    /// Null = nobody says, and what nothing drives is the samples'.
+    no_samples: ?*const atomic64.Value(u64) = null,
+    /// ... and those of them nothing drives, taken at each new row: a
+    /// switched-off slot's. Their cells are empty cells here.
+    silent: u64 = 0,
     /// Renders the SID engine into a span; called inside mixSpan so chip
     /// audio follows the register writes at tick-boundary precision, and
     /// on the idle path so jam lanes / release tails keep sounding. The
@@ -1262,6 +1269,7 @@ pub const Player = struct {
         const sid_render_fn = self.sid_render_fn;
         const sid_render_ctx = self.sid_render_ctx;
         const tight = self.tight;
+        const no_samples = self.no_samples;
         const dust_slots = self.dust;
         const dust_mask = self.dust_mask;
         const dust_render_fn = self.dust_render_fn;
@@ -1329,6 +1337,7 @@ pub const Player = struct {
         self.sid_render_fn = sid_render_fn;
         self.sid_render_ctx = sid_render_ctx;
         self.tight = tight;
+        self.no_samples = no_samples;
         self.dust = dust_slots;
         self.dust_mask = dust_mask;
         self.dust_render_fn = dust_render_fn;
@@ -1543,13 +1552,13 @@ pub const Player = struct {
 
     /// Two P## or two I## changed places: what sounds goes on with its own.
     /// `cells` = the patterns were renumbered, and the numbers read from them
-    /// before that are, too.
+    /// before that are, too. A column that holds no samples has no such number.
     pub fn renumber(self: *Player, kind: ItSlot, a: u8, b: u8, cells: bool) void {
         const m = self.mod;
         const len = if (kind == .sample) m.samples.len else m.instruments.len;
         if (@max(a, b) >= len) return;
         const named = cells and m.flags.instruments == (kind == .instrument);
-        const other = self.sid_mask | self.dust_mask | self.dusk_mask;
+        const other = self.drivenMask() | self.silentNow();
         for (&self.channels, 0..) |*ch, i| {
             self.repoint(&ch.v, kind, a, b);
             if (!named or other >> @intCast(i) & 1 != 0) continue;
@@ -2710,12 +2719,43 @@ pub const Player = struct {
     }
 
     fn latchRow(self: *Player) void {
+        self.latchSilent();
         const pat = &self.mod.patterns[self.cur_pattern];
         for (&self.channels, 0..) |*ch, i| {
-            ch.cell = pat.at(self.row, i);
+            // A SWITCHED-OFF SLOT'S COLUMN IS EMPTY, here and so everywhere
+            // below: its bytes are another dialect's, and as IT's they would
+            // jump, or change the song's speed (XXXV.7)
+            ch.cell = if (self.silent >> @intCast(i) & 1 != 0) .{} else pat.at(self.row, i);
             ch.note_delay = 0;
             ch.toneporta = false;
         }
+    }
+
+    /// The border counts from this row on. A note that rings in a column that
+    /// goes silent ends here, as every ended note does: nothing in the column
+    /// would ever end it.
+    fn latchSilent(self: *Player) void {
+        const now = self.silentNow();
+        const gone = now & ~self.silent;
+        self.silent = now;
+        if (gone == 0) return;
+        for (&self.channels, 0..) |*ch, i| {
+            if (gone >> @intCast(i) & 1 != 0 and ch.v.active) self.endVoice(&ch.v);
+        }
+        for (&self.bg) |*v| {
+            if (v.active and v.host_chan < itf.MAX_CHANNELS and gone >> @intCast(v.host_chan) & 1 != 0) self.endVoice(v);
+        }
+    }
+
+    /// The columns that hold no samples and that nothing drives, as the word
+    /// says it now.
+    fn silentNow(self: *const Player) u64 {
+        const w = self.no_samples orelse return 0;
+        return w.load(.monotonic) & ~self.drivenMask();
+    }
+
+    fn drivenMask(self: *const Player) u64 {
+        return self.sid_mask | self.dust_mask | self.dusk_mask;
     }
 
     // --------------------------------------------------------- row (tick0)
@@ -11742,6 +11782,9 @@ test "XXIX.B2: restart re-inits in place and its keep-list survives, field for f
     p.dust_render_fn = Ctx.render;
     p.dust_render_ctx = ctx;
     p.dusk_mask = 1 << 41;
+    var no_samples = atomic64.Value(u64).init(3 << 60);
+    p.no_samples = &no_samples;
+    p.silent = 3 << 60;
     p.dusk_render_fn = Ctx.render;
     p.dusk_render_ctx = ctx;
     p.swm_call_fn = Ctx.call;
@@ -11785,6 +11828,8 @@ test "XXIX.B2: restart re-inits in place and its keep-list survives, field for f
     try std.testing.expect(p.dusk[5] == ks and p.dusk[0] == null);
     try std.testing.expect(ks.reset_request.load(.acquire)); // ... and asked to go silent
     try std.testing.expectEqual(@as(u64, 1 << 41), p.dusk_mask);
+    try std.testing.expect(p.no_samples == &no_samples);
+    try std.testing.expectEqual(@as(u64, 0), p.silent); // ... read again at the first row
     try std.testing.expect(p.dusk_render_fn == Ctx.render and p.dusk_render_ctx == ctx);
     try std.testing.expect(p.swm_call_fn == Ctx.call and p.swm_call_ctx == ctx);
     try std.testing.expectEqual(@as(u32, 3), p.swm_fspeed);

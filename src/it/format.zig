@@ -969,15 +969,14 @@ pub const Module = struct {
         return false;
     }
 
-    /// ... and how many channels from `from` up to (not including) `to`
-    /// hold notes. A narrowed IT CHANNELS parks columns without muting
-    /// them — the player has never read the count — so this is what the
-    /// receipt and the project screen say out loud (IX.3).
-    pub fn channelsWithCells(self: *const Module, from: usize, to: usize) usize {
+    /// ... and how many of these channels, a bit each, hold notes: what the
+    /// receipt of a narrowed IT CHANNELS and the PROJECT page say out loud of
+    /// the columns the grid does not show (IX.3; `Rig.hiddenMask` play on,
+    /// `Rig.silentMask` do not).
+    pub fn channelsWithCells(self: *const Module, mask: u64) usize {
         var n: usize = 0;
-        var c: usize = from;
-        while (c < @min(to, MAX_CHANNELS)) : (c += 1) {
-            if (self.channelHasCells(c)) n += 1;
+        for (0..MAX_CHANNELS) |c| {
+            if (mask >> @intCast(c) & 1 != 0 and self.channelHasCells(c)) n += 1;
         }
         return n;
     }

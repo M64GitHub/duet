@@ -18673,12 +18673,15 @@ fn dropSwmHalf(allocator: std.mem.Allocator, sess: *Session) void {
     sess.song.subtune = 0;
     sess.coplay_guest = null;
     var r = sess.song.rig;
+    // the cap lifts: a grid that was full may be wider now. A narrower one is
+    // as wide as it was made, and what it hides may be a parked slot's (XXXV.7)
+    const full = r.it_channels >= r.itCap();
     for (&r.chips) |*c| {
         c.model = null;
         c.chans = @splat(sidrig.UNBOUND);
     }
     sess.song.setRig(r);
-    if (sess.song.module != null) sess.song.adoptItChannels(); // the cap just lifted
+    if (full and sess.song.module != null) sess.song.adoptItChannels();
 }
 
 /// ... and its twin: release the PCM half. The song, its path and the
@@ -19197,7 +19200,7 @@ fn poolOverCap(sess: *const Session) bool {
 /// pan-disabled (`sidPanMuted` says which, and why).
 fn projectIt(mem: std.mem.Allocator, song: *const song_mod.Song, m: *const itf.Module) ![]u8 {
     var wmod = m.*; // shallow copy: chan_pan is an array (by value)
-    wmod.chan_pan = song_mod.sidPanMuted(m.chan_pan, &song.rig);
+    wmod.chan_pan = song_mod.sidPanMuted(m, &song.rig);
     return itw.write(mem, &wmod);
 }
 
@@ -19253,7 +19256,7 @@ fn saveProjectFiles(
     spec.swm = swm_ref;
     // the width goes in the file only when the user moved it off
     // what the song itself would answer (IX.1)
-    spec.declare_it_channels = song.rig.it_channels != itColsOf(m, song.rig.itCap());
+    spec.declare_it_channels = song.rig.it_channels != itColsOf(m, &song.rig);
     spec.header = if (old) |o| project.leadingComment(o) else "";
     try save.add(zon_path, try project.serialize(mem, spec));
     try save.commit();
@@ -19316,7 +19319,7 @@ fn notKept(buf: *[64]u8, sess: *const Session) []const u8 {
         .{ !sess.song.room.virgin() or sess.song.sid_mute != 0, "MIXER and FX" },
         // it opens as wide as its notes: only a width somebody chose is lost
         .{ rig.it_channels != sess.channels_was and
-            rig.it_channels != itColsOf(sess.song.module orelse return "", rig.itCap()), "IT CHANNELS" },
+            rig.it_channels != itColsOf(sess.song.module orelse return "", rig), "IT CHANNELS" },
         .{ sess.song.author_len > 0, "AUTHOR" },
         // CH-HOP, P-HOP and QUALITY in one word: the note has no room for each
         .{ sess.song.chan_hop != fresh.chan_hop or sess.song.pat_hop != fresh.pat_hop or
@@ -20197,8 +20200,9 @@ fn setItCols(
     audio_ok: *bool,
     want: u8,
 ) void {
-    var new = sess.song.rig;
-    const before = new.it_channels;
+    const was = sess.song.rig;
+    var new = was;
+    const before = was.it_channels;
     var buf: [128]u8 = undefined;
     var moved: usize = 0;
     var homed: usize = 0;
@@ -20248,44 +20252,44 @@ fn setItCols(
     }
     if (new.it_channels == before and homed == 0) return;
     const undone = dropPatternSteps(sess, moved);
-    applyRig(sess, st, audio_ok, new);
+    // the width alone is a word the player reads at its next row: the song
+    // plays on (XXXV.7)
+    if (homed > 0) applyRig(sess, st, audio_ok, new) else publishRigLive(sess, st, new);
     if (homed > 0) {
         st.setStatus(std.fmt.bufPrint(&buf, "IT CHANNELS {d} - {d} SID chip{s} moved to " ++
             "CH53+ ({d} cells), {s}", .{
             new.it_channels, homed, @as([]const u8, if (homed == 1) "" else "s"), moved, undone,
         }) catch "moved home");
     } else if (new.it_channels < before) {
-        // ... and how many of the parked ones STILL SOUND. The count is
-        // a display cap, not a mute — the player has never read it — so
-        // narrowing can hide a channel that is still in the mix, which
-        // is M26's shape one axis over (content hidden by the view).
-        // Nothing else on screen would say so, so the receipt does.
-        const still = parkedButPlaying(sess, new.it_channels, before);
+        // ... and how many of the parked ones STILL SOUND: below CH41 the
+        // width hides a column and mutes nothing (IX.3), and nothing else on
+        // screen would say so. From CH41 up a hidden column is a parked
+        // slot's, and silent (XXXV.7): said as well, they may be samples' notes.
+        const still = parkedWithCells(sess, new.hiddenMask() & ~was.hiddenMask());
+        const quiet = parkedWithCells(sess, new.silentMask() & ~was.silentMask());
         var rbuf: [16]u8 = undefined;
         const range = if (new.it_channels + 1 == before)
             std.fmt.bufPrint(&rbuf, "CH{d:0>2}", .{before}) catch "one"
         else
             std.fmt.bufPrint(&rbuf, "CH{d:0>2}-CH{d:0>2}", .{ new.it_channels + 1, before }) catch "some";
-        st.setStatus(if (still > 0)
-            std.fmt.bufPrint(&buf, "IT CHANNELS {d} - {s} parked, " ++
-                "{d} still PLAY (raise it to see them again)", .{
-                new.it_channels, range, still,
-            }) catch "parked"
+        const n = new.it_channels;
+        st.setStatus((if (still > 0 and quiet > 0)
+            std.fmt.bufPrint(&buf, "IT CHANNELS {d} - {s} parked, {d} still PLAY, {d} silent (raise it back)", .{ n, range, still, quiet })
+        else if (still > 0)
+            std.fmt.bufPrint(&buf, "IT CHANNELS {d} - {s} parked, {d} still PLAY (raise it to see them again)", .{ n, range, still })
+        else if (quiet > 0)
+            std.fmt.bufPrint(&buf, "IT CHANNELS {d} - {s} parked, {d} silent (raise it to hear them again)", .{ n, range, quiet })
         else
-            std.fmt.bufPrint(&buf, "IT CHANNELS {d} - {s} parked, " ++
-                "all empty (raise it to get them back)", .{
-                new.it_channels, range,
-            }) catch "parked");
+            std.fmt.bufPrint(&buf, "IT CHANNELS {d} - {s} parked, all empty (raise it to get them back)", .{ n, range })) catch "parked");
     } else {
         st.setStatus(std.fmt.bufPrint(&buf, "IT CHANNELS {d}", .{new.it_channels}) catch "");
     }
 }
 
-/// How many channels between `from` and `to` (exclusive) hold notes the
-/// transport will still play while the grid no longer draws them (IX.3).
-fn parkedButPlaying(sess: *Session, from: u8, to: u8) usize {
+/// How many of these columns, which the grid no longer draws, hold notes.
+fn parkedWithCells(sess: *const Session, mask: u64) usize {
     const m = sess.song.module orelse return 0;
-    return m.channelsWithCells(from, to);
+    return m.channelsWithCells(mask);
 }
 
 /// THE ALT ARROWS (IX.3/IX.4, m64's two asks in one gesture family).
@@ -21641,7 +21645,7 @@ fn rescueCopy(allocator: std.mem.Allocator, sess: *const Session) !rescue.Copy {
         // channels muted for other trackers, and no other tracker opens this one
         files.it = try itw.write(mem, m);
         spec.it = rescue.Files.IT;
-        spec.declare_it_channels = song.rig.it_channels != itColsOf(m, song.rig.itCap());
+        spec.declare_it_channels = song.rig.it_channels != itColsOf(m, &song.rig);
     }
     if (song.sw_module) |sm| {
         files.swm = try sww.write(mem, sm);
@@ -21700,7 +21704,7 @@ fn rescueOpen(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, audi
     sess.seen = o.seen;
     sess.quality_was = o.quality_was;
     // the copy does not say how wide the song had opened: as wide as its notes
-    if (sess.song.module) |m| sess.channels_was = @intCast(itColsOf(m, sess.song.rig.itCap()));
+    if (sess.song.module) |m| sess.channels_was = @intCast(itColsOf(m, &sess.song.rig));
     sess.coplay_guest = o.guest;
     if (sess.recent_note) |x| allocator.free(x);
     sess.recent_note = null;

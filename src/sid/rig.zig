@@ -412,7 +412,8 @@ pub const Rig = struct {
     chips: [MAX_SIDS]Chip = @splat(.{}),
     /// Live PCM columns — the leftmost `it_channels` of the grid. Purely
     /// a view/play number: the module is 64 wide either way, so lowering
-    /// this PARKS columns rather than deleting them.
+    /// this PARKS columns rather than deleting them. What it hides below
+    /// CH41 plays on, from CH41 up it does not (`notSamples`).
     it_channels: u8 = 4,
     /// THE SAMPLING KNOB (s64) — rig-wide, saved with the project, and
     /// what every reSID instance in the session is built with. It is
@@ -506,8 +507,8 @@ pub const Rig = struct {
         return mask;
     }
 
-    /// Which slot a pattern channel drives — armed slots only, so a
-    /// parked one's channel reads as the plain IT column it becomes.
+    /// Which slot a pattern channel drives — armed slots only. A parked
+    /// one's channel drives nothing (`notSamples`).
     pub fn dustSlotOf(self: *const Rig, chan: u8) ?usize {
         if (chan < DUST_BASE or chan >= DUST_BASE + MAX_DUST) return null;
         const s = @as(usize, chan) - DUST_BASE;
@@ -554,6 +555,51 @@ pub const Rig = struct {
         if (self.duskCount() > 0) return IT_CAP_DUSK;
         if (self.dustCount() > 0) return IT_CAP_DUST;
         return if (self.activeCount() > 0) IT_CAP else MAX_CHANNELS;
+    }
+
+    // ---- whose column is it? (XXXV.7) ------------------------------
+
+    /// The columns something drives: the live chips' and the armed slots'.
+    pub fn drivenMask(self: *const Rig) u64 {
+        return self.sdMask() | self.dustMask() | self.duskMask();
+    }
+
+    /// THE COLUMNS THAT HOLD NO SAMPLES, a bit each: those something drives,
+    /// and from CH41 up, where the homes of the synths and the chips are, every
+    /// one the grid does not show. What stands there was written for a slot
+    /// that is switched off. The rig does not remember that a slot was ever on,
+    /// so the width answers, and it can: it never reaches over a home that is
+    /// driven, and a song opens as wide as its notes.
+    ///
+    /// The player, the marks in a saved `.it` (song.marked) and the lists' MOVE TO
+    /// and CLEAR + NOTES (stepland.zig) all ask this. `itCap` is no answer: it
+    /// is 64 as soon as the last slot is off. Below CH41 a hidden column is the
+    /// samples', and plays on (IX.3).
+    pub fn notSamples(self: *const Rig) u64 {
+        return self.drivenMask() | chansFrom(@max(self.shownTo(), DUSK_BASE));
+    }
+
+    /// ... and those of them that nothing drives: parked, and silent.
+    pub fn silentMask(self: *const Rig) u64 {
+        return self.notSamples() & ~self.drivenMask();
+    }
+
+    /// The columns of samples the grid does not show, and which play on.
+    pub fn hiddenMask(self: *const Rig) u64 {
+        return chansFrom(self.shownTo()) & ~self.notSamples();
+    }
+
+    /// How far the grid shows the song. In a co-play it ends at CH52, because
+    /// the tune's tracks stand behind it, and its chips have no home here: a
+    /// grid that is full there stands for all 64.
+    fn shownTo(self: *const Rig) usize {
+        const full = self.rigChanCount() == 0 and self.it_channels >= self.itCap();
+        return if (full) MAX_CHANNELS else self.it_channels;
+    }
+
+    /// A bit for `first` (0-based) and every channel after it.
+    fn chansFrom(first: usize) u64 {
+        return if (first >= MAX_CHANNELS) 0 else ~@as(u64, 0) << @intCast(first);
     }
 
     // ---- the view column map ---------------------------------------
@@ -656,9 +702,11 @@ pub const Rig = struct {
     }
 
     /// Which chip and voice a channel drives — parked chips included, so
-    /// the cockpit can name a parked chip's columns.
+    /// the cockpit can name a parked chip's columns. A column the samples have
+    /// is no voice, though it be a parked chip's home: its heading and its mute
+    /// are a channel's (XXXV.7).
     pub fn locOf(self: *const Rig, chan: u8) ?Loc {
-        if (chan >= MAX_CHANNELS) return null;
+        if (chan >= MAX_CHANNELS or self.notSamples() >> @intCast(chan) & 1 == 0) return null;
         for (&self.chips, 0..) |c, ci| {
             for (c.chans, 0..) |ch, v| {
                 if (ch == chan) return .{ .chip = @intCast(ci), .voice = @intCast(v) };
@@ -759,8 +807,8 @@ pub const Rig = struct {
     }
 
     /// ARM or PARK a DUST slot (block XIII). Parking always works —
-    /// nothing is lost, the column keeps its bytes and becomes a plain
-    /// IT column again — so only arming can refuse, and it refuses for
+    /// nothing is lost, the column keeps its bytes and is silent
+    /// (`notSamples`) — so only arming can refuse, and it refuses for
     /// exactly one reason: the IT side is already using channel 48+.
     pub fn setDust(self: *Rig, slot: usize, on: bool) Error!void {
         if (slot >= MAX_DUST) return Error.DustSlotOutOfRange;
@@ -1098,6 +1146,14 @@ test "labels: PCM by channel number, SID by chip:voice" {
     try t.expectEqualStrings("1:3", r.label(54, &b));
     try t.expectEqualStrings("4:1", r.label(61, &b));
     try t.expectEqualStrings("4:3", r.label(63, &b));
+    // a parked chip's column keeps its name, until the samples have it
+    try t.expectEqualStrings("2:1", r.label(55, &b));
+    r = Rig.init();
+    try t.expectEqualStrings("2:1", r.label(55, &b));
+    r.it_channels = 56;
+    try t.expectEqualStrings("CH56", r.label(55, &b));
+    try t.expect(r.locOf(55) == null);
+    try t.expectEqualStrings("2:2", r.label(56, &b));
 }
 
 test "free-form rigs (--sid-channels 4,5,6) still bind, and still collide" {
@@ -1499,4 +1555,79 @@ test "adoptFileChips: a wide IT half is clamped under the SD block's home" {
     const one = r.adoptFileChips(1, .mos8580);
     try t.expectEqual(@as(u8, IT_CAP), one.it_channels);
     try one.validate(); // ... and the result is never an invalid rig
+}
+
+test "XXXV.7: whose column is it - driven, shown, hidden below CH41, hidden from CH41 up" {
+    const all = ~@as(u64, 0);
+    const from = struct {
+        fn ch(n: u8) u64 { // CHn to CH64
+            return ~@as(u64, 0) << @intCast(n - 1);
+        }
+    }.ch;
+    // nothing on: the width alone says it. Narrow, a parked slot's home is silent
+    var r = Rig.init();
+    try t.expectEqual(from(41), r.notSamples());
+    try t.expectEqual(from(41), r.silentMask());
+    try t.expectEqual(from(5) & ~from(41), r.hiddenMask()); // ... and CH05-CH40 play on
+    // as wide as its notes: what the grid shows is the samples'
+    for ([_]u8{ 40, 41, 47, 52, 63 }) |w| {
+        r.it_channels = w;
+        try t.expectEqual(from(w + 1), r.notSamples());
+        try t.expectEqual(0, r.hiddenMask());
+    }
+    r.it_channels = 64;
+    try t.expectEqual(0, r.notSamples());
+    try t.expectEqual(0, r.hiddenMask());
+
+    // one on, the others parked: DUSK's home below DUST's cap, SID 2's beside SID 1's
+    r = Rig.init();
+    r.dust[1].on = true;
+    try t.expectEqual(from(41), r.notSamples());
+    try t.expectEqual(from(41) & ~(@as(u64, 1) << 49), r.silentMask());
+    r.it_channels = 44; // legal with DUST on: CH41-CH44 are the samples'
+    try t.expectEqual(from(45), r.notSamples());
+
+    // a chip on CH04-CH06 is no home: driven while it is on, samples when it is off
+    r = Rig.init();
+    r.it_channels = 3;
+    r.chips[0] = .{ .model = .mos8580, .chans = .{ 3, 4, 5 } };
+    try t.expectEqual(from(41) | 0b111000, r.notSamples());
+    try t.expectEqual(from(41), r.silentMask());
+    r.chips[0].model = null;
+    try t.expectEqual(from(41), r.notSamples());
+    try t.expect(r.hiddenMask() & 0b111000 == 0b111000);
+
+    // a co-play: CH52 is the last column its grid has, so a full one is all 64
+    r = Rig.init();
+    r.it_channels = 64;
+    r = r.adoptFileChips(2, .mos8580);
+    try t.expectEqual(@as(u8, IT_CAP), r.it_channels);
+    try t.expectEqual(0, r.notSamples());
+    try r.setItChannels(51);
+    try t.expectEqual(from(52), r.silentMask());
+    // ... and a duet's SIDs switched off, a module put beside it: silent still
+    r = Rig.init().adoptFileChips(1, .mos8580);
+    try t.expectEqual(from(41), r.silentMask());
+
+    // every rig there is: the four answers share no column and leave none out,
+    // and what the grid draws is never silent
+    var prng = std.Random.DefaultPrng.init(0x357);
+    const rnd = prng.random();
+    for (0..20000) |_| {
+        r = Rig.init();
+        for (&r.chips) |*c| if (rnd.boolean()) {
+            c.model = .mos6581;
+        };
+        for (&r.dust) |*d| d.on = rnd.int(u2) == 0;
+        for (&r.dusk) |*d| d.on = rnd.int(u3) == 0;
+        if (rnd.int(u3) == 0) r = r.adoptFileChips(1 + rnd.uintLessThan(usize, 4), .mos8580);
+        try r.setItChannels(1 + rnd.uintLessThan(u8, @intCast(r.itCap())));
+        var shown: u64 = 0;
+        for (0..r.colCount()) |col| shown |= @as(u64, 1) << @intCast(r.colChan(col).?);
+        try t.expectEqual(0, shown & (r.silentMask() | r.hiddenMask()));
+        try t.expectEqual(all, r.drivenMask() | r.silentMask() | ~r.notSamples());
+        try t.expectEqual(0, r.silentMask() & ~from(41));
+        try t.expectEqual(0, r.hiddenMask() & r.notSamples());
+        if (r.it_channels < r.itCap()) try t.expectEqual(all, shown | r.silentMask() | r.hiddenMask());
+    }
 }

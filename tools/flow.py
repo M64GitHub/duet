@@ -18,6 +18,7 @@ import os
 import random
 import re
 import shutil
+import struct
 import sys
 import tempfile
 import time
@@ -371,6 +372,68 @@ def loop(home):
     if "pattern 1 " not in open(s.log).read().splitlines()[-1]:
         raise Fail("it left the pattern it loops")
     return "the loop stays in its pattern, 40 rows and 10"
+
+
+def parked_song(home):
+    """A beat on CH01, SID 1 and DUST1 on. What stands in their columns and in
+    the parked DUSK5's is a break, a speed and a jump to Impulse Tracker."""
+    raw = bytearray(open(os.path.join(COR, "hybrid/hybrid-demo.it"), "rb").read())
+    no, ni, ns, _ = struct.unpack_from("<4H", raw, 0x20)
+    raw[0xC0 : 0xC0 + no] = bytes([0] + [255] * (no - 1))
+    cells = {(r, 1): (60, 1, 0, 0) for r in range(0, 64, 4)}
+    cells |= {(5, 53): (0, 0, 3, 0x30), (7, 54): (0, 0, 1, 0x20), (9, 49): (0, 0, 3, 0x30), (11, 45): (60, 1, 2, 0)}
+    data = b""
+    for row in range(64):
+        for (r, ch), (note, ins, fx, val) in sorted(cells.items()):
+            if r == row:
+                data += bytes([128 | ch, 11, note, ins, fx, val] if note else [128 | ch, 8, fx, val])
+        data += b"\0"
+    struct.pack_into("<I", raw, 0xC0 + no + 4 * ni + 4 * ns, len(raw))
+    raw += struct.pack("<2H4x", len(data), 64) + data
+    os.makedirs(home, exist_ok=True)
+    with open(os.path.join(home, "parked.it"), "wb") as f:
+        f.write(raw)
+    with open(os.path.join(home, "parked.zon"), "w") as f:
+        f.write(""".{ .version = 18, .name = "parked", .it = "parked.it", .it_channels = 4,
+ .sids = .{ .{ .model = "8580", .channels = .{ 53, 54, 55 } } },
+ .dust = .{ .slots = .{ .{ .slot = 1, .patch = 1 } }, .patches = .{ .{ .idx = 1, .name = "A" } } } }""")
+    return os.path.join(home, "parked.zon")
+
+
+@case()
+def parked(home):
+    """XXXV.7: SID 1 off, DUST1 off, both: the rows come as with them on. (A
+    switch takes the graph down and the song stops; F5 starts it.) Then IT
+    CHANNELS under the playing song: no stop, the rows go on."""
+    s = Live(home, parked_song(os.path.join(home, "song"))).play()
+
+    def around():
+        """From the top over all four cells."""
+        s.d.keys("f5").pump(0.2)
+        a = s.pos()
+        s.d.pump(1.8)
+        s.went_on(a, s.pos())
+
+    around()  # both on; DUSK5's jump is parked already
+    sid, dust = "off > 8580 > 6581 > off (ENTER", "DUST1:"
+    # both rings are off > 8580 > 6581 > off: the SID is an 8580, DUST1 a 6581
+    for name, hint, off in ("SID 1", sid, "sleft"), ("DUST1", dust, "sright"):
+        s.field(hint).keys(off).see(rf"{name} OFF - its columns? (is|are) parked, not deleted")
+        around()
+        s.d.keys("sright").see(rf"{name} ON")
+    s.field(sid).keys("sleft").see("SID 1 OFF")
+    s.field(dust).keys("sleft").see("DUST1 OFF")  # it came back an 8580
+    around()  # nothing on at all
+    s.keys("f2")
+    log, was = s.said(), s.pos()
+    s.d.keys("adown").see("IT CHANNELS 3 - CH04 parked, all empty")
+    s.d.keys("aup aup").see("IT CHANNELS 5")
+    s.went_on(was, s.pos())
+    now = s.said()
+    if now[1:] != log[1:]:
+        raise Fail(f"IT CHANNELS: {now[1] - log[1]} device cycles, {now[2] - log[2]} silent frames")
+    s.field("SPEED:").keys("right right").see("4 parked channels above it: silent", None)
+    return "SID 1, DUST1 and both off: the rows as with them; IT CHANNELS without a stop"
 
 
 @case()

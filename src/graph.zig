@@ -615,6 +615,9 @@ pub const Engine = struct {
     /// TIGHT (XXXV.3b): the rig's `timing` as the render thread reads it,
     /// once a tick for the SD columns, at a start for a co-play's tune.
     tight: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    /// THE COLUMNS THAT HOLD NO SAMPLES (XXXV.7, `Rig.notSamples`), as the
+    /// player reads them, once a row.
+    no_samples: atomic64.Value(u64) = atomic64.Value(u64).init(0),
     /// DUST (XIII) — allocated on FIRST ARM and kept for the Engine's
     /// life (a megabyte of chip state is not worth rebuilding for a
     /// file open); re-armed at every build. BORN UNARMED = born
@@ -756,6 +759,7 @@ pub const Engine = struct {
         const sw_rig = &self.sw_rig;
         const sid = &self.sid;
         self.tight.store(rig.timing == .tight, .monotonic);
+        self.no_samples.store(rig.notSamples(), .monotonic);
 
         if (song.module) |m| {
             const p = try a.create(pl.Player);
@@ -778,6 +782,7 @@ pub const Engine = struct {
             p.markers = &song.markers;
             p.n_markers = &song.n_markers;
             p.tight = &self.tight;
+            p.no_samples = &self.no_samples;
         }
         // THE JAM READS THE LIVE ARRAYS, both of them (s44): the loose pool
         // (S##) and the module's own bank (W##), in the rack's order. They
@@ -1581,7 +1586,8 @@ pub const Engine = struct {
     /// XV THE LIVE KNOBS' engine half (main.zig's `publishRigModels` +
     /// the pan stores, moved): every chip's model and pan, DUST's slot
     /// models (the SLOT's chip, m64's s109 ruling) and TIGHT — atomic bytes
-    /// the render thread applies at its next span head. No device stop,
+    /// the render thread applies at its next span head — and IT CHANNELS,
+    /// which counts from the next row (XXXV.7). No device stop,
     /// no handshake, heard mid-note. STRICTLY for a rig whose LIVE set
     /// did not change: which chips and slots exist is `rebuild`'s.
     pub fn publishRig(self: *Engine, r: *const sidrig.Rig) void {
@@ -1593,6 +1599,7 @@ pub const Engine = struct {
             d.setModelAt(i, ds.model);
         };
         self.tight.store(r.timing == .tight, .monotonic);
+        self.no_samples.store(r.notSamples(), .monotonic);
     }
 
     /// THE RACK-SILENCE HANDSHAKE's engine half (XV, `hushedResample`):

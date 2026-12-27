@@ -1007,31 +1007,28 @@ fn synthOn(s: *const Song, dusk: bool, slot: usize) bool {
 }
 
 /// WHOSE NUMBER IS IT? The channels where the ins byte of a cell names a slot
-/// of this list. The PCM columns end where the rig says; past them stand the
-/// synths' columns and the chips', the parked ones' too, which keep their notes
-/// for the day they are switched on again.
+/// of this list. The rig says which columns hold samples (`Rig.notSamples`, the
+/// player's own answer); the others are the synths' and the chips', the parked
+/// ones' too, which keep their notes for the day they are switched on again.
 fn columnsOf(s: *const Song, kind: Kind) u64 {
     const m = s.module orelse return 0;
-    const cap = s.rig.itCap();
+    const others = s.rig.notSamples();
     var sid: u64 = 0;
     for (s.rig.chips) |c| for (c.chans) |ch| {
-        if (ch < itf.MAX_CHANNELS and (c.model != null or ch >= cap)) sid |= chans(ch, 1);
+        if (ch < itf.MAX_CHANNELS) sid |= chans(ch, 1);
     };
+    sid &= others;
     return switch (kind) {
-        .sample, .instrument => if (m.flags.instruments == (kind == .instrument)) chansBelow(cap) & ~sid else 0,
+        .sample, .instrument => if (m.flags.instruments == (kind == .instrument)) ~others else 0,
         .swi => sid,
-        .dust => if (sidrig.DUST_BASE >= cap) chans(sidrig.DUST_BASE, sidrig.MAX_DUST) & ~sid else 0,
-        .dusk => if (sidrig.DUSK_BASE >= cap) chans(sidrig.DUSK_BASE, sidrig.MAX_DUSK) & ~sid else 0,
+        .dust => chans(sidrig.DUST_BASE, sidrig.MAX_DUST) & others & ~sid,
+        .dusk => chans(sidrig.DUSK_BASE, sidrig.MAX_DUSK) & others & ~sid,
         .swm_inst => 0, // the module's own phrases: `clearRowsOf`
     };
 }
 
 fn chans(from: usize, n: usize) u64 {
     return ((@as(u64, 1) << @intCast(n)) - 1) << @intCast(from);
-}
-
-fn chansBelow(n: usize) u64 {
-    return if (n >= 64) std.math.maxInt(u64) else chans(0, n);
 }
 
 /// Every cell on these channels that names `gone`, emptied, a record for each
@@ -1852,7 +1849,7 @@ test "s185c: CLEAR + NOTES takes the notes of its own list, on every column of i
     const dust = sidrig.DUST_BASE;
     const dusk = sidrig.DUSK_BASE;
     const sid = [2]usize{ sidrig.homeChans(0)[0], sidrig.homeChans(1)[0] };
-    const Case = struct { chips: usize, dust: bool, dusk: bool, kind: Kind, ins_mode: bool = false, takes: []const usize };
+    const Case = struct { chips: usize, dust: bool, dusk: bool, kind: Kind, ins_mode: bool = false, wide: u8 = 4, takes: []const usize };
     for ([_]Case{
         // everything on: each list has columns of its own
         .{ .chips = 2, .dust = true, .dusk = true, .kind = .sample, .takes = &.{0} },
@@ -1862,10 +1859,21 @@ test "s185c: CLEAR + NOTES takes the notes of its own list, on every column of i
         .{ .chips = 2, .dust = true, .dusk = true, .kind = .dusk, .takes = &.{dusk} },
         // SID 2 parked: its column keeps its notes, and they are S## notes still
         .{ .chips = 1, .dust = false, .dusk = false, .kind = .swi, .takes = &.{ sid[0], sid[1] } },
-        // no synth on: 41 and 49 are sample channels like any other
-        .{ .chips = 1, .dust = false, .dusk = false, .kind = .sample, .takes = &.{ 0, dust, dusk } },
+        // no synth on: 41 and 49 are sample channels like any other, where the
+        // grid shows them
+        .{ .chips = 1, .dust = false, .dusk = false, .kind = .sample, .wide = 52, .takes = &.{ 0, dust, dusk } },
+        .{ .chips = 1, .dust = false, .dusk = false, .kind = .sample, .wide = 48, .takes = &.{ 0, dusk } },
         // ... and with no chip on, all 64 are
-        .{ .chips = 0, .dust = false, .dusk = false, .kind = .sample, .takes = &.{ 0, dust, dusk, sid[0], sid[1] } },
+        .{ .chips = 0, .dust = false, .dusk = false, .kind = .sample, .wide = 64, .takes = &.{ 0, dust, dusk, sid[0], sid[1] } },
+        // XXXV.7: everything parked. The columns are the slots' own still, and a
+        // P## or an I## that goes takes nothing out of them
+        .{ .chips = 1, .dust = false, .dusk = false, .kind = .sample, .takes = &.{0} },
+        .{ .chips = 0, .dust = false, .dusk = false, .kind = .sample, .takes = &.{0} },
+        .{ .chips = 0, .dust = false, .dusk = false, .kind = .instrument, .ins_mode = true, .takes = &.{0} },
+        .{ .chips = 0, .dust = false, .dusk = false, .kind = .swi, .takes = &.{ sid[0], sid[1] } },
+        .{ .chips = 0, .dust = false, .dusk = false, .kind = .dust, .takes = &.{dust} },
+        .{ .chips = 0, .dust = false, .dusk = false, .kind = .dusk, .takes = &.{dusk} },
+        .{ .chips = 0, .dust = true, .dusk = false, .kind = .dusk, .takes = &.{dusk} },
         // the list that is not in use names nothing
         .{ .chips = 0, .dust = false, .dusk = false, .kind = .instrument, .takes = &.{} },
         .{ .chips = 0, .dust = false, .dusk = false, .kind = .sample, .ins_mode = true, .takes = &.{} },
@@ -1877,6 +1885,7 @@ test "s185c: CLEAR + NOTES takes the notes of its own list, on every column of i
         }
         rig.dust[0].on = c.dust;
         rig.dusk[0].on = c.dusk;
+        rig.it_channels = c.wide;
         s.setRig(rig);
         m.flags.instruments = c.ins_mode;
         const all = [_]usize{ 0, dust, dusk, sid[0], sid[1] };
@@ -1887,6 +1896,36 @@ test "s185c: CLEAR + NOTES takes the notes of its own list, on every column of i
             try t.expectEqual(@as(u8, if (gone) 0 else 5), m.patterns[0].cells[ch].ins);
         }
     }
+}
+
+test "XXXV.7: MOVE TO with every slot off: the parked cells are the old bytes, and back is the same song" {
+    const s = try Song.create(t.allocator);
+    defer s.destroy();
+    s.module = try itf.Module.createSeeded(t.allocator, "x");
+    const m = s.module.?;
+    var store = Store.init(t.allocator);
+    defer store.deinit();
+    for ([_]bool{ false, true }) |ins_mode| for ([_]u8{ 4, 40, 44, 64 }) |wide| {
+        const pcm: Kind = if (ins_mode) .instrument else .sample;
+        m.flags.instruments = ins_mode;
+        var rig = sidrig.Rig.init();
+        rig.it_channels = wide;
+        s.setRig(rig);
+        for (0..itf.MAX_CHANNELS) |ch| m.patterns[0].cells[ch] = .{ .note = 60, .ins = 2, .fx = 3, .fxparam = 0x20 };
+        const was = try t.allocator.dupe(itf.Cell, m.patterns[0].cells);
+        defer t.allocator.free(was);
+        // the grid's columns, and those below CH41 it hides, are the samples'
+        const mine: usize = @max(wide, 40);
+        try t.expectEqual(mine, notesOf(s, pcm, 1).n);
+        try moveSlot(t.allocator, s, &store, pcm, 1, 4, true, 1);
+        for (was, m.patterns[0].cells, 0..) |a, b, i| {
+            var want = a;
+            if (i < mine) want.ins = 5;
+            try t.expectEqual(want, b);
+        }
+        try moveSlot(t.allocator, s, &store, pcm, 4, 1, true, 2);
+        for (was, m.patterns[0].cells) |a, b| try t.expectEqual(a, b);
+    };
 }
 
 /// A song where every list has something, and every kind of column says every
