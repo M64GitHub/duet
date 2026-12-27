@@ -2519,7 +2519,9 @@ pub fn command(ed: *Editor, p: *const Patch, out: *Patch, cmd: Cmd) Action {
     if (ed.face == .fm) {
         // the three clearing verbs put the cell back: an amount to 0
         // (OFF), an operator field to `FmOp{}`'s own. ENTER inserts
-        // nothing here — there are no rows to make.
+        // nothing here — there are no rows to make — and turns a switch.
+        if (cmd == .insert_below and fmSpec(p, fmAt(p, ed.fm_row, ed.fm_col)).kind == .flag)
+            return nudge(ed, p, out, 1, false);
         if (cmd != .clear and cmd != .delete and cmd != .backspace) return .pass;
         const c = fmAt(p, ed.fm_row, ed.fm_col);
         fmStore(out, c, fmClearValue(c) orelse return .pass);
@@ -2546,6 +2548,8 @@ pub fn command(ed: *Editor, p: *const Patch, out: *Patch, cmd: Cmd) Action {
     }
     if (ed.face == .voice) {
         const s = slotOf(ed.cur);
+        // ENTER turns a switch: ON, LP, BP, HP (XXXV.4)
+        if (cmd == .insert_below and s.kind == .flag) return nudge(ed, p, out, 1, false);
         if (cmd == .backspace and s.kind == .text) {
             if (ed.name_len == 0) return .pass;
             ed.name_len -= 1;
@@ -3244,6 +3248,28 @@ test "dustedit: typing on the append row births the step" {
     _ = key(&ed, &p, &out, '.');
     p = out;
     try t.expect(p.wave[0].hold);
+}
+
+test "XXXV.4: ENTER turns a switch on the VOICE and FM faces, and makes no rows there" {
+    const p = dust.defaultPatch();
+    var ed = Editor{};
+    var out: Patch = undefined;
+    var turned: usize = 0;
+    for (&FIELDS, 0..) |*s, i| {
+        ed.cur = i;
+        const act = command(&ed, &p, &out, .insert_below);
+        if (s.kind != .flag) {
+            try t.expectEqual(Action.pass, act);
+            continue;
+        }
+        turned += 1;
+        try t.expectEqual(Action{ .write = .{ .field = s.f } }, act);
+        try t.expectEqual(1 - value(&p, s.f), value(&out, s.f));
+        const on = out;
+        _ = command(&ed, &on, &out, .insert_below); // ... and back
+        try t.expectEqual(value(&p, s.f), value(&out, s.f));
+    }
+    try t.expectEqual(@as(usize, 6), turned); // ON 1-3, LP BP HP
 }
 
 test "dustedit: one sentence for every table - ENTER below, SH+BKSP above" {

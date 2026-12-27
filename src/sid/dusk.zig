@@ -2399,6 +2399,39 @@ pub const Slot = struct {
         }
     }
 
+    // ---- an edit under a playing song (XXXV.4), while nobody renders
+
+    /// Every note on this K## ends as `^^^` ends it: its frames are replaced.
+    pub fn cutPatch(self: *Slot, idx: u8) void {
+        for (&self.pool) |*i| {
+            if (!i.live() or i.patch_idx != idx) continue;
+            i.gate = false;
+            i.env.stage = .release;
+            i.env.fast = true;
+            i.env.wait = 0;
+        }
+    }
+
+    pub fn readsFrames(self: *const Slot, frames: []const f32) bool {
+        for (&self.pool) |*i| if (i.live() and i.set.data.ptr == frames.ptr) return true;
+        return false;
+    }
+
+    /// Dead at once: this memory goes now.
+    pub fn dropFrames(self: *Slot, frames: []const f32) void {
+        for (&self.pool) |*i| if (i.set.data.ptr == frames.ptr) {
+            i.* = .{};
+        };
+    }
+
+    /// Two K## changed places. `cells` = in the patterns, too.
+    pub fn renumber(self: *Slot, a: u8, b: u8, cells: bool) void {
+        self.patch_idx = rig.renumbered(self.patch_idx, a, b);
+        self.patch_pub.store(self.patch_idx, .monotonic);
+        for (&self.pool) |*i| i.patch_idx = rig.renumbered(i.patch_idx, a, b);
+        if (cells) self.del_cell.ins = rig.renumbered(self.del_cell.ins, a + 1, b + 1);
+    }
+
     /// The instance's OWN patch (a tail can ride another K## than the
     /// slot points at) — null means "left alone": no sound, no edit.
     fn instPatch(self: *const Slot, i: *const Inst) ?*const Patch {

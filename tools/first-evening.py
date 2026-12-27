@@ -312,7 +312,7 @@ def pick_ends_with_the_song(home):
     to_list(s, "D").keys("home down down f2 cf4")
     os.write(s.d.fd, b"agogo")
     s.d.pump(0.2)
-    s.keys("enter", r"OPENED agogo").keys("f2 + aright aright").foot("D03")
+    s.keys("enter", r"OPENED agogo").keys("f2").foot("D03")  # still in DUST 1's column (XXXV.4)
     return "an opened song starts with none, a loaded sound changes none"
 
 

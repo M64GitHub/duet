@@ -1395,7 +1395,6 @@ def first_save(home):
     up(d, "CLEARED 1 - the next save is")
     finds(d.keys("^z"), r"\[ DEL: CLEAR ALL \]")
     gone(d.keys("enter"), "SAVE REPORT")
-    d.keys("c= ")  # CLEAR ALL leaves the page on pattern 00
     notes()
     return "ENTER ENTER ENTER keeps the notes, DEL DEL clears them, ^Z"
 

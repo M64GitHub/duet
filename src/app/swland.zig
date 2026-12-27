@@ -11,7 +11,7 @@
 //!    every undo record — and touch nothing in the song, so a failure
 //!    here costs nothing. That is what makes a landing ALL OR NOTHING.
 //! 2. `commit` stores it and CANNOT fail. It runs inside the
-//!    device-stopped cycle; the caller owns that cycle.
+//!    caller's `Edit` (main.zig), while nobody renders.
 //! 3. `record` pushes it as ONE GESTURE: the chord table's part first, then
 //!    a slot each, every one in its own line (XXXIV.2d3). Undo walks a
 //!    gesture backwards, so the instruments leave before the chords they
@@ -176,7 +176,7 @@ pub const Landing = struct {
         return true;
     }
 
-    /// The whole of it, into the song. Graph torn down, device stopped.
+    /// The whole of it, into the song, while nobody renders.
     pub fn commit(self: *Landing, s: *Song) void {
         if (self.chords) |*c| _ = setChords(s, c.now.bytes()); // `putChords` asked already
         for (self.slots.items) |*sl| {

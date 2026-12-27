@@ -17,6 +17,7 @@ const duet = @import("duet"); // THE LIBRARY (XXI.c) — every engine name comes
 const c = @cImport(@cInclude("ma_shim.h"));
 const graph = duet.graph;
 pub const load_mod = @import("load.zig");
+const gatem = @import("gate.zig"); // XXXV.4 THE GATE: an edit under a playing song
 
 /// THE CPU METER (s64): the callback times itself and publishes the
 /// ratio; the UI thread reads it once a frame. See load.zig for why this
@@ -55,6 +56,27 @@ pub var state: State = .{};
 /// a tool drives. Set before the device starts.
 pub var silent = false;
 
+/// THE GATE (XXXV.4): the callback stays out of the Engine while a slot is
+/// written, and the device stays open. `hold` and `letGo` are the UI's half.
+pub var gate: gatem.Gate = .{};
+/// ... for a test (tools/flow.py): `DUET_GATE_DEAD` and nobody ever answers.
+var gate_dead = false;
+
+/// UI thread: no callback is in the Engine from here until `letGo`. False = the
+/// callback did not answer, and only a stopped device makes sure of it.
+///
+/// Two buffers are the usual wait. A device that STALLS is not a dead one: with
+/// an overloaded coreaudiod no callback came for up to 1.7 s, and giving up on
+/// it would send the song back to its start.
+pub fn hold() bool {
+    if (!running()) return true;
+    return gate.shut(2000);
+}
+
+pub fn letGo() void {
+    gate.open();
+}
+
 export fn sm_audio_callback(out: [*]f32, frame_count: u32, channels: u32) void {
     // the stopwatch starts before the first sample and stops after the
     // last: everything this callback costs is playback's cost, mix
@@ -64,9 +86,14 @@ export fn sm_audio_callback(out: [*]f32, frame_count: u32, channels: u32) void {
     _ = state.frames.fetchAdd(frame_count, .monotonic);
 
     const n: usize = @as(usize, frame_count) * channels;
+    const at = gate.enter();
+    defer if (!gate_dead) gate.leave(at); // last of all: from here on nobody is in there
     if (channels == 2) {
-        if (active_engine) |e| {
+        if (at == .shut) {
+            gate.quiet(out[0..n]);
+        } else if (active_engine) |e| {
             e.render(out[0..n]); // zeroes, mixes, taps — the one assembly
+            gate.heard(out[0..n]);
         } else if (active_thunk) |t| {
             @memset(out[0..n], 0);
             t.render(t.ctx, out[0..n]);
@@ -79,6 +106,8 @@ export fn sm_audio_callback(out: [*]f32, frame_count: u32, channels: u32) void {
 
 pub fn start(sample_rate: u32) !void {
     silent = std.process.hasEnvVarConstant("DUET_SILENT");
+    gate_dead = std.process.hasEnvVarConstant("DUET_GATE_DEAD");
+    gate = .{ .silent = .init(gate.silent.load(.monotonic)) }; // a stopped device answers nobody
     state.sample_rate.store(sample_rate, .monotonic);
     if (c.sm_audio_start(sample_rate, 2) != 0) return error.AudioDeviceInit;
     state.sample_rate.store(c.sm_audio_sample_rate(), .monotonic);

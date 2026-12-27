@@ -44,6 +44,7 @@ const std = @import("std");
 const swinst = @import("swinst.zig");
 const swv = @import("swvoice.zig");
 const swmod = @import("swmod.zig");
+const rig = @import("rig.zig");
 
 pub const NOTE_FADE: u8 = 253; // IT ~~~ (== gate off here: no NNA on SID)
 pub const NOTE_CUT: u8 = 254; // IT ^^^ (forced gate off, release table skipped)
@@ -213,6 +214,23 @@ pub const HybridSid = struct {
         const sink = Sink{ .h = self };
         var voice: u8 = 0;
         while (voice < 3) : (voice += 1) sink.vwrite(voice, 4, 0);
+    }
+
+    /// NOBODY RENDERS (XXXV.4): two S## changed places. What sounds goes on
+    /// with its own instrument; with `cells` the patterns were renumbered, so
+    /// the numbers read from them before that are, too.
+    pub fn renumber(self: *HybridSid, a: u8, b: u8, cells: bool) void {
+        if (@max(a, b) >= self.pool.len) return;
+        self.chip.repoint(&self.pool[a], &self.pool[b]);
+        if (!cells) return;
+        for (&self.cur_ins) |*n| n.* = rig.renumbered(n.*, a + 1, b + 1);
+        for (&self.pend) |*p| {
+            p.ins = rig.renumbered(p.ins, a + 1, b + 1);
+            p.row_cell.ins = rig.renumbered(p.row_cell.ins, a + 1, b + 1);
+        }
+        for (&self.begun) |*m| if (m.*) |*x| {
+            x.cell.ins = rig.renumbered(x.cell.ins, a + 1, b + 1);
+        };
     }
 
     fn instrument(self: *const HybridSid, num: u8) ?*const swinst.SwInstrument {

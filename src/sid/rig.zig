@@ -47,6 +47,13 @@
 
 const std = @import("std");
 
+const swinst = @import("swinst.zig");
+
+/// Two slots change places (XXXV.4), a number and a pointer after it. They stand
+/// in swinst.zig: ultimon builds the five sw*.zig files without this one.
+pub const renumbered = swinst.renumbered;
+pub const repointed = swinst.repointed;
+
 /// SID-Wizard's cap: SIDwizard-4SID ships and saves .swq.
 pub const MAX_SIDS: usize = 4;
 pub const VOICES: usize = 3;

@@ -15,6 +15,8 @@ test {
     _ = @import("ui/vizmath.zig"); // visualizer FFT/ballistics/geometry
     _ = @import("ui/scope.zig"); // XVIII THE SCOPE — trigger, timebase, volts
     _ = @import("ui/oscview.zig"); // XVIII.j THE HELD SCALE — the reader's gain law (s142)
+    _ = @import("gate.zig"); // XXXV.4 THE GATE — an edit under a playing song, a thread that plays the callback
+    _ = @import("flow_tests.zig"); // ... and what an edit does to an Engine that plays
     _ = @import("load.zig"); // THE CPU METER (s64) — the callback's own load
     _ = @import("wavfile.zig"); // XXI.e THE I/O PURGE — the wav writer, uniquePath, the sinks, the file writers
     _ = @import("savefile.zig"); // XXXIV.2d1 A SAVE DESTROYS NOTHING — written beside, swapped at the end; links, permissions, pipes

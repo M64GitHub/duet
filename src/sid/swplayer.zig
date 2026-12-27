@@ -450,6 +450,19 @@ pub const SwPlayer = struct {
         return &self.module.patterns[idx];
     }
 
+    /// NOBODY RENDERS (XXXV.4): two W## changed places, as in `HybridSid`.
+    pub fn renumber(self: *SwPlayer, a: u8, b: u8, cells: bool) void {
+        const bank = self.module.instruments;
+        if (@max(a, b) >= bank.len) return;
+        for (&self.chips) |*c| c.repoint(&bank[a], &bank[b]);
+        self.zp = swinst.repointed(swinst.SwInstrument, self.zp, &bank[a], &bank[b]).?;
+        if (!cells) return;
+        for (&self.tracks) |*tr| {
+            tr.cur_ins = swinst.renumbered(tr.cur_ins, a + 1, b + 1);
+            tr.cur_ifx = swinst.renumbered(tr.cur_ifx, a + 1, b + 1);
+        }
+    }
+
     /// INSPTLO/INSPTHI[num]. Instrument numbers are 1-based, but SLOT 0
     /// IS NOT NULL: the exporter builds the pointer table by accumulating
     /// instrument sizes onto a running base, so entry 0 — "instrument 0

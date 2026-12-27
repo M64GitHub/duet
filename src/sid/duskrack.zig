@@ -92,6 +92,12 @@ pub const DuskRack = struct {
     /// empty S##). The built-in table is generated once per rack.
     sets: [dusk.PATCHES]dusk.FrameSet = @splat(.{}),
     storage: [dusk.PATCHES]?[]f32 = @splat(null),
+    /// ... and what they were built from (XXXV.4): `stale` asks the live bank
+    /// against it.
+    keys: [dusk.PATCHES]Key = @splat(.{}),
+    /// Frames that were replaced while a note was on them: it ends on them,
+    /// and they go with the next replacing or build.
+    retired: [dusk.PATCHES]?[]f32 = @splat(null),
     builtin: []f32 = &.{},
 
     /// Per-slot MUTE, bit per slot — composed by the UI (glance + solo)
@@ -247,48 +253,145 @@ pub const DuskRack = struct {
         };
     }
 
+    /// What a K##'s frames are made of: nothing (an engine this build does not
+    /// know, an absent S##: silence, the face says why), the built-in table, or
+    /// a sample's PCM in frames this long.
+    pub const Key = struct {
+        from: enum { none, builtin, pcm } = .none,
+        flen: u32 = 0,
+        frames: u32 = 0,
+        ch: u8 = 1,
+        pcm: []const i16 = &.{},
+
+        fn of(p: *const dusk.Patch, samples: []const itf.Sample) Key {
+            if (p.engine != dusk.ENGINE_DUSK_V1) return .{}; // LEFT ALONE
+            if (p.sample == 0) return .{ .from = .builtin };
+            const si = @as(usize, p.sample - 1);
+            if (si >= samples.len) return .{};
+            const smp = &samples[si];
+            if (smp.data.len == 0 or smp.length == 0) return .{};
+            const flen = @as(u32, std.math.clamp(p.frame_len, dusk.FRAME_LEN_MIN, dusk.FRAME_LEN_MAX));
+            const frames = smp.length / flen; // floored; the tail is ignored
+            if (frames == 0) return .{};
+            return .{ .from = .pcm, .flen = flen, .frames = frames, .ch = @max(smp.channels, 1), .pcm = smp.data };
+        }
+    };
+
+    /// The frames of one key; the memory they stand in, when it is their own.
+    fn framesOf(self: *DuskRack, k: *const Key, owned: *?[]f32) dusk.FrameSet {
+        owned.* = null;
+        switch (k.from) {
+            .none => return .{},
+            .builtin => return self.builtinSet(),
+            .pcm => {},
+        }
+        // XIV.b: level 0 at the head, the band-limited mips behind it
+        const levels = dusk.mipLevels(k.flen);
+        const buf = self.a.alloc(f32, dusk.mipTotalLen(k.frames, k.flen, levels)) catch return .{};
+        const ch: usize = k.ch;
+        for (buf[0 .. @as(usize, k.frames) * k.flen], 0..) |*v, i| {
+            // mono-ize on the way in: frames are waveforms, not mixes
+            var acc: i32 = 0;
+            for (0..ch) |c| acc += k.pcm[i * ch + c];
+            v.* = @as(f32, @floatFromInt(acc)) / (32768.0 * @as(f32, @floatFromInt(ch)));
+        }
+        dusk.buildMips(buf, k.frames, k.flen, levels);
+        owned.* = buf;
+        return .{ .data = buf, .frame_len = k.flen, .frames = k.frames, .levels = levels };
+    }
+
     /// DEVICE-STOPPED ONLY: rebuild every K##'s frames from the bank
-    /// and the IT sample bank. Called wherever the graph is built or a
-    /// patch's `sample`/`frame_len` changed — the whole address space
-    /// every time (the s58 graph-gate law: a gate may only test facts
-    /// that cannot change without a rebuild, so there is no gate).
+    /// and the IT sample bank. Called wherever the graph is built — the whole
+    /// address space every time (the s58 graph-gate law: a gate may only test
+    /// facts that cannot change without a rebuild, so there is no gate).
     /// Sounding instances hold copies of the OLD descriptors, which is
     /// why every road here also resets the slots.
     pub fn buildSets(self: *DuskRack, bank: *const [dusk.PATCHES]dusk.Patch, samples: []const itf.Sample) void {
         for (0..dusk.PATCHES) |i| {
             if (self.storage[i]) |s| self.a.free(s);
-            self.storage[i] = null;
-            self.sets[i] = .{};
-            const p = &bank[i];
-            if (p.engine != dusk.ENGINE_DUSK_V1) continue; // LEFT ALONE
-            if (p.sample == 0) {
-                self.sets[i] = self.builtinSet();
-                continue;
-            }
-            const si = @as(usize, p.sample - 1);
-            if (si >= samples.len) continue; // an absent S##: silence, the face says why
-            const smp = &samples[si];
-            if (smp.data.len == 0 or smp.length == 0) continue;
-            const flen = @as(u32, std.math.clamp(p.frame_len, dusk.FRAME_LEN_MIN, dusk.FRAME_LEN_MAX));
-            const frames = smp.length / flen; // floored; the tail is ignored
-            if (frames == 0) continue;
-            // XIV.b: level 0 at the head, the band-limited mips behind it
-            const levels = dusk.mipLevels(flen);
-            const total = dusk.mipTotalLen(frames, flen, levels);
-            const buf = self.a.alloc(f32, total) catch continue;
-            const ch = @max(@as(usize, smp.channels), 1);
-            for (buf[0 .. @as(usize, frames) * flen], 0..) |*v, k| {
-                // mono-ize on the way in: frames are waveforms, not mixes
-                var acc: i32 = 0;
-                for (0..ch) |c| acc += smp.data[k * ch + c];
-                v.* = @as(f32, @floatFromInt(acc)) / (32768.0 * @as(f32, @floatFromInt(ch)));
-            }
-            dusk.buildMips(buf, frames, flen, levels);
-            self.storage[i] = buf;
-            self.sets[i] = .{ .data = buf, .frame_len = flen, .frames = frames, .levels = levels };
+            if (self.retired[i]) |s| self.a.free(s);
+            self.retired[i] = null;
+            self.keys[i] = Key.of(&bank[i], samples);
+            self.sets[i] = self.framesOf(&self.keys[i], &self.storage[i]);
         }
         // the old descriptors may be freed: no instance survives a rebuild
         for (&self.slots) |*s| s.silence();
+    }
+
+    // ------------------------------- the frames under a playing song (XXXV.4)
+    //
+    // `stale` asks which K## have others now, `make` builds them BESIDE the
+    // render (a long sample takes milliseconds), `take` puts them in while
+    // nobody renders, which is a handful of words. The bank and the samples are
+    // the UI thread's own, so reading them in `make` races with nobody.
+
+    /// The K## whose frames are not the ones the bank asks for, a bit each.
+    pub fn stale(self: *const DuskRack, bank: *const [dusk.PATCHES]dusk.Patch, samples: []const itf.Sample) u32 {
+        var out: u32 = 0;
+        for (bank, &self.keys, 0..) |*p, *k, i| {
+            if (!std.meta.eql(k.*, Key.of(p, samples))) out |= @as(u32, 1) << @intCast(i);
+        }
+        return out;
+    }
+
+    pub const Made = struct {
+        which: u32 = 0,
+        keys: [dusk.PATCHES]Key = undefined,
+        sets: [dusk.PATCHES]dusk.FrameSet = undefined,
+        storage: [dusk.PATCHES]?[]f32 = undefined,
+
+        /// Not taken after all.
+        pub fn deinit(self: *Made, a: std.mem.Allocator) void {
+            for (0..dusk.PATCHES) |i| if (self.which >> @intCast(i) & 1 != 0) {
+                if (self.storage[i]) |s| a.free(s);
+            };
+            self.which = 0;
+        }
+    };
+
+    pub fn make(self: *DuskRack, out: *Made, which: u32, bank: *const [dusk.PATCHES]dusk.Patch, samples: []const itf.Sample) void {
+        out.which = which;
+        for (0..dusk.PATCHES) |i| if (which >> @intCast(i) & 1 != 0) {
+            out.keys[i] = Key.of(&bank[i], samples);
+            out.sets[i] = self.framesOf(&out.keys[i], &out.storage[i]);
+        };
+    }
+
+    /// NOBODY RENDERS: they are the K##s' frames from here on. A note that is
+    /// on the old ones ends on them, the way `^^^` ends it.
+    pub fn take(self: *DuskRack, m: *Made) void {
+        for (&self.retired) |*r| if (r.*) |old| {
+            if (self.reads(old)) continue;
+            self.a.free(old);
+            r.* = null;
+        };
+        for (0..dusk.PATCHES) |i| if (m.which >> @intCast(i) & 1 != 0) {
+            for (&self.slots) |*s| s.cutPatch(@intCast(i));
+            if (self.storage[i]) |old| {
+                if (self.retired[i]) |older| { // replaced twice in 6 ms: dead stop
+                    for (&self.slots) |*s| s.dropFrames(older);
+                    self.a.free(older);
+                }
+                self.retired[i] = old;
+            }
+            self.storage[i] = m.storage[i];
+            self.sets[i] = m.sets[i];
+            self.keys[i] = m.keys[i];
+        };
+        m.which = 0;
+    }
+
+    fn reads(self: *const DuskRack, frames: []const f32) bool {
+        for (&self.slots) |*s| if (s.readsFrames(frames)) return true;
+        return false;
+    }
+
+    /// NOBODY RENDERS: two K## changed places, and every note goes with its own.
+    pub fn renumber(self: *DuskRack, a: u8, b: u8, cells: bool) void {
+        std.mem.swap(Key, &self.keys[a], &self.keys[b]);
+        std.mem.swap(dusk.FrameSet, &self.sets[a], &self.sets[b]);
+        std.mem.swap(?[]f32, &self.storage[a], &self.storage[b]);
+        for (&self.slots) |*s| s.renumber(a, b, cells);
     }
 
     /// UI thread, device stopped: wire a slot to the LIVE bank and the
@@ -331,6 +434,10 @@ pub const DuskRack = struct {
     pub fn deinit(self: *DuskRack) void {
         for (0..MAX) |s| self.park(s);
         for (&self.storage) |*st| {
+            if (st.*) |s| self.a.free(s);
+            st.* = null;
+        }
+        for (&self.retired) |*st| {
             if (st.*) |s| self.a.free(s);
             st.* = null;
         }

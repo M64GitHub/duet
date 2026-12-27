@@ -647,6 +647,12 @@ pub const SwChip = struct {
 
     pub const NO_CONTROLLER: u8 = 0x0F;
 
+    /// NOBODY RENDERS (XXXV.4): two slots changed places, and a voice goes on
+    /// reading the instrument it reads.
+    pub fn repoint(self: *SwChip, a: *const ins.SwInstrument, b: *const ins.SwInstrument) void {
+        for (&self.voices) |*v| v.inst = ins.repointed(ins.SwInstrument, v.inst, a, b);
+    }
+
     /// inst[i] as the player reads it, `i` a full byte.
     pub inline fn read(self: *const SwChip, inst: *const ins.SwInstrument, i: u8) u8 {
         if (i <= inst.size) return inst.byte(i);

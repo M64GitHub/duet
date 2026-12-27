@@ -2212,6 +2212,13 @@ pub const Slot = struct {
         self.patch_pub.store(idx, .monotonic);
     }
 
+    /// NOBODY RENDERS (XXXV.4): two D## changed places, and the note this slot
+    /// is on goes with its own. `cells` = in the patterns, too.
+    pub fn renumber(self: *Slot, a: u8, b: u8, cells: bool) void {
+        self.selectPatch(rig.renumbered(self.patch_idx, a, b));
+        if (cells) self.del_cell.ins = rig.renumbered(self.del_cell.ins, a + 1, b + 1);
+    }
+
     /// The write funnel. Everything DUST puts on the chip goes through
     /// here: one shadow compare, one attribution, one call.
     fn put(self: *Slot, reg: u8, val: u8, src: Src) void {

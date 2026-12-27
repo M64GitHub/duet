@@ -90,6 +90,9 @@ pub const JAM_RAW_SAMPLE: u8 = 0x80; // ins flag: play sample ins&0x7F directly
 /// is not loaded. Unreachable as real numbers: IT caps samples at 99.
 pub const JAM_PREVIEW_BASE: u8 = 0x7E;
 pub const N_PREVIEW: usize = 2;
+
+/// How many replaced samples may be ending at once (`Player.replaced`).
+const N_PARTED: usize = 8;
 const JAM_HOST: u8 = 254; // host_chan marker for jam voices
 
 // ---------------------------------------------------------------- voice
@@ -782,6 +785,9 @@ pub const Player = struct {
     /// ("what pressing 'z' would play"); the bounce sets it, because
     /// its buffer is a finished mix.
     preview_unity: [N_PREVIEW]bool = @splat(false),
+    /// What stood in a P## when another sound came into it, for the
+    /// milliseconds its notes need to end (`replaced`).
+    parted: [N_PARTED]itf.Sample = @splat(.{}),
     preview_busy: std.atomic.Value(u8) = std.atomic.Value(u8).init(0),
     /// I.2e randomness (RV/RP swings): xorshift32 with a FIXED seed,
     /// audio-thread only, reset by restart() (via init's defaults) — so
@@ -1266,6 +1272,9 @@ pub const Player = struct {
         const auto = self.auto;
         const probe = self.probe; // XXI.a: the Engine's pointer joins the list
         const ring = self.events; // XXI.d: the ring and the markers too
+        // ... and the clock its stamps are in (XXXV.4): a request is taken
+        // inside a render, after the Engine set it for this span
+        const clock_base = self.clock_base;
         const markers = self.markers;
         const n_markers = self.n_markers;
         const visited = self.visited;
@@ -1327,6 +1336,7 @@ pub const Player = struct {
         self.fx = fx;
         self.probe = probe;
         self.events = ring;
+        self.clock_base = clock_base;
         self.markers = markers;
         self.n_markers = n_markers;
         // A fresh transport is a fresh performance (M33): the grid's
@@ -1486,6 +1496,70 @@ pub const Player = struct {
                     if (s.flags.loop) v.fading = true;
                 }
             }
+        }
+    }
+
+    // ---- an edit under a playing song (XXXV.4), while nobody renders
+
+    /// Another sound came into the slot `smp`, and `was` stood there: what
+    /// rings on it ENDS SOFT, as every ended note does (`endVoice`). The tail
+    /// plays the old PCM, which stays in the module's memory, so it reads a
+    /// copy of the slot as it was.
+    pub fn replaced(self: *Player, smp: *const itf.Sample, was: *const itf.Sample) void {
+        var old: ?*const itf.Sample = null;
+        for (&self.channels) |*ch| if (ch.v.smp == smp) {
+            self.part(&ch.v, was, &old);
+            ch.v.smp = smp; // it is silent, and the slot is what it was on
+        };
+        for (&self.bg) |*v| if (v.smp == smp) self.part(v, was, &old);
+    }
+
+    fn part(self: *Player, v: *Voice, was: *const itf.Sample, old: *?*const itf.Sample) void {
+        if (!v.active) return;
+        if (old.* == null and v.sounding()) old.* = for (&self.parted) |*p| {
+            if (self.playsOn(p)) continue;
+            p.* = was.*;
+            break p;
+        } else null;
+        // nothing to hear, or eight sounds are ending already: a dead stop
+        v.smp = old.* orelse return v.silence();
+        if (!v.ramp_out) self.endVoice(v);
+    }
+
+    fn playsOn(self: *const Player, smp: *const itf.Sample) bool {
+        for (&self.channels) |*ch| if (ch.v.active and ch.v.smp == smp) return true;
+        for (&self.bg) |*v| if (v.active and v.smp == smp) return true;
+        return false;
+    }
+
+    pub const ItSlot = enum { sample, instrument };
+
+    /// Two P## or two I## changed places: what sounds goes on with its own.
+    /// `cells` = the patterns were renumbered, and the numbers read from them
+    /// before that are, too.
+    pub fn renumber(self: *Player, kind: ItSlot, a: u8, b: u8, cells: bool) void {
+        const m = self.mod;
+        const len = if (kind == .sample) m.samples.len else m.instruments.len;
+        if (@max(a, b) >= len) return;
+        const named = cells and m.flags.instruments == (kind == .instrument);
+        const other = self.sid_mask | self.dust_mask | self.dusk_mask;
+        for (&self.channels, 0..) |*ch, i| {
+            self.repoint(&ch.v, kind, a, b);
+            if (!named or other >> @intCast(i) & 1 != 0) continue;
+            ch.pending_smp = rig.renumbered(ch.pending_smp, a + 1, b + 1);
+            ch.cell.ins = rig.renumbered(ch.cell.ins, a + 1, b + 1);
+        }
+        for (&self.bg) |*v| self.repoint(v, kind, a, b);
+    }
+
+    fn repoint(self: *Player, v: *Voice, kind: ItSlot, a: u8, b: u8) void {
+        const m = self.mod;
+        switch (kind) {
+            .sample => v.smp = rig.repointed(itf.Sample, v.smp, &m.samples[a], &m.samples[b]),
+            .instrument => {
+                v.ins = rig.repointed(itf.Instrument, v.ins, &m.instruments[a], &m.instruments[b]);
+                v.ins_idx = rig.renumbered(v.ins_idx, a + 1, b + 1);
+            },
         }
     }
 

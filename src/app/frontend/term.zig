@@ -23,11 +23,22 @@ pub var active = false;
 pub fn panicCleanup() void {
     if (active) {
         active = false;
+        sayDuet(false);
         movy.input.disableKittyKeyboard();
         movy.terminal.endAlternateScreen();
         movy.terminal.endRawMode();
         movy.terminal.cursorOn();
     }
+}
+
+/// THIS WINDOW RUNS A DUET (XXXV.4): the user variable `IS_DUET`, set at the
+/// start and gone at every end. A kitty that binds keys DUET has for itself can
+/// ask for it and hand them on: `map --when-focus-on var:IS_DUET alt+l`. "MQ==" is
+/// "1" in base64; a name without a value takes the variable away. An OSC a
+/// terminal does not know shows nothing.
+fn sayDuet(on: bool) void {
+    const seq: []const u8 = if (on) "\x1b]1337;SetUserVar=IS_DUET=MQ==\x07" else "\x1b]1337;SetUserVar=IS_DUET\x07";
+    _ = std.posix.write(std.posix.STDOUT_FILENO, seq) catch 0;
 }
 
 /// EAT THE QUIT KEY'S OWN RELEASE REPORT before handing the terminal
@@ -104,6 +115,8 @@ pub const TermFrontend = struct {
         errdefer movy.terminal.endAlternateScreen();
         active = true;
         errdefer active = false;
+        sayDuet(true);
+        errdefer sayDuet(false);
 
         // movy's raw mode enables all-motion mouse reporting; we don't want the flood
         _ = std.posix.write(std.posix.STDOUT_FILENO, "\x1b[?1003l\x1b[?1006l\x1b[?1000l") catch 0;
@@ -141,6 +154,7 @@ pub const TermFrontend = struct {
         // the pop FIRST, then drain to the DA reply — still in raw mode,
         // because canonical mode would line-buffer what we are eating
         if (self.kitty) movy.input.disableKittyKeyboard();
+        sayDuet(false);
         drainPendingInput();
         active = false;
         movy.terminal.endAlternateScreen();

@@ -19,8 +19,8 @@
 //! snapshot names is then written to only by steps that stand between.
 //!
 //! Movy-free over a `*Song` and a `*Store`, so the tests below drive the code
-//! the session runs and not a copy of it. The caller owns the device-stopped
-//! cycle (`needsCycle`) and the screen.
+//! the session runs and not a copy of it. The caller owns the gate
+//! (`needsGate`) and the screen.
 
 const std = @import("std");
 const duet = @import("duet"); // THE LIBRARY (XXI.c) — every engine name comes through the module
@@ -200,7 +200,7 @@ pub fn packSlot(gpa: std.mem.Allocator, s: *Song, kind: Kind, at: usize) error{ 
     return d.pack(gpa);
 }
 
-/// ... and back into it, verbatim. Graph torn down. False = it did not fit
+/// ... and back into it, verbatim. Nobody renders. False = it did not fit
 /// there, or no memory for its label.
 fn putSlot(s: *Song, d: *const undo.RackDel) bool {
     switch (d.kind) {
@@ -303,29 +303,42 @@ pub fn owns(scope: undo.Scope) bool {
     };
 }
 
-/// Does the write move something the audio thread walks — a pattern's
-/// pointer, a slot, a sample's PCM? Then the device stops for it. A pattern
-/// that got its first cells kept its length, and that swap is live
-/// (`Module.materializePattern`).
-pub fn needsCycle(scope: undo.Scope, rec: *const undo.Record) bool {
+/// Does the write move something the audio thread walks — a pattern's cells or
+/// its length, a slot, a sample's PCM? Then the callback stays out for it
+/// (main.zig's `Edit`). An IT pattern that keeps its length and only gets its
+/// first cells (`Module.materializePattern`), or becomes a DUPLICATE AS NEW, is
+/// one pointer, and that swap needs no gate.
+pub fn needsGate(rec: *const undo.Record) bool {
     return switch (rec.addr) {
-        .pat_len => rec.before.pat_geo.rows != rec.after.pat_geo.rows,
+        .pat_len, .pat_dup => rec.before.pat_geo.rows != rec.after.pat_geo.rows,
         .rack_del, .rack_set, .rack_paste, .rack_import, .rack_dup, .rack_new, .rack_move, .synth_patch, .pat_clear, .pat_block, .smp_data => true,
-        // XIV: a K##'s sample or frame length moves the frame memory's inputs
-        .du_field => |f| scope == .dusk and f < @typeInfo(duskedit.Field).@"enum".fields.len and
-            duskedit.structural(@enumFromInt(f)),
         else => false,
     };
 }
 
-/// ... or the pattern under a DUPLICATE AS NEW, which goes in and out while
-/// the song plays? No order list names it at that moment, so nothing reads it,
-/// unless the transport STANDS on it (F6 loops it, or its position has just
-/// gone). Then a swap to another LENGTH needs the callback out of the way;
-/// one to the same length is a pointer and safe. The caller asks where the
-/// transport is.
-pub fn needsPause(rec: *const undo.Record) bool {
-    return rec.addr == .pat_dup and rec.before.pat_geo.rows != rec.after.pat_geo.rows;
+/// The two slots of a MOVE TO that is taken back or done again; null = the step
+/// is something else.
+pub fn movedBy(step: undo.Take) ?duet.Engine.Moved {
+    var it = step;
+    var out: ?duet.Engine.Moved = null;
+    var cells = false;
+    while (it.next()) |x| {
+        if (x.scope == .it_pattern or x.scope == .swm_pattern) cells = true;
+        if (out == null and x.rec.addr == .rack_move) out = .{
+            .list = listOf(undo.RackDel.unpack(x.rec.before.blob).?.kind),
+            .a = @intCast(x.rec.addr.rack_move.from),
+            .b = @intCast(x.rec.addr.rack_move.to),
+            .cells = false,
+        };
+    }
+    if (out) |*m| m.cells = cells;
+    return out;
+}
+
+pub fn listOf(kind: undo.RackKind) @FieldType(duet.Engine.Moved, "list") {
+    return switch (kind) {
+        inline else => |k| @field(@FieldType(duet.Engine.Moved, "list"), @tagName(k)),
+    };
 }
 
 /// One side of a record, into the song, through the SAME stores the editors
@@ -651,7 +664,7 @@ pub fn blockRows(s: *Song, store: *Store, p: usize, rows: []const swmod.Row, op:
     return true;
 }
 
-/// A pattern's length. Graph torn down. False = it has it already, or no memory.
+/// A pattern's length. Nobody renders. False = it has it already, or no memory.
 pub fn lengthCells(s: *Song, store: *Store, p: usize, rows: u16, run: u64) bool {
     const m = s.module.?;
     const was = m.patterns[p];
@@ -683,7 +696,7 @@ pub fn lengthRows(s: *Song, store: *Store, p: usize, rows: usize, run: u64) bool
 /// DUPLICATE AS NEW (XXXIV.5d): pattern `from`, all 64 channels and its
 /// length, into the empty pattern `to`, and a position at `at` that plays it.
 /// One gesture: the cells stand before the order list names them, and go back
-/// after it has let go, so the song may play all the while (`needsPause`).
+/// after it has let go, so the song may play all the while (`needsGate`).
 /// The slot gets cells of its own even when the original is empty, like a
 /// first keystroke. False = no memory, or the list is full, and nothing moved.
 pub fn duplicatePattern(s: *Song, store: *Store, from: usize, to: usize, at: usize, run: u64) bool {
@@ -711,7 +724,7 @@ pub fn duplicatePattern(s: *Song, store: *Store, from: usize, to: usize, at: usi
 }
 
 /// CLEAR ALL (VIII.5): every pattern that holds content and that no order list
-/// names, in one gesture. Graph torn down: a cleared IT pattern goes back to
+/// names, in one gesture. Nobody renders: a cleared IT pattern goes back to
 /// THE SHARED SILENCE, which moves the pointer the audio thread walks.
 /// Nothing is copied — its cells stay in the arena. Returns how many.
 pub fn clearUnplaced(s: *Song, store: *Store, run: u64) usize {
@@ -749,7 +762,7 @@ pub fn clearUnplaced(s: *Song, store: *Store, run: u64) usize {
 /// CLEAR, and m64's CLEAR+NOTES: the slot goes blank, and with `with_notes`
 /// the WHOLE cell goes — note, volume and effect — wherever the slot was
 /// used, and every key of an I## that played this sample lets go of it.
-/// One gesture: the slot, then each pattern, then each I##. Graph torn down.
+/// One gesture: the slot, then each pattern, then each I##. Nobody renders.
 /// Returns how many notes and keys went; null = there is no such slot, or no
 /// memory to remember it, and nothing has moved.
 pub fn clearSlot(gpa: std.mem.Allocator, s: *Song, store: *Store, kind: Kind, at: usize, with_notes: bool, run: u64) ?usize {
@@ -795,7 +808,7 @@ pub fn clearSlot(gpa: std.mem.Allocator, s: *Song, store: *Store, kind: Kind, at
 /// inside the song names the other: an I##'s map and a K##'s wavetable for a
 /// P##, the patch a synth slot plays for a D## and a K##. The patterns do only
 /// `with_patterns`. One gesture: the two slots, what follows them, each
-/// pattern. Graph torn down. An error = nothing has moved.
+/// pattern. Nobody renders. An error = nothing has moved.
 pub fn moveSlot(gpa: std.mem.Allocator, s: *Song, store: *Store, kind: Kind, from: usize, to: usize, with_patterns: bool, run: u64) error{ OutOfMemory, BadSlot }!void {
     if (from == to or @max(from, to) >= lastNumber(kind)) return error.BadSlot;
     const x: u8 = @intCast(from + 1);
@@ -1736,7 +1749,7 @@ test "XXXIV.5d: DUPLICATE AS NEW: a changed copy stays when its position goes, a
     try t.expectEqual(null, songview.firstEmptyPattern(m));
 }
 
-test "XXXIV.5d: a copy goes in under a playing song, and only another length asks where the transport is" {
+test "XXXIV.5d: a copy goes in under a playing song, and only another length needs the gate" {
     const geo = struct {
         fn of(rows: u16) undo.Value {
             return .{ .pat_geo = .{ .rows = rows, .cells = itf.emptyCells(rows) } };
@@ -1744,11 +1757,9 @@ test "XXXIV.5d: a copy goes in under a playing song, and only another length ask
     }.of;
     for ([_]struct { u16, u16, bool }{ .{ 64, 64, false }, .{ 64, 32, true }, .{ 64, 200, true } }) |c| {
         const rec = undo.Record{ .addr = .{ .pat_dup = 0 }, .before = geo(c[0]), .after = geo(c[1]) };
-        try t.expect(!needsCycle(.{ .it_pattern = 3 }, &rec));
-        try t.expectEqual(c[2], needsPause(&rec));
+        try t.expectEqual(c[2], needsGate(&rec));
     }
-    try t.expect(!needsPause(&.{ .addr = .pat_len, .before = geo(64), .after = geo(32) }));
-    for ([_]undo.Addr{ .orders_all, .{ .order = 3 } }) |a| try t.expect(!needsCycle(.orders, &.{ .addr = a, .before = .none, .after = .none }));
+    for ([_]undo.Addr{ .orders_all, .{ .order = 3 } }) |a| try t.expect(!needsGate(&.{ .addr = a, .before = .none, .after = .none }));
 }
 
 test "XXXIV.2d3: CLEAR+NOTES is the slot, its patterns and the keys it had, one step from each of them" {
@@ -1783,36 +1794,36 @@ test "XXXIV.2d3: CLEAR+NOTES is the slot, its patterns and the keys it had, one 
     try t.expectEqual(@as(?usize, null), clearSlot(t.allocator, s, &store, .sample, 9999, true, 0));
 }
 
-test "XXXIV.2d3: what stops the device, and what goes in under a playing song" {
+test "XXXIV.2d3: what goes in behind the gate, and what without one" {
     const geo = struct {
         fn of(rows: u16) undo.Value {
             return .{ .pat_geo = .{ .rows = rows, .cells = itf.emptyCells(rows) } };
         }
     }.of;
-    const it = undo.Scope{ .it_pattern = 0 };
-    const Case = struct { undo.Scope, undo.Addr, undo.Value, undo.Value, bool };
+    const Case = struct { undo.Addr, undo.Value, undo.Value, bool };
     for ([_]Case{
-        .{ it, .pat_len, geo(64), geo(32), true },
-        .{ it, .pat_len, geo(64), geo(64), false }, // its first cells: the length stays
-        .{ it, .{ .pat_block = .{ .pat = 0, .op = .paste } }, geo(64), geo(64), true },
-        .{ it, .{ .pat_clear = 0 }, geo(64), geo(64), true },
-        .{ it, .{ .cell = .{ .row = 0, .chan = 0 } }, .none, .none, false },
-        .{ .{ .swm_pattern = 0 }, .{ .sw_block = .{ .pat = 0, .op = .paste } }, .none, .none, false },
-        .{ .{ .swm_pattern = 0 }, .swm_pat_len, .none, .none, false },
-        .{ .{ .sample = 0 }, .smp_data, .none, .none, true },
-        .{ .{ .sample = 0 }, .{ .smp_field = 9 }, .none, .none, false },
-        .{ .{ .dust = 0 }, .rack_del, .none, .none, true },
-        .{ .{ .dust = 0 }, .rack_set, .none, .none, true },
-        .{ .{ .dust = 0 }, .rack_paste, .none, .none, true },
-        .{ .{ .dust = 0 }, .rack_import, .none, .none, true },
-        .{ .{ .dust = 0 }, .rack_dup, .none, .none, true },
-        .{ .{ .it_instrument = 0 }, .rack_new, .none, .none, true },
-        .{ .{ .dusk = 0 }, .{ .du_field = @intFromEnum(duskedit.Field.sample) }, .none, .none, true },
-        .{ .{ .dusk = 0 }, .{ .du_field = @intFromEnum(duskedit.Field.morph) }, .none, .none, false },
-        // the same ordinal names another field on a D##
-        .{ .{ .dust = 0 }, .{ .du_field = @intFromEnum(duskedit.Field.sample) }, .none, .none, false },
-        .{ .swm_chords, .chords_all, .none, .none, false },
-    }) |c| try t.expectEqual(c[4], needsCycle(c[0], &.{ .addr = c[1], .before = c[2], .after = c[3] }));
+        .{ .pat_len, geo(64), geo(32), true },
+        .{ .pat_len, geo(64), geo(64), false }, // its first cells: the length stays
+        .{ .{ .pat_block = .{ .pat = 0, .op = .paste } }, geo(64), geo(64), true },
+        .{ .{ .pat_clear = 0 }, geo(64), geo(64), true },
+        .{ .{ .cell = .{ .row = 0, .chan = 0 } }, .none, .none, false },
+        .{ .{ .sw_block = .{ .pat = 0, .op = .paste } }, .none, .none, false },
+        .{ .swm_pat_len, .none, .none, false },
+        .{ .smp_data, .none, .none, true },
+        .{ .{ .smp_field = 9 }, .none, .none, false },
+        .{ .rack_del, .none, .none, true },
+        .{ .rack_set, .none, .none, true },
+        .{ .rack_paste, .none, .none, true },
+        .{ .rack_import, .none, .none, true },
+        .{ .rack_dup, .none, .none, true },
+        .{ .rack_new, .none, .none, true },
+        .{ .{ .rack_move = .{ .from = 1, .to = 2 } }, .none, .none, true },
+        .{ .synth_patch, .none, .none, true },
+        // a K##'s sample: a number in the bank, and its frames follow it
+        // (`Engine.staleFrames` asks the bank, not the record)
+        .{ .{ .du_field = @intFromEnum(duskedit.Field.sample) }, .none, .none, false },
+        .{ .chords_all, .none, .none, false },
+    }) |c| try t.expectEqual(c[3], needsGate(&.{ .addr = c[0], .before = c[1], .after = c[2] }));
 }
 
 test "XXXIV.2d3: a part that cannot be written ends its line, and the song is unsaved" {

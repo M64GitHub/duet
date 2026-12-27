@@ -367,10 +367,8 @@ pub fn ampTrigLabel(a: dusk.AmpTrig) []const u8 {
 }
 
 /// Does storing this field change WHAT THE FRAME MEMORY HOLDS? The
-/// sample reference and the frame length rebuild the sets, which only
-/// the device-stopped cycle may do — the caller runs it after the
-/// store. Every other knob is live (the DUST law: no patch edit needs
-/// a stop unless it owns memory) — `alias` included: the mips are
+/// sample reference and the frame length rebuild the sets: the caller
+/// has them follow the store (`followFrames`). Every other knob is live (the DUST law) — `alias` included: the mips are
 /// always built, the switch only changes which level the read takes.
 pub fn structural(f: Field) bool {
     return f == .sample or f == .frame_len;
@@ -1748,6 +1746,8 @@ pub fn command(ed: *Editor, p: *const Patch, out: *Patch, cmd: Cmd) Action {
     }
     if (ed.face == .voice) {
         const s = slotOf(ed.cur);
+        // ENTER turns a switch: LP, BP, HP (XXXV.4)
+        if (cmd == .insert_below and s.kind == .flag) return nudge(ed, p, out, 1, false);
         if (cmd == .backspace and s.kind == .text) {
             if (ed.name_len == 0) return .pass;
             ed.name_len -= 1;
@@ -2311,6 +2311,24 @@ test "duskedit: the filter step's three fields hold independently (XIV.c)" {
     try t.expect(act == .write);
     try t.expectEqual(@as(u8, 3), out.filter_clock.len);
     try t.expect(out.filter_steps[2].set_cutoff);
+}
+
+test "XXXV.4: ENTER turns LP, BP and HP, and nothing else on the VOICE face" {
+    const p = dusk.defaultPatch();
+    var ed = Editor{};
+    var out: Patch = undefined;
+    var turned: usize = 0;
+    for (&FIELDS, 0..) |*s, i| {
+        ed.cur = i;
+        const act = command(&ed, &p, &out, .insert_below);
+        if (s.kind != .flag) {
+            try t.expectEqual(Action.pass, act);
+            continue;
+        }
+        turned += 1;
+        try t.expectEqual(1 - value(&p, s.f), value(&out, s.f));
+    }
+    try t.expectEqual(@as(usize, 3), turned);
 }
 
 test "duskedit: the VOICE filter base round-trips and the flags toggle" {

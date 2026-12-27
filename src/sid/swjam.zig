@@ -152,6 +152,17 @@ pub const SwJam = struct {
         return self.pool.len + self.bank.len;
     }
 
+    /// NOBODY RENDERS (XXXV.4): two slots changed places, by their jam index
+    /// (the pool, then the bank); the keyboard's notes go with their own.
+    pub fn renumber(self: *SwJam, a: usize, b: usize) void {
+        const x = self.instAt(@intCast(a)) orelse return;
+        const y = self.instAt(@intCast(b)) orelse return;
+        self.chip.repoint(x, y);
+        for (&self.pending) |*p| if (p.*) |*n| {
+            if (n.inst_idx == a) n.inst_idx = @intCast(b) else if (n.inst_idx == b) n.inst_idx = @intCast(a);
+        };
+    }
+
     // ---- UI-thread producers ----
     pub fn pushNoteOn(self: *SwJam, note: u8, inst_idx: usize) void {
         if (note == 0 or note > 0x5F) return;

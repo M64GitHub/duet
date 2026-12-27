@@ -19,6 +19,16 @@
 
 const std = @import("std");
 
+/// Two slots change places (XXXV.4, any list's): the number `v` is after it.
+pub fn renumbered(v: u8, a: u8, b: u8) u8 {
+    return if (v == a) b else if (v == b) a else v;
+}
+
+/// ... and a pointer into one of them.
+pub fn repointed(comptime T: type, p: ?*const T, a: *const T, b: *const T) ?*const T {
+    return if (p == a) b else if (p == b) a else p;
+}
+
 /// maxinstsize in SWM-spec.src — instrument data incl. terminator.
 pub const MAX_SIZE = 128;
 pub const NAME_LEN = 8;

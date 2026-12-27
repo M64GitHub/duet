@@ -211,7 +211,7 @@ pub const Addr = union(enum) {
     /// An IT pattern's LENGTH (`.it_pattern` scope names which). The
     /// value is a `.pat_geo` — the arena never frees, so {rows, cells}
     /// restores a resize verbatim: two words, no copy. STRUCTURAL: the
-    /// apply runs inside the device-stopped cycle (the audio thread
+    /// apply runs behind the gate (`stepland.needsGate`: the audio thread
     /// walks pattern cells, and this record moves the pointer).
     pat_len,
     /// An SWM pattern's LENGTH (`.swm_pattern` scope). The value is a
@@ -263,7 +263,7 @@ pub const Addr = union(enum) {
     /// never frees, so the old PCM pointer inside stays valid and a
     /// restore is a ~120-byte memcpy (`.rack_del`'s argument, on the
     /// edit road). STRUCTURAL: the apply swaps the pointer the audio
-    /// thread's voices walk, so it rides the device-stopped cycle.
+    /// thread's voices walk, so it goes behind the gate.
     smp_data,
     /// The WHOLE packed chord table (IV.4, `.swm_chords` scope), as a blob
     /// both ways — every structural chord edit moves the bases,
@@ -286,7 +286,7 @@ pub const Addr = union(enum) {
     /// DUPLICATE AS NEW (XXXIV.5d, `.it_pattern` scope): an untouched pattern
     /// became the copy of this one. `pat_len`'s own `.pat_geo`; its other half
     /// is the new position, an `orders_all` in the order list's line. The song
-    /// may be playing, so no full cycle (`stepland.needsPause`).
+    /// may be playing (`stepland.needsGate`).
     pat_dup: u16,
     /// One SWM phrase the verb emptied; the u16 is its 0-based index.
     /// The value is `swm_pat_len`'s blob (4 bytes a row), and the

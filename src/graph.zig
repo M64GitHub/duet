@@ -24,7 +24,9 @@
 //! `rebuild`, `setStemSolo` and `setScope` are STRUCTURAL: they require
 //! that `render` is not running and will not run until they return —
 //! the tracker's `audio.stop()`…`audio.start()` bracket is that
-//! guarantee, and a Job is single-threaded by construction. Everything
+//! guarantee, and a Job is single-threaded by construction. `edited` and
+//! `takeFrames` need the same between two renders, and the graph stays up
+//! (the tracker's gate, app/gate.zig). Everything
 //! else the host may call is a VALUE verb — the transport (`play`,
 //! `playOn`, `playFrom`, `playPattern`, `stop`, `rewind`, `pause`,
 //! `seek`, `setLoop`), the glances (`setGlances`, `setMute`, `setSolo`),
@@ -945,6 +947,104 @@ pub const Engine = struct {
         // live (the device is stopped; the next span head would have
         // latched the same word), required offline.
         if (self.sid_ok) sid.applyGateMask();
+    }
+
+    // ------------------------- an edit under a playing song (XXXV.4, FLOW)
+    //
+    // A slot's array never moves and a song's memory is freed with the song,
+    // so the document may change under a graph that stays up, as long as no
+    // `render` runs meanwhile (the tracker's gate, app/gate.zig):
+    //
+    //     was.take(song);  <the edit>;  engine.edited(&was, moved);
+    //
+    // and the next span goes on from the very sample. Two things follow the
+    // document here: what rings on a P## that holds another sound now ends
+    // soft, and a synth slot takes the patch the rig gives it. DUSK's frames
+    // are its own copy and come after it (`staleFrames`).
+
+    /// What the player side reads of the slots, as it was before an edit.
+    pub const Before = struct {
+        samples: [itf.SAMPLES_MAX]itf.Sample,
+        n: usize,
+        dust: [sidrig.MAX_DUST]u8,
+        dusk: [sidrig.MAX_DUSK]u8,
+
+        /// In place: it is 25 KB.
+        pub fn take(self: *Before, song: *const song_mod.Song) void {
+            const from: []const itf.Sample = if (song.module) |m| m.samples else &.{};
+            self.n = @min(from.len, self.samples.len);
+            @memcpy(self.samples[0..self.n], from[0..self.n]);
+            for (&self.dust, &song.rig.dust) |*to, *sl| to.* = sl.patch;
+            for (&self.dusk, &song.rig.dusk) |*to, *sl| to.* = sl.patch;
+        }
+    };
+
+    /// The edit was a MOVE TO: these two slots changed places, and the numbers
+    /// in the patterns, too (`cells`), or not.
+    pub const Moved = struct {
+        list: enum { sample, instrument, swi, swm_inst, dust, dusk },
+        a: u8,
+        b: u8,
+        cells: bool,
+    };
+
+    pub fn edited(self: *Engine, was: *Before, moved: ?Moved) void {
+        if (moved) |x| self.renumber(was, x);
+        const p = self.player orelse return;
+        for (p.mod.samples[0..@min(p.mod.samples.len, was.n)], was.samples[0..was.n]) |*now, *old| {
+            const same = now.data.ptr == old.data.ptr and now.data.len == old.data.len and
+                now.length == old.length and now.channels == old.channels;
+            if (!same) p.replaced(now, old);
+        }
+        // (a MOVE takes the patch along, whatever its column has picked since)
+        if (moved == null) {
+            if (self.dust) |d| for (&d.slots, &was.dust, &self.song.rig.dust) |*sl, old, *now| {
+                if (now.patch != old) sl.selectPatch(now.patch);
+            };
+            if (self.dusk) |d| for (&d.slots, &was.dusk, &self.song.rig.dusk) |*sl, old, *now| {
+                if (now.patch != old) sl.selectPatch(now.patch);
+            };
+        }
+    }
+
+    fn renumber(self: *Engine, was: *Before, x: Moved) void {
+        const pool = self.song.swi_pool.insts.len;
+        switch (x.list) {
+            .sample => {
+                if (@max(x.a, x.b) < was.n) std.mem.swap(itf.Sample, &was.samples[x.a], &was.samples[x.b]);
+                if (self.player) |p| p.renumber(.sample, x.a, x.b, x.cells);
+            },
+            .instrument => if (self.player) |p| p.renumber(.instrument, x.a, x.b, x.cells),
+            .swi => {
+                for (self.live.chips) |*c| c.hybrid.renumber(x.a, x.b, x.cells);
+                self.sw_rig.jam.renumber(x.a, x.b);
+            },
+            .swm_inst => {
+                if (self.sw_player) |sp| sp.renumber(x.a, x.b, x.cells);
+                self.sw_rig.jam.renumber(pool + x.a, pool + x.b);
+            },
+            .dust => if (self.dust) |d| for (&d.slots) |*sl| sl.renumber(x.a, x.b, x.cells),
+            .dusk => if (self.dusk) |d| d.renumber(x.a, x.b, x.cells),
+        }
+    }
+
+    /// The K## that need other frames since the last build or `takeFrames`, a
+    /// bit each: another sample, another frame length, other PCM in its P##.
+    /// Safe beside a running render, as `makeFrames` is.
+    pub fn staleFrames(self: *const Engine) u32 {
+        const d = self.dusk orelse return 0;
+        return d.stale(&self.song.dusk_bank, if (self.song.module) |m| m.samples else &.{});
+    }
+
+    pub const Frames = duskrack.DuskRack.Made;
+
+    pub fn makeFrames(self: *Engine, out: *Frames, which: u32) void {
+        if (self.dusk) |d| d.make(out, which, &self.song.dusk_bank, if (self.song.module) |m| m.samples else &.{});
+    }
+
+    /// While nobody renders, like `edited`.
+    pub fn takeFrames(self: *Engine, made: *Frames) void {
+        if (self.dusk) |d| d.take(made);
     }
 
     /// Undo `build`: silence every chip, unhook the wires, free the
@@ -3024,6 +3124,32 @@ test "ring: rows land on the tick grid, notes/effects/volcol/markers carry their
     var buf: [256 * 2]f32 = undefined;
     eng.render(&buf);
     try t.expect(eng.events.pop() == null);
+}
+
+test "XXXV.4: the first events after a play, a jump and a loop are stamped where they sound" {
+    const gpa = std.testing.allocator;
+    const doc = try testSong(gpa);
+    defer doc.destroy();
+    const eng = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000, .loop = .forever, .send_fx = false });
+    defer eng.destroy();
+    var buf: [480 * 2]f32 = undefined;
+    for (0..3) |how| {
+        for (0..7) |_| eng.render(&buf);
+        while (eng.events.pop()) |_| {}
+        const at = eng.frames.load(.monotonic);
+        switch (how) {
+            0 => eng.play(),
+            1 => eng.playFrom(0, 4),
+            else => eng.playPattern(0, 0),
+        }
+        eng.render(&buf);
+        var rows: usize = 0;
+        while (eng.events.pop()) |ev| {
+            try t.expect(ev.frame >= at and ev.frame < at + 480);
+            rows += @intFromBool(ev.kind == .row);
+        }
+        try t.expectEqual(@as(usize, 1), rows);
+    }
 }
 
 test "ring: the stream is the same whatever the host's buffer size (§ 7.4)" {

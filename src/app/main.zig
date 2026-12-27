@@ -3920,7 +3920,7 @@ fn bounceWriteWav(sess: *Session, st: *hud.State) void {
     st.setStatus(line);
 }
 
-/// [WRITE P##]: the device-stopped liturgy, then an appendSampleAt
+/// [WRITE P##]: an `Edit`, an appendSampleAt
 /// BIRTH — c5speed 48000, 16-bit, stereo or the MONO fold, the LOOP
 /// knob's whole-length loop. The confirm dance already happened in
 /// the reducer.
@@ -3961,9 +3961,8 @@ fn bounceWriteSlot(
         return;
     };
 
-    sess.eng.stop();
-    if (audio_ok.*) audio.stop();
-    sess.eng.teardown();
+    var edit: Edit = undefined;
+    edit.begin(sess, audio_ok);
     const n = m.appendSampleAt(bs.slot - 1, nm, fname, SAMPLE_RATE, channels, frames) catch 0;
     if (n != 0 and bs.loop) {
         m.samples[n - 1].flags.loop = true;
@@ -3971,11 +3970,7 @@ fn bounceWriteSlot(
         m.samples[n - 1].loop_end = m.samples[n - 1].length;
     }
     if (n == 0) slots.giveBack(sess.song); // the slot is what it was
-    graphBuild(sess);
-    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
-        audio_ok.* = false;
-    };
-    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+    edit.end(st, null);
     if (n == 0) {
         bs.setMessage("the write failed - the slot is unchanged");
         return;
@@ -4531,8 +4526,8 @@ fn sheetTwinOpen(song: *const song_mod.Song, st: *hud.State, phase: sheetedit.Ph
 // [EDIT] (or 'a') on a P##: the popup edits a COPY of the slot's PCM
 // through pcmedit's op engine — crop to loop, reverse, normalize, the
 // two fades — SPACE auditions the working state through the preview
-// slots, ^Z pops the newest op, [SAVE] commits through the
-// device-stopped liturgy and pushes ONE whole-struct undo record, ESC
+// slots, ^Z pops the newest op, [SAVE] commits as an
+// `Edit` and pushes ONE whole-struct undo record, ESC
 // leaves the slot exactly as it was. The transport is NOT stopped at
 // the door: the popup competes with nothing (the audition rides the
 // preview slots the way the file dialog's does), and editing against
@@ -4755,9 +4750,8 @@ fn pcmSave(
         return;
     };
 
-    sess.eng.stop();
-    if (audio_ok.*) audio.stop();
-    sess.eng.teardown();
+    var edit: Edit = undefined;
+    edit.begin(sess, audio_ok);
     smp.data = data;
     smp.length = sc.length;
     smp.loop_begin = sc.loop_begin;
@@ -4770,11 +4764,7 @@ fn pcmSave(
     smp.flags.pingpong_sus = sc.pingpong_sus;
     smp.flags.has_data = true;
     smp.flags.bits16 = true; // the surgery's output is 16-bit whatever came in
-    graphBuild(sess);
-    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
-        audio_ok.* = false;
-    };
-    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+    edit.end(st, null);
 
     // ONE record for the whole gesture (the applyPatternLength belt
     // around it): both blobs are the struct verbatim, cheap because
@@ -8347,6 +8337,18 @@ fn blockRun(sess: *Session, st: *hud.State, op: undo.BlockOp, arg: i16) bool {
             var f: usize = 0;
             while (f < r.nf) : (f += 1) {
                 if (!st.sel.contains(g, col, f, row)) continue;
+                if (op == .set_ins) {
+                    // one says which NOTES, whichever of their fields are
+                    // marked (XXXV.4): once a cell. Per COLUMN, not the
+                    // verb's arg: on a synth run each column stamps its OWN
+                    // slot's patch
+                    const v = blockStampAt(st, col);
+                    if (v != 0 and dst.note != 0) { // a number needs a note
+                        dst.ins = v;
+                        touched += 1;
+                    }
+                    break;
+                }
                 const fld = patedit.fieldAt(kind, f);
                 switch (op) {
                     .clear, .cut => {
@@ -8362,15 +8364,6 @@ fn blockRun(sess: *Session, st: *hud.State, op: undo.BlockOp, arg: i16) bool {
                             dst.* = n;
                             touched += 1;
                         }
-                    },
-                    .set_ins => {
-                        if (fld != .ins) continue;
-                        // per COLUMN, not the verb's arg: on a synth
-                        // run each column stamps its OWN slot's patch
-                        const v = blockStampAt(st, col);
-                        if (v == 0 or dst.note == 0) continue; // a number needs a note
-                        dst.ins = v;
-                        touched += 1;
                     },
                     else => {},
                 }
@@ -9057,8 +9050,15 @@ fn playHere(sess: *Session, st: *hud.State) bool {
     st.follow = true;
     if (st.page() == .song and sess.eng.player != null) {
         // the verb resets a co-play's SW half with it — the duet stays
-        // deterministic
+        // deterministic: a tune can start at a row of its orderlists only, and
+        // the IT song's order names none, so it starts at its top, and says so
         sess.eng.playFrom(@intCast(st.song.order), 0);
+        if (sess.eng.sw_player != null) {
+            var ob: [80]u8 = undefined;
+            st.setStatus(std.fmt.bufPrint(&ob, "F7: the IT song from order {d:0>3}, the {s} from its top", .{
+                st.song.order, sessSwmExt(sess),
+            }) catch "F7: the IT song from here, the SID module from its top");
+        }
         return true;
     }
     if (st.page() == .song_swm and sess.eng.playSwFrom(@intCast(@min(st.seq_pos, 0xFF)))) {
@@ -9158,16 +9158,15 @@ fn songNav(
 
 /// DUPLICATE AS NEW (XXXIV.5d): the pattern under the cursor once more, under
 /// a number of its own, with everything in it (`stepland.duplicatePattern`).
-/// The song plays on; only a transport that stands on the empty pattern the
-/// copy goes into waits for a buffer, when the copy has another length.
+/// The song plays on, and may stand on the empty pattern the copy goes into: a
+/// copy of another length is an edit behind the gate.
 fn orderDuplicate(sess: *Session, st: *hud.State, audio_ok: *bool, at: usize, from: u8, to: u8) void {
     const m = sess.song.module orelse return;
-    const pause = m.patterns[from].rows != m.patterns[to].rows and transportOn(sess, to);
-    if (pause) audio.stop();
+    const other_len = m.patterns[from].rows != m.patterns[to].rows;
+    var edit: Edit = undefined;
+    if (other_len) edit.begin(sess, audio_ok);
     const ok = stepland.duplicatePattern(sess.song, &sess.undo, from, to, at, undoRun(st));
-    if (pause) audio.start(SAMPLE_RATE) catch {
-        audio_ok.* = false;
-    };
+    if (other_len) edit.end(st, null);
     if (!ok) {
         st.song.order -|= 1; // back on the pattern it was asked for
         st.setStatusImportant("DUPLICATE AS NEW: out of memory - nothing was duplicated");
@@ -9719,7 +9718,12 @@ fn fxNav(sess: *Session, st: *hud.State, player_inst: ?*pl.Player, k: anytype) b
         },
         .sends_all => |sa| {
             // ONE amount onto every send-capable strip — a 16-channel
-            // song is not a place to dial the same number sixteen times
+            // song is not a place to dial the same number sixteen times,
+            // and one `^Z` takes it back (XXXV.4)
+            sess.undo.closeRun();
+            sess.undo.beginGroup();
+            defer sess.undo.closeRun();
+            defer sess.undo.endGroup();
             var n: usize = 0;
             var buf: [fxedit.MAX_STRIPS]fxedit.Ref = undefined;
             for (fxedit.strips(ctx, &buf)) |ref| {
@@ -10470,6 +10474,20 @@ fn swmSongNav(sess: *Session, st: *hud.State, k: anytype) bool {
     return seqRun(sess, st, sm, rows, seqedit.key(seq, st.seq_pos, ctx, ek), ek);
 }
 
+/// THE HAND GOES WHERE THE PHRASE IS (XXXV.4). Beside an IT song `pattern_idx`
+/// is that song's pattern and stays; the phrase has a column of its own on the
+/// grid that shows both, and on the .swm's. A lone .swm: the phrase IS the
+/// pattern.
+fn phraseHand(st: *hud.State, idx: usize) void {
+    if (st.module == null) {
+        st.pattern_idx = idx;
+        return;
+    }
+    if (st.swmView() == null and !st.unityOn()) st.grid = .unity; // the IT grid shows no phrase
+    st.cursor_chan = st.seq_track + if (st.unityOn()) st.unityItChans() else 0;
+    st.cursor_field = 0;
+}
+
 /// Apply one reducer verdict on the SWM song face. Shared by the keys
 /// and by the picker, so a picked kind and its letter are one road.
 fn seqRun(
@@ -10491,7 +10509,7 @@ fn seqRun(
                 st.swm_ptns[st.seq_track] = idx;
                 st.follow = false;
                 st.cursor_row = 0;
-                st.pattern_idx = idx;
+                phraseHand(st, idx);
                 syncPattern(st);
                 st.setPage(.pattern);
             }
@@ -10781,7 +10799,7 @@ fn seqShowRow(st: *hud.State, sm: *const swmod.SwModule) bool {
         st.setStatus("no phrase on this row - ENTER opens the one under the cursor");
         return true;
     }
-    if (st.seq_track < swmod.MAX_TRACKS) st.pattern_idx = st.swm_ptns[st.seq_track];
+    if (st.seq_track < swmod.MAX_TRACKS) phraseHand(st, st.swm_ptns[st.seq_track]);
     st.follow = false; // browsing: the screen is yours, not the transport's
     st.cursor_row = 0;
     syncPattern(st);
@@ -11340,11 +11358,10 @@ fn insKillNotes(
 /// road to a duet).
 ///
 /// Both slices are shared with the audio thread and cannot move under
-/// it, so both roads run the same device-stopped cycle every load
-/// uses — the one place adding a sound costs a moment of silence.
+/// it, so both roads are the same `Edit` every load is.
 /// WHERE THE NEW INSTRUMENT COMES FROM (s45). The verb changes, the
 /// LANDING does not: one file-mode decision, one cap refusal, one
-/// device-stopped cycle, one receipt. THE IMPORT joined by adding a
+/// `Edit`, one receipt. THE IMPORT joined by adding a
 /// case here rather than by growing a second road beside this one —
 /// which is what "the same logic as if we had loaded it from disk"
 /// has to mean if it is to stay true after the next change.
@@ -11477,19 +11494,14 @@ fn swiAddInstrument(
     return at;
 }
 
-/// A decided LANDING (swland.zig), into the song: the device-stopped
-/// cycle every rack verb runs, then its record — the slots, and the
+/// A decided LANDING (swland.zig), into the song: the
+/// `Edit` every rack verb is, then its record — the slots, and the
 /// chords that came with them, as one `^Z`.
 fn landSw(sess: *Session, st: *hud.State, audio_ok: *bool, l: *swland.Landing, what: undo.Addr) void {
-    sess.eng.stop();
-    if (audio_ok.*) audio.stop();
-    sess.eng.teardown();
+    var edit: Edit = undefined;
+    edit.begin(sess, audio_ok);
     l.commit(sess.song);
-    graphBuild(sess);
-    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
-        audio_ok.* = false;
-    };
-    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+    edit.end(st, null);
     syncRackMirrors(sess, st);
     landedSw(sess, st, l, what);
 }
@@ -12761,8 +12773,8 @@ var dusk_scratch: duskm.Patch = .{};
 /// Publish one K## edit into the live patch and record it — dustApply's
 /// contract one bank over, plus the one thing DUST never needed: a
 /// STRUCTURAL edit (`sample`/`frame_len`) owns frame MEMORY, so the
-/// store returns true and the caller runs the device-stopped cycle
-/// (the Engine's `wireDusk` rebuilds the sets inside `build`).
+/// store returns true and the caller has the frames follow
+/// (`followFrames`).
 fn duskApply(sess: *Session, st: *hud.State, out: *const duskm.Patch, what: duskedit.What) bool {
     const ki = st.duskSelIdx() orelse return false;
     const live = duskTarget(sess, st) orelse return false;
@@ -12935,8 +12947,8 @@ fn duskApply(sess: *Session, st: *hud.State, out: *const duskm.Patch, what: dusk
 }
 
 /// Run a reducer Action: apply + record, and when the store moved the
-/// frame memory's inputs, the device-stopped cycle right behind it —
-/// so the next note plays the sample the field now names.
+/// frame memory's inputs, the frames follow right behind it — so the next
+/// note plays the sample the field now names.
 fn duskAct(
     sess: *Session,
     st: *hud.State,
@@ -12946,14 +12958,7 @@ fn duskAct(
 ) bool {
     switch (act) {
         .write => |what| {
-            if (duskApply(sess, st, out, what)) {
-                if (audio_ok.*) audio.stop();
-                sess.eng.teardown();
-                graphBuild(sess);
-                if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
-                    audio_ok.* = false;
-                };
-            }
+            if (duskApply(sess, st, out, what)) followFrames(sess, st, audio_ok);
             return true;
         },
         .refuse => |why| {
@@ -13154,7 +13159,7 @@ fn itiSeedOpen(st: *hud.State) void {
 /// SEED OFFER's rule (one I## named after its sample), which is the same
 /// sentence one gesture down.
 ///
-/// Module surgery, so it runs the device-stopped cycle every load uses.
+/// Module surgery, so it is an `Edit`, as every load is.
 fn itiSeedCommit(
     sess: *Session,
     st: *hud.State,
@@ -13181,9 +13186,8 @@ fn itiSeedCommit(
         st.setStatusImportant("+I##: out of memory");
         return;
     };
-    sess.eng.stop();
-    if (audio_ok.*) audio.stop();
-    sess.eng.teardown();
+    var edit: Edit = undefined;
+    edit.begin(sess, audio_ok);
     const n = m.appendInstrument(sname, smp) catch |err| blk: {
         st.setStatusImportant(if (err == error.TooManyInstruments)
             "+I##: every I## slot holds an instrument"
@@ -13191,11 +13195,7 @@ fn itiSeedCommit(
             "+I##: out of memory");
         break :blk 0;
     };
-    graphBuild(sess);
-    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
-        audio_ok.* = false;
-    };
-    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+    edit.end(st, null);
     if (n == 0) return;
     slots.record(sess.song, &sess.undo, .rack_new, undoRun(st));
     st.dirty = true;
@@ -13218,7 +13218,7 @@ fn itiSeedCommit(
 /// that grew up in sample mode already plays, now with instruments in
 /// front to put envelopes on. Runs only off the offer's second ENTER
 /// (an intent gate: flipping a mode must not create data by itself).
-/// Module surgery, so the device-stopped cycle every load uses.
+/// Module surgery, so it is an `Edit`, as every load is.
 fn seedInstruments(
     sess: *Session,
     st: *hud.State,
@@ -13227,9 +13227,8 @@ fn seedInstruments(
     var buf: [96]u8 = undefined;
     const m = sess.song.module orelse return;
     if (m.sampleCount() == 0 or m.instrumentCount() != 0) return;
-    sess.eng.stop();
-    if (audio_ok.*) audio.stop();
-    sess.eng.teardown();
+    var edit: Edit = undefined;
+    edit.begin(sess, audio_ok);
     var slots = stepland.Slots{ .gpa = sess.song.gpa };
     defer slots.deinit();
     var made: usize = 0;
@@ -13238,11 +13237,7 @@ fn seedInstruments(
         _ = m.appendInstrument(s.name, @intCast(i + 1)) catch break;
         made += 1;
     }
-    graphBuild(sess);
-    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
-        audio_ok.* = false;
-    };
-    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+    edit.end(st, null);
     if (made == 0) return;
     slots.record(sess.song, &sess.undo, .rack_new, undoRun(st));
     st.dirty = true;
@@ -13268,9 +13263,8 @@ fn itiDuplicate(
         st.setStatusImportant("COPY: out of memory");
         return;
     };
-    sess.eng.stop();
-    if (audio_ok.*) audio.stop();
-    sess.eng.teardown();
+    var edit: Edit = undefined;
+    edit.begin(sess, audio_ok);
     const n = m.duplicateInstrument(idx) catch |err| blk: {
         st.setStatusImportant(if (err == error.TooManyInstruments)
             "COPY: 99 instruments is the IT format's limit"
@@ -13278,11 +13272,7 @@ fn itiDuplicate(
             "COPY: out of memory");
         break :blk 0;
     };
-    graphBuild(sess);
-    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
-        audio_ok.* = false;
-    };
-    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+    edit.end(st, null);
     if (n == 0) return;
     slots.record(sess.song, &sess.undo, .rack_dup, undoRun(st));
     st.dirty = true;
@@ -13300,9 +13290,9 @@ fn itiDuplicate(
 /// still holding the DEFAULT patch — searched downward from the cursor
 /// and then from the top. It is a step in the line of the slot it lands in
 /// (the default before, the copy after), so ^Z puts the default back. The bank is read live by the
-/// audio thread, so the write runs inside the device-stopped cycle —
-/// which is also what rebuilds a K##'s frame memory (its wavetable
-/// travels with the sample number the copy carries).
+/// audio thread, so the write is an `Edit`, which also brings a K##'s
+/// frame memory after it (its wavetable travels with the sample number
+/// the copy carries).
 fn patchDuplicate(
     allocator: std.mem.Allocator,
     sess: *Session,
@@ -13348,19 +13338,14 @@ fn patchDuplicate(
         return;
     };
 
-    sess.eng.stop();
-    if (audio_ok.*) audio.stop();
-    sess.eng.teardown();
+    var edit: Edit = undefined;
+    edit.begin(sess, audio_ok);
     switch (kind) {
         .dust => sess.song.dust_bank[to] = sess.song.dust_bank[idx],
         .dusk => sess.song.dusk_bank[to] = sess.song.dusk_bank[idx],
         else => {},
     }
-    graphBuild(sess);
-    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
-        audio_ok.* = false;
-    };
-    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+    edit.end(st, null);
     // ... and the far side, once the slot holds the copy
     slots.record(sess.song, &sess.undo, .rack_dup, undoRun(st));
     st.dirty = true;
@@ -13392,8 +13377,8 @@ fn patchDuplicate(
 /// and volumes all come along; the two slots share nothing afterwards,
 /// so the copy is somewhere to try a different loop.
 ///
-/// The sample list is a slice the audio thread's voices point INTO, so
-/// growing it runs the same device-stopped cycle every load uses.
+/// The audio thread's voices point INTO the sample list, so filling a
+/// slot of it is an `Edit`, as every load is.
 fn smpDuplicate(
     sess: *Session,
     st: *hud.State,
@@ -13416,9 +13401,8 @@ fn smpDuplicate(
         return;
     };
 
-    sess.eng.stop();
-    if (audio_ok.*) audio.stop();
-    sess.eng.teardown();
+    var edit: Edit = undefined;
+    edit.begin(sess, audio_ok);
     const n = m.duplicateSample(idx) catch |err| blk: {
         st.setStatusImportant(if (err == error.TooManySamples)
             "COPY: every P## slot holds a sample - BKSP clears one"
@@ -13426,11 +13410,7 @@ fn smpDuplicate(
             "COPY: out of memory");
         break :blk 0;
     };
-    graphBuild(sess);
-    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
-        audio_ok.* = false;
-    };
-    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+    edit.end(st, null);
     if (n == 0) return;
     slots.record(sess.song, &sess.undo, .rack_dup, undoRun(st));
     st.dirty = true;
@@ -13572,9 +13552,8 @@ fn insCopy(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) void {
 /// SID instrument its chord (`insPasteSw`).
 ///
 /// DECIDE, THEN MOVE (applyImportPatch's shape): every refusal is said
-/// before the device stops. The landing is the device-stopped liturgy —
-/// the slots are read live by the audio thread, a K##'s frame memory is
-/// rebuilt on the way back up — and the record is ONE GESTURE of
+/// before anything moves. The landing is an `Edit` — the slots are read
+/// live by the audio thread, a K##'s frame memory follows it — and the record is ONE GESTURE of
 /// `.rack_paste`: the target first, then each P## it filled.
 fn insPaste(
     allocator: std.mem.Allocator,
@@ -13677,10 +13656,9 @@ fn insPasteHeld(
         return;
     }
 
-    // ---- THE LANDING, inside the device-stopped cycle
-    sess.eng.stop();
-    if (audio_ok.*) audio.stop();
-    sess.eng.teardown();
+    // ---- THE LANDING, behind the gate
+    var edit: Edit = undefined;
+    edit.begin(sess, audio_ok);
     var failed = false;
     // the samples first: the instrument that names them lands last
     if (plan.fresh > 0) {
@@ -13705,11 +13683,7 @@ fn insPasteHeld(
         .dusk => sess.song.dusk_bank[t] = landed_dusk,
     };
     if (failed) slots.giveBack(sess.song); // land nothing at all
-    graphBuild(sess);
-    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
-        audio_ok.* = false;
-    };
-    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+    edit.end(st, null);
     syncRackMirrors(sess, st);
     if (failed) {
         st.setStatusImportant("PASTE: out of memory - nothing landed");
@@ -13980,7 +13954,7 @@ fn chordPaste(sess: *Session, st: *hud.State, head: *const clipfile.Header) void
 
 // ===================================================== THE RACK DELETE
 // (II.3). What it does to the song is `stepland.clearSlot`, and it is a step
-// in the slot's own line (XXXIV.2d3); this is the device-stopped cycle around
+// in the slot's own line (XXXIV.2d3); this is the `Edit` around
 // it, and the receipt.
 
 /// CLEAR (and m64's CLEAR+NOTES) on whatever slot the rack cursor
@@ -14063,7 +14037,7 @@ fn slotDest(sess: *const Session, st: *const hud.State, sec: hud.RackSec) ?usize
 // (XXXIV.4) `^P` on an instrument: it gets another number, and what stands
 // there takes its place. ui/slotmove.zig is the popup, `stepland.moveSlot`
 // what it does to the song; here is what stands where, and the
-// device-stopped cycle around it.
+// `Edit` around it.
 
 fn moveOpen(sess: *const Session, st: *hud.State) void {
     const h = insSlotHere(sess, st) orelse return;
@@ -14130,15 +14104,15 @@ fn moveApply(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, audio
     const other = fb[1][0..@min(m.look.there.len, 20)];
     @memcpy(other, m.look.there[0..other.len]);
 
-    sess.eng.stop();
-    if (audio_ok.*) audio.stop();
-    sess.eng.teardown();
+    var edit: Edit = undefined;
+    edit.begin(sess, audio_ok);
     const done = stepland.moveSlot(allocator, sess.song, &sess.undo, h.kind, h.idx, there.idx, m.patterns, undoRun(st));
-    graphBuild(sess);
-    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
-        audio_ok.* = false;
-    };
-    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+    edit.end(st, if (done) |_| .{
+        .list = stepland.listOf(h.kind),
+        .a = @intCast(h.idx),
+        .b = @intCast(there.idx),
+        .cells = m.patterns,
+    } else |_| null);
     syncRackMirrors(sess, st);
     syncRigToState(st, sess); // a synth slot's own patch
     done catch |err| return st.setStatusImportant(if (err == error.OutOfMemory)
@@ -14251,15 +14225,10 @@ fn rackDeleteVerb(
     const nm = nb[0..@min(raw.len, nb.len)];
     @memcpy(nm, raw[0..nm.len]);
 
-    sess.eng.stop();
-    if (audio_ok.*) audio.stop();
-    sess.eng.teardown();
+    var edit: Edit = undefined;
+    edit.begin(sess, audio_ok);
     const cleared = stepland.clearSlot(allocator, sess.song, &sess.undo, kind, idx, with_notes, undoRun(st));
-    graphBuild(sess);
-    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
-        audio_ok.* = false;
-    };
-    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+    edit.end(st, null);
     syncRackMirrors(sess, st);
     const refs = cleared orelse {
         st.setStatus("CLEAR: out of memory - nothing was cleared");
@@ -15513,8 +15482,8 @@ fn applyUndoRecord(
 /// the whole gesture when it is the last on all its things, else only the
 /// part here, and the line says so. An empty one is a safe no-op, which only
 /// works if it says where the history actually is. Carries the graph context
-/// because a structural record (II.2) applies inside the device-stopped cycle;
-/// callers refresh their player mirrors after.
+/// because a structural record (II.2) applies behind the gate (`Edit`);
+/// callers refresh their player mirrors after, for a device that died.
 fn undoStep(
     sess: *Session,
     st: *hud.State,
@@ -15614,10 +15583,9 @@ fn seqHeld(sess: *const Session, st: *const hud.State, dir: undo.Dir, buf: []u8)
     };
 }
 
-/// A step that was taken, into the song: all its parts in their order, in ONE
-/// device-stopped cycle when one of them moves something the audio thread
-/// walks — the same stop → teardown → store → rebuild shape the edit itself
-/// used. Then the cursor goes where the part that was asked went. False = a
+/// A step that was taken, into the song: all its parts in their order, behind
+/// ONE gate when one of them moves something the audio thread walks, so the
+/// song plays on (`Edit`). Then the cursor goes where the part that was asked went. False = a
 /// part could not be written. Callers must refresh their player_inst/sw_player
 /// loop mirrors after this returns.
 fn applyUndoTake(sess: *Session, st: *hud.State, audio_ok: *bool, step: undo.Take) bool {
@@ -15626,37 +15594,23 @@ fn applyUndoTake(sess: *Session, st: *hud.State, audio_ok: *bool, step: undo.Tak
         while (it.next()) |x| applyUndoRecord(sess, st, x.scope, x.rec.*, step.dir);
         return true;
     }
-    var cycle = false;
+    var gated = false;
     var rows = false;
     var rig = false;
-    var pause = false;
     while (it.next()) |x| {
         if (x.scope == .synth) rig = true;
-        if (stepland.needsPause(x.rec) and transportOn(sess, x.scope.it_pattern)) pause = true;
-        if (stepland.needsCycle(x.scope, x.rec)) cycle = true;
+        if (stepland.needsGate(x.rec)) gated = true;
         if (x.scope == .it_pattern or x.scope == .swm_pattern) rows = true;
         if (x.scope == .swm_pattern or (x.scope == .swi and x.scope.swi.bank == .swm)) sess.swm_dirty = true;
         if (x.scope == .swm_chords and sess.song.sw_module != null) sess.swm_dirty = true;
     }
-    if (cycle) {
-        sess.eng.stop();
-        if (audio_ok.*) audio.stop();
-        sess.eng.teardown();
-    } else if (pause) audio.stop();
+    var edit: Edit = undefined;
+    if (gated) edit.begin(sess, audio_ok);
     const ok = stepland.putAll(sess.song, &sess.undo, step);
-    if (pause and !cycle) audio.start(SAMPLE_RATE) catch {
-        audio_ok.* = false;
-    };
+    if (gated) edit.end(st, stepland.movedBy(step)) else followFrames(sess, st, audio_ok);
     // the list may be shorter now, whatever page the hand is on
     if (sess.song.module) |m| st.song.order = @min(st.song.order, m.orders.len -| 1);
-    if (cycle) {
-        graphBuild(sess);
-        if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
-            audio_ok.* = false;
-        };
-        st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
-        syncRackMirrors(sess, st);
-    }
+    if (gated) syncRackMirrors(sess, st);
     if (rig) syncRigToState(st, sess);
     const at = if (ok) undoHand(sess, st, step) else step.scope;
     // what is under the cursor may have changed, whichever part did it
@@ -15731,14 +15685,6 @@ fn rackIndex(sess: *const Session, st: *const hud.State, scope: undo.Scope) ?usi
         .dusk => |i| if (st.secExists(.dusk)) st.secBase(.dusk) + i else null,
         else => null,
     };
-}
-
-/// Is the transport on this IT pattern, or about to be? F6 can loop one that
-/// no position names, and a position can go while its pattern still plays.
-fn transportOn(sess: *const Session, p: usize) bool {
-    const pl_ = sess.eng.player orelse return false;
-    if (!pl_.playing.load(.acquire) or !audio.running()) return false;
-    return sess.eng.position().pattern == p or pl_.pattern_request.load(.acquire) & 0xFFFF == p + 1;
 }
 
 /// THE CURSOR GOES TO WHAT CAME BACK, inside the thing the hand is on: an undo
@@ -16957,6 +16903,8 @@ const Session = struct {
     dirty: bool = false,
     /// unsaved SWM-row edits — the save paths rewrite the .swm file
     swm_dirty: bool = false,
+    /// What tools/flow.py reads of the edits (XXXV.4).
+    flow: Flow = .{},
     /// THE IMPORT's source module (s45; two kinds since V.3) — somebody
     /// else's `.swm` or `.it`, held open only while the picker stands,
     /// then freed. NOT content: it is never played, never saved, and no
@@ -17477,10 +17425,116 @@ fn graphBuild(sess: *Session) void {
     sess.eng.build(sess.song, glancesOf(sess)) catch sess.eng.teardown();
 }
 
+/// AN EDIT UNDER A PLAYING SONG (XXXV.4, FLOW). The slots are fixed arrays and
+/// a song's memory is freed with the song, so nothing the player holds moves in
+/// an edit: the callback stays out for as long as it takes (`gate.zig`, some
+/// microseconds), the slot is written, and the song goes on from the very
+/// sample. Everything that edits the document in a way the audio thread could
+/// see half done stands between `begin` and `end`: a slot filled, emptied or
+/// moved, a pattern's cells or length, and `^Z` of them.
+///
+/// A callback that does not answer belongs to a device that died: then it is the
+/// device off, the graph down and up again, and the song stands at its start.
+/// Another SONG, another half of one, and chips or synth slots on and off are no
+/// edits: the graph itself is another one then, and those roads take the cycle.
+const Edit = struct {
+    sess: *Session,
+    audio_ok: *bool,
+    live: bool,
+    was: duet.Engine.Before,
+    t0: i128,
+
+    fn begin(self: *Edit, sess: *Session, audio_ok: *bool) void {
+        self.sess = sess;
+        self.audio_ok = audio_ok;
+        self.live = !audio_ok.* or audio.hold();
+        self.t0 = std.time.nanoTimestamp();
+        if (self.live) self.was.take(sess.song) else graphDown(sess, audio_ok);
+    }
+
+    /// `moved`: the edit was a MOVE TO, so what sounds goes with its own slot.
+    fn end(self: *Edit, st: *hud.State, moved: ?duet.Engine.Moved) void {
+        const sess = self.sess;
+        sess.flow.edits += 1;
+        if (!self.live) {
+            sess.flow.cycles += 1;
+            return graphUp(sess, st, self.audio_ok);
+        }
+        sess.eng.edited(&self.was, moved);
+        audio.letGo();
+        sess.flow.us = @intCast(@max(@divTrunc(std.time.nanoTimestamp() - self.t0, 1000), 0));
+        followFrames(sess, st, self.audio_ok);
+    }
+};
+
+/// DUSK keeps frames of its own, and a K## may ask for others now: they are
+/// built while the song plays (a long sample takes milliseconds) and handed
+/// over in a moment of their own.
+fn followFrames(sess: *Session, st: *hud.State, audio_ok: *bool) void {
+    const which = sess.eng.staleFrames();
+    if (which == 0) return;
+    var made: duet.Engine.Frames = .{};
+    sess.eng.makeFrames(&made, which);
+    if (!audio_ok.* or audio.hold()) {
+        sess.eng.takeFrames(&made);
+        audio.letGo();
+        return;
+    }
+    made.deinit(sess.eng.gpa);
+    graphDown(sess, audio_ok);
+    sess.flow.cycles += 1;
+    graphUp(sess, st, audio_ok);
+}
+
+/// The cycle, both halves: the device off, the graph down ...
+fn graphDown(sess: *Session, audio_ok: *const bool) void {
+    sess.eng.stop();
+    if (audio_ok.*) audio.stop();
+    sess.eng.teardown();
+}
+
+/// ... and up again.
+fn graphUp(sess: *Session, st: *hud.State, audio_ok: *bool) void {
+    graphBuild(sess);
+    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
+        audio_ok.* = false;
+    };
+    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+}
+
+/// What tools/flow.py reads: `DUET_FLOW_LOG` names a file, and every edit, and
+/// every frame that went out silent for one, is a line in it.
+const Flow = struct {
+    log: ?std.fs.File = null,
+    edits: u32 = 0,
+    cycles: u32 = 0,
+    us: u64 = 0,
+    told: [3]u64 = .{ 0, 0, 0 },
+
+    fn open(self: *Flow, allocator: std.mem.Allocator) void {
+        const path = std.process.getEnvVarOwned(allocator, "DUET_FLOW_LOG") catch return;
+        defer allocator.free(path);
+        self.log = std.fs.cwd().createFile(path, .{}) catch null;
+    }
+
+    /// Once a UI frame.
+    fn tell(self: *Flow, eng: *const duet.Engine) void {
+        const f = self.log orelse return;
+        const now = [3]u64{ self.edits, self.cycles, audio.gate.silent.load(.monotonic) };
+        if (std.meta.eql(now, self.told)) return;
+        self.told = now;
+        const p = eng.position();
+        var buf: [200]u8 = undefined;
+        f.writeAll(std.fmt.bufPrint(&buf, "edits {d} cycles {d} silent {d} us {d} playing {d} order {d} pattern {d} row {d}\n", .{
+            now[0], now[1], now[2], self.us, @intFromBool(p.playing), p.order, p.pattern, p.row,
+        }) catch return) catch {};
+    }
+};
+
 /// The content-replacing roads' own step (open / new session / guest
 /// drop): a glance — solo or strip mute — aims at THIS song's
 /// channels, so replacing the song clears it. Editing roads never
-/// call this; their device-stopped rebuilds keep the live solo (s105,
+/// call this; what they rebuild keeps the live solo (s105,
 /// the synth-solo hole). Callers sync the mirrors in their own tails.
 fn clearGlances(sess: *Session) void {
     sess.strip_mute = @splat(false);
@@ -18316,9 +18370,8 @@ fn applyImportAll(
 /// ceiling: 99 `P##`, and unlike the chord table's rails this one costs
 /// the sample, because there is no slot to land in.
 ///
-/// The graph comes down for it, like every other module surgery — the
-/// audio thread's voices point INTO the sample slice, and appending
-/// moves that slice.
+/// An `Edit`, like every other module surgery: the audio thread's voices
+/// point INTO the sample list.
 fn applyImportSample(
     sess: *Session,
     st: *hud.State,
@@ -18333,8 +18386,8 @@ fn applyImportSample(
         st.setStatus("IMPORT: this slot carries no PCM - it is a name, not a sample");
         return;
     }
-    // decide, then move (GOTCHAS): the ceiling is refused before the
-    // device stops, so a full song never pays for the answer.
+    // decide, then move (GOTCHAS): the ceiling is refused before
+    // anything moves.
     //
     // THE `.len` TRIAGE, SEVENTH INSTANCE and the worst of them: this
     // read `m.samples.len >= 99`, and since VIII.3 that length IS the
@@ -18355,9 +18408,8 @@ fn applyImportSample(
         return;
     };
 
-    sess.eng.stop();
-    if (audio_ok.*) audio.stop();
-    sess.eng.teardown();
+    var edit: Edit = undefined;
+    edit.begin(sess, audio_ok);
     const n = m.importSample(from) catch |err| blk: {
         st.setStatusImportant(if (err == error.TooManySamples)
             "IMPORT REFUSED: every P## slot holds a sample"
@@ -18365,11 +18417,7 @@ fn applyImportSample(
             "IMPORT: out of memory");
         break :blk 0;
     };
-    graphBuild(sess);
-    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
-        audio_ok.* = false;
-    };
-    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+    edit.end(st, null);
     if (n == 0) return;
 
     slots.record(sess.song, &sess.undo, .rack_import, undoRun(st));
@@ -18417,14 +18465,12 @@ fn firstBlankDuskPatch(sess: *const Session) ?usize {
 ///
 /// DECIDE, THEN MOVE (applyImportSample's shape): every refusal — a
 /// full patch bank, a wavetable the source cannot supply, no free P##
-/// slot — is spoken BEFORE the device stops, so a refused import
-/// costs nothing. The landing runs the whole device-stopped liturgy
-/// even for a self-contained patch: an armed slot may be pointing at
-/// the blank number this fills (jamming a fresh default is a real
-/// gesture), and a whole-struct copy under a live read is a torn
-/// patch. The Engine's wireDusk rebuilds the frame memory on the way
-/// back up, so a brought wavetable is scannable the moment the
-/// receipt shows.
+/// slot — is spoken BEFORE anything moves, so a refused import
+/// costs nothing. The landing is an `Edit` even for a self-contained
+/// patch: an armed slot may be pointing at the blank number this fills
+/// (jamming a fresh default is a real gesture), and a whole-struct copy
+/// under a live read is a torn patch. The frame memory follows it, so a
+/// brought wavetable is scannable the moment the receipt shows.
 fn applyImportPatch(
     sess: *Session,
     st: *hud.State,
@@ -18501,9 +18547,8 @@ fn applyImportPatch(
         return;
     }
 
-    sess.eng.stop();
-    if (audio_ok.*) audio.stop();
-    sess.eng.teardown();
+    var edit: Edit = undefined;
+    edit.begin(sess, audio_ok);
     var landed_smp: u8 = 0;
     var failed = false;
     switch (ref.fam) {
@@ -18527,11 +18572,7 @@ fn applyImportPatch(
             if (!failed) sess.song.dusk_bank[dest] = patch;
         },
     }
-    graphBuild(sess);
-    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
-        audio_ok.* = false;
-    };
-    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+    edit.end(st, null);
     if (failed) {
         st.setStatusImportant("IMPORT: out of memory - nothing landed");
         return;
@@ -18566,7 +18607,7 @@ fn applyImportPatch(
             .none => std.fmt.bufPrint(&buf, "K{X:0>2} IMPORTED {s} - built-in table", .{ dest + 1, nm }) catch "IMPORTED",
             .reuse => |n| std.fmt.bufPrint(&buf, "K{X:0>2} IMPORTED {s} - wavetable = P{X:0>2} already here", .{ dest + 1, nm, n }) catch "IMPORTED",
             .bring => std.fmt.bufPrint(&buf, "K{X:0>2} IMPORTED {s} + wavetable -> P{X:0>2} ({d} KB)", .{ dest + 1, nm, landed_smp, row.smp_kb }) catch "IMPORTED",
-            .missing => unreachable, // refused above, before the device stopped
+            .missing => unreachable, // refused above, before anything moved
         },
     };
     st.setStatus(line);
@@ -18574,8 +18615,9 @@ fn applyImportPatch(
 
 /// A file picked in the dialog becomes session content. Validate-first:
 /// the new piece is loaded while the old session still stands, so a bad
-/// file costs nothing. Then stop the device, tear the graph down, swap
-/// the content, rebuild, restart. Loads land STOPPED (tracker rules).
+/// file costs nothing. A sound lands IN the song, which plays on (`Edit`).
+/// Another song: stop the device, tear the graph down, swap the content,
+/// rebuild, restart, and it lands STOPPED (tracker rules).
 /// X.4/X.5 — RELEASE THE SID HALF. The module goes, its path goes, and
 /// the chips it owned go with it (they were the FILE's — see
 /// `adoptFileChips`), leaving a plain IT session whose rig is free to be
@@ -18864,7 +18906,7 @@ fn applyOpen(
         },
     }
 
-    // ---- the swap: device off, graph down, content in, graph up
+    // ---- the swap: nobody renders, content in, and on
     var imported: u8 = 0; // .wav: the new P## number (0 = table full)
     var imported_i: u8 = 0; // ... and the I## made to play it
     var imported_w: u8 = 0; // .swi into an SWM session: the new W## (s41)
@@ -18877,10 +18919,14 @@ fn applyOpen(
     };
     var imp_rate: u32 = 0;
     var imp_stereo = false;
-    sess.eng.stop();
-    if (audio_ok.*) audio.stop();
-    sess.eng.teardown();
-    clearGlances(sess); // a new song's channels, a clean slate
+    // a sound lands IN the song, which plays on (`Edit`); anything else is
+    // another song, or another half of one
+    const into = kind == .swi or kind == .wav;
+    var edit: Edit = undefined;
+    if (into) edit.begin(sess, audio_ok) else {
+        graphDown(sess, audio_ok);
+        clearGlances(sess); // a new song's channels, a clean slate
+    }
 
     if (adding) sess.before_pair = sess.song.rig;
 
@@ -18967,16 +19013,23 @@ fn applyOpen(
         },
     }
 
-    // the chip follows the session (idempotent for non-.zon opens);
-    // we are inside the device-stopped window — the one place a
-    // model swap may touch the live SIDs
-    engine.setModelAll(sess.song.sid_model);
-    graphBuild(sess); // OOM mid-build: the half-built graph dropped, run silent
-    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
-        audio_ok.* = false;
-    };
-    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
-    syncStateContent(st, sess);
+    if (into) {
+        // THE PLACE STAYS: the pattern, the cursor, the order, solo and mutes.
+        // Only the list has something new, and it is in hand below.
+        edit.end(st, null);
+        syncRackMirrors(sess, st);
+        st.dirty = sessionDirty(sess);
+        st.ins_focus = .rack;
+        st.swi_ed = .{};
+        st.fx_trip = .{};
+    } else {
+        // the chip follows the session (idempotent for non-.zon opens);
+        // we are inside the device-stopped window — the one place a
+        // model swap may touch the live SIDs
+        engine.setModelAll(sess.song.sid_model);
+        graphUp(sess, st, audio_ok); // OOM mid-build: the half-built graph dropped, run silent
+        syncStateContent(st, sess);
+    }
     var lbuf: [1024]u8 = undefined; // three names fit, whatever they are
     var zbuf: [300]u8 = undefined;
     const whole = if (adding) "" else wholeSong(allocator, path, &zbuf);
@@ -18984,6 +19037,9 @@ fn applyOpen(
         if (imported_i > 0) {
             // the cells name I## here: that one is in hand, not its sample
             st.selectSlot(imported_i - 1);
+            st.noteInsSelection();
+        } else if (imported > 0) {
+            st.selectSlot(st.itInsCount() + imported - 1);
             st.noteInsSelection();
         }
         var ib: [24]u8 = undefined;
@@ -20569,8 +20625,8 @@ fn applyRig(
     syncRigToState(st, sess);
 }
 
-/// Resize the displayed pattern through the full device-stopped cycle
-/// (the audio thread walks pattern cells). UI positions survive — an
+/// Resize the displayed pattern, behind the gate (the audio thread walks
+/// pattern cells; a transport past the new end wraps on its next row). UI positions survive — an
 /// edit is not a load. Undoable since II.2: the record is the OLD
 /// {rows, cells} pair — the arena never frees, so the snapshot is two
 /// words and undo restores the resize verbatim, dropped cells included.
@@ -20589,14 +20645,10 @@ fn applyPatternLength(
         st.setStatus("PATTERN LENGTH: pattern not materialized yet");
         return;
     }
-    sess.eng.stop();
-    if (audio_ok.*) audio.stop();
-    sess.eng.teardown();
+    var edit: Edit = undefined;
+    edit.begin(sess, audio_ok);
     _ = stepland.lengthCells(sess.song, &sess.undo, st.pattern_idx, rows, undoRun(st));
-    graphBuild(sess);
-    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
-        audio_ok.* = false;
-    };
+    edit.end(st, null);
     st.dirty = true;
     syncPattern(st);
     st.setStatus(std.fmt.bufPrint(&buf, "PAT {X:0>2} = {X} rows", .{
@@ -21279,8 +21331,7 @@ fn openSaveReportDump(
 /// undo step. Per-pattern clearing is a later spec of his; this is the
 /// verb the report exists to offer.
 ///
-/// The whole run rides the DEVICE-STOPPED CYCLE, because the IT half is
-/// structural: a cleared pattern goes back to THE SHARED SILENCE
+/// The whole run is one `Edit`, because the IT half is structural: a cleared pattern goes back to THE SHARED SILENCE
 /// (`emptyCells`), which moves the pointer the audio thread walks — the
 /// `pat_len` rule, applied to a dozen patterns at once. The SW half
 /// would be live on its own (capacity-backed rows), and rides along so
@@ -21299,17 +21350,12 @@ fn clearAllUnplaced(
     if (!r.any()) return;
     const bytes = r.bytes;
 
-    sess.eng.stop();
-    if (audio_ok.*) audio.stop();
-    sess.eng.teardown();
+    var edit: Edit = undefined;
+    edit.begin(sess, audio_ok);
     const cleared = stepland.clearUnplaced(sess.song, &sess.undo, undoRun(st));
     if (sess.song.sw_module != null) sess.swm_dirty = true;
-    graphBuild(sess);
-    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
-        audio_ok.* = false;
-    };
-    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
-    syncStateContent(st, sess);
+    edit.end(st, null);
+    syncPattern(st); // one of them may be on the grid; the hand stays where it is
 
     st.dirty = true;
     // the popup keeps standing, wearing its receipt: the report it was
@@ -22790,7 +22836,7 @@ fn runSession(
     // default for SW content, --sid-model overrides) + the frame lanes,
     // the players, the racks, the room's stages — built once here and
     // rebuilt around the persistent chip on every content swap (the
-    // device-stopped cycle: applyOpen and the other twenty-one roads).
+    // device-stopped cycle: another song, chips and synth slots on or off).
     // THE SAMPLING KNOB rides the rig (s64): it arrives carrying the
     // project's choice, or the default, or what --sid-quality said, and
     // every chip this session ever builds is built with it.
@@ -22800,6 +22846,8 @@ fn runSession(
         .jam = true,
     });
     defer sess.eng.destroy();
+    sess.flow.open(allocator);
+    defer if (sess.flow.log) |f| f.close();
     // the chips — the frame loop's meters read their envelope words;
     // every ROAD reaches the Engine's verbs through the session since
     // XXI.d, this is the loop's own read-back
@@ -23698,7 +23746,7 @@ fn runSession(
                     // ... and the ops picker's twin on the SWM song face (s72)
                     if (seqPickKey(sess, &st, k)) continue;
                     // pattern-length popup (modal): digit entry, ENTER
-                    // applies through the device-stopped cycle
+                    // applies it
                     // THE FX PICKER (IV.5): fully modal, the popup order
                     if (st.fx_popup) {
                         if (k.event == .Release) continue;
@@ -24617,9 +24665,9 @@ fn runSession(
                             // pages and the mixers the row's. All are "the
                             // command list for what is under the cursor".
                             .pattern_ops => opsOpen(sess, &st, cols),
-                            // ... and ALT+P pastes the INSTRUMENT there,
-                            // a device-stopped rebuild: the loop's player
-                            // mirrors follow it (the undo arm's rule)
+                            // ... and ALT+P pastes the INSTRUMENT there:
+                            // the loop's player mirrors follow it (the
+                            // undo arm's rule)
                             .block_paste => if (st.part()) |p| {
                                 partPaste(allocator, sess, &st, p);
                             } else if (st.page() == .instruments) {
@@ -25961,6 +26009,7 @@ fn runSession(
         // ---- on the glass (frontend/*.zig): pixel surface under the
         // cells, glyphs on top — terminal: half-block composite + the
         // dirty-row writer thread; GUI: streaming texture + glyph atlas
+        sess.flow.tell(sess.eng);
         try fe.present(allocator, &canvas, frame, &st);
 
         rescueTick(allocator, sess, &st);

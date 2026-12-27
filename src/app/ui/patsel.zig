@@ -237,21 +237,26 @@ pub const Sel = struct {
         self.rung = .free;
     }
 
-    /// Alt-D: step the ladder. A block that was spanned by hand (or no
-    /// block at all) starts a fresh one rooted at the cursor.
+    /// Is the ladder still about this place? While the cursor is inside what
+    /// it marked it goes on; a cursor that went on writing elsewhere means
+    /// what is under it (XXXV.4), and so does a block spanned by hand.
+    fn climbs(self: *const Sel, g: Grid, cur: Pos) bool {
+        const c = clampPos(g, cur);
+        return self.on and self.rung != .free and self.contains(g, c.chan, c.field, c.row);
+    }
+
+    /// Alt-D: step the ladder, or start one at the cursor.
     pub fn ladder(self: *Sel, g: Grid, cur: Pos) void {
-        const root = if (self.on and self.rung != .free) self.root else clampPos(g, cur);
-        const nxt = if (self.on) (self.rung.next() orelse self.rung) else .beat;
-        self.applyRung(g, root, nxt);
+        if (!self.climbs(g, cur)) return self.applyRung(g, clampPos(g, cur), .beat);
+        self.applyRung(g, self.root, self.rung.next() orelse self.rung);
     }
 
     /// Alt-L: the whole channel, again the whole side — IT's own
     /// "mark entire column/pattern", where our "pattern" is the SIDE
     /// (law 3), because the other half is a different dialect.
     pub fn markColumn(self: *Sel, g: Grid, cur: Pos) void {
-        const root = if (self.on and self.rung != .free) self.root else clampPos(g, cur);
-        const nxt: Rung = if (self.on and self.rung == .chan) .side else .chan;
-        self.applyRung(g, root, nxt);
+        if (!self.climbs(g, cur)) return self.applyRung(g, clampPos(g, cur), .chan);
+        self.applyRung(g, self.root, if (self.rung == .chan) .side else .chan);
     }
 
     fn applyRung(self: *Sel, g: Grid, root: Pos, rung: Rung) void {
@@ -408,7 +413,7 @@ test "XII: the ladder walks the TUNE's grid and tops out" {
     try t.expectEqual(@as(usize, 5), r.cols());
 
     // rung 2 measures from the ROOT, not from rung 1's lead
-    s.ladder(IT8, .{ .chan = 9, .field = 9, .row = 99 }); // cursor ignored
+    s.ladder(IT8, .{ .chan = 1, .field = 4, .row = 7 }); // another cell of the mark
     try t.expectEqual(Rung.bar, s.rung);
     r = s.rect(IT8).?;
     try t.expectEqual(@as(usize, 6), r.row0);
@@ -442,6 +447,42 @@ test "XII: the ladder walks the TUNE's grid and tops out" {
     try t.expectEqual(@as(usize, 5), w.rect(waltz).?.row1); // rows 3..5
     w.ladder(waltz, .{ .chan = 0, .field = 0, .row = 4 });
     try t.expectEqual(@as(usize, 11), w.rect(waltz).?.row1);
+}
+
+test "XXXV.4: the ladder goes on inside its mark and begins again outside of it" {
+    const g = Grid{ .rows = 64, .chans = 4 };
+    var s = Sel{};
+    s.ladder(g, .{ .chan = 1, .row = 0 });
+    s.ladder(g, .{ .chan = 1, .field = 2, .row = 3 }); // walked, and still inside
+    try std.testing.expectEqual(Rung.bar, s.rung);
+    try std.testing.expectEqual(@as(usize, 0), s.rect(g).?.row0); // from where it began
+    s.ladder(g, .{ .chan = 1, .row = 20 }); // below it
+    try std.testing.expectEqual(Rung.beat, s.rung);
+    try std.testing.expectEqual(@as(usize, 20), s.rect(g).?.row0);
+    s.ladder(g, .{ .chan = 2, .row = 20 }); // beside it
+    try std.testing.expectEqual(Rung.beat, s.rung);
+    try std.testing.expectEqual(@as(usize, 2), s.rect(g).?.chanLo());
+
+    // ALT+L the same way: the channel, inside of it the side, outside another one
+    s.clear();
+    s.markColumn(g, .{ .chan = 0, .row = 9 });
+    s.markColumn(g, .{ .chan = 3, .row = 9 });
+    try std.testing.expectEqual(Rung.chan, s.rung);
+    try std.testing.expectEqual(@as(usize, 3), s.rect(g).?.chanLo());
+    s.markColumn(g, .{ .chan = 3, .row = 40 });
+    try std.testing.expectEqual(Rung.side, s.rung);
+    s.markColumn(g, .{ .chan = 0, .row = 0 });
+    try std.testing.expectEqual(Rung.chan, s.rung); // all of it is inside: around again
+    // a beat's mark widens to its channel, by either key's own road
+    s.clear();
+    s.ladder(g, .{ .chan = 1, .row = 8 });
+    s.markColumn(g, .{ .chan = 1, .row = 9 });
+    try std.testing.expectEqual(Rung.chan, s.rung);
+    // a block that follows the cursor begins a ladder at it, as ever
+    s.begin(g, .{ .chan = 1, .row = 8 });
+    s.follow(g, .{ .chan = 1, .row = 30 });
+    s.ladder(g, .{ .chan = 1, .row = 30 });
+    try std.testing.expectEqual(@as(usize, 30), s.rect(g).?.row0);
 }
 
 test "XII: a block never crosses the seam" {
