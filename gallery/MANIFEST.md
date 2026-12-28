@@ -83,8 +83,7 @@ licence browser: Public Domain, CC0, Attribution). Each is
 redistributed **unmodified**, with author, licence and source page. The
 Mod Archive's licensing FAQ is the ground: the composer keeps the
 copyright *unless* a deed is attributed — which is why no demoscene
-classic is here, and why `tests/corpus/classics/` stays out of the
-gallery entirely.
+classic is here.
 
 Every one was auditioned against `openmpt123` before it was taken
 (`duet --render` vs the oracle, 60 s, RMS-envelope correlation per
@@ -114,8 +113,8 @@ the same thing to whoever is reading the served page.)
 
 ## What is deliberately NOT here
 
-- **`tests/corpus/classics/`** — other people's music with no licence
-  deed. Age is not a licence: a 1996 `.it` is still under copyright.
+- **Old scene modules by other people**, music with no licence deed. Age
+  is not a licence: a 1996 `.it` is still under copyright.
 - **The famous scene modules.** Checked in s137: no free-release
   statement exists for the big names (Skaven's modules carry
   "(C) Peter Hajba"; Jogeir Liljedahl licenses through a royalty-free

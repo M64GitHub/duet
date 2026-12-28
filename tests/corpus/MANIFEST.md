@@ -4,7 +4,19 @@ Corpus for tracker-player testing. All files verified to start with the `IMPM` m
 embedded song names are read from the 26-byte field at offset 4 (CP437).
 Fetched 2026-08-01.
 
-## openmpt-tests/ (140 files, 8,921,690 bytes)
+**Everything in `tests/corpus/` may be passed on**: files `tools/mkit.py`
+writes, DUET's own songs, and the examples that come with SID-Wizard (WTF
+licence). Three sets described below are other people's music and are NOT
+here: `openmpt-tests/`, `classics/` and `fx/` live in `local/_corpus/`, and
+a clone comes without that folder.
+`tools/fetch-openmpt-tests.sh` gets the first one from OpenMPT's server.
+Without a folder the unit tests that walk it are skipped
+(`src/it/foreign.zig`), a row of `tools/it-ab.sh` says NOT RUN,
+`tools/it-conform.sh` has no board and `tools/lib-ab.sh` ends NOT
+COMPLETE. The other tests and tools stand on `tests/corpus/` and
+`gallery/`.
+
+## local/_corpus/openmpt-tests/ (140 files, 8,921,690 bytes)
 
 **THE WHOLE PUBLISHED SET** since s147 (XXV.j THE CONFORMANCE SUITE;
 it was 15 files from 2026-08-01 until then). Per-feature IT compatibility
@@ -16,6 +28,14 @@ fetched whole from `https://resources.openmpt.org/player_tests/it/` on
 description below is the expected-behaviour paragraph from the wiki, or
 *(not on the wiki)* for the sixteen files the server publishes and the
 page does not document.
+
+**The descriptions are quoted from that wiki page**, by the OpenMPT
+project's contributors, under
+[CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/); they stay
+under that licence here. The page says nothing about the modules
+themselves, so those are not passed on: `tools/fetch-openmpt-tests.sh`
+downloads them, each against its SHA-256 sum in
+`tools/openmpt-tests.sha256`.
 
 **These are not fixtures, they are an ORACLE SUITE.** Each module is
 built so that a wrong engine is AUDIBLE, and most of them carry their own
@@ -200,7 +220,10 @@ and writer's widest third-party gate.
 
 Source URLs are `https://resources.openmpt.org/player_tests/it/<File>`.
 
-## classics/ (7 files, 9,754,267 bytes)
+## local/_corpus/classics/ (7 files, 9,754,267 bytes)
+
+Not ours to pass on, and nothing fetches them: `sh tools/it-ab.sh` scores
+four of them (five rows), and the unit tests load and write back all seven.
 
 Real-world scene modules from [The Mod Archive](https://modarchive.org/). Module pages:
 `https://modarchive.org/index.php?request=view_by_moduleid&query=<id>`.
@@ -224,7 +247,7 @@ Real-world scene modules from [The Mod Archive](https://modarchive.org/). Module
 - **Purple Motion**: his classics are S3M-format; the only .it found (`drop_mania_mobile.it`) is a later mobile-game track, not a canonical scene release — skipped.
 - `drozerix_-_perfect_pale.it` is musically a simple chiptune but 2.6 MB on disk (16-bit samples); the genuinely tiny simple files are `1_channel_moog.it` (5.6 KB) and `dk-tune.it` (4.1 KB).
 
-## inst/ (38 files, ~696 KB) — the instrument corpus (I.2a + I.2e + I.3d + I.3d++ + s147 + s152 + s153 + s158 + s161 + s165)
+## inst/ (39 files, ~627 KB) — the instrument corpus (I.2a + I.2e + I.3d + I.3d++ + s147 + s152 + s153 + s158 + s161 + s165 + 0.15.0)
 
 Authored by `python3 tools/mkit.py inst-corpus tests/corpus/inst`
 (session 26; the swing pair s28, the filter four s30, the pitch ladder,
@@ -273,6 +296,7 @@ see a pan bug.
 | pps-pan.it | 9,237 | **Pitch-pan separation (I.2e).** PPS 32 / PPC C-5, three 16-row sections: C-4 (12 below center) must land hard LEFT, C-6 hard RIGHT, C-5 dead centre. Judged by stereo thirds, and the side signature must MATCH openmpt's — `1:L 2:R 3:=`, pinned s28. The formula is `(note − PPC) × PPS / 2` on the 0..256 pan scale, applied ONCE at trigger to the MAPPED note (schism-verified). | thirds L/R/= |
 | rand-vol.it | 9,344 | **Random volume variation (I.2e).** RV 50 on a HALF-volume gv term (gbv 64 → iv 32), so the ±50 % swing breathes both ways clear of IT's 0..64 clamp; the same C-5 retriggers every other row = 32 independent draws. **Correlation cannot judge randomness** — a no-swing build correlates with openmpt *better* than a differently-swung one (0.90 vs 0.85, measured s28), because the on/off structure dominates Pearson. The judge is `tools/wav_swing.py`: the CV of the 32 per-note RMS levels must land in [0.15, 0.35] on BOTH engines (measured: ours 0.223 fixed-seed, openmpt 0.22–0.26 re-rolling, a swingless build 0.000). Only the statistic must agree, never the sequence. | CV 0.15–0.35 |
 | semantics.it | 17,592 | **The parse probe — not an audio row.** Every instrument field carries a distinct asymmetric value (NNA off / DCT note / DCA fade, fadeout 37, pps −7, gvol 99, random 13/27, filter bytes 0xBC/0x89, MIDI 5/17/0x0203, a 60–71→octave-down-sample-2 map, three envelopes with different flag sets, the pitch one FILTER-flagged). `src/it/tests.zig` asserts all of it. Change file and test together or not at all. | parse test |
+| midi-macros.it | 5,152 | **The second parse probe: AN EMBEDDED MIDI CONFIGURATION (0.15.0).** ITTECH's Flags bit 7 and Special bit 3: 153 strings of 32 bytes in ITMIDI.CFG's layout, here behind an EDIT HISTORY of two entries (Special bit 1) that are not zero, so a loader that does not step over it reads garbage. SF0 = `F0F000h` (the host channel), SF1 = `F0F000o` (the last `Oxx`), SF2 empty, Z80–Z8F as IT ships them, and three macros that are one MIDI status byte each (`ZFA`, `ZFC`, `ZFF`). `src/it/tests.zig` reads it on either header bit, and the writer has to put the same 4,896 bytes back. OpenMPT's `ZxxSecrets.it` asked these questions first and still does where `local/_corpus/openmpt-tests/` is. One empty pattern, no sample. | parse test |
 | flt-static.it | 47,979 | **The IT filter, static cutoffs (I.3d).** A looped SAW (harmonics all the way up — a sine can't show a lowpass) through five 12-row notes: no filter, then IFC 30/60/90/127 at resonance 0. Brightness must step with `fc = 110·2^(c/48 + ¼)`, `c = cutoff·(mod+256)/256` (schism/openmpt's shared curve, mod 256 = no envelope), and **IFC 127 + res 0 is the DISABLE rule** — that note must equal the unfiltered one. Scored +1.000 against openmpt at pinning. | corr +1.000 |
 | flt-res.it | 47,414 | **The resonance ladder (I.3d).** IFC 50 held, IFR 0/40/80/120 — the damping is `10^(−3·res/320)` and the resonant peak grows through 1_channel_moog's own register (it runs res 111). The filter feedback reads back clamped at ±2× full scale (schism FlitClip = openmpt ClipFilter), so silly resonance saturates instead of ringing off. Scored +1.000 at pinning. | corr +1.000 |
 | flt-env.it | 45,716 | **The filter envelope (I.3d).** The pitch envelope in its FILTER role (flag bit 7), node values SIGNED −32..+32 exactly like the pitch role (ITTECH; schism shifts +32 at load — the modifier is `value×8`, so +32 IS the no-envelope neutral and the sweep can only close from there). IFC 127 / res 40, envelope open → shut over 2 s → half-open. The first draft of this file was mis-authored 0..64 and openmpt's clamp quietly hid the player's mapping bug — the signed domain is the whole lesson. | corr +0.966 |
@@ -285,7 +309,7 @@ see a pan bug.
 | order-oor.it | 9,285 | **THE ORDER LIST'S OUT-OF-RANGE ENTRY (s152, XXV C5a).** ITTECH's whole paragraph on the order list is four lines — *"This is the order in which the patterns are played. Valid values are from 0->199. 255 = '---', End of song marker. 254 = '+++', Skip to next order"* — and `IT.TXT`'s § 2.3 adds only that `---` ends and `+++` *"is simply a marker which is skipped (for ST3 support)"*. **Neither says what an entry that is valid by that sentence and still names a pattern THE FILE DOES NOT HAVE does**, and real modules are full of them: eight of the 178 on s151's standing board reach one, and all eight were LEN rows — the severest thing a board can say (XXVI.b: not *slightly wrong* but **not playing the file**). `local/techno/green azid.it` ends `... 048 049 049 194 149 194 149 ---` against PatNum 49 and ran **+30.65 s** long, which is its six unreachable entries at 64 rows each to within 0.07 s. **Measured on openmpt** — `--info` and a render agreeing, over seven DETECTED tracker stamps (IT 2.00, 2.03, 2.05, 2.11, 2.14, 2.14p1-2, OpenMPT compat, plus Unknown) and over the 200..253 band ITTECH excludes as well as the ordinary one — **such an entry is SKIPPED, exactly like `+++`**, and the law does not branch on the stamp; it is the first rule in this pass measured across the stamp axis and found NOT to. **THE SLOT LAW is why it survived to s151**: every one of the 256 pattern slots exists (M27), so the transport's guard asked `>= patterns.len` and could never fire, and every out-of-range entry played as an empty 64-row pattern. **THE FILE CARRIES BOTH CLAUSES**, because the second is what makes the first hard: four patterns are declared and **the fourth is declared and EMPTY**, which openmpt plays as its full 64 rows (measured both ways — stored empty, and with its parapointer zeroed). So an entry past the count costs NOTHING while a declared empty one costs 7.68 s, and an engine that cannot tell them apart is wrong twice — which is not hypothetical: `local/trance/deep in space.it` declares 90 patterns whose 90th is empty and an order names it, so a fix that counted CONTENT would have broken a module that plays correctly today. Orders `0 · 5 · 1 · 3 · 200 · 2` over patterns of 32/32/32/64 rows: 3.84 s of ladder, a skip, 3.84 s, 7.68 s of declared silence, a skip, 3.84 s = **19.2 s**, against 34.56 s if the two skips cost a pattern each. The gaps sit in the MIDDLE of the list on purpose, so everything after the first one is displaced in time and the correlation COLLAPSES instead of merely truncating, and the last row of every ladder is a `^^^` so the declared-empty pattern is digital silence. **Measured at authoring: skipping +1.000 at lag 0 (19.2 s vs 19.2 s), playing them +0.108 at lag 950 ms (34.6 s vs 19.2 s).** | corr +1.000 |
 | mono-flag.it · mono-flag-stereo.it | 17,351 each | **THE MONO-FLAGGED SONG'S PAN (s153, XXV C7).** A PAIR that differs in exactly ONE BYTE — the header's Flags at 0x2C, bit 0 — and in nothing else. `ITTECH.TXT`:49 gives the bit and stops: *"Flags: Bit 0: On = Stereo, Off = Mono"*. **`IT.TXT` says what it DOES**, on the SONG VARIABLES screen that every other Flags bit comes off (Old Effects is bit 4, Control is bit 2, Pitch Slides is bit 3, and Playback is the only candidate left for bit 0): *"Playback - Mono: When you select mono playback, all stereo commands are essentially ignored. If you are using a SBPro, selecting Mono provides a higher quality output than selecting Stereo and using a central pan"* — and two entries above it, of the separation, *"This value has no significance unless stereo playback is selected"*. That second sentence is what settles the reading: the flag is a per-song MIXING choice on a stereo-capable machine, not a sound card's capability, because the manual compares it to *using a central pan* on an SBPro, which is a stereo card. schismtracker carries it under a flag it names *"secret code for mono"* and branches on it FIRST, ahead of its own surround branch. **openmpt implements none of it** — measured over ELEVEN tracker stamps (`mkit`'s own Unknown, IT 1.01, 2.00, 2.03, 2.05, 2.11, 2.14 with the 0x3C hash, 2.14p1-2, ModPlug 1.09-1.16, an OpenMPT compatibility export, and an undetected 0214/0214), its render of `mono-flag.it` BYTE-IDENTICAL to its render of the twin. It ignores the header's SEPARATION too, at 0, 64 and 128 alike, where DUET honours it. **So the oracle cannot judge the mono file and the twin is what it judges.** Eight blocks, one road to a pan each, one channel each so nothing carries in: header pan 0, header pan 64, header pan 100 (SURROUND), `X00`, `S8F`, the sample's `DfP`, `Y8F` over an `S52` square, and a centred control. Speed 6, 16 rows a block = 96 ticks, exactly three cycles of the panbrello square at speed 8, so block 6 averages the square's own offset and not a phase accident. **Measured at authoring:** the twin `corr +1.000` and side signature `L R = L R L R =` cell for cell with openmpt; the mono file `= = = = = = = =` (**before s153: `= = = = = = R =`** — the pan POSITION was forced to centre and panbrello was added to it two lines later) and `corr +0.510` against openmpt, the whole of which is block 2, where openmpt cancels a surround voice in the mono sum and IT plays it at full in both channels because a mono mix has no other side to invert it into (**before s153: +1.000**, DUET cancelling it too). | the twin corr +1.000 + pan; the mono panruled + corr +0.510 |
 
-## patloop/ (7 files, ~61 KB) — the transport laws (I.3d+)
+## patloop/ (8 files, ~70 KB) — the transport laws (I.3d+)
 
 Authored by `mkit.py patloop-corpus` (session 31). One pattern-loop LAW
 per file; **every position stream was traced against libopenmpt**
@@ -320,6 +344,7 @@ that records it, and two hashes without avalanche made two triples one.
 | patloop-breakinflight.it | 30 (3.60 s) | A Cxx fires while a FOREIGN channel's count is in flight — only a loop jump on the same row suppresses a break. schismtracker suppresses here (any in-flight count); the oracle says fire, and the oracle wins. |
 | patloop-pastend.it | 22 (2.64 s) | LoopStartAfterPatternEnd: pat1's SB1 inherits target 8 ≥ its 4 rows, so the loop falls through to the NEXT ORDER, row 0. |
 | patloop-fullcount.it | 208 (24.96 s) | **THE LOOP THAT MUST RUN ITS WHOLE COUNT** (s154, XXV C5b). Rows 24–47 of a 48-row pattern play SEVEN times (`SB0` on 24, `SB6` on 47), then an eighth order follows. Not a transport law but the END ORACLE's: an arrival is (order, row, the in-flight counts) and the map that records them is a hash SET, so two arrivals sharing a key are ONE arrival and the second ends the song. Both hashes absorbed a whole word per FNV step — one multiply of diffusion — with `pos` and the count entering through the SAME multiplier, so a row walking UP cancelled against a count walking DOWN: **3.9 % of the (row, count) lattice collided**, and four real modules ended up to 46.70 s early. This file collided on pass four and ended at **14.59 s**, 42 % short, its last order never reached. **THE ASSERTION IS THE LENGTH** and it has to be — the RMS correlation reads +0.992 on that broken render against +0.998 on a right one, which is why `it-ab.sh` grew a `dur` judge for this row. |
+| patloop-rowdelay.it | 15 (2.82 s) | **THE ROW THAT STANDS LONGER (0.15.0).** `SEx` plays a row x+1 times, `S6x` adds x ticks to each time round: `SE2`; `SE1` beside `SE3` (the first one counts, they do not add up); `S62` beside `S63` (these do); `SE1` beside `S62`; a `C02` on an `SE1` row, taken after its second time round; and an `SE1` row inside a loop. No other file of ours has a delayed row, and `peekNextPosition` (`src/player/player.zig`) has to say where each of them leads; until 0.15.0 only OpenMPT's `PatternDelays.it` and `PatternDelay-NoteDelay.it` asked. Row for row and to the millisecond libopenmpt's walk. `SBx` ON a delayed row is left out: both players count it once per time round and end the song there. |
 
 ## sends.it + sends.zon — the grid's own SEND FX (M33)
 
@@ -1070,7 +1095,7 @@ their IT channels sound nothing. The lesson is in GOTCHAS § Our own
 architecture, beside DUST v1 IS FROZEN: every song in both batteries is
 an IT song, so an IT engine change can move a pin in either.
 
-## fx/ — the FX TRANSLATE's reference tunes (opened s110)
+## local/_corpus/fx/ — the FX TRANSLATE's reference tune (opened s110)
 
 m64 chose `class05.it` at the s110 wrap as the reference for the next
 block: *"It does a lot of effects. I wonder if we can translate

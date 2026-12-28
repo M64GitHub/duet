@@ -584,7 +584,7 @@ corr pl-plain     tests/corpus/patloop/patloop-plain.it         +1.000
 corr pl-target    tests/corpus/patloop/patloop-carrytarget.it   +0.996
 corr pl-break     tests/corpus/patloop/patloop-breakinflight.it +0.956
 corr pl-pastend   tests/corpus/patloop/patloop-pastend.it       +1.000
-corr pl-rowdelay  tests/corpus/patloop/patloop-rowdelay.it      +1.000   # SEx, S6x, both on a row, a break on one
+corr pl-rowdelay  tests/corpus/patloop/patloop-rowdelay.it      +0.986   # 0.15.0: SEx, S6x, both on a row, a break on one; below 1 for the 100 ms openmpt123 plays on past the end
 # THE LOOP THAT MUST RUN ITS WHOLE COUNT (s154, XXV C5b) — and the one
 # row here whose assertion is the LENGTH, because on this defect the
 # correlation is nearly blind. `patloop-fullcount.it` loops rows 24-47
