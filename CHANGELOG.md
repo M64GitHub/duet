@@ -3,6 +3,12 @@
 What changed for somebody who uses DUET, the newest version first. The versions
 before 1.0 were steps of the development.
 
+## Unreleased
+
+- `F7` in a co-play plays both halves from the line under the cursor, on SONG and on SWM
+  SONG: the other half comes in where it would be if the song had played from the start.
+  Before, the SID-Wizard module always started at its top.
+
 ## 1.0.0-beta.1 (2027-01-01)
 
 The first public version. It is still beta: does all it should, thoroughly tested, needs user

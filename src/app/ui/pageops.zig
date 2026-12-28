@@ -226,8 +226,7 @@ pub fn fxKey(k: anytype) ?fxedit.Key {
 pub const Facts = struct {
     mix: mixedit.Vals,
     fx: fxedit.Vals,
-    /// Would F7 start THIS row? Beside an IT song the matrix has no
-    /// transport of its own, and an order list that places nothing no song.
+    /// Would F7 start THIS row? An order list that places nothing has no song.
     plays: bool,
     cols: usize,
 };
@@ -664,7 +663,7 @@ test "XXXIV.2b: SWM SONG, every kind of row and only what it can do" {
     b.st.seq_pos = 2;
     try b.expect("SW03 - ROW 02", &([_][]const u8{ "PLAY FROM HERE", "INSERT PHRASE 01", "REPEAT WHOLE ROW", "INSERT UNUSED PHRASE" } ++ KINDS ++ [_][]const u8{ "JUMP", "END" }));
 
-    // beside an IT song F7 carries on, so it is not a row here
+    // where F7 cannot start the row, it is not in the list
     b.plays = false;
     b.st.seq_track = 0;
     b.st.seq_pos = 0;

@@ -734,6 +734,12 @@ pub const Player = struct {
     /// the order walk stays live, so the song carries on into the next
     /// section instead of looping one pattern.
     order_request: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+    /// What goes with an `order_request` (written before it): the speed, tempo and global volume
+    /// the song has there, `Place.pack`. 0 = as the module begins.
+    place_state: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+    /// The render thread's: this start came with a `place_state`. The co-play's tune takes its
+    /// own half over at the first call after it, and clears this.
+    placed: bool = false,
     /// THE LOOP LAW, LIVE (XXI.d `Engine.setLoop`): `LOOP_NONE` =
     /// nothing pending, else `mode | times << 8` — mode 0 = forever
     /// (the list end wraps, the map is bypassed: the tracker's law),
@@ -1762,10 +1768,17 @@ pub const Player = struct {
             // then behave exactly as they do mid-song, instead of needing
             // their own copy of the walk here. The packed row is where the
             // walk lands (`break_row`, XXI.d — 0 from the tracker's F7).
+            const ps = self.place_state.swap(0, .acq_rel); // `restart` forgets it
             self.restart();
             self.process_order = @as(i32, @intCast((ord_req & 0xFFFF) - 1)) - 1;
             self.process_row = SENTINEL_ROW;
             self.break_row = ord_req >> 16;
+            if (ps != 0) {
+                self.speed = ps & 0xFF;
+                self.tempo = ps >> 8 & 0xFF;
+                self.global_vol = @intCast(ps >> 16 & 0xFF);
+                self.placed = true;
+            }
         }
         // XXI.d: the loop law, live (the host's `setLoop`)
         const lr = self.loop_req.swap(LOOP_NONE, .acq_rel);
@@ -1923,6 +1936,65 @@ pub const Player = struct {
                 @as(u64, row),
             .release,
         );
+    }
+
+    /// A row of the song, when it begins, and what the rows before it have left.
+    pub const Place = struct {
+        order: u16,
+        row: u16,
+        /// ticks since the song's first
+        tick: u32,
+        speed: u8,
+        tempo: u8,
+        global_vol: u8,
+
+        pub fn pack(p: Place) u32 {
+            return 1 << 31 | @as(u32, p.global_vol) << 16 | @as(u32, p.tempo) << 8 | p.speed;
+        }
+    };
+
+    fn placeNow(self: *const Player, tick: u32) Place {
+        return .{
+            .order = 0,
+            .row = 0,
+            .tick = tick,
+            .speed = @intCast(@min(self.speed, 255)),
+            .tempo = @intCast(@min(self.tempo, 255)),
+            .global_vol = @intCast(std.math.clamp(self.global_vol, 0, 128)),
+        };
+    }
+
+    /// The first time the song gets to a row, or null when it never does. It walks the rows from
+    /// the top and makes no sound, so it is for a new player of one's own, with a `visited` map and
+    /// `loop_song` off.
+    pub fn walkTo(self: *Player, order: u32, row: u32) ?Place {
+        var tick: u32 = 0;
+        while (true) : (tick += 1) {
+            var was = self.placeNow(tick);
+            self.processTick();
+            if (self.ended) return null;
+            if (self.tick_was_new_row and self.cur_order == order and self.row == row) {
+                was.order = @intCast(self.cur_order);
+                was.row = @intCast(self.row);
+                return was;
+            }
+        }
+    }
+
+    /// The row that plays in this tick, on a player like `walkTo`'s, or with `loop_song` on.
+    pub fn walkFor(self: *Player, ticks: u32) ?Place {
+        var at: ?Place = null;
+        for (0..ticks + 1) |t| {
+            var was = self.placeNow(@intCast(t));
+            self.processTick();
+            if (self.ended) return null;
+            if (self.tick_was_new_row) {
+                was.order = @intCast(self.cur_order);
+                was.row = @intCast(self.row);
+                at = was;
+            }
+        }
+        return at;
     }
 
     /// F3's body: a fresh transport, then loop `pat` from `row` (the

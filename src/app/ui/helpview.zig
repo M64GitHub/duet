@@ -612,7 +612,7 @@ const SONG = [_]Section{
         fix("DEL BKSP", "delete entry"),
         fix("ENTER", "open phrase, follow jump"),
         fix("SH+ENTER", "open whole row"),
-        at(.swm, act(.play_resume, "play from row")),
+        act(.play_resume, "play from row"),
     } },
     .{ .title = "ENTRY KINDS", .on = .sw, .lines = &.{
         fix("t", "transpose; again: -/+"),

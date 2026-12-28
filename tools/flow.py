@@ -439,7 +439,7 @@ def parked(home):
 @case()
 def coplay(home):
     """Both halves go on. ENTER on a phrase, SHIFT+ENTER on a row: in its column,
-    and the IT pattern stays. F7 on SONG says where each half starts."""
+    and the IT pattern stays. F7 on SONG and on SWM SONG starts both, and says where."""
     b = nl.Box(home, "co")
     for f, to in ("coplay/co-demo.zon", "co.zon"), ("coplay/co-demo.it", "co-demo.it"), ("swm/congabeat.swm", "congabeat.swm"):
         shutil.copyfile(os.path.join(COR, f), os.path.join(b.dir, to))
@@ -480,8 +480,29 @@ def coplay(home):
             raise Fail(f"{keys}: the note went into {name}")
         s.d.keys("^z").see("undo")
     song(":: SONG")
-    s.d.keys("f7").see(r"F7: the IT song from order \d+, the \.swm from its top")
-    return "both halves go on; the phrase in its own column; F7 says it"
+    # both from a place: what the top line promises is what the grid shows, and it goes on from there
+    def places():
+        rows = s.d.rows()
+        return re.search(r"PAT (\w+)", rows[1]).group(1), re.findall(r"SW\d\d:(\w+)", rows[2])
+    s.d.keys("home f7").see(r"F7: ORDER 00 ROW 00 - TUNE POS 00 ROW 00")
+    s.keys("f2")
+    top = places()
+    s.keys("f8")
+    song(":: SONG")
+    s.d.keys("home down f7").see(r"F7: ORDER 01 ROW 00 - TUNE POS (\w+) ROW (\w+)")
+    s.keys("f2")
+    if places()[0] == top[0]:
+        raise Fail(f"F7 on order 01 plays pattern {top[0]}, as order 00")
+    s.keys("f8")
+    song("SWM SONG")
+    at = s.d.keys("home down f7").see(r"F7: ORDER (\w+) ROW (\w+) - TUNE POS (\w+) ROW (\w+)")
+    s.keys("f2").d.pump(0.4)
+    if places()[1] == top[1]:
+        raise Fail(f"F7 on POS 01 plays the phrases of POS 00: {top[1]}")
+    s.keys("f8")
+    song("SWM SONG")
+    s.d.keys("end f7").see(r"F7: (ORDER|track 1 never gets to POS)")
+    return "both halves go on; the phrase in its own column; F7 starts both from either list"
 
 
 @case()

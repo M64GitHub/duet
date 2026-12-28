@@ -9050,7 +9050,7 @@ fn swPatternLoopRequest(sess: *Session, st: *const hud.State) void {
 fn playsHere(sess: *const Session, st: *const hud.State) bool {
     return switch (st.page()) {
         .song => sess.eng.player != null and !(sess.eng.sw_player == null and itPlacesNothing(sess)),
-        .song_swm => sess.eng.player == null and sess.eng.sw_player != null,
+        .song_swm => sess.eng.sw_player != null,
         else => false,
     };
 }
@@ -9065,12 +9065,33 @@ fn noCard(st: *hud.State) bool {
     return true;
 }
 
+/// A co-play from the line under the cursor: the other half comes in where it
+/// would be had one pressed F5 and waited, the first time the song gets there.
+fn playBoth(sess: *Session, st: *hud.State, from: graph.Engine.Line) bool {
+    var buf: [96]u8 = undefined;
+    const at = (sess.eng.playBoth(from) catch {
+        st.setStatusImportant("F7: out of memory");
+        return false;
+    }) orelse {
+        st.setStatusImportant(std.fmt.bufPrint(&buf, "F7: track {d} never gets to POS {X:0>2} - nothing to play", .{
+            st.seq_track + 1, @min(st.seq_pos, 0xFF),
+        }) catch "F7: the tune never gets there");
+        return false;
+    };
+    st.setStatus((if (at.alone)
+        std.fmt.bufPrint(&buf, "F7: ORDER {X:0>2} alone: the song never gets there, no {s}", .{ at.order, sessSwmExt(sess) })
+    else
+        std.fmt.bufPrint(&buf, "F7: ORDER {X:0>2} ROW {X:0>2} - TUNE POS {X:0>2} ROW {X:0>2}", .{ at.order, at.row, at.pos, at.sw_row })) catch "F7");
+    return true;
+}
+
 /// F7, and `^P`'s PLAY FROM HERE. IT's F7 = play from mark: on the SONG
 /// screen the mark is the selected order — the arranging gesture, since what
 /// you want to hear is the transition INTO the section you are looking at.
 /// s179 (m64): the SWM SONG face of a lone .swm speaks it too — the cursor's
-/// ROW is the mark, for every track at once. Everywhere else it keeps meaning
-/// "carry on". True = it started somewhere, so the clock starts at 0:00.
+/// ROW is the mark, for every track at once. A co-play starts both halves from
+/// either face (`playBoth`). Everywhere else it keeps meaning "carry on". True =
+/// it started somewhere, so the clock starts at 0:00.
 fn playHere(sess: *Session, st: *hud.State) bool {
     if (noCard(st)) return false;
     if (sess.eng.sw_player == null and itPlacesNothing(sess)) {
@@ -9079,18 +9100,12 @@ fn playHere(sess: *Session, st: *hud.State) bool {
     }
     st.follow = true;
     if (st.page() == .song and sess.eng.player != null) {
-        // the verb resets a co-play's SW half with it — the duet stays
-        // deterministic: a tune can start at a row of its orderlists only, and
-        // the IT song's order names none, so it starts at its top, and says so
+        if (sess.eng.coplay != null) return playBoth(sess, st, .{ .it = .{ .order = @intCast(st.song.order) } });
         sess.eng.playFrom(@intCast(st.song.order), 0);
-        if (sess.eng.sw_player != null) {
-            var ob: [80]u8 = undefined;
-            st.setStatus(std.fmt.bufPrint(&ob, "F7: the IT song from order {d:0>3}, the {s} from its top", .{
-                st.song.order, sessSwmExt(sess),
-            }) catch "F7: the IT song from here, the SID module from its top");
-        }
         return true;
     }
+    if (st.page() == .song_swm and sess.eng.coplay != null)
+        return playBoth(sess, st, .{ .tune = .{ .track = @intCast(st.seq_track), .pos = @intCast(@min(st.seq_pos, 0xFF)) } });
     if (st.page() == .song_swm and sess.eng.playSwFrom(@intCast(@min(st.seq_pos, 0xFF)))) {
         var fb: [48]u8 = undefined;
         st.setStatus(std.fmt.bufPrint(&fb, "F7: playing from POS {X:0>2}", .{

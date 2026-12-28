@@ -815,7 +815,7 @@ pub fn default() Keymap {
 pub fn describe(a: Action) []const u8 {
     return switch (a) {
         .play_start => "play from start",
-        .play_resume => "resume / SONG: play from the selected order",
+        .play_resume => "resume / SONG, SWM SONG: play from the row",
         .play_pattern => "play pattern (loops)",
         .stop => "stop (position kept)",
         .rewind => "stop + rewind",

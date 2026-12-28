@@ -92,11 +92,107 @@ pub const CoPlay = struct {
     calls: u32 = 0,
     held: [4 * swmod.MAX_TRACKS]Held = undefined,
     n_held: usize = 0,
+    /// The tune somewhere in the middle, for a start there (`Engine.playBoth`).
+    middle: ?*Middle = null,
 
     const Held = struct { call: u32, ev: swplayer.Ev };
 
+    /// The tune as it stands after some of the song: made unheard by the thread that asks, taken
+    /// over by the render thread at the .it's first tick.
+    pub const Middle = struct {
+        state: std.atomic.Value(u8) = std.atomic.Value(u8).init(empty),
+        sw: swplayer.SwPlayer,
+        chips: Chips = .{},
+        ahead: bool = false,
+        calls: u32 = 0,
+        held: [4 * swmod.MAX_TRACKS]Held = undefined,
+        n_held: usize = 0,
+
+        const empty = 0;
+        const ready = 1;
+        const taking = 2;
+
+        /// What a chip has been told, instead of a chip.
+        const Chips = struct {
+            regs: [sidrig.MAX_SIDS][25]u8 = @splat(@splat(0)),
+            pub fn write(self: *Chips, idx: usize, addr: u8, val: u8) void {
+                if (idx < self.regs.len and addr < 25) self.regs[idx][addr] = val;
+            }
+        };
+
+        /// Before a new one is made: the last one is taken, or nobody wants it any more.
+        pub fn claim(self: *Middle) void {
+            while (self.state.cmpxchgWeak(ready, empty, .acq_rel, .acquire)) |now| {
+                if (now == empty) return;
+                std.atomic.spinLoopHint(); // the render thread copies it: microseconds
+            }
+        }
+
+        /// From the top, through the pre-roll, to where the .it's first tick would call it.
+        fn begin(self: *Middle, module: *const swmod.SwModule, subtune: u8, tight: bool) void {
+            self.sw = swplayer.SwPlayer.init(module, subtune);
+            self.sw.playing.store(true, .monotonic);
+            self.sw.event_fn = hear;
+            self.sw.event_ctx = self;
+            self.chips = .{};
+            self.ahead = tight;
+            self.calls = 0;
+            self.n_held = 0;
+            for (0..(3 + @as(u32, @intFromBool(tight))) * module.header.fspeed - 1) |_| {
+                self.forget();
+                self.sw.callUngated(&self.chips);
+            }
+        }
+
+        /// One tick of the .it.
+        fn tick(self: *Middle) void {
+            for (0..self.sw.module.header.fspeed) |_| {
+                self.forget();
+                self.sw.playerCall(&self.chips);
+            }
+        }
+
+        /// A tune a tick ahead tells its events a tick later: only the last tick's are still to come.
+        fn forget(self: *Middle) void {
+            self.calls +%= 1;
+            var k: usize = 0;
+            while (k < self.n_held and self.calls -% self.held[k].call >= self.sw.module.header.fspeed) k += 1;
+            std.mem.copyForwards(Held, self.held[0 .. self.n_held - k], self.held[k..self.n_held]);
+            self.n_held -= k;
+        }
+        fn hear(ctx: *anyopaque, ev: swplayer.Ev) void {
+            const self: *Middle = @ptrCast(@alignCast(ctx));
+            if (!self.ahead or self.n_held == self.held.len) return;
+            self.held[self.n_held] = .{ .call = self.calls, .ev = ev };
+            self.n_held += 1;
+        }
+    };
+
+    /// The .it has started in the middle, and so does the tune.
+    fn takeMiddle(self: *CoPlay) void {
+        const p = self.ring orelse return;
+        if (!p.placed) return;
+        p.placed = false;
+        const m = self.middle orelse return;
+        if (m.state.cmpxchgStrong(Middle.ready, Middle.taking, .acq_rel, .acquire) != null) return;
+        defer m.state.store(Middle.empty, .release);
+        swplayer.silence(self.sw, self.engine);
+        self.sw.takeOver(&m.sw);
+        self.ahead = m.ahead;
+        self.fresh = false;
+        self.calls = m.calls;
+        self.n_held = m.n_held;
+        @memcpy(self.held[0..m.n_held], m.held[0..m.n_held]);
+        // What the chips have been told by now, the gates last: a note that is held begins again.
+        for (0..self.sw.n_chips) |c| {
+            for (0..25) |r| if (r != 4 and r != 11 and r != 18) self.engine.write(c, @intCast(r), m.chips.regs[c][r]);
+            for ([_]u8{ 4, 11, 18 }) |r| self.engine.write(c, r, m.chips.regs[c][r]);
+        }
+    }
+
     pub fn call(ctx: *anyopaque) void {
         const self: *CoPlay = @ptrCast(@alignCast(ctx));
+        self.takeMiddle();
         self.drainReset();
         // the switch was turned after the pre-roll, and nothing has played yet
         if (self.fresh and self.ahead != self.isTight()) self.startOver();
@@ -632,6 +728,8 @@ pub const Engine = struct {
                     const cp = try a.create(CoPlay);
                     cp.* = .{ .sw = sp, .engine = sid, .tight = &self.tight };
                     self.coplay = cp;
+                    cp.middle = try a.create(CoPlay.Middle);
+                    cp.middle.?.* = .{ .sw = undefined };
                     wireCoPlay(self.player.?, cp, song.sw_module.?.header.fspeed);
                     sw_rig.it_playing = &self.player.?.playing;
                     sw_rig.setMode(.hybrid);
@@ -823,7 +921,10 @@ pub const Engine = struct {
         }
         if (self.sid_ok and silence) sid.resetAll();
         sid.enabled.store(false, .release);
-        if (self.coplay) |cp| a.destroy(cp);
+        if (self.coplay) |cp| {
+            if (cp.middle) |m| a.destroy(m);
+            a.destroy(cp);
+        }
         self.coplay = null;
         self.live.deinit(a);
         // The chips go, so that the next song does not pay for them. Not the keyboard's.
@@ -1038,6 +1139,95 @@ pub const Engine = struct {
             sp.playing.store(true, .release);
         }
         self.paused.store(false, .release);
+    }
+
+    /// A line of a co-play's lists: a row of the .it, or an entry in the list of one of the tune's
+    /// tracks.
+    pub const Line = union(enum) { it: struct { order: u16, row: u16 = 0 }, tune: struct { track: u8, pos: u8 } };
+
+    /// Where both halves of a co-play start.
+    pub const Both = struct {
+        order: u16,
+        row: u16,
+        /// of the track that was asked for, or the first
+        pos: u8,
+        sw_row: u8,
+        /// The song never gets to this row of the .it: that half plays alone.
+        alone: bool = false,
+    };
+
+    /// A co-play from a line of one of its lists: the other half begins where it would be, had one
+    /// called `play` and waited, the first time the song gets there. It walks through both halves
+    /// unheard, so it takes a moment. Null = the tune never gets to that line, or there is no
+    /// co-play, and nothing has started. Any thread but the render thread.
+    pub fn playBoth(self: *Engine, from: Line) !?Both {
+        const cp = self.coplay orelse return null;
+        const mid = cp.middle orelse return null;
+        const m = self.song.module orelse return null;
+        const module = self.song.sw_module orelse return null;
+        const tight = self.tight.load(.monotonic);
+        const subtune = self.song.subtune;
+        const live = self.player.?;
+        // a start that nobody has taken yet is not wanted any more, and must not take half of this one
+        live.order_request.store(0, .release);
+        mid.claim();
+
+        var at: pl.Player.Place = undefined;
+        var alone = false;
+        var track: usize = 0;
+        const dry = try self.gpa.create(pl.Player);
+        defer self.gpa.destroy(dry);
+        dry.init(m, self.opts.sample_rate);
+        dry.sid_mask = live.sid_mask;
+        dry.dust_mask = live.dust_mask;
+        dry.dusk_mask = live.dusk_mask;
+        dry.no_samples = live.no_samples;
+        switch (from) {
+            .it => |line| {
+                const seen = try self.gpa.create(pl.VisitedMap);
+                defer self.gpa.destroy(seen);
+                dry.wireVisited(seen);
+                dry.loop_song = false;
+                var order = line.order; // a `+++` goes on to the next
+                while (order < m.orders.len and m.orders[order] == 0xFE) order += 1;
+                at = dry.walkTo(order, line.row) orelse at: {
+                    alone = true;
+                    break :at .{ .order = order, .row = line.row, .tick = 0, .speed = @intCast(m.speed), .tempo = @intCast(m.tempo), .global_vol = @intCast(m.global_vol) };
+                };
+            },
+            .tune => |line| {
+                track = line.track;
+                if (track >= module.tracks()) return null;
+                mid.begin(module, subtune, tight);
+                // Half an hour. A list has 119 lines at most, and goes round when it is through.
+                const found: ?u32 = for (0..90_000) |n| {
+                    mid.tick();
+                    const tr = &mid.sw.tracks[track];
+                    if (tr.ui_seq == line.pos and tr.ui_row == 0) break @intCast(n + @intFromBool(tight));
+                } else null;
+                dry.loop_song = true;
+                at = dry.walkFor(found orelse return null) orelse return null;
+            },
+        }
+        mid.begin(module, subtune, tight);
+        if (alone) mid.sw.released = true else for (0..at.tick) |_| mid.tick();
+        var both = Both{ .order = at.order, .row = at.row, .pos = 0, .sw_row = 0, .alone = alone };
+        {
+            // the row one hears first is the next call's: look at a copy
+            var next = mid.sw;
+            next.event_fn = null;
+            var deaf = CoPlay.Middle.Chips{};
+            if (!alone) for (0..module.header.fspeed) |_| next.playerCall(&deaf);
+            both.pos = next.tracks[track].ui_seq;
+            both.sw_row = next.tracks[track].ui_row;
+        }
+        mid.state.store(CoPlay.Middle.ready, .release);
+        live.place_state.store(at.pack(), .release);
+        live.order_request.store((@as(u32, at.order) + 1) | (@as(u32, at.row) << 16), .release);
+        live.playing.store(true, .release);
+        cp.sw.playing.store(true, .release);
+        self.paused.store(false, .release);
+        return both;
     }
 
     /// A SID-Wizard module that plays alone, from place `pos` in every track's list. What the
@@ -2887,4 +3077,87 @@ test "every family sounds through the sheet's keyboard road" {
         try t.expectEqual(@as(u32, 2), st.slices);
         try t.expect(st.peak > 0.001);
     }
+}
+
+/// Renders until the tune's player has been called `call` times.
+fn renderToCall(eng: *Engine, call: u32) void {
+    var buf: [32 * 2]f32 = undefined;
+    while (eng.sw_player.?.call_no < call) eng.render(&buf);
+}
+
+/// Do two co-plays stand at the same place, the tune in all it knows and the .it in where it is?
+fn sameCoPlay(a: *const Engine, b: *const Engine) !void {
+    const x = a.sw_player.?;
+    const y = b.sw_player.?;
+    try t.expectEqual(x.call_no, y.call_no);
+    for (x.tracks[0..x.n_tracks], y.tracks[0..y.n_tracks]) |p, q| try t.expectEqual(p, q);
+    try t.expectEqualSlices(u8, &x.tempo_tbl, &y.tempo_tbl);
+    for (x.chips[0..x.n_chips], y.chips[0..y.n_chips]) |p, q| {
+        for (p.voices, q.voices) |v, w| try t.expectEqual(v, w);
+    }
+    const p = a.player.?;
+    const q = b.player.?;
+    try t.expectEqual(.{ p.cur_order, p.row, p.speed, p.tempo, p.global_vol }, .{ q.cur_order, q.row, q.speed, q.tempo, q.global_vol });
+}
+
+test "co-play: from a line of either list both halves stand where they stand after play and waiting" {
+    const gpa = t.allocator;
+    // the second one has phrases of its own length on each track
+    for ([_][]const u8{ "congabeat.swm", "phrase-lens.swm" }) |file| for ([_]bool{ false, true }) |tight| {
+        const it = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/coplay/co-demo.it", 1 << 24);
+        defer gpa.free(it);
+        const song = try song_mod.Song.openIt(gpa, it);
+        defer song.destroy();
+        var pbuf: [64]u8 = undefined;
+        const tune = try std.fs.cwd().readFileAlloc(gpa, try std.fmt.bufPrint(&pbuf, "tests/corpus/swm/{s}", .{file}), 1 << 20);
+        defer gpa.free(tune);
+        song.sw_module = try swmod.load(gpa, tune);
+        song.rig.chips[0].model = .mos8580;
+        // the .it gets another speed, tempo and global volume in its first pattern
+        const first = &song.module.?.patterns[song.module.?.orders[0]];
+        first.cells[2 * itf.MAX_CHANNELS + 60] = .{ .fx = 1, .fxparam = 4 };
+        first.cells[3 * itf.MAX_CHANNELS + 60] = .{ .fx = 20, .fxparam = 0x8C };
+        first.cells[4 * itf.MAX_CHANNELS + 60] = .{ .fx = 22, .fxparam = 0x60 };
+        song.rig.timing = if (tight) .tight else .exact;
+        const waited = try Engine.create(gpa, song, .{}, .{ .sample_rate = 48000 });
+        defer waited.destroy();
+        const jumped = try Engine.create(gpa, song, .{}, .{ .sample_rate = 48000 });
+        defer jumped.destroy();
+        waited.play();
+        var lines: usize = 0;
+        for (0..song.module.?.orders.len) |o| {
+            const at = (try jumped.playBoth(.{ .it = .{ .order = @intCast(o) } })).?;
+            if (at.alone) continue;
+            lines += 1;
+            var buf: [32 * 2]f32 = undefined;
+            jumped.render(&buf); // it takes the place over
+            if (jumped.sw_player.?.call_no < waited.sw_player.?.call_no) continue; // a list that goes back
+            renderToCall(waited, jumped.sw_player.?.call_no);
+            for (0..300) |_| {
+                try sameCoPlay(waited, jumped);
+                const next = waited.sw_player.?.call_no + 1;
+                renderToCall(waited, next);
+                renderToCall(jumped, next);
+            }
+        }
+        try t.expect(lines > 0);
+        // ... and from the tune's list, on each track
+        for (0..song.sw_module.?.tracks()) |track| {
+            const again = try Engine.create(gpa, song, .{}, .{ .sample_rate = 48000 });
+            defer again.destroy();
+            again.play();
+            for (0..3) |pos| {
+                const at = (try jumped.playBoth(.{ .tune = .{ .track = @intCast(track), .pos = @intCast(pos) } })) orelse continue;
+                var buf: [32 * 2]f32 = undefined;
+                jumped.render(&buf);
+                renderToCall(again, jumped.sw_player.?.call_no);
+                try sameCoPlay(again, jumped);
+                // the .it begins with a whole row, so the line may be a few ticks away
+                if (at.pos != pos) {
+                    renderToCall(jumped, jumped.sw_player.?.call_no + 32 * song.sw_module.?.header.fspeed);
+                    try t.expectEqual(@as(u8, @intCast(pos)), jumped.sw_player.?.tracks[track].ui_seq);
+                }
+            }
+        }
+    };
 }
