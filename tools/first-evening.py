@@ -680,7 +680,7 @@ LISTS = {
     "sid-table": ("tune.swm", "f4 enter " + TO_WF + " ins" * 14, TO_WF, "adown " * 4),
     "chord": ("tune.swm", "f4 enter " + TO_WF + " right" * 9 + " down" + " ins" * 14, "home", "end"),
     "map": ("ins.it", "f4 enter up right down", "home", "adown " * 16),
-    "envelope": ("tests/corpus/classics/1_channel_moog.it", "f4 enter up right right down", "up " * 30 + "down", "adown " * 5),
+    "envelope": ("tests/corpus/inst/pitch-scale.it", "f4 enter up right right right right down", "up " * 30 + "down", "adown " * 5),
     "dust-table": ("rack.zon", "f4 f4 f4 enter up right down down down down down" + " enter" * 14, "home", "adown " * 5),
     "dusk-table": ("rack.zon", "f4 f4 f4 f4 enter up right down down down down down" + " enter" * 14, "home", "adown " * 5),
     "dust-macro": ("rack.zon", "f4 f4 f4 enter up right right right down", "aup " * 3, "adown " * 3),

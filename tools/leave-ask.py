@@ -1224,7 +1224,7 @@ INTO = "You opened this file, and the save would change it."
 def foreign(home, name="x"):
     """An .it from another tracker: DUET writes it in other bytes."""
     x = Box(home, name)
-    shutil.copyfile(os.path.join(pd.ROOT, nl.CORPUS, "classics/dk-tune.it"), x.path("a.it"))
+    shutil.copyfile(os.path.join(pd.ROOT, "gallery/it/neptunium237_-_stars.it"), x.path("a.it"))
     return x, x.duet("a.it"), tree(x.dir)
 
 

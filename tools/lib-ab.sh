@@ -14,8 +14,11 @@
 # for a fast run or a mode A/B), then drives BOTH binaries through the
 # same roads and `cmp`s every artifact:
 #
-#   1. every corpus song under tests/corpus/ (.it/.swm/.sws/.swt/
-#      .swq/.zon), rendered at --seconds ${LIB_AB_SECONDS:-20}. A file
+#   1. every corpus song under tests/corpus/ and local/_corpus/ (.it/
+#      .swm/.sws/.swt/.swq/.zon), rendered at --seconds
+#      ${LIB_AB_SECONDS:-20}. local/_corpus/ is other people's modules
+#      (a tag up to 0.15.0 has them under tests/corpus/); without it the
+#      run ends NOT COMPLETE, never ALL IDENTICAL. A file
 #      both binaries refuse IDENTICALLY counts skipped-consistent;
 #      DIFFERING exit codes fail like differing bytes. A file the TAG's
 #      tree does not have is counted NEW and not compared: the tag
@@ -223,10 +226,16 @@ abtxt() {
 echo "lib-ab: HEAD${OPT:+ ($OPT)} vs $TAG ($TAG_SHA, $TAG_OPT), corpus renders at --seconds $CAP"
 
 # ---- 1. every corpus song ----
-find tests/corpus -type f \( -name '*.it' -o -name '*.swm' -o -name '*.sws' \
+FOREIGN=local/_corpus
+missing=0
+for d in classics fx openmpt-tests; do
+    [ -d "$FOREIGN/$d" ] || { echo "MISSING    $FOREIGN/$d: its songs are not compared"; missing=$((missing + 1)); }
+done
+FOREIGN_DIR=; [ -d "$FOREIGN" ] && FOREIGN_DIR=$FOREIGN
+find tests/corpus $FOREIGN_DIR -type f \( -name '*.it' -o -name '*.swm' -o -name '*.sws' \
     -o -name '*.swt' -o -name '*.swq' -o -name '*.zon' \) | sort > "$OUT/list"
 while IFS= read -r f; do
-    if [ ! -f "$TREE/$f" ]; then
+    if [ ! -f "$TREE/$f" ] && [ ! -f "$TREE/tests/corpus/${f#"$FOREIGN"/}" ]; then
         newfiles=$((newfiles + 1)); printf '%s ' "$f" >> "$OUT/newlist"; continue
     fi
     ab "render:$f" "r/$(printf '%s' "$f" | tr '/' '_').wav" duet --render @OUT@ --seconds "$CAP" "$f"
@@ -265,7 +274,8 @@ if [ -n "$DS" ]; then
         done
     fi
 fi
-DK=$(find tests/corpus -name 'dk-tune.it' | head -1)
+DK=$FOREIGN/classics/dk-tune.it
+[ -f "$DK" ] || { echo "MISSING    $DK: the fade, flag, page and picture rows that use it"; missing=$((missing + 1)); DK=; }
 [ -n "$DK" ] && ab fade b/fade.wav duet --render @OUT@ --fade 2 "$DK"
 
 # ---- 3b. the flag roads (XXI.b: one boot road for every mode) ----
@@ -336,6 +346,10 @@ echo "lib-ab: rows $n  skipped-consistent $skipped  new-since-tag $newfiles  kno
 [ -s "$OUT/knownlist" ] && { printf 'lib-ab: known-diff: '; cat "$OUT/knownlist"; echo; }
 if [ "$fail" -gt 0 ]; then
     echo "lib-ab: NOT IDENTICAL — the transition moved the binary"
+    exit 1
+fi
+if [ "$missing" -gt 0 ]; then
+    echo "lib-ab: NOT COMPLETE — $missing things are not in this copy, see MISSING above"
     exit 1
 fi
 echo "lib-ab: ALL IDENTICAL"

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """THE CONFORMANCE SUITE's judge (s147, XXV.j) — the board, file by file.
 
-`tools/it-conform.sh` renders every module in tests/corpus/openmpt-tests/
+`tools/it-conform.sh` renders every module in local/_corpus/openmpt-tests/
 with both engines and hands the directory to this script, which picks
 each file's judge from THE TABLE below, measures it, and prints one row.
 
@@ -114,7 +114,7 @@ row's pin and says so on stderr.
     ours is the same on every run.
 A `~` tolerance is wide, so a small regression of OUR render can hide
 inside it. tools/lib-ab.sh is the net for that: it renders every
-tests/corpus/openmpt-tests/*.it byte for byte against its tag.
+local/_corpus/openmpt-tests/*.it byte for byte against its tag.
 The other eight re-rolling files are not marked, because the re-roll
 does not reach their judge (s171, 30 renders or more each). gxsmp and
 gxsmp2 are `sides` rows, and `sides`, `pitch` and `silent` judge OUR

@@ -9,7 +9,7 @@
 #   sh tools/it-conform.sh --cross    # the three lists the SECOND WITNESS
 #                                     #   sorts our GAPs into (s158)
 #
-# WHAT THIS IS. tests/corpus/openmpt-tests/ holds all 140 modules
+# WHAT THIS IS. local/_corpus/openmpt-tests/ holds all 140 modules
 # published at https://resources.openmpt.org/player_tests/it/ — the
 # suite OpenMPT itself uses to pin IT replay semantics, each module
 # built so a wrong engine is AUDIBLE and each one documented on
@@ -44,7 +44,7 @@
 # (EnvLoops, dct, s77) now have a second, sharper row here.
 set -e
 T="${IT_CONFORM_DIR:-/tmp/it-conform}"
-CORPUS=tests/corpus/openmpt-tests
+CORPUS=local/_corpus/openmpt-tests
 BIN=./zig-out/bin/duet
 # --dither 0 IS LOAD-BEARING (s147, T3 — the same reason it-ab.sh says
 # so): openmpt123 defaults to auto-dither, which puts a fresh random
@@ -66,6 +66,10 @@ mkdir -p "$T"
 command -v openmpt123 >/dev/null 2>&1 || {
     echo "it-conform: openmpt123 not on PATH (brew install openmpt123)"; exit 2; }
 [ -x "$BIN" ] || { echo "it-conform: $BIN not built — run zig build"; exit 2; }
+# The modules are OpenMPT's, not ours to pass on: a copy of the repository
+# may stand without them. Then there is no board, not a green one.
+ls "$CORPUS"/*.it >/dev/null 2>&1 || {
+    echo "it-conform: NOT RUN - $CORPUS is not here. tools/fetch-openmpt-tests.sh gets the 140 modules"; exit 2; }
 
 # THE ORACLE CACHE KNOWS WHAT MADE IT (s148). Our renders are re-made
 # whenever the binary is newer; the oracle's were kept forever, so a
@@ -123,5 +127,9 @@ for f in "$CORPUS"/*.it; do
     fi
 done
 SCH_VER=""; [ -n "$SCHISM_BIN" ] && SCH_VER=$(SCHISM="$SCHISM_BIN" sh tools/schism-render.sh --version)
-echo "== THE CONFORMANCE SUITE — $n openmpt IT player tests  .  oracle $OMP_VER$([ -n "$SCH_VER" ] && echo "  .  witness $SCH_VER") =="
+total=$(grep -c . tools/openmpt-tests.sha256)
+short=""; [ "$n" -lt "$total" ] && short="  .  $((total - n)) MISSING"
+echo "== THE CONFORMANCE SUITE — $n openmpt IT player tests  .  oracle $OMP_VER$([ -n "$SCH_VER" ] && echo "  .  witness $SCH_VER")$short =="
 python3 tools/it-conform.py "$T" "$@"
+[ -z "$short" ] || {
+    echo "it-conform: $((total - n)) of the $total modules are not here, their rows did not run. tools/fetch-openmpt-tests.sh gets them"; exit 2; }

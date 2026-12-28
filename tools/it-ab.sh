@@ -90,6 +90,22 @@ BIN=./zig-out/bin/duet
 # cmp-able. Off, the oracle is bit-reproducible. DO NOT REMOVE IT.
 OMP="openmpt123 --render --no-float --dither 0 --samplerate 48000 --channels 2 --force"
 
+# OTHER PEOPLE'S MODULES are in local/_corpus/, and a copy of the
+# repository may stand without them. Their rows then say NOT RUN and how
+# to get the file, and the last line counts them: such a board is green
+# for the rows above it, never for these.
+notrun=0
+here() { # here <name> <file>
+  [ -f "$2" ] && return 0
+  notrun=$((notrun + 1))
+  case $2 in
+  local/_corpus/openmpt-tests/*) how="tools/fetch-openmpt-tests.sh gets it" ;;
+  *) how="not ours to pass on; tests/corpus/MANIFEST.md names its source" ;;
+  esac
+  printf "%-16s NOT RUN  %s is not here: %s\n" "$1" "$2" "$how"
+  return 1
+}
+
 corr() { # corr <name> <file> <expect> [seconds-cap]
   # THE LENGTH COLUMN IS PART OF THE ROW (s155, XXV C6/PART 0 — F119).
   # Pearson runs over the OVERLAP, so a render that simply STOPS is
@@ -103,6 +119,7 @@ corr() { # corr <name> <file> <expect> [seconds-cap]
   # pinned number to go stale. A CAPPED row caps both sides, so it
   # measures only the two engines' end-time rounding (~0.016 s).
   name=$1 file=$2 expect=$3 secs=${4:-0}
+  here "$name" "$file" || return 0
   if [ "$secs" -gt 0 ]; then
     $BIN --render "$T/$name-ours.wav" --seconds "$secs" "$file" >/dev/null 2>&1
   else
@@ -136,6 +153,7 @@ dur() { # dur <name> <file> — THE LENGTH JUDGE (s154, XXV C5b).
   # WAVS are measured. The bar is it-conform.py's own,
   # max(0.15 s, 3 % of the oracle) — the oracle's tail alone is ~0.05 s.
   name=$1 file=$2
+  here "$name" "$file" || return 0
   $BIN --render "$T/$name-ours.wav" "$file" >/dev/null 2>&1
   cp "$file" "$T/$name.it"
   $OMP "$T/$name.it" >/dev/null 2>&1
@@ -161,6 +179,7 @@ swing() { # swing <name> <file> — the RANDOM-VOLUME judge (I.2e).
   # its RNG every render, ours is fixed-seed — only the STATISTIC has
   # to agree, never the sequence.
   name=$1 file=$2
+  here "$name" "$file" || return 0
   $BIN --render "$T/$name-ours.wav" "$file" >/dev/null 2>&1
   cp "$file" "$T/$name.it"
   $OMP "$T/$name.it" >/dev/null 2>&1
@@ -182,6 +201,7 @@ pitch() { # pitch <name> <file> <bar-cents> — THE PITCH JUDGE (I.3d++).
   # renders in CENTS; the median must sit under the bar or the verdict
   # line prints PITCH-DIFF.
   name=$1 file=$2 bar=$3
+  here "$name" "$file" || return 0
   $BIN --render "$T/$name-ours.wav" "$file" >/dev/null 2>&1
   cp "$file" "$T/$name.it"
   $OMP "$T/$name.it" >/dev/null 2>&1
@@ -195,6 +215,7 @@ pitch90() { # pitch90 <name> <file> <bar-cents> — THE PITCH JUDGE AT THE 90TH 
   # render reads a median of 0.5 c and a p90 of 61.3 c. The same p90
   # it-conform's `pitch90`/`pitchvs` judges read, bar 20.
   name=$1 file=$2 bar=$3
+  here "$name" "$file" || return 0
   $BIN --render "$T/$name-ours.wav" "$file" >/dev/null 2>&1
   cp "$file" "$T/$name.it"
   $OMP "$T/$name.it" >/dev/null 2>&1
@@ -215,6 +236,7 @@ level() { # level <name> <file> <bar-db> [secs] — THE LOUDNESS JUDGE (s32).
   # divergence; the median must sit under the bar or LEVEL-DIFF
   # prints.
   name=$1 file=$2 bar=$3 secs=${4:-0}
+  here "$name" "$file" || return 0
   if [ "$secs" -gt 0 ]; then
     $BIN --render "$T/$name-ours.wav" --seconds "$secs" "$file" >/dev/null 2>&1
   else
@@ -231,6 +253,7 @@ pan() { # pan <name> <file> [sections=3]  — stereo sections; PAN-DIFF
         # the renders. `sections` is 3 for the thirds rows and one per
         # BLOCK for a file built in blocks (panbrello.it: 7).
   name=$1 file=$2 secn=${3:-3}
+  here "$name" "$file" || return 0
   $BIN --render "$T/$name-ours.wav" "$file" >/dev/null 2>&1
   cp "$file" "$T/$name.it"
   $OMP "$T/$name.it" >/dev/null 2>&1
@@ -258,6 +281,7 @@ panruled() { # panruled <name> <file> <sections> <signature>
         # information only. SETTLED.md, DUET PLAYS IMPULSE TRACKER'S
         # LAW, is the ruling this row stands on.
   name=$1 file=$2 secn=$3 want=$4
+  here "$name" "$file" || return 0
   $BIN --render "$T/$name-ours.wav" "$file" >/dev/null 2>&1
   cp "$file" "$T/$name.it"
   $OMP "$T/$name.it" >/dev/null 2>&1
@@ -422,7 +446,7 @@ level nna-keepvol   tests/corpus/inst/nna-keepvol.it    1.5
 # max 2.00-2.29. The bar reads the median, and that is the assertion.
 # (Before the tick fix: median 0.85, p90 2.46, max ~8.8 — the clock's
 # misalignment was most of this row too.)
-level moog          tests/corpus/classics/1_channel_moog.it 1.5 30
+level moog          local/_corpus/classics/1_channel_moog.it 1.5 30
 
 echo "== the pan rows (stereo sections — expect 1:L 2:R 3:L on dpan, 1:L 2:R 3:= on pps, R L = R R = = on panbrello, = = = R = L R L on dpan-restore) =="
 pan env-pan       tests/corpus/inst/env-pan.it
@@ -471,7 +495,7 @@ panruled mono-flag    tests/corpus/inst/mono-flag.it        8  "= = = = = = = ="
 
 echo "== openmpt instrument tests =="
 # THE FIVE ROWS BELOW ARE NOT THE WHOLE SUITE ANY MORE (s147, XXV.j).
-# tests/corpus/openmpt-tests/ went 15 files to 140 — every IT player
+# local/_corpus/openmpt-tests/ went 15 files to 140 — every IT player
 # test openmpt publishes — and `sh tools/it-conform.sh` scores ALL of
 # them with the judge each file's own construction calls for (most of
 # these modules put the effect under test hard LEFT and a baked
@@ -497,9 +521,9 @@ echo "== openmpt instrument tests =="
 # the conformance board's `sides` row could, and reads +0.723 -> +0.988
 # on the same fix. THE OTHER OLD PIN, `dct` +0.883, STILL CANNOT SEE
 # ITSELF — see the warning under it.
-corr EnvLoops tests/corpus/openmpt-tests/EnvLoops.it            +0.994
-corr s77      tests/corpus/openmpt-tests/s77.it                 +1.000
-corr dct      tests/corpus/openmpt-tests/dct_smp_note_test.it   +0.999
+corr EnvLoops local/_corpus/openmpt-tests/EnvLoops.it            +0.994
+corr s77      local/_corpus/openmpt-tests/s77.it                 +1.000
+corr dct      local/_corpus/openmpt-tests/dct_smp_note_test.it   +0.999
 # dct +0.883 -> +0.999 in s159 (XXVII.b, F10 — plans/XXVII.md): the
 # duplicate check pairs EVERY type with the instrument, and DCT note
 # compares the PATTERN note; the `silent` row went -10.4 -> -45.3 dBFS.
@@ -531,7 +555,7 @@ corr dct      tests/corpus/openmpt-tests/dct_smp_note_test.it   +0.999
 # internal_docs/GOTCHAS.md § THE WAVEFORM TABLES has the rest, including
 # the correction to XXV.j's reading that the two commands disagree
 # about the ramp's SIGN — they do not.
-corr vibrato  tests/corpus/openmpt-tests/vibrato.it              +0.866 11   # s165c F55: the coarse slide tables round (the vibrato delta rides them) — +0.816 -> +0.866; a `~` file on it-conform (its oracle re-rolls a random waveform), so the pin carries a roll too
+corr vibrato  local/_corpus/openmpt-tests/vibrato.it              +0.866 11   # s165c F55: the coarse slide tables round (the vibrato delta rides them) — +0.816 -> +0.866; a `~` file on it-conform (its oracle re-rolls a random waveform), so the pin carries a roll too
 
 echo "== the transport laws (I.3d+ — tests/corpus/patloop + the two openmpt loop tests) =="
 # Authored by mkit.py patloop-corpus; every position stream was traced
@@ -560,6 +584,7 @@ corr pl-plain     tests/corpus/patloop/patloop-plain.it         +1.000
 corr pl-target    tests/corpus/patloop/patloop-carrytarget.it   +0.996
 corr pl-break     tests/corpus/patloop/patloop-breakinflight.it +0.956
 corr pl-pastend   tests/corpus/patloop/patloop-pastend.it       +1.000
+corr pl-rowdelay  tests/corpus/patloop/patloop-rowdelay.it      +1.000   # SEx, S6x, both on a row, a break on one
 # THE LOOP THAT MUST RUN ITS WHOLE COUNT (s154, XXV C5b) — and the one
 # row here whose assertion is the LENGTH, because on this defect the
 # correlation is nearly blind. `patloop-fullcount.it` loops rows 24-47
@@ -579,18 +604,18 @@ dur  pl-fullcount tests/corpus/patloop/patloop-fullcount.it
 # the two openmpt originals the laws were named after: LoopBreak's
 # five-pass Cxx/SBx dance (was +0.930 over a 1.6-vs-2.5 s truncation),
 # sbx-priority's 31.5 s carried-count cycle (was 6.3 s of it)
-corr LoopBreak     tests/corpus/openmpt-tests/LoopBreak.it      +0.965
+corr LoopBreak     local/_corpus/openmpt-tests/LoopBreak.it      +0.965
 # sbx-priority +0.999 -> +0.996 (s147, XXV.k/3 THE RETRIGGER RAMP): the
 # file carries a `^^^`, so the declick window at every re-arm moved. The
 # render is 0.99936-correlated with the old one and the change is 20 rows
 # wide across the corpus, all of the same class.
-corr sbx-priority  tests/corpus/openmpt-tests/sbx-priority.it   +0.996
+corr sbx-priority  local/_corpus/openmpt-tests/sbx-priority.it   +0.996
 
 echo "== instrument-mode classics (30 s cap) =="
 # dk-tune +0.941 -> +0.952 with the s32 NNA volume law (it also
 # retriggers vol-columned notes over live NNA tails).
-corr dk-tune  tests/corpus/classics/dk-tune.it        +0.955 30
-corr amber    tests/corpus/classics/amber.it          +1.000 30
+corr dk-tune  local/_corpus/classics/dk-tune.it        +0.955 30
+corr amber    local/_corpus/classics/amber.it          +1.000 30
 # razorbck: +0.853 -> +0.831 when I.3d made its filters audible (s30),
 # +0.831 -> +0.989 when I.3d++ fixed the pitch-envelope UNIT SCALE,
 # then +0.989 -> +0.999 with the s32 NNA volume law. The whole
@@ -599,7 +624,7 @@ corr amber    tests/corpus/classics/amber.it          +1.000 30
 # (I.3d+ had already cleared the transport: the one SB0/SB1 pair sits
 # at ~38 s, outside this window, and the "7 s short" was openmpt123
 # concatenating the hidden subsong after its `---`.)
-corr razorbck tests/corpus/classics/razorbck.it       +0.999 30
+corr razorbck local/_corpus/classics/razorbck.it       +0.999 30
 # moog +0.706 -> +0.707 (I.2e PPS/RP) -> +0.771 (I.3d: IFC/IFR +
 # filter envelopes + the openmpt seeding law + the feedback clamp) ->
 # +0.762 (I.3d++ pitch-envelope unit scale: the 23-node staircase
@@ -637,4 +662,8 @@ corr razorbck tests/corpus/classics/razorbck.it       +0.999 30
 # the carry and the row reads +0.992 with its level median at 0.26 dB.
 # What survives is ~0.008 of correlation and a 1216-frame transport-END
 # difference (3141632 vs 3142848), which is a lead, not a ceiling.
-corr moog     tests/corpus/classics/1_channel_moog.it +0.995 30  # re-pinned s150, D4
+corr moog     local/_corpus/classics/1_channel_moog.it +0.995 30  # re-pinned s150, D4
+
+if [ "$notrun" -gt 0 ]; then
+  echo "-- $notrun rows NOT RUN: their songs are not in this copy (local/_corpus)"
+fi

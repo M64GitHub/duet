@@ -59,7 +59,7 @@ else
 fi
 n=0; fail=0; known=0
 for f in \
-    tests/corpus/classics/dk-tune.it \
+    tests/corpus/inst/tick-residue.it \
     tests/corpus/swm/congabeat.swm \
     tests/corpus/swm/childhood.sws \
     tests/corpus/dust/dust-topos.zon \

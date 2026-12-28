@@ -24,6 +24,7 @@ import termios
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import mkit  # noqa: E402  the .it writer, for the one song a case makes itself
 import ptydrive as pd  # noqa: E402  the key names and the screen replay
 
 ROWS, COLS = 40, 150
@@ -288,25 +289,47 @@ def cut_and_list(home, open_):
     b.keys("^p p a s t e enter").see(r"PASTED \d+ ROWS x 1 CH")
 
 
+ARPS = ["J27", "J72", "J47", "J74", "J47", "J74", "J72", "J57"]
+
+
+def arpeggios(path):
+    """A four-channel chip tune: arpeggios in CH02, and in CH03 notes with an
+    SC4 each, for the paste to write over."""
+    s = mkit.Song("arpeggios")
+    t = s.add_sample("chip", mkit.tone(period=32, cycles=4), loop=(0, 128))
+    p = s.pattern(rows=64)
+    for r in range(64):
+        if r % 4 == 0:
+            p.set(r, 0, note="C-5", ins=t)
+        if r < len(ARPS):
+            p.set(r, 1, note=("C-6", "G-5")[r % 2], ins=t, fx=ARPS[r])
+        p.set(r, 2, note=("C-6", "E-6", "G-6", "E-5")[r % 4], ins=t, fx="SC4")
+        if r % 8 == 6:
+            p.set(r, 3, note="A-5", ins=t)
+    s.orders = [0]
+    s.write(path)
+    return path
+
+
 @case
 def translate(home, open_):
     """The chord an arpeggio names comes from the block's OWN tune: SD fx
     07xx, copied in a hybrid, onto the IT columns of another song."""
-    a = open_("tests/corpus/fx/class05.it", "--sid-channels", "5,6,7", "tests/corpus/swi/arp-major.swi")
+    song = arpeggios(os.path.join(home, "arps.it"))
+    a = open_(song, "--sid-channels", "5,6,7", "tests/corpus/swi/arp-major.swi")
     # IT arpeggios into SID column 1: this builds chords 01-05 in A's table
     a.keys("right " * 5 + "alt+b " + "right " * 4 + "down " * 7 + "alt+c cleft cright cright cright cright "
            + "up " * 7 + "alt+t").see(r"TRANSLATED 8 ROWS x 1 CH - 8 FX ACROSS, 0 DROPPED, 5 CHORDS")
     a.keys("esc esc alt+l alt+c").see(r"COPIED 64 ROWS x 1 CH - 2 IN HISTORY")
-    b = open_("tests/corpus/fx/class05.it")
+    b = open_(song)
     b.see(r"SID CLIP P00 00-3F 1 CH x 64 -> NOTES ONLY, ALT\+T TRANSLATES", 1)
     b.keys("cright cright alt+t").see(r"TRANSLATED 64 ROWS x 1 CH")
     b.keys("esc")
     t = b.text()
-    want = ["J27", "J72", "J47", "J74", "J47", "J74", "J72", "J57"]
     got = [c for r in t.split("\n") for c in re.findall(r"J\d\d", r)]
     # CH02 holds the tune's own; CH03 has to read the same, row by row
     pairs = [re.findall(r"J\d\d", r) for r in t.split("\n") if re.search(r"J\d\d", r)][:8]
-    if [p[0] for p in pairs] != want or any(len(p) < 2 or p[0] != p[1] for p in pairs):
+    if [p[0] for p in pairs] != ARPS or any(len(p) < 2 or p[0] != p[1] for p in pairs):
         raise Fail(f"the arpeggios did not come back: {pairs or got}")
 
 
