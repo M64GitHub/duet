@@ -23,7 +23,8 @@ here through `zig-out/web/duet.wasm`.
 ## `songs/` — m64's songs (18, 22 MB)
 
 (C) 2026 m64, and free to use, change and pass on: the licence is the
-WTFPL, in `songs/LICENSE.txt`. A project (`.zon`) and its
+WTFPL, in `songs/LICENSE.txt`. The kicks are m64's own, made by hand
+in code. A project (`.zon`) and its
 song files (`.it`, `.swm`) stand side by side and are one song, so only the
 project is listed. What a project says about itself:
 
