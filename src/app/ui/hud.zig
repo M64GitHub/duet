@@ -5412,7 +5412,7 @@ test "XXXIV.5d: the footer says the number a note gets, in the cell's own hex" {
 
 /// A duet with everything in it: samples, a filled S## pool on SID 1, DUST 1
 /// and 2, DUSK 1.
-const FullDuet = struct {
+pub const FullDuet = struct {
     m: itf.Module,
     pool: [36]swinst.SwInstrument,
     dust: [dustm.PATCHES]dustm.Patch,
@@ -5420,7 +5420,7 @@ const FullDuet = struct {
     km: kb_mod.Keymap,
     st: State,
 
-    fn init(self: *FullDuet) !void {
+    pub fn init(self: *FullDuet) !void {
         const gpa = std.testing.allocator;
         self.m = .{ .gpa = gpa, .arena = std.heap.ArenaAllocator.init(gpa) };
         try self.m.initInstruments(&.{});
@@ -5453,12 +5453,12 @@ const FullDuet = struct {
         st.look();
     }
 
-    fn deinit(self: *FullDuet) void {
+    pub fn deinit(self: *FullDuet) void {
         self.m.arena.deinit();
     }
 
     /// The cursor goes to this slot of a list, as DOWN does.
-    fn list(self: *FullDuet, sec: RackSec, slot: usize) void {
+    pub fn list(self: *FullDuet, sec: RackSec, slot: usize) void {
         const st = &self.st;
         st.setPage(.instruments);
         if (st.rackSec() != sec) st.selectSlot(st.secBase(sec));

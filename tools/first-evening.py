@@ -3,7 +3,8 @@
 beginner stop. An effect typed in one go, the picked patch, the note that says
 why it is silent, the keys a Mac does not take, `-12`, a .wav among instruments,
 `;` and `'`. XXXV.5's right words, too: the grey effects, SHIFT+F3, SHIFT+F12, the
-MAP in hex, a phrase of a lone .swm, `--help` on one screen.
+MAP in hex, a phrase of a lone .swm, `--help` on one screen. XXXV.8's jump: ALT
+and an arrow against eight plain steps, by every cell and its colours.
 
   python3 tools/first-evening.py              # every case; exit 0 = all pass
   python3 tools/first-evening.py --only pick
@@ -652,6 +653,194 @@ def help_on_one_screen(home):
         if err.returncode != 2 or "`duet --help all`" not in err.stderr:
             raise Fail(f"{args}: {err.stderr}")
     return f"{len(lines)} lines, {max(map(len, lines))} columns; -v; {len(exes)} exe(s)"
+
+
+# ------------------------------------------------------ ALT and an arrow jump
+
+LONG_IT = "gallery/it/breakingthrough.it"  # 43 orders, 14 I##, 21 P##
+LONG_SW = "gallery/swm/lenore.swm"  # over 50 rows a track
+TO_WF = "home" + " down" * 5  # from an S##'s first field to its first table's first row
+
+# a list: the song, the way in, how to its first row (from anywhere in it) and
+# to its last one, None = it has more rows than one walks here
+LISTS = {
+    "pattern": ("rack.zon", "f2", "home", "end"),
+    "pattern-in-jam": ("rack.zon", "f2 space", "home", "end"),
+    "pattern-of-a-tune": ("tune.swm", "f2", "home", "end"),
+    "orders": (LONG_IT, "sf2", "home", "end"),
+    "channels": (LONG_IT, "sf2 right", "home", "end"),
+    "swm-song": (LONG_SW, "sf2", "home", "end"),
+    "tempo-pane": ("tune.swm", "sf2 aright home 5" + " ins" * 14, "home", "end"),
+    "list-of-samples": (LONG_IT, "f4 f4", "home", None),
+    "list-of-instruments": (LONG_IT, "f4", "home", None),
+    "list-of-sid": ("rack.zon", "f4 f4", "home", "pgdn " * 4),
+    "list-of-a-bank": ("tune.swm", "f4", "home", "pgdn " * 4),
+    "list-of-dust": ("rack.zon", "f4 f4 f4", "home", "pgdn " * 4),
+    "list-of-dusk": ("rack.zon", "f4 f4 f4 f4", "home", "pgdn " * 4),
+    "sid-table": ("tune.swm", "f4 enter " + TO_WF + " ins" * 14, TO_WF, "adown " * 4),
+    "chord": ("tune.swm", "f4 enter " + TO_WF + " right" * 9 + " down" + " ins" * 14, "home", "end"),
+    "map": ("ins.it", "f4 enter up right down", "home", "adown " * 16),
+    "envelope": ("tests/corpus/classics/1_channel_moog.it", "f4 enter up right right down", "up " * 30 + "down", "adown " * 5),
+    "dust-table": ("rack.zon", "f4 f4 f4 enter up right down down down down down" + " enter" * 14, "home", "adown " * 5),
+    "dusk-table": ("rack.zon", "f4 f4 f4 f4 enter up right down down down down down" + " enter" * 14, "home", "adown " * 5),
+    "dialog": ("rack.zon", "^o", "home", "end"),
+    "commands": ("rack.zon", "f2 ^p", "home", "end"),
+    "effects": ("rack.zon", "f2 + right right right enter", "home", "end"),
+    "help": (LONG_IT, "f2 ?", "home", "end"),
+    "history-of-undo": ("rack.zon", "f2 + z s x d c v g b h n j m z s x d c v g b h n ^u", "up " * 40, "down " * 40),
+    "kinds-of-entry": ("tune.swm", "sf2 end enter", "home", "end"),
+    "import": ("rack.zon", "f4 ^p i m p o r t enter t u n e . s w m enter", "home", "end"),
+}
+
+
+def picture(d):
+    """Every cell under the two lines on top, once they rest: its character, and
+    whether a cursor or a bar lights it. A cursor blinks, the glow fades and the
+    meters fall, so no shade counts, and no block."""
+    def cell(c, bg):
+        block = "\u2580" <= c <= "\u259f"
+        return " " if block else c, bool(bg) and not block and max(map(int, bg.split(";"))) >= 50
+
+    def look():
+        return [[cell(c, bg) for c, (_, bg) in zip(g, i)] for g, i in zip(d.grid[2:], d.ink[2:])]
+    was = None
+    for _ in range(40):
+        d.pump(0.05)
+        now = look()
+        if now == was:
+            return now
+        was = now
+    raise Fail("the screen does not come to rest")
+
+
+def at_once(d, keys):
+    """All of them in one write, as a held key's are in one frame."""
+    os.write(d.fd, b"".join(pd.keybytes(k, d.answered) for k in keys.split()))
+    return d
+
+
+def differ(a, b):
+    """The first cells that are not the same: row, column, the one and the other."""
+    return [(y + 2, x, m, n) for y, (p, q) in enumerate(zip(a, b)) for x, (m, n) in enumerate(zip(p, q)) if m != n][:3]
+
+
+def jumps_in(place):
+    def run(home):
+        song, go, first, last = LISTS[place]
+        if "/" in song:
+            shutil.copyfile(os.path.join(pd.ROOT, song), os.path.join(home, os.path.basename(song)))
+            song = os.path.join(home, os.path.basename(song))
+        s = Desk(home, song)
+        for i in range(30):  # a long folder
+            shutil.copyfile(os.path.join(COR, "inst/notemap-split.it"), os.path.join(s.box.dir, f"song{i:02}.it"))
+        d = s.keys(go).d
+
+        def after(keys, at=""):
+            """The picture after these keys, pressed on this row."""
+            for k in first, at:  # frames of their own: a list scrolls once a frame
+                at_once(d, k).pump(0.05)
+            at_once(d, keys)
+            return picture(d)
+
+        def same(what, at, jump, steps):
+            a, b = after(jump, at), after(steps, at)
+            if a != b:
+                raise Fail(f"{what}: {differ(a, b)}")
+
+        if after("down") == after(""):
+            raise Fail("DOWN shows nothing: is this a list?")
+        same("ALT+UP on the first row", "", "aup", "")
+        same("ALT+DOWN from the first row", "", "adown", "down " * 8)
+        same("a held one", "", "adown repadown", "adown adown")
+        same("ALT+UP from row 5", "down " * 5, "aup", "up " * 5)
+        same("ALT+UP from row 11", "down " * 11, "aup", "up " * 8)
+        if last:
+            same("ALT+DOWN on the last row", last, "adown", "")
+            same("ALT+UP from the last row", last, "aup", "up " * 8)
+            same("ALT+DOWN three above it", last + " up up up", "adown", "down " * 3)
+        return "8 at once, from the first row, the middle and the last"
+    return run
+
+
+for _p in LISTS:
+    CASES["jump-" + _p] = jumps_in(_p)
+
+
+@case
+def jump_grows_a_block(home):
+    """A mark follows, and its line of numbers is the one of eight DOWNs."""
+    s = Desk(home, "rack.zon").keys("f2 home down down alt+b")
+    at_once(s.d, "adown adown aup")
+    s.keys("enter alt+c", r"COPIED\w* .*9 ROWS|9 ROWS")
+    s.keys("esc home alt+b").keys("adown right right right right right down enter alt+c", r"\D10 ROWS")
+    return "nine rows down from the third, ten from the first"
+
+
+@case
+def jump_while_it_plays(home):
+    """The song plays on, and where the cursor is one sees by what it writes."""
+    s = Desk(home, "rack.zon").keys("f2 f5 ^f + home")
+    s.keys("adown adown aup z").keys("up up up up up up adown x f8")
+    rows = [r for r in range(32) if re.search(r"^ *\w\w [A-G]", s.d.rows()[4 + r])]
+    if rows != [8, 11]:
+        raise Fail(f"the notes are in rows {rows}, not 8 and 11")
+    return "8 + 8 - 8, and 8 more after six up"
+
+
+# ... and where there is no list, ALT+DOWN is DOWN and ALT+UP is UP
+FORMS = {
+    "project": "f12", "mixer": "sf4", "mixer-fx": "sf4 tab", "export": "^e", "length": "f2 l", "subtune-line": "sf2 home up",
+    "sample": "f4 enter", "sid-header": "f4 f4 enter", "voice": "f4 f4 f4 enter",
+    "mod": "f4 f4 f4 enter up right right down", "macro": "f4 f4 f4 f4 enter up right right right down",
+}
+
+
+def one_field(form):
+    def run(home):
+        song = "tune.swm" if form == "subtune-line" else "rack.zon"
+
+        def walk(*keys):
+            """In a session of its own, under one name: the page prints the path."""
+            s = Desk(home, song).keys(FORMS[form])
+            seen = [picture(s.d)] + [picture(at_once(s.d, k)) for k in keys]
+            s.d.quit()
+            shutil.rmtree(s.box.home)
+            return seen
+
+        keys = ["down", "down", "up"][: 1 if form == "subtune-line" else 3]  # under that line is a list
+        jumps, steps = walk(*("a" + k for k in keys)), walk(*keys)
+        if jumps != steps:
+            n = [a == b for a, b in zip(jumps, steps)].index(False)
+            raise Fail(f"key {n}: {differ(jumps[n], steps[n])}")
+        return "one field a key"
+    return run
+
+
+for _f in FORMS:
+    CASES["no-jump-" + _f] = one_field(_f)
+
+
+@case
+def jump_not_through_the_logo(home):
+    """The logo of a bare start takes one key, and the cursor has not moved."""
+    s = Desk(home, first="")
+    s.d.pump(0.3)
+    for says in "OPEN: a project", "RECENT: nothing yet":
+        at_once(s.d, "adown").see("▸." + says, None)
+    return "the first key ends it, the second is a step"
+
+
+@case
+def jump_in_any_layout(home):
+    """A layout file that has IT CHANNELS on the two keys, as every copy of the old
+    impulse.zon: it loads and they jump. On any other key it does what it did."""
+    f = os.path.join(home, "keys.zon")
+    with open(f, "w") as out:
+        out.write('.{ .name = "old", .stop = "f8", .it_chans_more = "alt+up,ctrl+f7", .it_chans_less = "alt+down" }')
+    s = Desk(home, "rack.zon", "--keys", f).keys("f2 + home adown z")
+    s.cell("CH01", 8, "C-4 01 ··· ···").says(no="IT CHANNELS")
+    s.keys("cf7", r"IT CHANNELS 3$").keys("?").d.see(r"\^F7 +one IT channel more", None)
+    return "it loads, they jump, CTRL+F7 is IT CHANNELS"
 
 
 def run(name):

@@ -447,6 +447,8 @@ def report(home):
 SEND, FADER = "f2 cdown tab sup ", "f2 cdown sup "
 PAN, QUALITY = nl.MODEL + "right sright ", nl.TOP + "down " * 6 + "sright "
 MIX = "MIXER and FX"
+IT_CHANS = nl.TOP + "down down right right "
+ONE_MORE = IT_CHANS + "sright left left "  # ... and back in the first column, where TOP is TOP
 AUTHOR, P_HOP, SET = nl.TOP + "down enter ", nl.TOP + "down down right right right right sright ", "SETTINGS"  # an .it's
 
 
@@ -601,7 +603,7 @@ def kept_it(home):
     """XXXIV.5d: an .it alone, the same: each thing it has no place for is named,
     and the note comes once."""
     for i, (keys, back, word) in enumerate([
-        (SEND, "0", MIX), ("f2 cdown aright sup ", "^z", MIX), ("f2 aup aup ", "adown adown", "IT CHANNELS"),
+        (SEND, "0", MIX), ("f2 cdown aright sup ", "^z", MIX), (IT_CHANS + "sright sright ", "sleft sleft", "IT CHANNELS"),
         (AUTHOR + "m 6 4 enter ", "enter bksp bksp bksp enter", "AUTHOR"), (P_HOP, "sleft", SET),
         (P_HOP.replace("right right right right", "right right right"), "sleft", SET), (QUALITY, "sleft", SET),
     ]):
@@ -616,19 +618,19 @@ def kept_it(home):
         x.same(was)
         d.quit()
     x, d, was = tune(home, "y", kind="it")
-    only(d.keys("f2 aup f2 cdown tab sup ^s"), f"SAVED a.it - NOT in the file: {MIX}, IT CHANNELS")
+    only(d.keys(ONE_MORE + "f2 cdown tab sup ^s"), f"SAVED a.it - NOT in the file: {MIX}, IT CHANNELS")
     told(d, "a.it", f"{MIX}, IT CHANNELS")
     d.quit()
     # all of it, at 80 columns: four words, one of them for CH-HOP, P-HOP and QUALITY
     x, d, was = tune(home, "all", kind="it")
     size(d, 24, 80)
-    d.keys(SEND + "f2 aup " + AUTHOR + "m 6 4 enter " + P_HOP + QUALITY + "^s").see(rf"SAVED .*- NOT in the file: {MIX}, IT CHANNELS, AUTHOR, {SET}")
+    d.keys(SEND + ONE_MORE + AUTHOR + "m 6 4 enter " + P_HOP + QUALITY + "^s").see(rf"SAVED .*- NOT in the file: {MIX}, IT CHANNELS, AUTHOR, {SET}")
     note(d, " SAVED a.it ", f"NOT in the file: {MIX}, IT CHANNELS, AUTHOR, {SET} ")
     d.quit()
     x, d, was = tune(home, "z", kind="it")  # what it does keep is not named
     only(d.keys(EDIT + " ^s"), "SAVED a.it")
     # a channel more (it is 41 wide), and a note in it: the file opens that wide by itself
-    d.keys("f2 aup " + "cright " * 41 + "z").see(r"IT CHANNELS 42")
+    d.keys(ONE_MORE + "f2 " + "cright " * 41 + "z").see(r"IT CHANNELS 42")
     only(no_note(d).keys("^s"), "SAVED a.it")
     only(no_note(d).keys(nl.SAVE_AS + " bksp b enter"), "SAVED b.it")
     x.same(was, ["a.it", "b.it"])
@@ -762,7 +764,7 @@ def become_it(d, stem, of=None):
 def duet_it_same(home):
     """XXXIV.5d: a lone .it, its own name: the .it is the project's now."""
     x, d, was = tune(home, kind="it")
-    finds(d.keys(SEND + "f2 aup f12 " + BUTTON), r"▸ SAVE AS DUET: a \.zon project around this song")
+    finds(d.keys(SEND + ONE_MORE + BUTTON), r"▸ SAVE AS DUET: a \.zon project around this song")
     up(d.keys("enter"), " SAVE AS DUET: name.zon + name.it ")
     only(d.keys("enter"), "SAVED a.zon + a.it")
     become_it(d, "a")

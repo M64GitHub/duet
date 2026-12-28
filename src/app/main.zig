@@ -166,6 +166,7 @@ const fxview = @import("ui/fxview.zig"); // THE SEND FX page (M32)
 const fxedit = @import("ui/fxedit.zig");
 const fx = duet.audio.fx;
 const helpview = @import("ui/helpview.zig");
+const jump = @import("ui/jump.zig"); // ALT+UP and ALT+DOWN: eight steps at once (XXXV.8)
 const vizview = @import("ui/vizview.zig");
 const oscview = @import("ui/oscview.zig"); // XVIII THE SCOPE — the panel
 const scope_mod = @import("ui/scope.zig"); // ... and its engine
@@ -2195,9 +2196,8 @@ fn movyToInKey(k: anytype) ?keymap.InKey {
         // ALT ON THE ARROWS (IX.2). The arrow keeps its own type and
         // carries the flag — same shape as the F-key row above, and the
         // reason there is no `.AltUp`: Ctrl and Shift already spend four
-        // types each, and a third dimension would need eight more.
-        .Up => if (k.alt) .{ .special = .alt_up } else null,
-        .Down => if (k.alt) .{ .special = .alt_down } else null,
+        // types each, and a third dimension would need eight more. ALT+UP
+        // and ALT+DOWN are no layout's: the loop takes them (ui/jump.zig).
         .Left => if (k.alt) .{ .special = .alt_left } else null,
         .Right => if (k.alt) .{ .special = .alt_right } else null,
         else => null,
@@ -20217,9 +20217,8 @@ fn setItCols(
     audio_ok: *bool,
     want: u8,
 ) void {
-    const was = sess.song.rig;
-    var new = was;
-    const before = was.it_channels;
+    var new = sess.song.rig;
+    const before = new.it_channels;
     var buf: [128]u8 = undefined;
     var moved: usize = 0;
     var homed: usize = 0;
@@ -20278,49 +20277,20 @@ fn setItCols(
             new.it_channels, homed, @as([]const u8, if (homed == 1) "" else "s"), moved, undone,
         }) catch "moved home");
     } else if (new.it_channels < before) {
-        // ... and how many of the parked ones STILL SOUND: below CH41 the
-        // width hides a column and mutes nothing (IX.3), and nothing else on
-        // screen would say so. From CH41 up a hidden column is a parked
-        // slot's, and silent (XXXV.7): said as well, they may be samples' notes.
-        const still = parkedWithCells(sess, new.hiddenMask() & ~was.hiddenMask());
-        const quiet = parkedWithCells(sess, new.silentMask() & ~was.silentMask());
-        var rbuf: [16]u8 = undefined;
-        const range = if (new.it_channels + 1 == before)
-            std.fmt.bufPrint(&rbuf, "CH{d:0>2}", .{before}) catch "one"
-        else
-            std.fmt.bufPrint(&rbuf, "CH{d:0>2}-CH{d:0>2}", .{ new.it_channels + 1, before }) catch "some";
-        const n = new.it_channels;
-        st.setStatus((if (still > 0 and quiet > 0)
-            std.fmt.bufPrint(&buf, "IT CHANNELS {d} - {s} parked, {d} still PLAY, {d} silent (raise it back)", .{ n, range, still, quiet })
-        else if (still > 0)
-            std.fmt.bufPrint(&buf, "IT CHANNELS {d} - {s} parked, {d} still PLAY (raise it to see them again)", .{ n, range, still })
-        else if (quiet > 0)
-            std.fmt.bufPrint(&buf, "IT CHANNELS {d} - {s} parked, {d} silent (raise it to hear them again)", .{ n, range, quiet })
-        else
-            std.fmt.bufPrint(&buf, "IT CHANNELS {d} - {s} parked, all empty (raise it to get them back)", .{ n, range })) catch "parked");
+        st.setStatus(projview.parkedReceipt(&buf, sess.song.module, &new, before));
     } else {
         st.setStatus(std.fmt.bufPrint(&buf, "IT CHANNELS {d}", .{new.it_channels}) catch "");
     }
 }
 
-/// How many of these columns, which the grid no longer draws, hold notes.
-fn parkedWithCells(sess: *const Session, mask: u64) usize {
-    const m = sess.song.module orelse return 0;
-    return m.channelsWithCells(mask);
-}
-
-/// THE ALT ARROWS (IX.3/IX.4, m64's two asks in one gesture family).
-/// Both axes are about the same thing — *how much of the grid am I
-/// looking at, and which half of it am I standing in* — so they share a
-/// modifier and a dispatcher.
+/// THE ALT ARROWS, SIDEWAYS (IX.4): **ALT+LEFT/RIGHT** jump the cursor
+/// between the grid's zones, and the console's. It WRAPS (m64's ruling).
+/// (ALT+UP/DOWN are the jump, ui/jump.zig.)
 ///
-/// - **ALT+UP/DOWN** move IT CHANNELS, through the SAME `setItCols`
-///   road the project screen's chip uses. One owner means the receipt,
-///   the rig validation and the free-form-chip migration cannot drift
-///   between the two ways in (the s46 precedent: two roads to a value,
-///   one implementation).
-/// - **ALT+LEFT/RIGHT** jump the cursor between the grid's zones, and
-///   the console's. It WRAPS (m64's ruling).
+/// ... and the two IT CHANNELS actions, which have no key since XXXV.8 but
+/// the one a layout file gives them: through the SAME `setItCols` road the
+/// PROJECT page's field uses, so the receipt, the rig validation and the
+/// free-form-chip migration cannot drift between the two ways in.
 ///
 /// Returns true when the key was spent — including on a REFUSAL, which
 /// is the point: a key that names why it did nothing is not a dead key.
@@ -23200,8 +23170,12 @@ fn runSession(
         fe.pump(st.frame_no);
         if (st.frame_no % CLIP_WATCH_FRAMES == 0) clipWatch(&sess.clips, &st);
 
-        // ---- input: drain everything pending (non-blocking)
-        while (try fe.next()) |fev| {
+        // ---- input: drain everything pending (non-blocking). ALT+UP and
+        // ALT+DOWN are so many plain steps (ui/jump.zig), all in this frame
+        var jumps: usize = 0;
+        var arrow: fe_event.FeEvent = undefined;
+        while (if (jumps > 0) arrow else try fe.next()) |fev| {
+            jumps -|= 1;
             switch (fev) {
                 .quit => if (st.ask == null or st.ask.?.next != .quit)
                     leave(allocator, sess, &st, &dlg, &audio_ok, model, .quit),
@@ -23243,6 +23217,12 @@ fn runSession(
                                 jamNoteOffAll(sess, swn);
                             }
                         }
+                        continue;
+                    }
+                    if (k.alt and !k.shift and !k.ctrl and (k.type == .Up or k.type == .Down)) {
+                        jumps = jump.steps(&st, dlg.open, k.type == .Up);
+                        arrow = fev;
+                        arrow.key.alt = false;
                         continue;
                     }
                     // what the key before this one did (a pick, a step away
@@ -24355,7 +24335,7 @@ fn runSession(
                     // picker above jumps the queue: alt rides as a FLAG
                     // on an ordinary arrow and every page's nav handler
                     // switches on the key TYPE alone, so `patternNav`
-                    // would eat an Alt+Up as a plain cursor move and the
+                    // would eat an Alt+Left as a plain cursor move and the
                     // command road would never see it.
                     if (k.alt and k.event == .Press) {
                         if (movyToInKey(k)) |ik| {
@@ -24693,7 +24673,7 @@ fn runSession(
                                 bounceOpen(allocator, sess, &st)
                             else
                                 exportSampleWav(sess, &st),
-                            // the four ALT-arrow actions are dispatched
+                            // the zone jump and IT CHANNELS are dispatched
                             // ahead of the nav switch (the flag would
                             // otherwise be eaten as a plain arrow), but
                             // they are BINDINGS like any other and can

@@ -30,8 +30,9 @@
 //!
 //! Deliberately movy-free: main.zig converts movy key events into
 //! `InKey` at the boundary, so this file tests in the pure roots.
-//! Cursor movement (arrows, PgUp/PgDn, Home/End), the jam piano rows
-//! and ESC/Ctrl+C quit stay hardcoded — the keymap covers COMMANDS.
+//! Cursor movement (arrows, PgUp/PgDn, Home/End, the ALT+UP/DOWN jump), the
+//! jam piano rows and ESC/Ctrl+C quit stay hardcoded — the keymap covers
+//! COMMANDS.
 //!
 //! Kitty caveat (why defaults carry alternatives like "?,/"): while
 //! the kitty protocol is active, shifted text keys report their BASE
@@ -144,9 +145,9 @@ pub const Action = enum {
     /// far side VISIBLE; this is what makes it REACHABLE.
     zone_prev,
     zone_next,
-    /// IT CHANNELS ± 1 from the pattern page (IX.3) — the same knob the
-    /// project screen carries, on the screen where you notice you want
-    /// it. Alt+Up/Down, matching the zone jump's axis-for-axis logic.
+    /// IT CHANNELS ± 1 from the pattern page (IX.3) — the PROJECT page's
+    /// field. No key by default since XXXV.8: ALT+UP/DOWN are the jump. A
+    /// layout file may give them another one.
     it_chans_more,
     it_chans_less,
     /// THE MARK (XII) — IT's own block keys, on the alt letters DUET
@@ -261,9 +262,8 @@ pub const SpecialKey = enum {
     ctrl_left,
     ctrl_right,
     // the ALT arrows (IX.2) — movy had been throwing the flag away on
-    // this whole family, so Alt+Up used to arrive as a bare Up
-    alt_up,
-    alt_down,
+    // this whole family. Two of the four: ALT+UP and ALT+DOWN are the jump,
+    // fixed like the arrows themselves (JUMP_KEYS)
     alt_left,
     alt_right,
 };
@@ -446,7 +446,7 @@ pub const Keymap = struct {
         var toks = std.mem.splitScalar(u8, spec, ',');
         while (toks.next()) |tok_raw| {
             const tok = std.mem.trim(u8, tok_raw, " ");
-            if (tok.len == 0) continue;
+            if (tok.len == 0 or isJump(tok)) continue;
             const key = try parseKey(tok);
             if (self.action(key)) |prev| {
                 if (prev != a) robbed.insert(prev);
@@ -534,6 +534,15 @@ fn prettyToken(tok: []const u8, key: InKey, buf: *[LABEL_MAX]u8) []const u8 {
     return buf[0..n];
 }
 
+/// ALT+UP and ALT+DOWN jump everywhere (ui/jump.zig) and are no action's key. A
+/// layout file from before XXXV.8 may name them: it loads, and they jump.
+const JUMP_KEYS = [_][]const u8{ "alt+up", "alt+down" };
+
+fn isJump(tok: []const u8) bool {
+    for (JUMP_KEYS) |k| if (std.ascii.eqlIgnoreCase(k, tok)) return true;
+    return false;
+}
+
 pub const Error = error{ BadKeyToken, OutOfMemory };
 
 /// "f1".."f12", "tab", "shift+tab", "enter", "space",
@@ -577,8 +586,7 @@ pub fn parseKey(tok: []const u8) Error!InKey {
         .{ "tab", .tab },               .{ "shift+tab", .shift_tab },
         .{ "enter", .enter },           .{ "ctrl+up", .ctrl_up },
         .{ "ctrl+down", .ctrl_down },   .{ "ctrl+left", .ctrl_left },
-        .{ "ctrl+right", .ctrl_right }, .{ "alt+up", .alt_up },
-        .{ "alt+down", .alt_down },     .{ "alt+left", .alt_left },
+        .{ "ctrl+right", .ctrl_right }, .{ "alt+left", .alt_left },
         .{ "alt+right", .alt_right },
     };
     for (specials) |entry| {
@@ -746,13 +754,12 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     // what THE BOUNCE is
     .{ .export_audio, "ctrl+e,shift+f10" },
     .{ .export_sample, "ctrl+b" },
-    // THE ALT ARROWS (IX.3/IX.4). One axis each and both about the same
-    // thing — how much of the grid you are looking at, and which half of
-    // it you are standing in.
+    // THE ALT ARROWS, sideways (IX.4): which half of the grid you are
+    // standing in. Up and down they jump, and IT CHANNELS has no key (XXXV.8).
     .{ .zone_prev, "alt+left" },
     .{ .zone_next, "alt+right" },
-    .{ .it_chans_more, "alt+up" },
-    .{ .it_chans_less, "alt+down" },
+    .{ .it_chans_more, "none" },
+    .{ .it_chans_less, "none" },
     // THE MARK (XII): Impulse Tracker's own block keys, letter for
     // letter (schism's helptext, "Block Functions"). Nothing had to
     // move to make room — DUET had bound the alt F-row and the alt
@@ -1338,6 +1345,37 @@ test "a layout with retired actions keeps every other key, and they take none" {
     try std.testing.expectEqual(Action.clip_history, km.action(.{ .alt_shift = 'p' }).?);
     // ... and no retired name is an action again
     for (RETIRED) |name| try std.testing.expect(std.meta.stringToEnum(Action, name) == null);
+}
+
+test "XXXV.8: ALT+UP and ALT+DOWN are no action's, and IT CHANNELS takes any other key" {
+    const gpa = std.testing.allocator;
+    const none = [_]Action{ .it_chans_more, .it_chans_less };
+    var kms = [_]Keymap{
+        default(),
+        try loadFile(gpa, "docs/keymaps/impulse.zon"),
+        try loadFile(gpa, "docs/keymaps/sidwizard.zon"),
+        // a copy of the old impulse.zon, and one that spells them its own way
+        try loadSlice(gpa,
+            \\.{ .it_chans_more = "alt+up", .it_chans_less = "alt+down", .stop = "f4" }
+        ),
+        try loadSlice(gpa,
+            \\.{ .it_chans_more = "ALT+Up", .rewind = "Alt+Down", .stop = "f4" }
+        ),
+    };
+    for (&kms) |*km| for (none) |a| {
+        try std.testing.expectEqualStrings("", km.label(a));
+        try std.testing.expectEqualStrings("", km.labelAll(a));
+    };
+    for (kms[3..]) |*km| try std.testing.expectEqual(Action.stop, km.action(.{ .special = .f4 }).?);
+    try std.testing.expectEqualStrings("", kms[4].label(.rewind));
+    // beside another key the other one is the action's, and its label
+    const km = try loadSlice(gpa,
+        \\.{ .it_chans_more = "alt+up,ctrl+f7", .it_chans_less = "alt+left" }
+    );
+    try std.testing.expectEqual(Action.it_chans_more, km.action(.{ .special = .ctrl_f7 }).?);
+    try std.testing.expectEqualStrings("^F7", km.labelAll(.it_chans_more));
+    try std.testing.expectEqual(Action.it_chans_less, km.action(.{ .special = .alt_left }).?);
+    try std.testing.expectEqualStrings("", km.label(.zone_prev));
 }
 
 test "the built-in layout leaves the freed chords free" {

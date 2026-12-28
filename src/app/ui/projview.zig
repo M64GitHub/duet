@@ -1684,7 +1684,7 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
         // number; the nudge receipt scrolls away and this does not.
         .it_chans => blk: {
             const m = st.module orelse
-                break :blk "IT CHANNELS: PCM columns on the grid  -  ALT+UP/DOWN on the pattern page";
+                break :blk "IT CHANNELS: PCM columns on the grid  -  SHIFT+Left/Right or type the number";
             const plays = m.channelsWithCells(st.rig.hiddenMask());
             const quiet = m.channelsWithCells(st.rig.silentMask());
             if (plays > 0 and quiet > 0) break :blk std.fmt.bufPrint(
@@ -1702,7 +1702,7 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
                 "IT CHANNELS: PCM columns on the grid  -  {d} parked channel{s} above it: silent",
                 .{ quiet, plural(quiet) },
             ) catch null;
-            break :blk "IT CHANNELS: PCM columns on the grid  -  nothing above it holds a note (ALT+UP/DOWN too)";
+            break :blk "IT CHANNELS: PCM columns on the grid  -  nothing above it holds a note";
         },
         .chan_hop => std.fmt.bufPrint(
             buf,
@@ -1886,6 +1886,28 @@ const putJoined = widgets.putJoined;
 
 /// "s" unless there is exactly one of them — a count row that says
 /// "1 patterns" is the kind of thing a polish pass exists to remove.
+/// The receipt of a lowered IT CHANNELS: EVERY hidden channel with notes, as the
+/// field's own line counts them, not only the ones hidden last. Below CH41 they
+/// play on (IX.3), from CH41 up they are a parked slot's, and silent (XXXV.7).
+pub fn parkedReceipt(buf: []u8, module: ?*const itf.Module, rig: *const sidrig.Rig, before: u8) []const u8 {
+    const plays = if (module) |m| m.channelsWithCells(rig.hiddenMask()) else 0;
+    const quiet = if (module) |m| m.channelsWithCells(rig.silentMask()) else 0;
+    const n = rig.it_channels;
+    if (plays > 0 and quiet > 0) return std.fmt.bufPrint(buf, "IT CHANNELS {d} - parked: {d} still PLAY, {d} silent, the notes stay", .{ n, plays, quiet }) catch "parked";
+    if (plays > 0) return std.fmt.bufPrint(buf, "IT CHANNELS {d} - {d} parked channel{s} still PLAY (raise it to see {s} again)", .{ n, plays, plural(plays), them(plays) }) catch "parked";
+    if (quiet > 0) return std.fmt.bufPrint(buf, "IT CHANNELS {d} - {d} parked channel{s} silent, the notes stay", .{ n, quiet, plural(quiet) }) catch "parked";
+    var rb: [16]u8 = undefined;
+    const range = (if (n + 1 == before)
+        std.fmt.bufPrint(&rb, "CH{d:0>2}", .{before})
+    else
+        std.fmt.bufPrint(&rb, "CH{d:0>2}-CH{d:0>2}", .{ n + 1, before })) catch "some";
+    return std.fmt.bufPrint(buf, "IT CHANNELS {d} - {s} parked, all empty (raise it to get them back)", .{ n, range }) catch "parked";
+}
+
+fn them(n: usize) []const u8 {
+    return if (n == 1) "it" else "them";
+}
+
 fn plural(n: usize) []const u8 {
     return if (n == 1) "" else "s";
 }
@@ -2190,6 +2212,46 @@ test "the sampling switch is never hidden - the rig can always be re-sampled" {
     st.rig.chips[0].chans = .{ 4, 5, 6 }; // free-form: away from home
     try tst.expect(rigIsAway(&st.rig));
     try tst.expect((hiddenMask(&st) >> @intCast(qi)) & 1 == 0);
+}
+
+test "XXXV.8: the receipt of a lowered IT CHANNELS counts every hidden channel, as the field's line does" {
+    const m = try itf.Module.createEmpty(tst.allocator, "a");
+    defer m.deinit();
+    const Say = struct { notes: []const usize, from: u8, to: u8, says: []const u8, line: []const u8 };
+    const ten = [_]usize{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
+    for ([_]Say{
+        // one hidden last, eight before it
+        .{ .notes = &ten, .from = 2, .to = 1, .says = "IT CHANNELS 1 - 9 parked channels still PLAY (raise it to see them again)", .line = "9 parked channels above it STILL PLAY" },
+        .{ .notes = &ten, .from = 10, .to = 9, .says = "IT CHANNELS 9 - 1 parked channel still PLAY (raise it to see it again)", .line = "1 parked channel above it STILL PLAY" },
+        // CH02 is empty, and CH10 is not
+        .{ .notes = &.{ 0, 9 }, .from = 2, .to = 1, .says = "IT CHANNELS 1 - 1 parked channel still PLAY (raise it to see it again)", .line = "1 parked channel above it STILL PLAY" },
+        .{ .notes = &.{0}, .from = 4, .to = 3, .says = "IT CHANNELS 3 - CH04 parked, all empty (raise it to get them back)", .line = "nothing above it holds a note" },
+        .{ .notes = &.{0}, .from = 9, .to = 3, .says = "IT CHANNELS 3 - CH04-CH09 parked, all empty (raise it to get them back)", .line = "nothing above it holds a note" },
+        .{ .notes = &.{ 41, 43 }, .from = 42, .to = 41, .says = "IT CHANNELS 41 - 2 parked channels silent, the notes stay", .line = "2 parked channels above it: silent" },
+        .{ .notes = &.{ 3, 4, 41, 43 }, .from = 2, .to = 1, .says = "IT CHANNELS 1 - parked: 2 still PLAY, 2 silent, the notes stay", .line = "parked: 2 STILL PLAY, 2 silent" },
+    }) |say| {
+        try m.materializePattern(0);
+        for (m.patterns[0].cells) |*c| c.* = .{};
+        for (say.notes) |ch| m.patterns[0].cells[ch].note = 60;
+        var st = hud.State{ .module = m };
+        st.rig = sidrig.Rig.init();
+        try st.rig.setItChannels(say.to);
+        var buf: [192]u8 = undefined;
+        try tst.expectEqualStrings(say.says, parkedReceipt(&buf, m, &st.rig, say.from));
+        st.proj_form = .{ .widgets = &FORM_WIDGETS };
+        for (FORM_WIDGETS, 0..) |w, i| if (w.id == @intFromEnum(Wid.it_chans)) {
+            st.proj_form.focus = i;
+        };
+        const shown = fieldHint(&st, &buf).?;
+        try tst.expect(std.mem.endsWith(u8, shown, say.line));
+        try tst.expect(std.mem.indexOf(u8, shown, "ALT+") == null);
+    }
+    // the most there can be, at 80 columns
+    var most: [128]u8 = undefined;
+    for (m.patterns[0].cells[0..64]) |*c| c.note = 60;
+    var rig = sidrig.Rig.init();
+    try rig.setItChannels(1);
+    try tst.expect(parkedReceipt(&most, m, &rig, 64).len <= 78);
 }
 
 test "SID TIMING is there for a SID half beside samples and nowhere else, its lines whole at 80 columns" {

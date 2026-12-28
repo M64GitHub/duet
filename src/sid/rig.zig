@@ -188,7 +188,7 @@ pub const DuskSlot = struct {
 /// on the whole grid and DUET opened on a quarter of a duet. So the
 /// fresh roads take this number and the loaded ones keep deriving:
 /// **a song with content opens at its own width, a song without one
-/// opens here.** It is the number ALT+UP/DOWN moves, so it is a
+/// opens here.** It is the PROJECT page's IT CHANNELS, so it is a
 /// starting point and not a rail.
 ///
 /// **EIGHT** since s71, m64's ruling: *"this is often sufficient, and we

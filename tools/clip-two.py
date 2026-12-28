@@ -32,6 +32,9 @@ INST = "tests/corpus/inst/"
 FOLDER = ".local/share/duet/clipboard"
 
 
+COLOUR = re.compile(r"([34])8;2;(\d+;\d+;\d+)")
+
+
 class Fail(Exception):
     pass
 
@@ -44,6 +47,8 @@ class Duet:
     def __init__(self, home, *args, per=0.12, cwd=pd.ROOT):
         self.per, self.rest, self.home = per, "", home
         self.grid = [[" "] * COLS for _ in range(ROWS)]
+        self.ink = [[("", "")] * COLS for _ in range(ROWS)]  # each cell's two colours: a cursor is nothing else
+        self.pen = ("", "")
         self.r = self.c = 0
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
@@ -87,6 +92,8 @@ class Duet:
                 continue
             m = pd.OTHER.match(s, i)
             if m:
+                for which, rgb in COLOUR.findall(m.group()):
+                    self.pen = (rgb, self.pen[1]) if which == "3" else (self.pen[0], rgb)
                 i = m.end()
                 continue
             if pd.TORN.match(s, i):
@@ -96,6 +103,7 @@ class Duet:
             elif s[i] >= " ":
                 if self.r < ROWS and self.c < COLS:
                     self.grid[self.r][self.c] = s[i]
+                    self.ink[self.r][self.c] = self.pen
                 self.c += 1
             i += 1
         self.rest = s[i:]

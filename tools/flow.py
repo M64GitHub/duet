@@ -424,15 +424,15 @@ def parked(home):
     s.field(sid).keys("sleft").see("SID 1 OFF")
     s.field(dust).keys("sleft").see("DUST1 OFF")  # it came back an 8580
     around()  # nothing on at all
-    s.keys("f2")
+    s.field("SPEED:")
     log, was = s.said(), s.pos()
-    s.d.keys("adown").see("IT CHANNELS 3 - CH04 parked, all empty")
-    s.d.keys("aup aup").see("IT CHANNELS 5")
+    s.d.keys("right right sleft").see("IT CHANNELS 3 - 4 parked channels silent, the notes stay")
+    s.d.keys("sright sright").see("IT CHANNELS 5")
     s.went_on(was, s.pos())
     now = s.said()
     if now[1:] != log[1:]:
         raise Fail(f"IT CHANNELS: {now[1] - log[1]} device cycles, {now[2] - log[2]} silent frames")
-    s.field("SPEED:").keys("right right").see("4 parked channels above it: silent", None)
+    s.d.see("4 parked channels above it: silent", None)
     return "SID 1, DUST1 and both off: the rows as with them; IT CHANNELS without a stop"
 
 

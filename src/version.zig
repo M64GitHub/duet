@@ -11,7 +11,7 @@
 
 const std = @import("std");
 
-pub const STRING = "0.14.0";
+pub const STRING = "0.15.0";
 
 /// What the title bar wears beside the wordmark: `0.9`. A version is
 /// identity, not news, and the bar's columns belong to the page name and

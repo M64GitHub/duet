@@ -288,10 +288,10 @@ def moved_columns(home):
         nl.put(box.dir, "a", IT)
         shutil.copyfile(os.path.join(pd.ROOT, nl.CORPUS, "swi", "agogo.swi"), box.path("agogo.swi"))
         d = box.duet("--sid-channels", "9,10,11", "a.it", "agogo.swi")
-        d.keys("f2 x " + "cright " * 8 + "z" + (" f12" + " up" * 9 if how[0] == "M" else "")).pump(0.1)
+        d.keys("f2 x " + "cright " * 8 + "z " + (nl.TOP if how[0] == "M" else nl.TOP + "down down right right")).pump(0.1)
         for _ in range(12):  # one channel more, or one row further down the page
             said = d.rows()[0]
-            d.keys("aup" if how[0] == "I" else "down").pump(0.1)
+            d.keys("sright" if how[0] == "I" else "down").pump(0.1)
             if how[0] == "I":  # one press, one answer: a slow machine must not run past it
                 nl.settle(lambda: d.rows()[0] != said, 2.0)  # noqa: B023
             if "MOVE SIDS HOME: put every" in d.text():

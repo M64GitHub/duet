@@ -548,6 +548,7 @@ const PROJ = [_]Section{
 const SONG = [_]Section{
     .{ .title = "ORDER LIST", .on = .it, .lines = &.{
         ALL_COMMANDS,
+        fix("ALT+UP/DN", "8 entries up / down"),
         fix("0-F", "pattern number"),
         fix("SH+ARROWS", "number -/+ 1, +/- 10"),
         fix("+", "+++ skip this entry"),
@@ -568,6 +569,7 @@ const SONG = [_]Section{
     } },
     .{ .title = "CHANNELS", .on = .it, .right = true, .lines = &.{
         ALL_COMMANDS,
+        fix("ALT+UP/DN", "8 channels up / down"),
         fix("0-9", "VOL, PAN: 0-64"),
         fix("SH+ARROWS", "value -/+ 1, +/- 10"),
         fix("L M R", "pan left, centre, right"),
@@ -580,6 +582,7 @@ const SONG = [_]Section{
     } },
     .{ .title = "SWM SONG", .on = .sw, .lines = &.{
         ALL_COMMANDS,
+        fix("ALT+UP/DN", "8 rows up / down"),
         fix("0-F", "phrase, jump row"),
         fix("0-9", "other numbers"),
         fix("SH+ARROWS", "number -/+ 1, +/- 10"),
@@ -631,6 +634,7 @@ const PATTERN = [_]Section{
         fix("ARROWS", "field, row"),
         at(.it, fix("^LT/RT", "channel (CH-HOP)")),
         at(.swm, fix("^LT/RT", "track")),
+        fix("ALT+UP/DN", "8 rows up / down"),
         fix("PGUP PGDN", "16 rows"),
         fix("HOME END", "first / last row"),
         at(.sections, act(.zone_prev, "previous section")),
@@ -744,6 +748,7 @@ const BLOCK = [_]Section{
 const INS = [_]Section{
     .{ .title = "LIST", .lines = &.{
         fix("UP/DN", "slot"),
+        fix("ALT+UP/DN", "8 slots, 8 table rows"),
         fix("END", "last used slot"),
         at(.lists, act(.screen_next, "next list, then PATTERN")),
         at(.lists, act(.page_rack, "next list, stays here")),
@@ -1517,7 +1522,7 @@ test "XXXIV.5c: no song's help names what the song does not have" {
         .{ 2, "play from row", SWM },                                      .{ 2, "play from entry", IT },
         .{ 3, "next section", " sid dust dusk synth co " },                .{ 3, "\n            IT, SID\n", " sid " },
         .{ 3, "IT, DUST\n", " dust " },                                    .{ 3, "IT, DUSK, DUST, SID", " synth " },
-        .{ 3, "IT, SWM", " co " },                                         .{ 3, "one IT channel more", IT },
+        .{ 3, "IT, SWM", " co " },                                         .{ 3, "one IT channel more", "" },
         .{ 3, "by P-HOP", IT },                                            .{ 3, "4 forward / 4 back", SWM },
         .{ 3, "grid: IT UNITY POLY SWM", " co " },                         .{ 3, "pin SID columns right", " sid synth " },
         .{ 3, "order rail", IT },                                          .{ 3, "note cut", IT },
@@ -1641,6 +1646,19 @@ test "XXXIV.5c: every command of the layout stands in the help, and one without 
     try tt.expect(has(all, "F4        next list, stays here") and !has(other, "next list, stays here"));
     try tt.expect(has(other, "\n            PATTERN │ INSTRUMENTS")); // the page is there without its keys
     try tt.expect(!has(other, "F7") and !has(other, "F6"));
+
+    // IT CHANNELS has no key of ours: the two lines stand where a file gives it one
+    const wide = try kb.loadSlice(tt.allocator,
+        \\.{ .it_chans_more = "alt+up,ctrl+f7", .it_chans_less = "ctrl+f8" }
+    );
+    const more = try dumpPages(tt.allocator, null, &wide);
+    defer tt.allocator.free(more);
+    for ([_][]const u8{ "  ^F7       one IT channel more", "  ^F8       one IT channel less" }) |l| {
+        try tt.expectEqual(@as(usize, 2), std.mem.count(u8, more, l)); // PATTERN and SONG
+        try tt.expect(!has(all, l[12..]));
+    }
+    // ... and the jump is no layout's key: it stands in every one
+    for ([_][]const u8{ all, other, more }) |text| try tt.expectEqual(@as(usize, 5), std.mem.count(u8, text, "  ALT+UP/DN 8 "));
 
     // what the page itself still answers keeps its line
     const bare = try kb.loadSlice(tt.allocator,

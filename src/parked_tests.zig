@@ -260,7 +260,7 @@ const Deck = struct {
     fn play(self: *Deck, frames: usize) !void {
         self.eng.render(try self.out.addManyAsSlice(t.allocator, frames * 2));
     }
-    /// ALT+UP and ALT+DOWN, as `publishRigLive` does them.
+    /// IT CHANNELS from here on, as `publishRigLive` does it.
     fn width(self: *Deck, n: u8) !void {
         var r = self.doc.rig;
         try r.setItChannels(n);
