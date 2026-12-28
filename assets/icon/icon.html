@@ -1,0 +1,35 @@
+<!doctype html><meta charset=utf-8><title>DUET's icon</title><body><pre id=out></pre><script>
+// DUET's icon: the D of the logo, exactly its pixels (assets/duet.png), glowing on black. Each size is drawn for
+// itself, so a pixel of the D is always a whole number of pixels of the screen. make.sh turns it into .icns and .ico.
+const D = ["#######", "#.....#", "#.....#", "#.#...#", "#.#...#", "#.....#", "#######"];
+const ICE = [140, 217, 255], PINK = [224, 107, 255]; // LOGO_ICE and LOGO_PINK, src/app/ui/theme.zig
+// size: [a pixel of the D, the black plate's side, its corner, how much glow]
+const SIZES = { 16: [2, 16, 3, .35], 32: [3, 29, 6, .55], 48: [4, 42, 9, .7], 64: [6, 58, 13, .8], 128: [10, 104, 23, .9],
+  256: [20, 208, 46, 1], 512: [38, 414, 93, 1], 1024: [76, 824, 185, 1] };
+const mix = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t)), css = (c) => `rgb(${c.join()})`;
+const canvas = (s) => { const c = document.createElement('canvas'); c.width = c.height = s; return [c, c.getContext('2d')]; };
+function icon(s) {
+  const [px, plate, corner, glow] = SIZES[s], u = s / 1024, [c, g] = canvas(s), [lay, l] = canvas(s), [soft, q] = canvas(s);
+  const at = Math.floor((s - plate) / 2), d0 = at + (plate - 7 * px) / 2; // the D stands in the middle of the plate
+  if (d0 % 1) throw s + ': the D is off the grid';
+  D.forEach((row, y) => [...row].forEach((p, x) => { if (p === '#') { l.fillStyle = css(mix(ICE, PINK, y / 6)); l.fillRect(d0 + x * px, d0 + y * px, px, px); } }));
+  g.save(); g.beginPath(); g.roundRect(at, at, plate, plate, corner); g.clip();
+  g.fillStyle = '#020308'; g.fillRect(0, 0, s, s);
+  g.globalCompositeOperation = 'lighter';
+  for (const [blur, a] of [[130, .55], [60, .5], [22, .5]]) { g.filter = `blur(${Math.max(blur * u, .5)}px)`; g.globalAlpha = a * glow; g.drawImage(lay, 0, 0); }
+  g.filter = 'none'; g.globalAlpha = 1; g.globalCompositeOperation = 'source-over'; g.drawImage(lay, 0, 0);
+  if (s >= 128) { // a white-hot heart in the tubes, as in the splash; inside the D only
+    const [line, n] = canvas(s), i = px * .38, w = px - 2 * i; n.fillStyle = '#fff';
+    D.forEach((row, y) => [...row].forEach((p, x) => { if (p !== '#') return; const X = d0 + x * px + i, Y = d0 + y * px + i;
+      n.fillRect(X, Y, w, w); // a line through the middle, on to the next pixel on the right and below
+      if (row[x + 1] === '#') n.fillRect(X, Y, px + w, w);
+      if (D[y + 1] && D[y + 1][x] === '#') n.fillRect(X, Y, w, px + w); }));
+    q.filter = `blur(${px * .12}px)`; q.drawImage(line, 0, 0); q.filter = 'none';
+    q.globalCompositeOperation = 'destination-in'; q.drawImage(lay, 0, 0);
+    g.globalAlpha = .8; g.drawImage(soft, 0, 0);
+  }
+  g.restore();
+  return c;
+}
+document.getElementById('out').textContent = Object.keys(SIZES).map((s) => `${s} ${icon(+s).toDataURL('image/png').split(',')[1]}`).join('\n');
+</script>
