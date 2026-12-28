@@ -1,53 +1,27 @@
-//! THE GRAPH IS ONE (block XXI, letter a — s127).
+//! `Engine`: everything that plays a `Song`, put together in one place. The programs' sound, an
+//! export, the C library and the web player all come out of this one.
 //!
-//! Until s127 the tracker built its audio graph TWICE: `buildGraph` in
-//! main.zig for the live session and `Job.wireUp` in render.zig for the
-//! bounce — one recipe in two copies, and the I.4a gaps (an offline road
-//! missing what the live path had) were exactly what two copies cost.
-//! This file is the one copy. `Engine` owns everything that renders —
-//! the IT player, the SID-Wizard transport, the co-play/hybrid glue,
-//! the chips, the DUST and DUSK racks, the send-FX rack, the master
-//! chain, the grid's automation layer, the visualizer's and the scope's
-//! taps — bound to a document it does NOT own: a `*const song.Song`
-//! (XXI.b; the Session's live one, or a Job's shadow copy offline).
+//! Inside, in the order the sound goes: the IT player with its channels, the SID chips, the
+//! synths DUST and DUSK, the send effects, the master. The IT player keeps the time, and the
+//! chips and synths render within its ticks. A SID-Wizard module that plays alone keeps its own.
 //!
-//! The device callback and the bounce both drive `render`. The whole
-//! diff between the two old assemblies is `Opts` (DESIGN-LIBDUET
-//! § 6.2) — the loop law and the keyboard — and nothing else. Files
-//! stay where they are: the module boundary is XXI.c.
-//! `internal_docs/DESIGN-LIBDUET.md` is the authority; its § 11 records
-//! where this letter found the two recipes disagreeing and which side
-//! the one recipe took.
+//! Threads. One thread calls `render`, and only one. One other thread may call, while it does,
+//! everything that plays, stops, seeks, loops, mutes, plays notes or asks for the position: those
+//! only leave a word for the render thread, which takes it at the start of its next `render`.
+//! What says "not while rendering" below must have the Engine alone: `create`, `build`,
+//! `teardown`, `rebuild`, `destroy`, `setEndTail`, `setStemSolo`, `setScope`, and `edited` and
+//! `takeFrames`, which fit between two renders.
 //!
-//! THE THREADING CONTRACT (SETTLED § XV, DESIGN-LIBDUET § 5.5): exactly
-//! ONE thread calls `render`. `create`, `build`, `teardown`, `destroy`,
-//! `rebuild`, `setStemSolo` and `setScope` are STRUCTURAL: they require
-//! that `render` is not running and will not run until they return —
-//! the tracker's `audio.stop()`…`audio.start()` bracket is that
-//! guarantee, and a Job is single-threaded by construction. `edited` and
-//! `takeFrames` need the same between two renders, and the graph stays up
-//! (the tracker's gate, app/gate.zig). Everything
-//! else the host may call is a VALUE verb — the transport (`play`,
-//! `playOn`, `playFrom`, `playPattern`, `stop`, `rewind`, `pause`,
-//! `seek`, `setLoop`), the glances (`setGlances`, `setMute`, `setSolo`),
-//! the knobs (`publishRig`, `setGlobalVol`), the keyboard (`noteOn`,
-//! `noteOff`, `allNotesOff`, `setJamArmed`) and `position()`: atomics
-//! the render thread reads at its next span head, safe beside a
-//! running `render` from ONE other thread (XXI.d THE HOST SURFACE).
-//! An Engine is heap-pinned and never moves — the players, the wires
-//! and the racks point INTO it.
-//!
-//! THE AUDIO CALLBACK LAW holds for `render`: no lock, no allocation,
-//! no I/O. Everything that allocates lives in `build` (reSID's FIR
-//! setup, DUSK's frame memory, the FX rack's megabyte).
+//! `render` takes no lock, allocates nothing and opens no file. All memory comes from `create`
+//! and `build`. An Engine is made on the heap and never moves, for its parts point at each other.
 
 const std = @import("std");
-const atomic64 = @import("atomic.zig"); // THE 64-BIT ATOMIC (XXII.a): a u64 the render thread shares is never std.atomic.Value on wasm32
+const atomic64 = @import("atomic.zig"); // for a u64 that two threads share: also on 32-bit machines
 const itf = @import("it/format.zig");
 const pl = @import("player/player.zig");
 const dsp = @import("audio/dsp.zig");
-const fxm = @import("audio/fx.zig"); // THE SEND FX (M32)
-const tapm = @import("audio/tap.zig"); // the visualizer's ring + THE SCOPE's probe (XVIII)
+const fxm = @import("audio/fx.zig");
+const tapm = @import("audio/tap.zig");
 const sid_eng = @import("sid/engine.zig");
 const swinst = @import("sid/swinst.zig");
 const swmod = @import("sid/swmod.zig");
@@ -55,34 +29,25 @@ const swplayer = @import("sid/swplayer.zig");
 const swrig = @import("sid/swrig.zig");
 const swhy = @import("sid/swhybrid.zig");
 const sidrig = @import("sid/rig.zig");
-const dustm = @import("sid/dust.zig"); // DUST (XIII) — the pure core
-const dustrack = @import("sid/dustrack.zig"); // ... and its reSID side
-const duskm = @import("sid/dusk.zig"); // DUSK (XIV) — the wavetable core
-const duskrack = @import("sid/duskrack.zig"); // ... and its frame-memory side
-const song_mod = @import("song.zig"); // THE SONG IS ONE (XXI.b) — the document the Engine binds
-const events = @import("events.zig"); // XXI.d THE EVENT RING
-const inplace = @import("inplace.zig"); // XXIX.B2: the Engine is built through a pointer
+const dustm = @import("sid/dust.zig");
+const dustrack = @import("sid/dustrack.zig");
+const duskm = @import("sid/dusk.zig");
+const duskrack = @import("sid/duskrack.zig");
+const song_mod = @import("song.zig");
+const events = @import("events.zig");
+const inplace = @import("inplace.zig");
 
-// ------------------------------------------------------------ the glue
-// Moved verbatim from render.zig (XXI.a), which had them verbatim from
-// main.zig (I.4a). The comments are the originals.
+// ------------------------------------------- the player's wires to the chips
 
-/// M7 hybrid glue: HybridSid register writes -> its own engine SID, and
-/// the player's span renderer -> engine audio (no lanes; the tracker tick
-/// IS the SID frame clock).
+/// How the IT player gets the sound of the SID chips, a span at a time within its ticks.
 pub const HybridWiring = struct {
     pub fn render(ctx: *anyopaque, out: []f32, taps: fxm.Taps, level: f32) void {
         const e: *sid_eng.SidEngine = @ptrCast(@alignCast(ctx));
-        e.renderAt(out, taps, level); // renders EVERY live chip and sums them
+        e.renderAt(out, taps, level); // all chips that are on, summed
     }
 };
 
-/// One chip's write sink: the engine plus WHICH SID inside it. Before the
-/// rig there was one hybrid and it could hardwire SID 0; now chip 2's
-/// $D404 has to land on the second reSID instance instead of stamping on
-/// chip 1's voice 1, so the sink carries the index. Lives in the
-/// LiveRig's allocation so the address the audio thread holds is stable
-/// for as long as the graph is.
+/// Where one chip's register writes go: the engine, and which of its chips.
 pub const ChipWire = struct {
     engine: *sid_eng.SidEngine,
     idx: usize,
@@ -93,15 +58,13 @@ pub const ChipWire = struct {
     }
 };
 
-/// One rigged chip: the driver and the sink it writes through, allocated
-/// together so `Player.sids[c]` can point straight at the driver.
+/// One chip as the IT player sees it: SID-Wizard's driver, and where that writes.
 pub const RigChip = struct {
     hybrid: swhy.HybridSid = .{},
     wire: ChipWire = undefined,
 };
 
-/// The live rig — one RigChip per ACTIVE chip in the project's rig.
-/// Parked chips get no allocation, no reSID instance and no CPU.
+/// The chips that are on. One that is off has no memory and costs no time.
 pub const LiveRig = struct {
     chips: []RigChip = &.{},
 
@@ -111,27 +74,20 @@ pub const LiveRig = struct {
     }
 };
 
-/// M8 co-playback glue: the SWM transport rides the IT player's tick
-/// spans (call 0 on the tick boundary, multispeed sub-calls at sub-tick
-/// offsets), writing into engine SID 0. The render hook doubles as the
-/// span/idle audio path AND drains a pending SWM reset while the IT
-/// transport is stopped — stop/rewind must silence the chip immediately,
-/// not on the next play (playerCall, the usual consumer, no longer runs
-/// while the tracker is paused).
+/// A SID-Wizard module that plays beside an .it. The IT player calls it from its own ticks, so
+/// both keep the same time. `render` runs while the song stands still, too, and takes a reset
+/// then: a stop has to silence the chip at once.
 pub const CoPlay = struct {
     sw: *swplayer.SwPlayer,
     engine: *sid_eng.SidEngine,
-    /// TIGHT (XXXV.3b): the project's switch. Here it moves the whole tune
-    /// one tick ahead of the IT half, by a tick more of pre-roll, so it is
-    /// read where the pre-roll is: at a start.
+    /// The project's SID TIMING is TIGHT: the whole tune runs one tick ahead, so that its tones,
+    /// which begin after a silent tick, are heard on the row. Read at a start.
     tight: ?*const std.atomic.Value(bool) = null,
-    /// ... as this start took it, and whether the tune still stands there.
+    /// How this start took it, and has nothing played since?
     ahead: bool = false,
     fresh: bool = false,
-    /// THE RING STAYS ON THE ROW: a tune that is a tick ahead tells what it
-    /// does one tick later, where its tone is. `held` is one full tick of
-    /// every track (a row, a note, two effect bytes) with the call it was
-    /// made in; `ring` is null while the first pre-roll runs.
+    /// A tune that is a tick ahead tells its events a tick later, when they are heard. They wait
+    /// in `held`, each with the call it was made in. `ring` is null while the first pre-roll runs.
     ring: ?*pl.Player = null,
     calls: u32 = 0,
     held: [4 * swmod.MAX_TRACKS]Held = undefined,
@@ -142,11 +98,11 @@ pub const CoPlay = struct {
     pub fn call(ctx: *anyopaque) void {
         const self: *CoPlay = @ptrCast(@alignCast(ctx));
         self.drainReset();
-        // the switch was turned since the pre-roll, and nothing has played
+        // the switch was turned after the pre-roll, and nothing has played yet
         if (self.fresh and self.ahead != self.isTight()) self.startOver();
         self.fresh = false;
         if (self.sw.pattern_request.load(.acquire)) self.startLoop();
-        // the song's own tail: the tune knows no end, the IT half's is its own
+        // The .it has ended and rings out: the tune knows no end, so its notes are let go here.
         if (self.ring) |p| if (p.end_tail > 0 and p.tail_left != null) self.sw.releaseAll();
         self.tellHeld();
         self.sw.playerCall(self.engine);
@@ -154,8 +110,7 @@ pub const CoPlay = struct {
     pub fn render(ctx: *anyopaque, out: []f32, taps: fxm.Taps, level: f32) void {
         const self: *CoPlay = @ptrCast(@alignCast(ctx));
         self.drainReset();
-        // the IT is the clock AND the conductor: its GV/MV level the
-        // co-played module too (XIX — a Vxx fades the whole duet)
+        // the .it's global and mixing volume count for the tune as well
         self.engine.renderAt(out, taps, level);
     }
     fn drainReset(self: *CoPlay) void {
@@ -163,14 +118,12 @@ pub const CoPlay = struct {
     }
     fn startOver(self: *CoPlay) void {
         self.sw.setSubtune(self.sw.subtune);
-        // gate-offs on EVERY chip the module has: release tails ring
-        // out (a co-played .sws left three voices sustaining)
+        // on every chip the module has, or a note would be held for good
         swplayer.silence(self.sw, self.engine);
         self.leadRoll();
     }
-    /// F6's phrases start over, a start like the others. TIGHT gives them the
-    /// whole pre-roll, the first call of it takes the request. EXACT leaves
-    /// them as they always were: no pre-roll, so two ticks behind the IT half.
+    /// One pattern of every track, over and over. With TIGHT it gets the whole pre-roll, and the
+    /// first call in there takes the request. Without, none: it is two ticks behind the .it.
     fn startLoop(self: *CoPlay) void {
         self.ahead = self.isTight();
         self.calls = 0;
@@ -184,23 +137,13 @@ pub const CoPlay = struct {
     fn isTight(self: *const CoPlay) bool {
         return if (self.tight) |w| w.load(.monotonic) else false;
     }
-    /// SW starts a row's note on SPDCNT tick 2 (tick 0/1 are the
-    /// fetch/HR spread) — the same two ticks M7's hybrid runs early.
-    /// Pre-rolling two FULL ticks at (re)start shifts the whole stream two
-    /// tracker ticks forward, so SW note-starts land ON the row ticks,
-    /// tight with the PCM drums. Runs on a freshly reset, silent chip: the
-    /// slammed lead writes are the first row's HR state, inaudible by
-    /// construction.
+    /// SID-Wizard begins a note two ticks after its row: the chip needs them for a clean start.
+    /// So the tune is called for two ticks before the .it begins, on a silent chip, and then its
+    /// notes fall on the .it's rows.
     ///
-    /// 3 x fspeed - 1 calls, not 2 x fspeed: the full tick is the LAST
-    /// call of each multispeed group (SwPlayer.callUngated = the export's
-    /// frCount), so the pre-roll has to STOP one call short of the third
-    /// group — then the next call, the one Player issues ON the tracker
-    /// tick boundary, is that third full tick. Unchanged at 1x (2 calls).
-    ///
-    /// TIGHT: one tick more. The first row's notes have made their silent
-    /// first tick when the IT half begins, and every call behind it is the
-    /// call it was, one tick ahead.
+    /// A tune may ask for `fspeed` calls a tick, and the last of each group is the full one. The
+    /// pre-roll stops one call short of the third group, so that the next call, on the .it's
+    /// first tick, is a full one. TIGHT: a tick more.
     fn leadRoll(self: *CoPlay) void {
         self.ahead = self.isTight();
         self.fresh = true;
@@ -214,15 +157,15 @@ pub const CoPlay = struct {
         }
     }
 
-    /// The transport's `EventFn`: on to the ring, or kept for a tick.
+    /// An event of the tune's: into the ring now, or a tick later.
     fn swEvent(ctx: *anyopaque, ev: swplayer.Ev) void {
         const self: *CoPlay = @ptrCast(@alignCast(ctx));
         if (!self.ahead) return self.tell(ev);
-        if (self.n_held == self.held.len) return; // (a tick has no more)
+        if (self.n_held == self.held.len) return; // a tick never has more
         self.held[self.n_held] = .{ .call = self.calls, .ev = ev };
         self.n_held += 1;
     }
-    /// The next call begins: what was made a tick before it is told now.
+    /// A call begins: what happened a tick before it is told now.
     fn tellHeld(self: *CoPlay) void {
         self.calls +%= 1;
         var k: usize = 0;
@@ -242,19 +185,16 @@ pub fn wireCoPlay(p: *pl.Player, cp: *CoPlay, fspeed: u8) void {
     p.swm_fspeed = fspeed;
     p.sid_render_fn = CoPlay.render;
     p.sid_render_ctx = cp;
-    // XXI.d: the SW rows ride the IT player's clock
+    // the tune's rows, in the .it's time
     cp.sw.event_fn = CoPlay.swEvent;
     cp.sw.event_ctx = cp;
-    cp.leadRoll(); // initial start is a "reset" too: align note-starts
-    cp.ring = p; // (from here on: the first pre-roll tells nothing)
+    cp.leadRoll();
+    cp.ring = p; // from here on: the first pre-roll tells nothing
 }
 
-/// Bind a project rig to the player and the engine: one reSID instance,
-/// one HybridSid and one write sink per ACTIVE chip, with the rig's chip
-/// index used as the engine's SID index throughout (engine.setSid, not
-/// addSid — a parked middle chip must not renumber its neighbours).
-/// The instrument POOL is shared by every chip, as SID-Wizard's own
-/// multi-SID builds share theirs.
+/// Gives the IT player the chips of a song's rig: for each one that is on a SID, a driver and
+/// the columns it plays. A chip keeps its number when another one is off. All chips share the
+/// SID instruments.
 pub fn wireHybrid(
     a: std.mem.Allocator,
     p: *pl.Player,
@@ -274,10 +214,7 @@ pub fn wireHybrid(
     var k: usize = 0;
     for (r.chips, 0..) |c, ci| {
         const model = c.model orelse continue;
-        // THE SAMPLING KNOB is the rig's (s64), so every chip this rig
-        // builds — live or offline — is built with the one the project
-        // saved. A .zon that never touched it says `interpolate`, which
-        // is what every render did before, so no oracle row moves.
+        // how this project samples its chips, live and in an export alike
         try engine.setSid(
             ci,
             @enumFromInt(@intFromEnum(model)),
@@ -290,41 +227,30 @@ pub fn wireHybrid(
             .pool = pool,
             .write_fn = ChipWire.write,
             .write_ctx = &rc.wire,
-            // XXI.d: the ring hears this chip's cells through the player
+            // its notes and effects, for the event ring
             .event_fn = pl.Player.sdEvent,
             .event_ctx = p,
             .event_idx = @intCast(ci),
-            .sid_amount = @intCast(n), // the rig's export target (see swtables.SEQFX)
-            // the session's (or the job's) chord table, live (s37)
+            .sid_amount = @intCast(n), // SID-Wizard's tables differ with the number of chips
+            // read while it plays, so that an edit is heard
             .chords_src = chords_src,
             .chord_bases_src = chord_bases_src,
         };
         for (&rc.hybrid.chip.voices) |*v| v.sid_amount = @intCast(n);
-        engine.pan[ci].store(c.pan, .monotonic); // the chip's place in the room
+        engine.pan[ci].store(c.pan, .monotonic);
         p.sids[ci] = &rc.hybrid;
         p.sid_voice_chan[ci] = c.chans;
     }
     p.sid_mask = r.sdMask();
     p.sid_render_fn = HybridWiring.render;
     p.sid_render_ctx = engine;
-    // M17: the project's saved per-voice mutes seed the gate mask, so
-    // an offline render honors them exactly like the live session
-    // (live sessions recompose glances on top via publishMasks).
+    // the voices the project has muted: `publishMasks` adds the rest
     engine.gate_mask.store(sid_mute, .release);
 }
 
-/// Give the engine one reSID instance per chip a SW module names — a
-/// .sws is two chips, a .swq four, and chip c's writes go to engine SID
-/// c (the same index the rig uses, so "chip 2" means one thing all the
-/// way down).
-///
-/// X.2 — THE RIG SAYS WHAT EACH ONE IS. An SW module carries no model
-/// and no pan (its `sid_id` bytes are C64 ADDRESS selectors, not chip
-/// types), so those are DUET's to choose, and since s58 they live in the
-/// session's rig as chips with no channels. `chips` is that inventory:
-/// each entry's model wins, its pan is published, and a chip the rig
-/// does not describe falls back to `model` centred — which is exactly
-/// what every render did before, so a 1SID bounce is unmoved.
+/// Gives a SID-Wizard module the chips it names: two for an .sws, three for an .swt, four for an
+/// .swq. The module cannot say which model they are and where they stand in the stereo picture,
+/// so that comes from the rig, or is `model` and the middle.
 pub fn addSwmSids(
     engine: *sid_eng.SidEngine,
     sm: *const swmod.SwModule,
@@ -334,8 +260,7 @@ pub fn addSwmSids(
     for (0..sm.chips()) |c| {
         var m = model;
         var pan: i8 = 0;
-        // no rig at all (a bare `--render tune.swm`) plays what DUET has
-        // always played; a rig brings its own sampling knob (s64)
+        // without a rig, as in `duet --render tune.swm`
         var q = sidrig.Quality.interpolate;
         if (chips) |r| {
             if (r.chips[c].model) |cm| m = @enumFromInt(@intFromEnum(cm));
@@ -347,55 +272,40 @@ pub fn addSwmSids(
     }
 }
 
-// ------------------------------------------------------- the stem laws
-// Moved verbatim from render.zig (XXI.a) — they are laws the Engine
-// applies (`setSolo`, `setScope`), so they live beside it.
+// ------------------------------------------------------ a part of the song
 
-/// A stem selection: render ONE strip, everything else silent. The
-/// unit is the console's strip (M18): a pure-PCM channel, or a whole
-/// chip (ring/sync neighbours stay inside their stem).
+/// One channel strip alone, for an export into stems: a column of samples, a whole chip (its
+/// voices share a filter), or a synth's column.
 pub const Solo = union(enum) {
     chan: u8,
     chip: u8,
-    /// One DUST slot (XIII.b+) — a whole reSID, so it is a stem row of
-    /// its own, and every OTHER stem has to mute it or the mix would
-    /// carry the synth once per file instead of once.
+    /// a DUST column, 0..3
     syn: u8,
-    /// One DUSK slot (XIV.b+) — B8's birth-mask finally has its rows:
-    /// the same whole-strip law, a stereo stem out of the balance.
+    /// a DUSK column, 0..7
     dusk: u8,
 };
 
-/// M39 THE BLOCK BOUNCE: a row strip of ONE pattern plus the four mute
-/// masks that ARE the channel selection (selected channels sound,
-/// everything else is silent — the s103 mute law's own masks, composed
-/// by the caller). Needs a module: the IT transport is the clock.
-/// Rows are inclusive and pre-clamped to the pattern by the caller.
+/// A block of one pattern, for an export of a selection: rows `row0` to `row1`, both counted in,
+/// and everything muted that is outside the columns. It needs an IT module.
 pub const BlockScope = struct {
     pattern: u16,
     row0: u16,
     row1: u16,
-    /// 0 = CUT at the strip's edge; > 0 = RING (the === sweep + this
-    /// many frames of releases/room, see pl.RowLimit).
+    /// 0 = cut at the end of the last row, else let it ring for this many frames.
     tail_frames: u64 = 0,
-    /// PCM channels to SILENCE — glance space, bit per pattern channel.
-    /// SID-bound channels keep 0 here (their silence is the gate's).
+    /// The columns of samples to mute, a bit each. A SID column is muted in `gate`, not here.
     glance: u64 = 0,
-    /// chip*3+voice gate-suppression bits — engine space (12 bits).
+    /// The SID voices to mute, bit chip * 3 + voice.
     gate: u16 = 0,
-    /// DUST slots to mute — slot space, bit per slot 0..3.
+    /// The DUST columns to mute, bits 0..3.
     dust: u8 = 0,
-    /// DUSK slots to mute — slot space, bit per slot 0..7.
+    /// The DUSK columns to mute, bits 0..7.
     dusk: u8 = 0,
 };
 
-/// M39: turn a channel range (grid channels `lo..hi` INCLUSIVE — the
-/// MARK's `Rect.lo/hi` are already channels, not columns) into the
-/// four silence masks: selected channels sound, everything else is
-/// silent. Each mask lives in its own space (see BlockScope). A null
-/// rig (co-play: the chips belong to the SWM transport, never to a
-/// pattern channel) gates every chip — the selection is IT-side by
-/// construction there. The row fields are left zero for the caller.
+/// The masks for a selection of the columns `lo` to `hi`, both counted in: what is outside is
+/// muted. Without a rig the chips are a SID-Wizard module's, which has no columns here, and all
+/// of them are muted. The rows are for the caller to fill in.
 pub fn bounceMasks(r: ?sidrig.Rig, lo: usize, hi: usize) BlockScope {
     var sc = BlockScope{ .pattern = 0, .row0 = 0, .row1 = 0 };
     const sd: u64 = if (r) |rg| rg.sdMask() else 0;
@@ -403,7 +313,7 @@ pub fn bounceMasks(r: ?sidrig.Rig, lo: usize, hi: usize) BlockScope {
     for (0..sidrig.MAX_CHANNELS) |c| {
         if (c < lo or c > hi) glance |= @as(u64, 1) << @intCast(c);
     }
-    // SID-bound channels keep glance 0: their silence is the gate's
+    // the SID columns: see `gate`
     sc.glance = glance & ~sd;
     if (r) |rg| {
         var gate: u16 = 0;
@@ -431,22 +341,17 @@ pub fn bounceMasks(r: ?sidrig.Rig, lo: usize, hi: usize) BlockScope {
     return sc;
 }
 
-// ---------------------------------------------------------- the engine
+// -------------------------------------------------------- making an Engine
 
-/// How the song ends. `.forever` is the live session's law (the list
-/// end wraps, the song never ends — `Player.loop_song`); `.once` is a
-/// render's (the VisitedMap: a repeated (order, row, loop-state) ends
-/// it, openmpt's RowVisitor law, player.zig); `.times(n)` is `.once`
-/// with n extra passes granted before the map's verdict counts —
-/// libopenmpt's repeat count (XXI.d). The library's default is `.once`
-/// (m64's s129 ruling); the tracker asks for `.forever`. An SWM has no
-/// map: it ends when every track halts, whatever the law says.
+/// How often a song plays. `.once` ends when it comes to a row it has already played (with a
+/// pattern loop's count in the same place), `.times` lets it pass that n times. A SID-Wizard
+/// module that plays alone ends when all its tracks have stopped, whatever this says.
 pub const Loop = union(enum) {
     forever,
     once,
     times: u16,
 
-    /// The player's `loop_req` word: mode | times << 8.
+    /// As the player takes it: 0 or 1, and the count above that.
     fn word(self: Loop) u32 {
         return switch (self) {
             .forever => 0,
@@ -456,82 +361,42 @@ pub const Loop = union(enum) {
     }
 };
 
-/// DESIGN-LIBDUET § 6.2's diff table, as parameters. Everything else in
-/// the two old recipes was the same lines twice.
 pub const Opts = struct {
     sample_rate: u32,
     loop: Loop = .once,
-    /// THE KEYBOARD. On: chip 0 is built at `create` and kept across
-    /// every rebuild (the jam plays through it before any graph exists
-    /// — runSession's permanent chip), lane 0 runs at 50 Hz, and a
-    /// session that arms no SID of its own sits in `.jam` mode with the
-    /// chip enabled. Off: no chip the song does not name, no lane, no
-    /// mode — a bounce and a player host build nothing they do not use.
-    /// This is the one line of § 6.2 the design read as "always wired":
-    /// wiring it always would have put a silent reSID and a 50 Hz span
-    /// cut into every pure-IT render (DESIGN-LIBDUET § 11).
+    /// Somebody plays notes by hand (`noteOn`): there is a SID chip from the start, also when the
+    /// song has none, and it is kept. Without this an Engine builds only what the song needs.
     jam: bool = false,
-    /// THE SEND FX RACK (XXIX.B4). On (the default, every road the tree
-    /// builds): the rack is allocated by the first `build` and kept for
-    /// the Engine's life — the Engine as it always was. Off: no build
-    /// ever asks for it (about 1.2 MB, most of an IT song's Engine), and
-    /// the Engine runs the road an out-of-memory rack always took: no
-    /// taps, the room's four send units and their return strips silent,
-    /// the dry mix exactly what a rack over the same room with every
-    /// unit off renders. Read at every `build`, both ways: a host that
-    /// flips it on a live Engine and `rebuild`s gets the rack allocated,
-    /// or freed. A plain switch, not an allocation on a send's first use —
-    /// ruled the simpler choice (XXIX): DUET POCKET's heap is about
-    /// 0.5 MB, under half the rack. A Zig-API option: the C ABI's engine
-    /// keeps the default.
+    /// The send effects: delay, reverb, chorus and drive, about 1.2 MB of buffers. Without them the
+    /// sends of a song go nowhere, and the rest sounds the same. `build` looks at this each time,
+    /// so it can be changed before a `rebuild`. It is also what happens when there is no memory
+    /// for them.
     send_fx: bool = true,
 };
 
-// What the graph is bound to is a `*const song.Song` (XXI.b): the
-// document with an owner. XXI.a's `Bind` was that struct as pointers
-// into whoever held the fields; the Song holds them now. Read at
-// `build` time, except what the audio thread reads through it forever
-// after: the module (patterns, orders, the sample bank), the pool (the
-// jam's voices hold pointers into it — GOTCHAS), the room and its
-// generation, the chord table's slice (re-read every frame: the buffer
-// never moves, a torn length is one of two valid lengths), the two
-// patch banks (THE STALE JAM: never a copy). A Song never moves while
-// an Engine is bound to it.
-
-/// THE MUTE LAW's inputs (M17 GLANCES + the saved per-voice mutes), in
-/// the ENGINE's own words: a strip is a chip, a DUST slot, a DUSK slot
-/// or the IT-SUM — the console's 0 / 1..4 / 5..8 / 9..16 numbering is
-/// the UI's (ui/mixedit.zig) and stops at the tracker's adapter.
-/// Performance state, never saved — except `sid_mute`, the `.zon`'s
-/// per-voice bits, which ride the composition because the register
-/// funnel takes ONE mask (SETTLED). `publishMasks` composes the four
-/// masks (glance / gate / dust / dusk) in ONE place; the return
-/// strips' two glances (XI.2) ride along.
+/// Mute and solo, as somebody sets them while the song plays. They are not saved, except
+/// `sid_mute`, which comes from the project and is in here because a SID voice has one mute.
+/// `publishMasks` makes the masks for the render thread out of them, and nothing else does.
 pub const Glances = struct {
     it_sum_mute: bool = false,
     chip_mute: [sidrig.MAX_SIDS]bool = @splat(false),
     dust_mute: [sidrig.MAX_DUST]bool = @splat(false),
     dusk_mute: [sidrig.MAX_DUSK]bool = @splat(false),
-    /// SOLO by CHANNEL (bit per pattern channel)
+    /// columns, a bit each
     solo_chans: u64 = 0,
     it_sum_solo: bool = false,
     chip_solo: [sidrig.MAX_SIDS]bool = @splat(false),
     dust_solo: [sidrig.MAX_DUST]bool = @splat(false),
     dusk_solo: [sidrig.MAX_DUSK]bool = @splat(false),
-    /// SOLO by VOICE (bit chip*3+voice) — the third solo word (s118):
-    /// an SW-TRACK column is a chip:voice with NO pattern channel.
+    /// SID voices, bit chip * 3 + voice: the tracks of a SID-Wizard module have no column
     solo_voices: u16 = 0,
-    /// The SAVED per-voice SID mutes (bit chip*3+voice) — a `.zon`
-    /// room fact (M17 amendment, I.3b).
+    /// the SID voices the project has muted, the same bits
     sid_mute: u16 = 0,
-    /// THE RETURN STRIPS' glances (XI.2): one bit per unit.
+    /// what comes back from the send effects, a bit for each
     fx_solo: u4 = 0,
     fx_mute: u4 = 0,
-    /// A host's PERFORMANCE mutes by CHANNEL and by VOICE (XXI.d
-    /// `setMute`): OR'd over the glance mask / the gate mask like the
-    /// strip mutes, never saved. The tracker leaves both 0 — its
-    /// channel mute is the module's own byte (a document fact) and its
-    /// voice mute is `sid_mute`, the `.zon`'s.
+    /// Muted columns and SID voices. DUET itself leaves these alone: it mutes a column in the
+    /// module, where a save keeps it.
     chan_mute: u64 = 0,
     voice_mute: u16 = 0,
 
@@ -544,10 +409,8 @@ pub const Glances = struct {
     }
 };
 
-/// Where the transport stands (XXI.d, DESIGN-LIBDUET § 5.4): the IT
-/// player's published words, or a standalone SWM's track 0 (its
-/// `order` is the orderlist position, its `pattern` 1-based — the SW
-/// numbers), plus the Engine's output clock and the transport flags.
+/// Where the song stands: the .it, or track 0 of a SID-Wizard module that plays alone (`order` is
+/// then the place in that track's list, and `pattern` counts from 1).
 pub const Position = struct {
     order: u16 = 0,
     pattern: u16 = 0,
@@ -555,18 +418,18 @@ pub const Position = struct {
     tick: u8 = 0,
     speed: u8 = 0,
     tempo: u8 = 0,
-    /// Frames rendered since `create` — never reset (the output clock).
+    /// what this Engine has rendered since it was made; nothing sets it back
     frames: u64 = 0,
     playing: bool = false,
     paused: bool = false,
     ended: bool = false,
 };
 
-/// A keyboard note by family (XXI.d `noteOn`/`noteOff`): the IT jam
-/// ring (`ins` is the jam code — a 1-based I##/P##, or a sample number
-/// with `player.JAM_RAW_SAMPLE`), the SW jam lane (an SW note number,
-/// 1 = C-1, and a pool index), a DUST or DUSK slot (an IT note; `patch`
-/// 0 = the slot's own patch, else 1-based).
+/// A note played by hand. Samples and synths: C-5 = 61. `ins` = an instrument from 1, or
+/// `player.JAM_RAW_SAMPLE` | a sample. `patch` = a patch from 1, 0 = the one the column has. For
+/// SID-Wizard (`sw`): C-1 = 1, and `ins` counts from 0, first the song's own instruments and
+/// then the module's. That one needs `Opts.jam`, and is dropped while a song plays that has SID
+/// chips of its own.
 pub const Jam = union(enum) {
     pcm: struct { note: u8, ins: u8 },
     sw: struct { note: u8, ins: usize },
@@ -574,9 +437,8 @@ pub const Jam = union(enum) {
     dusk: struct { slot: u8, note: u8, patch: u8 = 0 },
 };
 
-/// What a performance mute or solo aims at (XXI.d `setMute`/`setSolo`):
-/// a pattern channel, the IT-SUM strip, a chip strip, a DUST/DUSK slot
-/// strip, one chip voice (chip*3+voice), a return strip (the FX unit).
+/// What to mute or solo: a column, all samples, a chip, a synth's column, one voice of a chip
+/// (chip * 3 + voice), or what comes back from a send effect.
 pub const Target = union(enum) {
     channel: u8,
     it_sum,
@@ -591,99 +453,57 @@ pub const Engine = struct {
     gpa: std.mem.Allocator,
     opts: Opts,
 
-    /// THE DOCUMENT this graph plays — heap-stable for as long as the
-    /// graph is built over it (the Session's live Song, or a Job's
-    /// shadow copy).
+    /// What it plays. It has to live as long as the Engine is built over it.
     song: *const song_mod.Song,
     glances: Glances,
 
-    /// The chips (chip 0 permanent under `opts.jam`) + the frame lanes.
-    /// BY VALUE and never moved: the wires and the frame_ctx point here.
+    /// The SID chips, and the clock that calls SID-Wizard's driver.
     sid: sid_eng.SidEngine,
-    /// Chip 0 could be built (`opts.jam`); false = no SID at all this
-    /// session (runSession's `sid_ok`: reSID refused the rate).
+    /// False = `opts.jam` asked for a chip and reSID refused, so there is no SID at all.
     sid_ok: bool = true,
-    /// The one engine FrameFn for the whole graph: jam / song / hybrid.
+    /// What the SID's clock calls: notes played by hand, or a SID-Wizard module.
     sw_rig: swrig.SidRig = .{},
     player: ?*pl.Player = null,
-    /// The song-end oracle (`opts.loop == .once`), allocated ONCE per
-    /// Engine (~147 KB) and re-wired at every build.
+    /// Finds the end of the song: which rows have been played. About 150 KB, made once.
     vmap: ?*pl.VisitedMap = null,
     sw_player: ?*swplayer.SwPlayer = null,
     coplay: ?*CoPlay = null,
     live: LiveRig = .{},
-    /// TIGHT (XXXV.3b): the rig's `timing` as the render thread reads it,
-    /// once a tick for the SD columns, at a start for a co-play's tune.
+    /// The project's SID TIMING, for the render thread.
     tight: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
-    /// THE COLUMNS THAT HOLD NO SAMPLES (XXXV.7, `Rig.notSamples`), as the
-    /// player reads them, once a row.
+    /// The columns that hold no samples, a bit each, for the player.
     no_samples: atomic64.Value(u64) = atomic64.Value(u64).init(0),
-    /// DUST (XIII) — allocated on FIRST ARM and kept for the Engine's
-    /// life (a megabyte of chip state is not worth rebuilding for a
-    /// file open); re-armed at every build. BORN UNARMED = born
-    /// UNALLOCATED. Out of memory is not fatal: no rack means no DUST.
+    /// DUST's chips. Made when the first DUST column is switched on, and kept. Null when there is
+    /// no memory for it: then DUST is silent and the rest plays.
     dust: ?*dustrack.DustRack = null,
-    /// DUSK (XIV) — the same rule; its frame memory is rebuilt at every
-    /// build, the one place the audio thread is guaranteed not to read.
+    /// DUSK, the same way. `build` makes its wavetables, because nobody reads them then.
     dusk: ?*duskrack.DuskRack = null,
-    /// THE SEND FX RACK (M32) — about a megabyte of delay lines and tank
-    /// buffers, heap-created once per Engine and re-wired at every
-    /// build (the PLAYER changes with the graph and the delay counts its
-    /// rows off that player's clock). Out of memory is not fatal: no
-    /// rack means no sends — and `opts.send_fx = false` asks for that
-    /// road on purpose (XXIX.B4). Over a virgin room it is byte-transparent
-    /// (`begin` returns false, `taps` is empty, `process` returns —
-    /// the M32 TRANSPARENCY PIN), which is why ONE recipe may carry it
-    /// where the offline one only built it when a unit was live.
+    /// The send effects, made once. Null without `opts.send_fx`, or when there is no memory. A
+    /// song that sends nothing sounds the same to the bit with and without them.
     fx: ?*fxm.FxRack = null,
     master: dsp.MasterChain = .{},
-    /// THE AUTOMATION LAYER (M33): the sends the GRID wrote, over the
-    /// room's own amounts. The transport is its only writer and it is
-    /// never saved — a performance, not a document. The Engine's own:
-    /// a bounce starts clean.
+    /// What the pattern's own effects have written over the sends of the mixer. Never saved.
     auto: fxm.Auto = .{},
-    /// The visualizer's master ring + THE SCOPE's probe (XVIII) — one
-    /// per Engine, so two Engines in one process never share a ring.
+    /// The finished sound, and one source of your choice, for whoever draws it.
     tap: tapm.Feed = .{},
-    /// THE OUTPUT CLOCK (XXI.d): frames this Engine has rendered since
-    /// `create` — stopped, paused and playing alike, never reset by a
-    /// transport verb. `position().frames`; the event ring's stamps
-    /// (§ 5.3) are in this clock.
+    /// How many frames have been rendered since `create`, also stopped and paused. The events
+    /// count in it.
     frames: atomic64.Value(u64) = atomic64.Value(u64).init(0),
-    /// THE FREEZE (XXI.d `pause`, ruled s129 — a library verb, no
-    /// tracker key): `render` emits silence and advances nothing; the
-    /// chips keep their registers, an envelope resumes mid-flight.
+    /// Everything stands still, and goes on where it was.
     paused: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
-    /// XXIII.c THE MIXER FLUSH (m64, DESIGN-WEB § 1: *stop is dead
-    /// silence, the mixer's tails too*). `stop` and `rewind` kill every
-    /// VOICE, but a delay line, a reverb tank and a chorus buffer hold
-    /// audio of their own and used to ring out over seconds after the
-    /// transport had gone (test1.zon: -12 dB/s). This is the request
-    /// that empties them, `silence_request`'s shape: set by the host
-    /// verb, taken at the next render span head — the one place the
-    /// audio thread owns the mixer's state — so the whole mixer is
-    /// dead within one span. A bounce never stops mid-way, so no
-    /// render moves.
+    /// After a stop: the delay, the reverb and the filters forget what they hold, at the start of
+    /// the next `render`. Else they would ring on for seconds.
     flush_request: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
-    /// THE EVENT RING (XXI.d, § 5.3): every dispatch the graph makes —
-    /// rows, orders, loops, the end, notes, effects, THE MARKERS —
-    /// stamped in `frames`, for ONE host thread to `pop`. Fills and
-    /// drops (counted) when nobody drains it — the tracker does not,
-    /// yet; a host reads `events.takeDropped()` beside its drain.
+    /// Rows, notes, effects and markers, with their frames. One other thread takes them out.
     events: events.Ring = .{},
 
-    /// Build the whole graph over `bind`. STRUCTURAL: nothing renders
-    /// until this returns. Under `opts.jam` the keyboard's chip 0 is
-    /// built first and outlives every content reload — the file dialog
-    /// swap only rebuilds the players around the persistent chip.
+    /// Makes an Engine and builds everything for `song`.
     pub fn create(gpa: std.mem.Allocator, song: *const song_mod.Song, glances: Glances, opts: Opts) !*Engine {
         const self = try gpa.create(Engine);
         self.initFields(gpa, song, glances, opts);
         errdefer self.destroy();
         if (opts.jam) {
-            // one SID (8580 default for SW content, --sid-model
-            // overrides) — built with THE SAMPLING KNOB the rig
-            // carries (s64): every chip this Engine ever builds is
+            // the keyboard's chip: it stays, whatever is loaded later
             _ = self.sid.addSid(
                 song.sid_model,
                 @enumFromInt(@intFromEnum(song.rig.quality)),
@@ -691,38 +511,26 @@ pub const Engine = struct {
                 self.sid_ok = false;
             };
         }
-        // the song-end oracle, on EVERY Engine (~147 KB): `setLoop` may
-        // switch a live one to `.once` mid-song, and the map has to be
-        // there when it does — the player bypasses it under `.forever`
+        // always, not only for `.once`: `setLoop` may ask for an end while the song plays
         self.vmap = try gpa.create(pl.VisitedMap);
         try self.build(song, glances);
         return self;
     }
 
-    /// `create`'s first step: the Engine's own fields IN PLACE (XXIX.B2)
-    /// — 280 KB of chips, rings and the scope's probe through the
-    /// pointer, every field its declared default. `self.* = .{…}` built
-    /// the whole Engine on the stack first and copied constant images of
-    /// the tap feed and the event ring. THE PIN's subject.
+    /// The fields in place (inplace.zig): they are 280 KB.
     fn initFields(self: *Engine, gpa: std.mem.Allocator, song: *const song_mod.Song, glances: Glances, opts: Opts) void {
         inplace.init(self, .{
             .gpa = gpa,
             .opts = opts,
             .song = song,
             .glances = glances,
-            .sid = undefined, // ... built in place, next line
+            .sid = undefined, // in the next line
         });
         self.sid.init(opts.sample_rate);
     }
 
-    /// Undo `create`: the graph torn down, the racks, the map and the
-    /// chips freed, the Engine itself gone. STRUCTURAL. No chip is
-    /// SILENCED on the way out — a silence is register writes, and a
-    /// register write reaches whatever hook the host installed (the
-    /// `--dust-trace` sink), which the host may already have freed by
-    /// the time it frees the Engine (s127: the trace road segfaulted
-    /// at exit for exactly that). A chip about to be destroyed needs
-    /// no gate-off.
+    /// Frees everything. Not while rendering. The chips are not silenced first: that would be a
+    /// register write, and whoever listens to those may be gone already.
     pub fn destroy(self: *Engine) void {
         self.unwire(false);
         const a = self.gpa;
@@ -740,16 +548,8 @@ pub const Engine = struct {
         a.destroy(self);
     }
 
-    /// The one recipe (main.zig's `buildGraph` + render.zig's
-    /// `Job.wireUp`, line for line — the wiring ORDER is the live
-    /// graph's, so every live byte survives; the offline road's order
-    /// differed only in wires whose order cannot be heard). Precondition:
-    /// torn down (or fresh from `create`). `song` and `glances` are the
-    /// document and the performance state AS OF NOW — a rebuild after a
-    /// content swap reads the swapped content, and the newborn player is
-    /// armed with the glances that survive it (s105: a glance survives a
-    /// device-stopped rebuild; only the content-replacing roads clear
-    /// their words first).
+    /// Puts everything together for `song`. Not while rendering, and only on a new Engine or
+    /// after a `teardown`. `glances` is what is muted right now: a mute survives a rebuild.
     pub fn build(self: *Engine, song: *const song_mod.Song, glances: Glances) !void {
         self.song = song;
         self.glances = glances;
@@ -771,30 +571,24 @@ pub const Engine = struct {
                 else => 0,
             };
             p.loops_left = p.loop_times;
-            // the song-end oracle: (order,row,loop-state) repeats end it
+            // a row that comes again ends the song
             if (self.vmap) |vm| p.wireVisited(vm);
 
-            p.wireRoom(&song.room, &song.room_gen); // M17: before the device
-            p.wireAuto(&self.auto); // M33: ... and where the grid's sends land
-            p.wireProbe(&self.tap.probe); // XVIII: ... and the scope's own ring
-            // XXI.d: ... the event ring, and the markers it fires
+            p.wireRoom(&song.room, &song.room_gen);
+            p.wireAuto(&self.auto);
+            p.wireProbe(&self.tap.probe);
+            // the events, and the markers among them
             p.events = &self.events;
             p.markers = &song.markers;
             p.n_markers = &song.n_markers;
             p.tight = &self.tight;
             p.no_samples = &self.no_samples;
         }
-        // THE JAM READS THE LIVE ARRAYS, both of them (s44): the loose pool
-        // (S##) and the module's own bank (W##), in the rack's order. They
-        // used to arrive concatenated into one allocation copied here, and
-        // that copy is exactly how far behind the jam fell — an edit to a
-        // W## was audible from the song on its next note and never from the
-        // keyboard, in every session shape that carries an .swm.
+        // The keyboard reads the song's instruments themselves, never a copy: an edit has to be
+        // heard on the next key.
         sw_rig.jam.pool = song.swi_pool.insts;
         sw_rig.jam.bank = if (song.sw_module) |sm| sm.instruments else &.{};
-        // the jam auditions the ACTIVE chord table (s37): the module's when
-        // an .swm is present, else the session's own — so "nudge a chord,
-        // hit a key, HEAR it" works in every session shape
+        // and its chords, the module's when there is one
         if (song.sw_module) |sm| {
             sw_rig.jam.chords_src = &sm.chords;
             sw_rig.jam.chord_bases_src = &sm.chord_bases;
@@ -806,36 +600,14 @@ pub const Engine = struct {
             const p = try a.create(swplayer.SwPlayer);
             self.sw_player = p;
             p.* = swplayer.SwPlayer.init(sm, song.subtune);
-            if (song.module == null) sw_rig.song = p; // lane-driven .song mode
-            // the module's chips: a .sws/.swt/.swq needs its OTHER chips
-            // (boot only ever made one, and chip 2's writes would land on
-            // a null slot in silence) — and ONE recipe gives chip 0 the
-            // rig's model, pan and quality too, the way every render
-            // always did (XXI.a: the live road kept its permanent chip
-            // for a 1SID module and never published the .zon's pan on it)
+            if (song.module == null) sw_rig.song = p;
+            // every chip of the module, the first one, too: it may be there already, and not be
+            // what the rig says
             if (self.sid_ok) try addSwmSids(sid, sm, song.sid_model, rig);
         }
-        // M7 hybrid: the IT player clocks the SID from its tick spans.
-        //
-        // THE ARMED CHIP IS THE WHOLE TEST (s58). It used to want a
-        // NON-EMPTY POOL as well, and that was a leftover from before the
-        // slot law: the pool is an ADDRESS SPACE now (36 slots from the
-        // first frame), and an instrument appears in it by an in-place
-        // EDIT that no graph rebuild follows. So a fresh duet — chip armed,
-        // every slot blank — wired no SID at all, and the S## the user then
-        // authored in S01 was audible from the JAM (which reads the live
-        // array) and silent from the GRID forever after, because nothing
-        // ever went back and wired it. `wireHybrid` takes the whole address
-        // space, so wiring it EMPTY costs nothing and every slot filled
-        // later is live the moment it is filled.
-        //
-        // EITHER/OR, restated (s58): a co-play session's rig carries the
-        // MODULE's chips (model and pan, no channels), so the presence
-        // of an `.swm` is what says which half owns the chips. The gate
-        // is the rig's own inventory (`activeCount`, the offline road's
-        // word; the live road asked the chip-0 channel VIEW, which is
-        // the same question on every rig the cockpit can build —
-        // DESIGN-LIBDUET § 11).
+        // SID columns in an .it. Whether a chip is on is the only question here, not whether there
+        // are instruments yet: one can be made while the song plays, and has to be heard. Beside a
+        // SID-Wizard module the chips are the module's.
         if (song.module != null and song.sw_module == null and rig.activeCount() > 0 and self.sid_ok) {
             try wireHybrid(
                 a,
@@ -853,11 +625,10 @@ pub const Engine = struct {
             sid.enabled.store(true, .release);
         }
         if (self.sid_ok) {
-            if (self.opts.jam) sid.setLane(swrig.LANE_JAM, 50.0); // jam lane
+            if (self.opts.jam) sid.setLane(swrig.LANE_JAM, 50.0); // the keyboard, 50 times a second
             if (self.sw_player) |sp| {
                 if (song.module != null) {
-                    // M8 co-playback: NO song lane — the IT player fires the
-                    // SWM calls from its tick spans and renders the engine
+                    // beside an .it: the IT player calls it from its ticks
                     const cp = try a.create(CoPlay);
                     cp.* = .{ .sw = sp, .engine = sid, .tight = &self.tight };
                     self.coplay = cp;
@@ -865,21 +636,19 @@ pub const Engine = struct {
                     sw_rig.it_playing = &self.player.?.playing;
                     sw_rig.setMode(.hybrid);
                 } else {
-                    // standalone SWM: the transport on lane 3 at fspeed x 50 Hz
+                    // alone: `fspeed` calls in each fiftieth of a second
                     sid.setLane(
                         swrig.LANE_SONG,
                         50.0 * @as(f64, @floatFromInt(song.sw_module.?.header.fspeed)),
                     );
                     sw_rig.setMode(.song);
-                    // XXI.d: the lane fires the rows — the rack's clock stamps them
+                    // its rows, in the SID clock's time
                     sp.event_fn = Engine.swEventLane;
                     sp.event_ctx = self;
                 }
                 sid.enabled.store(true, .release);
             }
-            // the boot page is the pattern editor, and JAM mode lives there
-            // too — a loose-pool session gets its jam lane warm right away
-            // (pageTransitions keeps it in sync on later page moves)
+            // nothing else needs the chip: the keyboard may have it
             if (self.opts.jam and sw_rig.getMode() == .off and sw_rig.jam.count() > 0) {
                 sw_rig.setMode(.jam);
                 sid.enabled.store(true, .release);
@@ -887,31 +656,16 @@ pub const Engine = struct {
             sid.frame_ctx = sw_rig;
             sid.frame_fn = swrig.SidRig.frameFn;
         }
-        // XIII — DUST: one reSID instance per ARMED slot, built HERE (the
-        // device is stopped through this cycle; reSID's FIR setup
-        // allocates). Nothing is created for a session that arms nothing,
-        // which is the born-unarmed law made structural rather than
-        // promised.
         try self.wireDust();
-        // XIV — DUSK: the wavetable synth's slots, the same cycle. The
-        // frame memory (mips-to-be) is rebuilt here too, because this is
-        // the one place the audio thread is guaranteed not to be reading.
+        // this makes DUSK's wavetables, too: nobody reads them now
         try self.wireDusk();
-        // M17: the whole audio graph joins the room — the engine's chip
-        // faders and the MASTER chain read the same Room the player does,
-        // and `render` runs the chain after both renderers.
+        // everything gets the same mixer settings and says itself when they have changed
         sid.wireRoom(&song.room, &song.room_gen);
         sid.wireAuto(&self.auto);
         sid.wireProbe(&self.tap.probe);
         self.master.wire(&song.room, &song.room_gen, rate);
-        // M32: ... and the SEND FX rack, between the two. It is built ONCE
-        // per Engine (a megabyte of delay lines is not worth rebuilding
-        // for a file open) and re-wired here, because the PLAYER changes
-        // with the graph and the delay counts its rows off that player's
-        // clock. Out of memory is not fatal: no rack means no sends, and
-        // the room's units simply never sound. `opts.send_fx = false`
-        // takes that same road without asking (XXIX.B4): every reader of
-        // the rack below and in the player already asks for null.
+        // The send effects: made once, and set up again for each new player, because the delay
+        // counts its rows. Without the memory for them the sends stay silent.
         if (self.opts.send_fx) {
             if (self.fx == null) {
                 if (a.create(fxm.FxRack)) |rack| {
@@ -920,14 +674,8 @@ pub const Engine = struct {
                 } else |_| {}
             }
         } else if (self.fx) |f| {
-            // ... and BOTH WAYS: a host that turned the switch off on a
-            // live Engine (`opts` is a public field, `rebuild` a public
-            // verb) gets its 1.2 MB back and its sends silenced. Safe here,
-            // the device-stopped cycle: `unwire` nulled the rack's clock and
-            // freed the player that was wired to it, the newborn player is
-            // not wired yet, and nothing else keeps the pointer (the chips
-            // and the synth racks are handed taps per span). The rack owns
-            // no heap of its own.
+            // switched off since the last build. Nothing points at them any more: `unwire` freed
+            // the player, and the new one has not been given them.
             a.destroy(f);
             self.fx = null;
         }
@@ -936,40 +684,25 @@ pub const Engine = struct {
             rack.clock = if (self.player) |p| &p.snapshot else null;
             if (self.player) |p| p.wireFx(rack);
         }
-        // THE GLANCES SURVIVE A REBUILD (s105). Most rebuilds are
-        // device-stopped cycles over the SAME content — a pattern length,
-        // a .swi load, a sample import, a bounce commit, an undo replay —
-        // and this tail used to zero the user's live solo on every one of
-        // them (s104's synth-solo hole: SOLO still on the glass, the IT
-        // kick back in the room). Only the roads that REPLACE the content
-        // clear their words first, because a glance aims at THIS song's
-        // channels. `publishMasks` is what arms the newborn player, engine
-        // and racks — a newborn Player reads glance_mute as 0 until it
-        // lands.
+        // The new player and synths know nothing of what is muted. Tell them now.
         self.publishMasks();
-        // PRIME the gate latch (s104): the masks are all stored before
-        // the first render span, but the first TICK's note-ons land
-        // before the first span head. Latching now means a masked voice
-        // is BORN gated instead of singing one chunk first. Harmless
-        // live (the device is stopped; the next span head would have
-        // latched the same word), required offline.
+        // And the chips at once: the first tick's notes come before the first look at the mask,
+        // and a muted voice would sing for a moment.
         if (self.sid_ok) sid.applyGateMask();
     }
 
-    // ------------------------- an edit under a playing song (XXXV.4, FLOW)
+    // ---------------------------------------- an edit while the song plays
     //
-    // A slot's array never moves and a song's memory is freed with the song,
-    // so the document may change under a graph that stays up, as long as no
-    // `render` runs meanwhile (the tracker's gate, app/gate.zig):
+    // The arrays of a song never move, so it may be edited while an Engine plays it, as long as no
+    // `render` runs meanwhile (in the programs that is src/app/gate.zig):
     //
     //     was.take(song);  <the edit>;  engine.edited(&was, moved);
     //
-    // and the next span goes on from the very sample. Two things follow the
-    // document here: what rings on a P## that holds another sound now ends
-    // soft, and a synth slot takes the patch the rig gives it. DUSK's frames
-    // are its own copy and come after it (`staleFrames`).
+    // The next `render` goes on from the very sample. `edited` ends what rings on a sample that is
+    // another one now, softly, and gives a synth's column the patch the rig names. DUSK's
+    // wavetables are a copy of the samples and come after it (`staleFrames`).
 
-    /// What the player side reads of the slots, as it was before an edit.
+    /// What the song was before the edit, as far as `edited` wants to know.
     pub const Before = struct {
         samples: [itf.SAMPLES_MAX]itf.Sample,
         n: usize,
@@ -986,8 +719,7 @@ pub const Engine = struct {
         }
     };
 
-    /// The edit was a MOVE TO: these two slots changed places, and the numbers
-    /// in the patterns, too (`cells`), or not.
+    /// The edit has swapped two slots. `cells` = the numbers in the patterns as well.
     pub const Moved = struct {
         list: enum { sample, instrument, swi, swm_inst, dust, dusk },
         a: u8,
@@ -995,6 +727,7 @@ pub const Engine = struct {
         cells: bool,
     };
 
+    /// After an edit, see above. Between two renders.
     pub fn edited(self: *Engine, was: *Before, moved: ?Moved) void {
         if (moved) |x| self.renumber(was, x);
         const p = self.player orelse return;
@@ -1003,7 +736,7 @@ pub const Engine = struct {
                 now.length == old.length and now.channels == old.channels;
             if (!same) p.replaced(now, old);
         }
-        // (a MOVE takes the patch along, whatever its column has picked since)
+        // after a swap a column's patch went along
         if (moved == null) {
             if (self.dust) |d| for (&d.slots, &was.dust, &self.song.rig.dust) |*sl, old, *now| {
                 if (now.patch != old) sl.selectPatch(now.patch);
@@ -1035,9 +768,8 @@ pub const Engine = struct {
         }
     }
 
-    /// The K## that need other frames since the last build or `takeFrames`, a
-    /// bit each: another sample, another frame length, other PCM in its P##.
-    /// Safe beside a running render, as `makeFrames` is.
+    /// The DUSK patches whose wavetable is out of date, a bit each: another sample or frame length,
+    /// or the sample itself was edited. While it renders, too, as `makeFrames`.
     pub fn staleFrames(self: *const Engine) u32 {
         const d = self.dusk orelse return 0;
         return d.stale(&self.song.dusk_bank, if (self.song.module) |m| m.samples else &.{});
@@ -1049,73 +781,52 @@ pub const Engine = struct {
         if (self.dusk) |d| d.make(out, which, &self.song.dusk_bank, if (self.song.module) |m| m.samples else &.{});
     }
 
-    /// While nobody renders, like `edited`.
+    /// Puts them in. Between two renders, as `edited`.
     pub fn takeFrames(self: *Engine, made: *Frames) void {
         if (self.dusk) |d| d.take(made);
     }
 
-    /// Undo `build`: silence every chip, unhook the wires, free the
-    /// players. STRUCTURAL. Content stays; the racks, the map and the
-    /// keyboard's chip survive (their pointers into the dying players
-    /// are nulled here) — the road a REBUILD takes.
+    /// Undoes `build`, for the next one. Not while rendering. The song is not touched. The synths,
+    /// the send effects and the keyboard's chip stay.
     pub fn teardown(self: *Engine) void {
         self.unwire(true);
     }
 
-    /// The teardown proper. `silence` = reset every chip and slot so no
-    /// held gate survives into the next song (a rebuild); false on the
-    /// way to `destroy`, where the chips die anyway and their last
-    /// register writes would only reach a hook.
+    /// `silence` = every chip and synth is reset, or a held note would sound on in the next song.
+    /// Not on the way to `destroy`.
     fn unwire(self: *Engine, silence: bool) void {
         const a = self.gpa;
         const sw_rig = &self.sw_rig;
         const sid = &self.sid;
-        // the rack's CLOCK points into the player that is about to be
-        // freed — the tail can keep ringing, the pointer may not dangle
+        // it points into the player, which is freed below
         if (self.fx) |rack| rack.clock = null;
         sw_rig.jam.pushAllOff();
-        // THE JAM SURVIVES THE CYCLE — it is the one runtime the rebuild
-        // does not destroy, and its VOICES hold `*const SwInstrument`
-        // captured at note-on. The pool array is about to be freed or
-        // realloc'd (delete, NEW, ^D, load), so a ringing voice would
-        // render its tail through freed memory on the audio thread (the
-        // s36 segfault: SwJam.frame under SidEngine.render). The hard
-        // reset runs FIRST thing in the next frame, before any voice
-        // renders — the same request the jam-mode exit uses.
+        // The keyboard outlives this, and its sounding voices point at instruments that may be
+        // freed now. So it is reset before anything else in the next frame.
         sw_rig.jam.reset_request.store(true, .release);
         sw_rig.song = null;
         sw_rig.it_playing = null;
         sw_rig.jam.pool = &.{};
-        sw_rig.jam.bank = &.{}; // the module may die with this cycle too
-        // the chord srcs may point into a module about to die — the device
-        // is stopped through the cycle, but a nulled pointer cannot dangle
+        sw_rig.jam.bank = &.{};
+        // these may point into a module that is about to go
         sw_rig.jam.chords_src = null;
         sw_rig.jam.chord_bases_src = null;
-        sw_rig.setMode(.off); // the boot default; build/pageTransitions re-raise
-        // XIII: the DUST slots go silent with everything else. The rack
-        // SURVIVES the cycle (it is the Engine's, like the FX rack) but
-        // its instances are re-armed by the next `wireDust`, and nothing
-        // may render between the two.
+        sw_rig.setMode(.off);
+        // the synths stay, and are silent until the next `build`
         if (self.dust) |d| {
             d.enabled.store(false, .release);
             if (silence) d.resetAll();
         }
-        // XIV: DUSK's pools go silent the same way; the rack survives, the
-        // next wireDusk re-arms and rebuilds the frames.
         if (self.dusk) |d| {
             d.enabled.store(false, .release);
             if (silence) d.resetAll();
         }
-        if (self.sid_ok and silence) sid.resetAll(); // no held gates survive into the next song
+        if (self.sid_ok and silence) sid.resetAll();
         sid.enabled.store(false, .release);
         if (self.coplay) |cp| a.destroy(cp);
         self.coplay = null;
         self.live.deinit(a);
-        // Chips exist only while a rig asks for them — drop them so a
-        // one-chip song doesn't keep paying reSID for three silent ones.
-        // SID 0 is the keyboard's permanent chip under `opts.jam` (the
-        // jam lane plays through it before any graph exists), so it
-        // stays; without the keyboard nothing is permanent.
+        // The chips go, so that the next song does not pay for them. Not the keyboard's.
         if (self.sid_ok) for (0..sidrig.MAX_SIDS) |i| {
             if (i == 0 and self.opts.jam) continue;
             sid.clearSid(i);
@@ -1126,9 +837,8 @@ pub const Engine = struct {
         self.player = null;
     }
 
-    /// `teardown` + `build` over the bind and glances of the last build
-    /// — the structural road for a change that moved no document
-    /// pointer (a rig switch, a quality change on a host).
+    /// `teardown` and `build` for the same song, after a change in it that needs one: a chip
+    /// switched on or off, another tune. Not while rendering.
     pub fn rebuild(self: *Engine) !void {
         self.teardown();
         self.build(self.song, self.glances) catch |e| {
@@ -1137,24 +847,20 @@ pub const Engine = struct {
         };
     }
 
-    /// XIII — ARM THE DUST SLOTS the rig asks for, and park the rest. Runs
-    /// inside the device-stopped cycle (build's own), which is the one
-    /// place a reSID instance may be constructed or destroyed.
+    /// Switches the DUST columns on that the rig has on, and the others off.
     fn wireDust(self: *Engine) !void {
         const rig = &self.song.rig;
         const want = rig.dustCount() > 0;
         if (want and self.dust == null) {
             const r = self.gpa.create(dustrack.DustRack) catch return;
             r.init(self.opts.sample_rate);
-            r.useAllocator(self.gpa); // XXX — DUST's FM state comes from here
+            r.useAllocator(self.gpa); // for DUST's FM
             self.dust = r;
         }
         const rack = self.dust orelse return;
-        // XIII.b+ — the console: its knobs travel by generation, so this is
-        // wired once and never again (the SidEngine's own contract), and the
-        // mask composer publishes the strip glances over it.
+        // the mixer: DUST sees for itself when its settings change
         rack.wireRoom(&self.song.room, &self.song.room_gen);
-        rack.wireAuto(&self.auto); // XIII.e: ... and the grid's own sends
+        rack.wireAuto(&self.auto);
         rack.wireProbe(&self.tap.probe);
         for (0..sidrig.MAX_DUST) |s| {
             if (rig.dust[s].on) {
@@ -1162,11 +868,10 @@ pub const Engine = struct {
                     s,
                     &self.song.dust_bank,
                     rig.dust[s].patch,
-                    rig.dust[s].model, // XV — the SLOT's chip, not the patch's
+                    rig.dust[s].model,
                     rig.quality,
                 ) catch rack.park(s);
-                // XXI.d: the ring hears the slot's cells (an arm rebuilt
-                // the slot, so the hook lands after it)
+                // for the event ring. `arm` makes the slot new, so this comes after it.
                 if (self.player) |p| {
                     rack.slots[s].event_fn = pl.Player.dustEvent;
                     rack.slots[s].event_ctx = p;
@@ -1175,8 +880,7 @@ pub const Engine = struct {
             } else rack.park(s);
         }
         rack.enabled.store(rack.anyOn(), .release);
-        // the PLAYER points at the pure slots (it never learns what reSID
-        // is) and renders the rack inside its own spans
+        // the player drives the slots, and gets their sound within its ticks
         if (self.player) |p| {
             for (0..sidrig.MAX_DUST) |s|
                 p.dust[s] = if (rack.on[s]) &rack.slots[s] else null;
@@ -1190,10 +894,7 @@ pub const Engine = struct {
         }
     }
 
-    /// XIV — ARM THE DUSK SLOTS the rig asks for, park the rest, and
-    /// REBUILD THE FRAME MEMORY. Runs inside the device-stopped cycle —
-    /// `buildSets` allocates and swaps the descriptors sounding notes read,
-    /// neither of which the audio thread may witness.
+    /// The same for DUSK, and its wavetables are made new.
     fn wireDusk(self: *Engine) !void {
         const rig = &self.song.rig;
         const want = rig.duskCount() > 0;
@@ -1203,15 +904,10 @@ pub const Engine = struct {
             self.dusk = r;
         }
         const rack = self.dusk orelse return;
-        // XIV.b+ — the console: its knobs travel by generation, wired once
-        // and never again (wireDust's contract, one bank over); the mask
-        // composer publishes the strip glances over it.
         rack.wireRoom(&self.song.room, &self.song.room_gen);
-        rack.wireAuto(&self.auto); // XIV.f: ... and the grid's own sends
+        rack.wireAuto(&self.auto);
         rack.wireProbe(&self.tap.probe);
-        // the frames: every K## resolved against the LIVE sample bank, on
-        // the one road where the swap is safe. A session with no module
-        // still gets the built-in table (sample $00 needs no bank).
+        // from the song's samples; without a module there is still the built-in table
         rack.buildSets(
             &self.song.dusk_bank,
             if (self.song.module) |m| m.samples else &.{},
@@ -1219,7 +915,7 @@ pub const Engine = struct {
         for (0..sidrig.MAX_DUSK) |s| {
             if (rig.dusk[s].on) {
                 rack.arm(s, &self.song.dusk_bank, rig.dusk[s].patch) catch rack.park(s);
-                if (self.player) |p| { // XXI.d, dust's road one bank over
+                if (self.player) |p| {
                     rack.slots[s].event_fn = pl.Player.duskEvent;
                     rack.slots[s].event_ctx = p;
                     rack.slots[s].event_slot = @intCast(s);
@@ -1227,8 +923,6 @@ pub const Engine = struct {
             } else rack.park(s);
         }
         rack.enabled.store(rack.anyOn(), .release);
-        // the player points at the pure slots and renders the rack inside
-        // its own spans (dust's contract, one synth over)
         if (self.player) |p| {
             for (0..sidrig.MAX_DUSK) |s|
                 p.dusk[s] = if (rack.on[s]) &rack.slots[s] else null;
@@ -1242,14 +936,12 @@ pub const Engine = struct {
         }
     }
 
-    /// Is the IT player driving hybrid chips (the M7 road)?
+    /// Does the IT player drive SID chips?
     pub fn hybridOn(self: *const Engine) bool {
         return self.live.chips.len > 0;
     }
 
-    /// THE LANE-ROAD SW HOOK (XXI.d): a standalone SWM's transport is
-    /// fired by the rack's song lane, so its rows are stamped with the
-    /// rack's output clock at the lane boundary (`SidEngine.clock`).
+    /// The events of a SID-Wizard module that plays alone.
     fn swEventLane(ctx: *anyopaque, ev: swplayer.Ev) void {
         const self: *Engine = @ptrCast(@alignCast(ctx));
         self.events.push(.{
@@ -1271,26 +963,17 @@ pub const Engine = struct {
         });
     }
 
-    // --------------------------------------------------------- the verbs
+    // ---------------------------------------------------------- play and stop
 
-    /// Start the transport(s) from wherever they stand — the `--play`
-    /// road and a render's first frame: `playing` without a reset, so a
-    /// fresh graph plays from the top and a scoped one (`setScope`,
-    /// which restarts) from its strip. VALUE verb.
+    /// Plays from where it stands: a new Engine from the top, after `setScope` from its block.
     pub fn start(self: *Engine) void {
         if (self.player) |p| p.playing.store(true, .release);
         if (self.sw_player) |sp| sp.playing.store(true, .release);
     }
 
-    /// Has the song ended (the `.once` law, or an SWM whose tracks all
-    /// halted) — and has nothing asked it to move since? A transport
-    /// verb after the end (`play`, `playOn`, `rewind`, `playFrom`,
-    /// `playPattern`, `seek`) is a REQUEST the render thread takes at
-    /// its next call, so until that call the Engine is not ended: a
-    /// host that asks before every render — the C ABI's road, and
-    /// zigplay's callback — could otherwise never render again (s134:
-    /// `duet_engine_resume` on an ended song left it dead for good).
-    /// An Engine with nothing to play has ended already.
+    /// Has the song ended? Not any more, once `play`, `seek` or the like have been called: they
+    /// count from the next `render` on, and a program that asks here before each one would never
+    /// make it. With nothing to play it has ended.
     pub fn ended(self: *const Engine) bool {
         if (self.player) |p| return p.ended and !p.restartPending();
         if (self.sw_player) |sp| return sp.ended() and !sp.reset_request.load(.acquire) and
@@ -1298,34 +981,24 @@ pub const Engine = struct {
         return true;
     }
 
-    /// Frames the IT player actually mixed since its last restart — the
-    /// sample clock M39's exact cut reads (0 without an IT player).
+    /// How many frames the IT player has made since it last started. 0 without one.
     pub fn framesMixed(self: *const Engine) u64 {
         return if (self.player) |p| p.frames_done else 0;
     }
 
-    /// XXXV.5b THE EXPORT'S TAIL: `frames` of ringing after the song's own
-    /// end. STRUCTURAL and one-shot like `setScope`: a fresh Engine under
-    /// `.once`, before its first frame. Without an IT player it does nothing:
-    /// a lone SWM has no end.
+    /// Lets the song ring for this long after its end. For a new Engine that plays `.once`, before
+    /// its first `render`. A SID-Wizard module that plays alone has no end, and no tail.
     pub fn setEndTail(self: *Engine, frames: u64) void {
         if (self.player) |p| p.end_tail = frames;
     }
 
-    /// The frame (of `framesMixed`) the rows ended in, once a tail runs.
+    /// In which frame (as `framesMixed` counts) the rows ended. Null until then.
     pub fn tailFrom(self: *const Engine) ?u64 {
         return if (self.player) |p| p.tail_from else null;
     }
 
-    // ------------------------------------------ the transport (XXI.d)
-    // DESIGN-LIBDUET § 5.1: one verb per thing the tracker already did,
-    // the mechanism unchanged — main.zig's `transportStart` /
-    // `transportResume` / `transportStop` / `transportRewind` and the
-    // two request keys, line for line. Every one is a VALUE verb: a
-    // request or a flag the render thread takes at its next span head.
 
-    /// From the top: both transports reset, then run (F5). Ends a
-    /// pause — every transport verb does.
+    /// From the top.
     pub fn play(self: *Engine) void {
         if (self.player) |p| {
             p.reset_request.store(true, .release);
@@ -1338,10 +1011,8 @@ pub const Engine = struct {
         self.paused.store(false, .release);
     }
 
-    /// Carry on from where the transport stands (F7); a transport that
-    /// ENDED is reset first, so the key always makes sound. (§ 5.1
-    /// spells it `resume`, which is a Zig keyword; the C ABI's
-    /// `duet_engine_resume` keeps the design's word.)
+    /// From where it stands, or from the top when the song has ended. (`resume` is a word of
+    /// Zig's.)
     pub fn playOn(self: *Engine) void {
         if (self.player) |p| {
             if (p.ended_atomic.load(.acquire)) p.reset_request.store(true, .release);
@@ -1354,13 +1025,9 @@ pub const Engine = struct {
         self.paused.store(false, .release);
     }
 
-    /// PLAY FROM HERE: a fresh IT transport whose first tick walks onto
-    /// `order` (through the normal path — a `+++` skips, a `---` there
-    /// ends the song as it would mid-song) and lands on `row` (XXI.d
-    /// packs the row; the tracker's song-page F7 asks for 0). The SWM
-    /// half of a co-play resets with it, so the duet stays
-    /// deterministic; a standalone SWM plays from its top (its own
-    /// position verb is `playSwFrom`).
+    /// From a place in the .it's order list, and a row in there. A `+++` at that place is skipped,
+    /// a `---` ends the song. A SID-Wizard module beside it starts from its top, and so does one
+    /// that plays alone (that one has `playSwFrom`).
     pub fn playFrom(self: *Engine, order: u16, row: u16) void {
         if (self.player) |p| {
             p.order_request.store((@as(u32, order) + 1) | (@as(u32, row) << 16), .release);
@@ -1373,13 +1040,9 @@ pub const Engine = struct {
         self.paused.store(false, .release);
     }
 
-    /// PLAY FROM A POSITION, a standalone SWM's (s179 — F7 on the SWM
-    /// SONG face): every track starts at orderlist entry `pos` of the
-    /// subtune `sw_player.subtune` names, row 00 — SID-Wizard's
-    /// Shift+SPACE then F2, the orderlist FX before `pos` counted
-    /// (`SwPlayer.startAt`). In a co-play the IT is the clock and
-    /// `playFrom` is the verb, so with an IT player this one does
-    /// nothing and answers false; so does an Engine with no SWM.
+    /// A SID-Wizard module that plays alone, from place `pos` in every track's list. What the
+    /// lists say before that about transposing, volume and tempo counts, as in SID-Wizard. False =
+    /// there is none, or there is an .it, whose `playFrom` it follows.
     pub fn playSwFrom(self: *Engine, pos: u8) bool {
         if (self.player != null) return false;
         const sp = self.sw_player orelse return false;
@@ -1390,10 +1053,8 @@ pub const Engine = struct {
         return true;
     }
 
-    /// Loop ONE IT pattern from `row` (F6's IT half; `startPatternAt`
-    /// on the render thread). The SWM half of a co-play is its own
-    /// verb, `playSwPatterns` — its "pattern" is one phrase per track
-    /// and only the caller's view knows which.
+    /// One pattern of the .it, over and over, the first time from `row`. For the module beside it
+    /// call `playSwPatterns`, too: its tracks have patterns of their own.
     pub fn playPattern(self: *Engine, pattern: u16, row: u16) void {
         if (self.player) |p| {
             p.pattern_request.store((@as(u32, pattern) + 1) | (@as(u32, row) << 16), .release);
@@ -1402,10 +1063,8 @@ pub const Engine = struct {
         self.paused.store(false, .release);
     }
 
-    /// Loop the SWM transport's phrases: one 1-based pattern number per
-    /// track (a short list leaves the rest at 1; a 0 reads as 1),
-    /// polymetric like the tracks themselves. Payload first, flag last
-    /// — the drain acquire-swaps before it reads (the s45 rule).
+    /// One pattern in each track of a SID-Wizard module, over and over, each as long as it is.
+    /// The numbers count from 1; a track that is not in the list gets pattern 1.
     pub fn playSwPatterns(self: *Engine, ptns: []const u8) void {
         const sp = self.sw_player orelse return;
         for (0..sp.n_tracks) |ti| {
@@ -1417,32 +1076,23 @@ pub const Engine = struct {
         self.paused.store(false, .release);
     }
 
-    /// Silence, position KEPT (F8 — the tracker's only pause). THE STOP
-    /// KEY KILLS EVERYTHING THAT IS SOUNDING (m64, s83): the transports
-    /// stop calling the chips, but a held gate would sustain forever,
-    /// so the jam's own all-off, the rig's span-aligned register
-    /// silence, the PCM jam's kill and both synth racks' resets ride
-    /// along — each taken at its owner's next span head. M33: the
-    /// grid's sends live exactly as long as the transport does, so the
-    /// automation layer is handed back to the console here. XXIII.c:
-    /// and THE MIXER'S TAILS with them — the sends' delay lines and
-    /// tanks used to ring on for seconds after the last voice died.
+    /// Silence, and the song stays where it is. A SID voice holds a note by itself, and the delay
+    /// and the reverb ring on for seconds, so all of it is ended here, notes played by hand, too.
+    /// What the pattern's effects did to the sends is forgotten.
     pub fn stop(self: *Engine) void {
         self.auto.clear();
         if (self.player) |p| p.playing.store(false, .release);
         if (self.sw_player) |sp| sp.playing.store(false, .release);
         self.sw_rig.jam.pushAllOff();
-        if (self.sid_ok) self.sid.requestSilence(); // every chip, at the next render head (s136e)
+        if (self.sid_ok) self.sid.requestSilence();
         if (self.player) |p| p.jamPush(false, pl.JAM_KILL_ALL, 0);
         if (self.dust) |d| d.requestReset();
         if (self.dusk) |d| d.requestReset();
-        self.flush_request.store(true, .release); // ... and the mixer (XXIII.c)
+        self.flush_request.store(true, .release);
         self.paused.store(false, .release);
     }
 
-    /// Stop AND go back to the top (the transports reset silent); the
-    /// same chip silence as `stop` — the SWM reset drain silences too,
-    /// but hybrid voices and jam tails need the rig's kill as well.
+    /// `stop`, and back to the top.
     pub fn rewind(self: *Engine) void {
         if (self.player) |p| {
             p.playing.store(false, .release);
@@ -1453,23 +1103,17 @@ pub const Engine = struct {
             sp.reset_request.store(true, .release);
         }
         self.sw_rig.jam.pushAllOff();
-        if (self.sid_ok) self.sid.requestSilence(); // every chip, at the next render head (s136e)
+        if (self.sid_ok) self.sid.requestSilence();
         if (self.player) |p| p.jamPush(false, pl.JAM_KILL_ALL, 0);
         if (self.dust) |d| d.requestReset();
         if (self.dusk) |d| d.requestReset();
-        self.flush_request.store(true, .release); // ... and the mixer (XXIII.c)
+        self.flush_request.store(true, .release);
         self.paused.store(false, .release);
     }
 
-    /// XXIII.c THE MIXER FLUSH, the audio thread's half: every stage
-    /// that HOLDS audio forgets it. The send units and their return
-    /// strips (`FxRack.reset` — the offline start's own reset, so a
-    /// stopped engine stands exactly where a fresh one does), the
-    /// master chain's EQ and dynamics, and the ring memory of the PCM,
-    /// chip, DUST and DUSK strips. Called at a span head, before
-    /// anything renders into the buses, and the knobs are re-read on
-    /// the way out (both resets raise `seen`), so the next play starts
-    /// from the room as it stands and not from a ramp.
+    /// The render thread's half of a stop: everything in the mixer that holds sound forgets it.
+    /// Before anything is rendered. The settings are read again as well, so that the next start
+    /// does not begin with a fade.
     fn flushMixer(self: *Engine) void {
         if (self.fx) |f| f.reset();
         self.master.reset();
@@ -1479,10 +1123,8 @@ pub const Engine = struct {
         if (self.dusk) |d| d.flushStrips();
     }
 
-    /// THE FREEZE (s129's ruling: a library verb, no tracker key):
-    /// `render` emits silence and advances nothing — the chips keep
-    /// their registers, a PCM voice its position, an envelope resumes
-    /// mid-flight on `unpause`. A media player's pause; one flag.
+    /// Everything stands still, notes in the middle of an envelope, too, and `render` gives
+    /// silence. `unpause` goes on from there. `play`, `stop` and their like end a pause as well.
     pub fn pause(self: *Engine) void {
         self.paused.store(true, .release);
     }
@@ -1490,37 +1132,23 @@ pub const Engine = struct {
         self.paused.store(false, .release);
     }
 
-    /// `playFrom` without `playing`: the IT transport parks on
-    /// (`order`, `row`) and `position()` says so at the next render
-    /// (a stopped Engine still renders — the idle path); `resume` or
-    /// `start` plays from there. A playing transport jumps.
+    /// Goes to a place in the .it's order list, as `playFrom`, and does not start. A song that
+    /// plays goes on from there.
     pub fn seek(self: *Engine, order: u16, row: u16) void {
         if (self.player) |p|
             p.order_request.store((@as(u32, order) + 1) | (@as(u32, row) << 16), .release);
     }
 
-    /// The loop law, live: the player takes the word at its next render
-    /// head, and the next `build` starts from it too.
+    /// Counts from the next `render` on, and for the next `build`.
     pub fn setLoop(self: *Engine, l: Loop) void {
         self.opts.loop = l;
         if (self.player) |p| p.loop_req.store(l.word(), .release);
     }
 
-    /// THE LENGTH (§ 5.1 `duration`, libopenmpt's own way): a dry run
-    /// of a PRIVATE Engine over the same Song — `.once`, no keyboard —
-    /// until the song-end oracle ends it or `cap_frames` is reached.
-    /// The answer is the exact frame the IT transport ended on: what
-    /// `--render` cuts at, up to its span rounding (§ 7.4's pin, the
-    /// bounce's test). A song that never ends reads the cap; an SWM has
-    /// no map — it ends when its tracks halt, and then the answer is
-    /// the dry run's own frame count (within a 1024-frame buffer).
-    /// STRUCTURAL-class: it builds a graph (a DUSK song rebuilds its
-    /// frame memory), so never from the render thread, and it costs the
-    /// render time of the song at the machine's speed. A host caches it.
-    /// The dry run NEVER builds the send-FX rack (XXIX.B5, m64's word):
-    /// the rack shapes what a song sounds like, never how long it
-    /// plays, so the answer is the one a dry run with the rack gives —
-    /// for 1.2 MB less, whatever the host's own `send_fx`.
+    /// How long the song is, in frames: it is played once, by an Engine of its own, until it ends
+    /// or `cap_frames` is reached. That takes about as long as rendering it, so keep the answer.
+    /// (The send effects are left out: they change the sound, never the length.) Exact for an .it;
+    /// for a SID-Wizard module that plays alone, up to 1024 frames more. Not on the render thread.
     pub fn duration(self: *const Engine, cap_frames: u64) !u64 {
         const dry = try Engine.create(self.gpa, self.song, .{ .sid_mute = self.glances.sid_mute }, .{
             .sample_rate = self.opts.sample_rate,
@@ -1538,20 +1166,15 @@ pub const Engine = struct {
         return dry.frames.load(.monotonic);
     }
 
-    /// Is a transport running? (An ended IT transport has stopped
-    /// itself; an SWM whose tracks all halted is still "playing" until
-    /// stopped — its `ended` is the tracks' word.)
+    /// Does anything play? An .it that has ended does not. A SID-Wizard module whose tracks have
+    /// all stopped still does, until `stop`.
     pub fn isPlaying(self: *const Engine) bool {
         if (self.player) |p| if (p.playing.load(.acquire)) return true;
         if (self.sw_player) |sp| if (sp.playing.load(.acquire)) return true;
         return false;
     }
 
-    /// Where the transport stands (§ 5.4): the IT player's snapshot
-    /// word (tempo/speed/order/pattern/row — the FX rack's clock too)
-    /// plus its tick word, or a standalone SWM's track 0, plus the
-    /// output clock and the three transport flags. Every field is one
-    /// atomic read; sub-buffer precision is the event ring's (§ 5.3).
+    /// Where the song stands. For the exact frame at which something happens there are `events`.
     pub fn position(self: *const Engine) Position {
         var pos = Position{
             .frames = self.frames.load(.monotonic),
@@ -1581,15 +1204,11 @@ pub const Engine = struct {
         return pos;
     }
 
-    // ---------------------------------------- the knobs and the keyboard
+    // ---------------------------------------- the chips, the keyboard, mutes
 
-    /// XV THE LIVE KNOBS' engine half (main.zig's `publishRigModels` +
-    /// the pan stores, moved): every chip's model and pan, DUST's slot
-    /// models (the SLOT's chip, m64's s109 ruling) and TIGHT — atomic bytes
-    /// the render thread applies at its next span head — and IT CHANNELS,
-    /// which counts from the next row (XXXV.7). No device stop,
-    /// no handshake, heard mid-note. STRICTLY for a rig whose LIVE set
-    /// did not change: which chips and slots exist is `rebuild`'s.
+    /// Another model or pan for a chip, another model for a DUST column, SID TIMING, or the number
+    /// of columns of samples: heard at the next `render`, in the middle of a note. Not for
+    /// switching something on or off, which takes a `rebuild`.
     pub fn publishRig(self: *Engine, r: *const sidrig.Rig) void {
         if (self.sid_ok) for (r.chips, 0..) |c, i| {
             if (c.model) |m| self.sid.setModelAt(i, @enumFromInt(@intFromEnum(m)));
@@ -1602,21 +1221,16 @@ pub const Engine = struct {
         self.no_samples.store(r.notSamples(), .monotonic);
     }
 
-    /// THE RACK-SILENCE HANDSHAKE's engine half (XV, `hushedResample`):
-    /// while hushed, neither rack touches a chip — the caller waits for
-    /// the render thread to turn over (the DEVICE's proof, so the
-    /// tracker's), then `resample`s, then lets go. A host with no
-    /// device treats quality as STRUCTURAL instead (s129: set the rig's
-    /// `quality`, `rebuild` between renders) and never calls these.
+    /// For `resample` while a sound card plays: with this on, `render` touches no chip. Wait until
+    /// one `render` has passed, then change the sampling, then switch it off again. A program
+    /// without that problem sets `rig.quality` in the song and calls `rebuild`.
     pub fn hush(self: *Engine, on: bool) void {
         if (self.sid_ok) self.sid.hush.store(on, .release);
         if (self.dust) |d| d.hush.store(on, .release);
     }
 
-    /// Re-sample every chip on BOTH racks (XV.1: `stepQuality` walked
-    /// the SidEngine alone for four sessions) to `want`; false = a chip
-    /// refused (reSID validates the clock/rate ratio) and every chip
-    /// is back on `back` rather than eight chips half-switched.
+    /// Another way of sampling for every chip, DUST's, too. False = reSID refused, and they are
+    /// all back to `back`. No `render` may touch a chip meanwhile: see `hush`.
     pub fn resample(self: *Engine, want: sidrig.Quality, back: sidrig.Quality) bool {
         var ok = true;
         if (self.sid_ok) ok = self.sid.setSamplingAll(@enumFromInt(@intFromEnum(want)));
@@ -1628,19 +1242,13 @@ pub const Engine = struct {
         return ok;
     }
 
-    /// XIX: the song's GLOBAL VOL, live — the road a `Vxx` takes
-    /// (`gv_want`, taken at the next render head). The module's own
-    /// byte — what a save writes and a restart re-reads — is the
-    /// document's, and the caller writes it (`Song`'s module).
+    /// The song's global volume from now on, as the effect `Vxx` does it. What a save writes is in
+    /// the module, and stays as it is.
     pub fn setGlobalVol(self: *Engine, v: u8) void {
         if (self.player) |p| p.gv_want.store(v, .release);
     }
 
-    /// THE KEYBOARD's arming (main.zig's `pageTransitions`, the engine
-    /// half): on, the jam lane is warm — a chipless song sits in `.jam`
-    /// mode with the chip enabled; off, every jam voice is released and
-    /// a song with no transport of its own lets the chip sleep. The
-    /// hybrid and song modes are the graph's and stay.
+    /// The chip that only the keyboard needs: awake or at rest. Off also ends its notes.
     pub fn setJamArmed(self: *Engine, on: bool) void {
         if (!self.sid_ok) return;
         const rig = &self.sw_rig;
@@ -1657,11 +1265,8 @@ pub const Engine = struct {
         }
     }
 
-    /// A note through the keyboard's road of its family (§ 5.1's
-    /// `noteOn` — a game's "instruments as SFX"): the IT jam ring, the
-    /// SW jam lane, a DUST or DUSK slot's own queue. False = the family
-    /// has no rack or player in this graph (the receipt is the
-    /// caller's).
+    /// Plays a note as the keyboard does, also while the song stands. False = this Engine has
+    /// nothing to play it with.
     pub fn noteOn(self: *Engine, j: Jam) bool {
         switch (j) {
             .pcm => |n| {
@@ -1686,10 +1291,8 @@ pub const Engine = struct {
         return true;
     }
 
-    /// ... and its release. A DUST/DUSK off reaches EVERY slot (the
-    /// tracker's road: a key does not remember which slot held it, and
-    /// a slot without the note ignores the off); `slot`/`patch`/`ins`
-    /// are not read.
+    /// Lets it go. For a synth in every column that plays this note: `slot`, `patch` and `ins`
+    /// are not looked at.
     pub fn noteOff(self: *Engine, j: Jam) void {
         switch (j) {
             .pcm => |n| if (self.player) |p| p.jamPush(false, n.note, 0),
@@ -1703,8 +1306,7 @@ pub const Engine = struct {
         }
     }
 
-    /// The panic: every jam voice of every family released (the
-    /// tracker's `insKillNotes`) — the transport is not touched.
+    /// Lets go every note played by hand. The song plays on.
     pub fn allNotesOff(self: *Engine) void {
         self.sw_rig.jam.pushAllOff();
         if (self.player) |p| p.jamPush(false, pl.JAM_OFF_ALL, 0);
@@ -1712,11 +1314,7 @@ pub const Engine = struct {
         if (self.dusk) |d| for (&d.slots) |*sl| sl.pushAllOff();
     }
 
-    /// A performance mute by target (§ 5.1's `setMute`): a channel, the
-    /// IT-SUM, a chip, a DUST/DUSK slot, a chip voice, a return strip —
-    /// the four masks recomposed in the one place. A host's door; the
-    /// tracker composes its own `Glances` (it also mutes channels in
-    /// the DOCUMENT, which this does not).
+    /// Mutes something, or not any more. Not saved.
     pub fn setMute(self: *Engine, target: Target, on: bool) void {
         const g = &self.glances;
         switch (target) {
@@ -1737,10 +1335,7 @@ pub const Engine = struct {
         self.publishMasks();
     }
 
-    /// A performance solo by the same targets — the tracker's SOLO
-    /// set (`solo_chans`, the strip solos, `solo_voices`, `fx_solo`)
-    /// through one door. Any solo anywhere silences everything not
-    /// soloed (THE MUTE LAW's composition, `publishMasks`).
+    /// Solo, the same way: with any on, everything is muted that is not solo itself.
     pub fn setSolo(self: *Engine, target: Target, on: bool) void {
         const g = &self.glances;
         switch (target) {
@@ -1767,35 +1362,26 @@ pub const Engine = struct {
         return if (on) word | m else word & ~m;
     }
 
-    /// THE MUTE LAW's front door: remember the performance state and
-    /// land it — four masks, one composer. VALUE verb: the audio thread
-    /// takes each mask at its next span head (`chan_setup_gen` for the
-    /// PCM side, the gate latch for the chips, the racks' own words).
+    /// All mutes and solos at once.
     pub fn setGlances(self: *Engine, g: Glances) void {
         self.glances = g;
         self.publishMasks();
     }
 
-    /// THE MUTE LAW (main.zig's `publishMixMasks`, moved): the strip
-    /// mutes, the SOLO set and the saved per-voice bits composed into
-    /// the player's glance mask, the engine's gate mask and the two
-    /// racks' slot masks. A muted DUST/DUSK slot still renders and
-    /// advances — only its arrival is dropped (a whole-instance strip
-    /// mutes at the strip, not at the funnel); a masked SID voice keeps
-    /// its oscillator (the funnel forces GATE low). Store-only: no
-    /// register is touched here, so it is safe beside a running render.
+    /// Makes the masks out of the mutes and solos: one for the columns of samples, one for the SID
+    /// voices, one for each synth. What is muted plays on silently, and is there at once when it
+    /// comes back. This only writes words that `render` reads.
     fn publishMasks(self: *Engine) void {
         const g = &self.glances;
         const rig = &self.song.rig;
         const solo_any = g.soloAny();
-        // PCM channels = everything the rig does NOT bind to a chip (the
-        // sdMask) — free-form rigs put voices below SD_BASE, so the mask
-        // is the truth, never the home arithmetic
+        // Samples are in every column that the rig gives to no chip. A chip may sit on any columns,
+        // so only the rig knows.
         const sd = rig.sdMask();
         var glance: u64 = 0;
         var chan: usize = 0;
         while (chan < itf.MAX_CHANNELS) : (chan += 1) {
-            if ((sd >> @intCast(chan)) & 1 == 1) continue; // engine's job
+            if ((sd >> @intCast(chan)) & 1 == 1) continue;
             var sup = g.it_sum_mute or (g.chan_mute >> @intCast(chan)) & 1 == 1;
             if (solo_any and (g.solo_chans >> @intCast(chan)) & 1 == 0 and
                 !g.it_sum_solo) sup = true;
@@ -1804,11 +1390,7 @@ pub const Engine = struct {
         var gate: u16 = 0;
         for (0..sidrig.MAX_SIDS) |c| {
             for (0..sidrig.VOICES) |v| {
-                // the saved fact is the .zon's per-voice bit (the .it's
-                // bit 7 on SID-bound channels is the pan-disable
-                // interchange convention, stripped at load — see
-                // song.takeBackPanMute); solo still speaks CHANNELS, and the
-                // chip:voice -> channel truth is the RIG's binding
+                // the project's own mutes are here, not in the .it (`song.sidPanMuted`)
                 var sup = g.chip_mute[c] or
                     ((g.sid_mute | g.voice_mute) >> @intCast(c * 3 + v)) & 1 == 1;
                 const ch: usize = rig.chips[c].chans[v];
@@ -1816,8 +1398,7 @@ pub const Engine = struct {
                     const chan_solo = ch < itf.MAX_CHANNELS and
                         (g.solo_chans >> @intCast(ch)) & 1 == 1;
                     const strip_solo = g.chip_solo[c];
-                    // ... and the voice's OWN bit (s118): how an SW track
-                    // solos, its chip being file-owned and `ch` UNBOUND
+                    // a module's voices have no column, only this bit
                     const voice_solo =
                         (g.solo_voices >> @intCast(c * 3 + v)) & 1 == 1;
                     if (!chan_solo and !strip_solo and !voice_solo) sup = true;
@@ -1825,24 +1406,19 @@ pub const Engine = struct {
                 if (sup) gate |= @as(u16, 1) << @intCast(c * 3 + v);
             }
         }
-        // XIII.b+ — DUST's four strips: a whole reSID each, so the mute is
-        // the STRIP's, not a voice gate. A muted slot still renders and
-        // still advances; only its arrival in the bus is dropped.
+        // a DUST column is a chip of its own and muted as a whole
         var dmask: u8 = 0;
         for (0..sidrig.MAX_DUST) |s| {
             var sup = g.dust_mute[s];
             if (solo_any) {
-                // the chip branch's own rule: a slot survives a solo if its
-                // STRIP is soloed or its COLUMN is (the fixed home says
-                // which channel that is)
+                // solo by its strip or by its column
                 const ch = sidrig.DUST_BASE + s;
                 const chan_solo = (g.solo_chans >> @intCast(ch)) & 1 == 1;
                 if (!chan_solo and !g.dust_solo[s]) sup = true;
             }
             if (sup) dmask |= @as(u8, 1) << @intCast(s);
         }
-        // XIV.b+ — DUSK's eight, the same composition one bank over (its
-        // mask predates its rows: letter a's stem sets already used it).
+        // DUSK's eight, the same way
         var kmask: u8 = 0;
         for (0..sidrig.MAX_DUSK) |s| {
             var sup = g.dusk_mute[s];
@@ -1866,26 +1442,14 @@ pub const Engine = struct {
         }
     }
 
-    /// THE STEM SELECTION (M18): mute masks over everything but the
-    /// strip. PCM channels via glance_mute (a muted voice still advances
-    /// bit-for-bit — stems stay sample-aligned); SID via the gate mask
-    /// at the register funnel. SID-BOUND pattern channels keep their
-    /// glance bits 0 — their audio lives behind the gate mask, not the
-    /// PCM path. STRUCTURAL and one-shot: a fresh Engine, before its
-    /// first render (the gate latch is primed here — s104); a later
-    /// `setGlances` would recompose over it. (Was `setSolo` until
-    /// XXI.d, when the performance solo by target took the name.)
+    /// Mutes everything but one strip. For a new Engine, before its first `render`; a `setGlances`
+    /// after it would undo it. What is muted plays on silently, so all stems of a song fit
+    /// together to the sample.
     pub fn setStemSolo(self: *Engine, so: Solo) void {
         const sd: u64 = if (self.player) |p| p.sid_mask else 0;
         const all: u64 = ~@as(u64, 0);
-        // XIII.b+ — DUST is on its own stem rows, so every OTHER
-        // row silences all four slots: a synth that played in every
-        // stem would be in the sum four times over. `.syn` below
-        // keeps exactly one.
+        // both synths off: `.syn` and `.dusk` below let one column of them back in
         if (self.dust) |d| d.mute.store(0b1111, .release);
-        // ... and DUSK's eight the same way (the mask predates its
-        // rows — B8 took it at letter a so a stem set could refuse
-        // to smear a synth it could not yet isolate).
         if (self.dusk) |d| d.mute.store(0xFF, .release);
         switch (so) {
             .syn => |sl| {
@@ -1897,9 +1461,6 @@ pub const Engine = struct {
                 if (self.dust) |d|
                     d.mute.store(0b1111 & ~(@as(u8, 1) << @intCast(sl)), .release);
             },
-            // XIV.b+ — a DUSK stem: every PCM channel glanced off,
-            // every chip gated, DUST whole-muted (above), and the
-            // one slot's bit cleared out of DUSK's own mask
             .dusk => |sl| {
                 if (self.player) |p| {
                     p.glance_mute.store(all & ~sd, .monotonic);
@@ -1924,19 +1485,15 @@ pub const Engine = struct {
                 }
                 const kk: u4 = @intCast(k);
                 const gate: u16 = 0xFFF & ~(@as(u16, 0b111) << (kk * 3));
-                // the saved per-voice mutes still apply INSIDE the
-                // solo'd chip — a muted voice is an editorial fact
+                // voices that the project has muted stay muted in the stem
                 self.sid.gate_mask.store(gate | self.glances.sid_mute, .release);
             },
         }
-        if (self.sid_ok) self.sid.applyGateMask(); // the s104 prime, again
+        if (self.sid_ok) self.sid.applyGateMask(); // before the first note, as in `build`
     }
 
-    /// M39 THE BLOCK BOUNCE: F3 of the strip with everything unselected
-    /// muted. The masks land exactly as the stem road above lands its
-    /// solo; the row strip is the player's own RowLimit law (set AFTER
-    /// startPatternAt — restart wipes it). STRUCTURAL and one-shot, like
-    /// `setSolo`; needs an IT player (the transport is the clock).
+    /// Plays one block of a pattern once, with everything else muted. For a new Engine with an IT
+    /// module, before its first `render`.
     pub fn setScope(self: *Engine, sc: BlockScope) void {
         if (self.player) |p| {
             p.startPatternAt(sc.pattern, sc.row0);
@@ -1952,26 +1509,21 @@ pub const Engine = struct {
         self.sid.gate_mask.store(sc.gate, .release);
         if (self.dust) |d| d.mute.store(sc.dust, .release);
         if (self.dusk) |d| d.mute.store(sc.dusk, .release);
-        if (self.sid_ok) self.sid.applyGateMask(); // the s104 prime, again
+        if (self.sid_ok) self.sid.applyGateMask(); // before the first note, as in `build`
     }
 
-    // -------------------------------------------------------- the render
+    // --------------------------------------------------------------- the sound
 
-    /// The audio path, the callback's and the bounce's alike, function
-    /// for function: zero the bus, `fx.begin` → the player (the chips,
-    /// DUST and DUSK render INSIDE its tick spans) or the engine alone
-    /// (the player-less roads: a standalone SWM, the keyboard in a
-    /// chipless song) → `fx.process` → the master chain → the
-    /// visualizer's tap. Interleaved stereo f32, ANY length: a host
-    /// buffer longer than the FX bus (`fx.FX_SPAN`, twice THE SPAN —
-    /// both compile-time sizes since XXIX.B5) is sliced here, so the
-    /// rack never has to refuse a span whole, and every stage below
-    /// slices its own work at THE SPAN, its buffers' size. ONE thread;
-    /// no lock, no allocation.
+    /// The next `out.len / 2` frames, interleaved stereo. Any length: a longer buffer than the
+    /// send effects have room for (8192 frames, options.zig) is rendered in pieces.
+    ///
+    /// How you cut a song into calls makes no difference to most songs, but to some it does, by a
+    /// little. Three cases are known: a filtered sample that falls silent in the middle of a tick,
+    /// a DUST voice whose level is on its way, and what comes after the end in the last buffer.
+    /// With 4096 frames a call the samples are those of `duet --render`.
     pub fn render(self: *Engine, out: []f32) void {
         if (self.paused.load(.acquire)) {
-            // THE FREEZE: silence out, nothing advanced — the output
-            // clock alone moves (the device took these frames)
+            // only the clock goes on: the sound card has taken these frames
             @memset(out, 0);
             self.tap.master.push(out);
             _ = self.frames.fetchAdd(out.len / 2, .monotonic);
@@ -1988,12 +1540,10 @@ pub const Engine = struct {
 
     fn renderSpan(self: *Engine, out: []f32) void {
         @memset(out, 0);
-        // XXIII.c: a stop's mixer flush, taken here — before a single
-        // send is written and before the rack reads its knobs
+        // a stop, before anything is written into the send effects
         if (self.flush_request.swap(false, .acq_rel)) self.flushMixer();
         const frames = out.len / 2;
-        // the output clock at this span's head — the ring's stamps are
-        // this plus the tick's offset inside the span (XXI.d)
+        // the frame this piece begins at, for the events
         const base = self.frames.load(.monotonic);
         if (self.player) |p| p.clock_base = base;
         self.sid.clock_base = base;
@@ -2003,13 +1553,10 @@ pub const Engine = struct {
             if (f.begin(frames)) taps = f.taps(0, frames);
         }
         if (self.player) |p| p.render(out);
-        // hybrid/co-play: the player renders the engine inside its spans;
-        // everywhere else the engine renders here — the keyboard's chip
-        // beside a chipless song, the lane-driven SWM transport
+        // the chips, when no IT player renders them: a SID-Wizard module alone, or the keyboard
         if (!self.hybridOn() and self.coplay == null) self.sid.render(out, taps);
         if (self.fx) |f| f.process(out);
         self.master.process(out);
-        // final mix -> the visualizer's lock-free tap (PCM + SID alike)
         self.tap.master.push(out);
     }
 };

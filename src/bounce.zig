@@ -1,32 +1,13 @@
-//! THE BOUNCE (M18): the offline render as a STEPPING JOB.
+//! A song rendered to its end: what `duet --render`, the export in the program, its stems and
+//! the export of a selection are made with.
 //!
-//! One construction, three callers: `--render` (the CLI loops it to
-//! completion), the export popup (a few spans per UI frame — chunked
-//! in the frame loop, NO thread, m64's ruling), and the stems loop
-//! (one fresh job per strip). The job owns everything the render
-//! needs — its Room COPY, `room_gen`, the MasterChain, Player,
-//! VisitedMap, engines, the streaming writer — so a live session and
-//! a running bounce never share mutable state. `wireRoom`/`mc.wire`
-//! point INTO the job: it is heap-created and MUST NOT MOVE (the
-//! Session's own rule, one struct over).
+//! A `Job` renders in steps, so that a program can draw between them; there is no thread in here.
+//! The samples go to a `Sink`, a function of the caller's: this file opens none (the programs'
+//! WAV writer is src/app/wavfile.zig).
 //!
-//! The audio path IS the live callback's since XXI.a (s127): the job
-//! drives a `graph.Engine` — THE ONE ASSEMBLY the device callback also
-//! drives — over its own pinned copies of the document. A bounce over a
-//! virgin room is byte-identical to the pre-M17 render BY CONSTRUCTION
-//! (bypass = the literal old code path), and the CLI and the popup are
-//! byte-identical to each other because they are this file.
-//!
-//! The wiring glue (LiveRig, CoPlay, wireHybrid, addSwmSids) and the
-//! stem laws (Solo, BlockScope, bounceMasks) live in graph.zig now, the
-//! Engine beside them — the one-chip-loop law: glue exists ONCE, or
-//! fixing one copy misses the other. What is left here is the chunk
-//! loop, the exact cut, the fade ring, the stats — and NO I/O (XXI.e
-//! THE I/O PURGE, DESIGN-LIBDUET § 3): post-fade f32 chunks go to a
-//! caller `Sink` (`fn(ctx, []const f32)`), so the library never opens
-//! the file. The app's two sinks — the wav on disk, a buffer read back
-//! — are src/app/wavfile.zig's; the never-overwrite naming
-//! (`uniquePath`) went with them.
+//! A Job plays a copy of the song on an `Engine` of its own. So the song may be played and edited
+//! meanwhile, and the same song always gives the same samples. It is made on the heap and does
+//! not move, because its Engine points into it.
 
 const std = @import("std");
 const itf = @import("it/format.zig");
@@ -34,28 +15,21 @@ const dsp = @import("audio/dsp.zig");
 const swinst = @import("sid/swinst.zig");
 const swmod = @import("sid/swmod.zig");
 const sidrig = @import("sid/rig.zig");
-const graph = @import("graph.zig"); // THE GRAPH IS ONE (XXI.a)
-const song_mod = @import("song.zig"); // THE SONG IS ONE (XXI.b)
+const graph = @import("graph.zig");
+const song_mod = @import("song.zig");
 
-// the laws the Engine applies, re-said here for the callers that
-// spell them `render.Solo` / `render.BlockScope` / `render.bounceMasks`
+// for a `Spec`: which part of the song
 pub const Solo = graph.Solo;
 pub const BlockScope = graph.BlockScope;
 pub const bounceMasks = graph.bounceMasks;
 
-/// The render span. 4096 frames — the offline block size since M4;
-/// progress granularity for the popup's bar (~85 ms at 48 kHz).
+/// Frames in one step of a Job, 85 ms at 48 kHz.
 pub const CHUNK = 4096;
 
 // ------------------------------------------------------------- the job
 
-/// WHERE THE SAMPLES GO (XXI.e § 4.3): the Job hands POST-FADE
-/// interleaved f32 chunks to `write`, in order, the last call possibly
-/// short — a store, never I/O the library owns. The app's `FileSink`
-/// (the wav on disk) and `MemSink` (a buffer) are src/app/wavfile.zig's;
-/// `discard` throws the samples away (a trace road wants only its
-/// stream, not the render). Hold the sink at a STABLE address once it
-/// is in a Spec — the Job keeps the pointer.
+/// Where the samples go: interleaved stereo, piece by piece in order, the last piece may be short.
+/// The Job keeps the pointer, so `ctx` has to stay where it is.
 pub const Sink = struct {
     ctx: *anyopaque,
     write: *const fn (ctx: *anyopaque, samples: []const f32) anyerror!void,
@@ -63,55 +37,40 @@ pub const Sink = struct {
 
 var discard_ctx: u8 = 0;
 fn discardWrite(_: *anyopaque, _: []const f32) anyerror!void {}
-/// The default sink: the samples are dropped (the stats still count).
+/// Throws them away. The `Stats` still count.
 pub const discard: Sink = .{ .ctx = &discard_ctx, .write = discardWrite };
 
 pub const Spec = struct {
     sample_rate: u32,
-    /// WHERE THE SAMPLES GO. Defaults to dropping them; a real bounce
-    /// sets a FileSink or a MemSink (src/app/wavfile.zig).
     sink: Sink = discard,
-    /// The cap, in frames — ALWAYS set (AUTO length backs itself with a
-    /// safety cap). The VisitedMap end may fire first; the file is cut
-    /// at the exact frame either way.
+    /// The longest it may get, in frames: a song that is still going is cut there.
     max_frames: u64,
-    /// 0 = no fade. Otherwise the tail ring holds this many frames and
-    /// finalize applies the cos^2 ramp — natural end included (m64's
-    /// ruling: fade is ALWAYS available).
+    /// Fades out over the last frames, wherever the end comes from. 0 = no fade.
     fade_frames: u64 = 0,
-    /// XXXV.5b THE TAIL: a song that ends by itself, before the cap, rings
-    /// on this long, counted from the very frame it ends in, and its last
-    /// quarter second fades to nothing. 0 = none, and the file ends as it
-    /// always did (`--render`). `scope` has a tail of its own.
+    /// A song that ends by itself rings on for this long, and the last quarter second of that
+    /// fades to nothing. 0 = none. A `scope` has a tail of its own.
     tail_frames: u64 = 0,
-    /// A song that ends by itself ends the file on its very last frame: EXPORT
-    /// AUDIO's, whose CUT is for a loop. False = `--render`'s, whole chunks, up
-    /// to 85 ms of nothing after the song. A scope and a tail are always exact.
+    /// True = a song that ends by itself ends on its very last frame. False = the last step is
+    /// kept whole, up to 85 ms more, as `duet --render` has it. With a `scope` or a tail the end
+    /// is always exact.
     exact_end: bool = false,
 
-    /// THE SONG the job renders (XXI.b). The job takes a SHADOW of it at
-    /// `create` — the module pointers shared, every by-value part (the
-    /// rig, the room, the saved mutes, the chord table, the two patch
-    /// banks) COPIED — so a render is a pure function of the document
-    /// as it stood, and nothing the session edits mid-bounce can move a
-    /// sample. The Song must outlive the job (the modules are shared).
+    /// The song. The Job copies its settings at `create` and shares its modules, so it has to
+    /// live longer than the Job.
     song: *const song_mod.Song,
-    /// `--bare`, the honesty switch (SETTLED § `bare` IS A RENDER FACT):
-    /// the song files only — the shadow gets a virgin room and no saved
-    /// SID mutes. Chords and the synth banks are SONG data and stay.
+    /// The song files alone, without the project's mixer settings and muted SID voices.
     bare: bool = false,
     solo: ?Solo = null,
-    /// M39: the block bounce's strip — either/or with `solo` in
-    /// practice (the bounce is its own kind of solo).
+    /// One block of a pattern. Not together with `solo`.
     scope: ?BlockScope = null,
 };
 
+/// What came out, after the fades: `peak` 1.0 is full scale, `clips` counts the samples above it.
 pub const Stats = struct {
     frames: u64 = 0,
     peak: f32 = 0,
     clips: u64 = 0,
-    /// max compressor / limiter gain reduction over the render, dB
-    /// (0 when bypassed) — the mastering receipt.
+    /// The most that the master's compressor and limiter took away, in dB.
     gr_comp_db: f32 = 0,
     gr_lim_db: f32 = 0,
 };
@@ -122,28 +81,19 @@ pub const Job = struct {
     alloc: std.mem.Allocator,
     spec: Spec,
 
-    /// The job's own document (XXI.b): the spec's Song SHADOWED — its
-    /// by-value parts copied, the module pointers shared — which the
-    /// Engine binds to by pointer, which is why a shadow is heap-made
-    /// and never moves. `bare` was applied when it was taken.
+    /// The Job's copy of the song.
     shadow: *song_mod.Song,
-    /// THE GRAPH (XXI.a): the players, the chips, the racks, the room's
-    /// stages, the automation layer — the live session's own assembly,
-    /// bound to the shadow, `loop = .once`, no keyboard.
     eng: ?*graph.Engine = null,
 
-    /// the fade ring: the last fade_frames*2 samples in flight
+    /// The last `fade_frames` of the sound, not yet handed over, as a ring.
     tail: []f32 = &.{},
     tail_fill: usize = 0,
     tail_pos: usize = 0,
 
-    total: u64 = 0, // frames rendered AND accounted (written + ring)
+    total: u64 = 0, // frames so far, those in the ring too
     peak: f32 = 0,
     clips: u64 = 0,
-    /// Peak since the stepping caller last read it — the popup's
-    /// waveform-envelope bar. Same thread (the job is stepped, never
-    /// shared), so a plain field: read it, zero it, fold it into a
-    /// bar slot.
+    /// The peak since the caller last looked and set it back to 0, for a progress bar.
     ui_peak: f32 = 0,
     done: bool = false,
     stats: Stats = .{},
@@ -162,21 +112,12 @@ pub const Job = struct {
         return self;
     }
 
-    /// The graph over the job's own pieces (XXI.a: ONE construction —
-    /// the live session's, `graph.Engine.build` — so an offline road
-    /// can no longer miss what the live path has, which was the whole
-    /// of I.4a), then the stem law or the block scope, then the sink.
     fn wireUp(self: *Job) !void {
         const spec = &self.spec;
         const doc = self.shadow;
-        // THE STEMS LAW (M18: stems carry linear stages only, so they
-        // still sum to the mix — m64's ruling: linear stages superpose,
-        // nonlinear ones lie about it). The master DYNAMICS go, the
-        // DRIVE's waveshaper and every DUCK go; delay, reverb and chorus
-        // are linear and ride along, and the receipt says so. On the
-        // job's own room copy, before the graph reads it. (The two
-        // stem roads — the CLI's walk and the popup's queue — used to
-        // switch the dynamics off themselves, the same two lines twice.)
+        // Stems have to add up to the mix, and that only holds for what treats each sound alone.
+        // So the master's compressor and limiter, the drive and all ducking are off in them.
+        // Delay, reverb and chorus stay.
         if (spec.solo != null) {
             doc.room.comp.on = false;
             doc.room.lim.on = false;
@@ -187,20 +128,15 @@ pub const Job = struct {
             doc.room.fx.drive.duck = 0;
         }
         const eng = try graph.Engine.create(self.alloc, doc, .{
-            // the saved per-voice mutes (a `.zon` room fact); BARE
-            // passed 0 into the shadow — no performance glances offline
             .sid_mute = doc.sid_mute,
         }, .{
             .sample_rate = spec.sample_rate,
-            .loop = .once, // the song-end oracle ends it (the VisitedMap)
-            .jam = false, // no keyboard: no chip the song does not name
+            .loop = .once,
+            .jam = false,
         });
         self.eng = eng;
-        eng.start(); // a render plays from its first frame
+        eng.start();
         if (spec.tail_frames > 0) eng.setEndTail(spec.tail_frames);
-        // The stem selection (M18) and M39's block scope: the Engine's
-        // laws, each ending in the s104 gate prime — a masked voice is
-        // BORN gated instead of singing one chunk first.
         if (spec.solo) |so| eng.setStemSolo(so);
 
         if (spec.scope) |sc| eng.setScope(sc);
@@ -209,11 +145,7 @@ pub const Job = struct {
             self.tail = try self.alloc.alloc(f32, @intCast(spec.fade_frames * 2));
     }
 
-    /// Render up to `spans` full CHUNK-frame spans. The WRITE is cut at
-    /// the cap (the span prefix is deterministic, so a truncated full
-    /// span is byte-identical to the same frames of an exact render) —
-    /// this is the I.4a fix for --seconds overshooting by up to 4095
-    /// frames.
+    /// Renders up to `spans` pieces of `CHUNK` frames. Call it until it says `done`.
     pub fn step(self: *Job, spans: u32) !Status {
         if (self.done) return .{ .done = self.stats };
         const eng = self.eng.?;
@@ -222,18 +154,12 @@ pub const Job = struct {
         while (s < spans) : (s += 1) {
             if (eng.ended() or self.total >= self.end())
                 return .{ .done = try self.finalize() };
-            // the one audio path: zero, fx.begin, the player (chips
-            // and synths inside its spans) or the engine alone, fx,
-            // the master chain — and the tap, which nobody reads here
             eng.render(buf[0..]);
             const remain = self.end() - self.total;
             var take: usize = @intCast(@min(@as(u64, CHUNK), remain));
             if ((self.spec.scope != null or self.spec.tail_frames > 0 or self.spec.exact_end) and eng.player != null) {
-                // M39: the strip ends at an exact frame — never
-                // push the chunk's silence past the cut (a bounce
-                // with trailing zeros is not loopable). frames_done
-                // counts what the player actually mixed; total is
-                // what we pushed, 1:1 until the cap.
+                // No silence behind the last row, or a block could not be looped: only what the
+                // player has really mixed.
                 const mixed: u64 = eng.framesMixed() - self.total;
                 take = @min(take, @as(usize, @intCast(mixed)));
             }
@@ -246,8 +172,8 @@ pub const Job = struct {
         return .running;
     }
 
-    /// The tail's last frame, once the song has ended by itself. A song
-    /// that gets to the cap first has none: the cap ends the file.
+    /// The frame the tail ends at, once the song has ended by itself. A song that `max_frames`
+    /// ends has none.
     fn tailEnd(self: *const Job) ?u64 {
         if (self.spec.tail_frames == 0) return null;
         const from = self.eng.?.tailFrom() orelse return null;
@@ -259,12 +185,12 @@ pub const Job = struct {
         return self.tailEnd() orelse self.spec.max_frames;
     }
 
-    /// The last quarter second before `e`, down to 0 on the last frame: a
-    /// voice whose instrument never fades still ends without a click.
+    /// The last quarter second before `e`, down to nothing: a voice whose instrument never fades
+    /// ends without a click as well.
     fn fadeTail(self: *const Job, chunk: []f32, e: u64) void {
         const over = @min(self.spec.sample_rate / 4, self.spec.tail_frames);
         for (0..chunk.len / 2) |i| {
-            const left = e - (self.total + i); // this frame counted in
+            const left = e - (self.total + i); // with this frame
             if (left > over) continue;
             const g: f32 = if (left == 1) 0 else fadeGain(over - left, over);
             chunk[i * 2] *= g;
@@ -272,7 +198,7 @@ pub const Job = struct {
         }
     }
 
-    /// Run to completion (the CLI's loop; the popup steps instead).
+    /// All of it at once.
     pub fn runToEnd(self: *Job) !Stats {
         while (true) {
             switch (try self.step(16)) {
@@ -282,9 +208,7 @@ pub const Job = struct {
         }
     }
 
-    /// Everything that reaches the sink passes here — so peak and the
-    /// clip count describe the FILE (post-fade), not the raw render:
-    /// the receipt never claims a peak the fade already took away.
+    /// Everything that goes to the sink goes through here, so the `Stats` are the file's.
     fn emit(self: *Job, s: []const f32) !void {
         for (s) |v| {
             const a = @abs(v);
@@ -295,8 +219,7 @@ pub const Job = struct {
         try self.spec.sink.write(self.spec.sink.ctx, s);
     }
 
-    /// Samples flow THROUGH the fade ring into the sink: the ring always
-    /// holds the newest fade_frames, finalize ramps whatever it holds.
+    /// Through the ring, which keeps the newest `fade_frames` back until `finalize` fades them.
     fn push(self: *Job, samples: []const f32) !void {
         if (self.tail.len == 0) return self.emit(samples);
         var d = samples;
@@ -320,7 +243,7 @@ pub const Job = struct {
     fn finalize(self: *Job) !Stats {
         if (self.done) return self.stats;
         if (self.tail.len > 0 and self.tail_fill > 0) {
-            // materialize the ring in stream order, ramp, emit
+            // the ring in the order of the sound
             const scratch = try self.alloc.alloc(f32, self.tail_fill);
             defer self.alloc.free(scratch);
             if (self.tail_fill < self.tail.len) {
@@ -353,7 +276,7 @@ pub const Job = struct {
     pub fn destroy(self: *Job) void {
         if (self.tail.len > 0) self.alloc.free(self.tail);
         if (self.eng) |e| e.destroy();
-        self.shadow.destroy(); // after the graph that read it
+        self.shadow.destroy(); // after the Engine that reads it
         self.alloc.destroy(self);
     }
 };

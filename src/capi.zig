@@ -1,28 +1,11 @@
-//! THE C ABI (XXI.e; DESIGN-LIBDUET § 5.2) — libduet's face for players,
-//! plugins, games and demos: opaque handles, the `duet_` prefix,
-//! libopenmpt's verbs where they exist (a plugin author who has done
-//! libopenmpt does libduet in an afternoon), and XXI.d's Zig surface
-//! wrapped 1:1 — nothing here reasons about sound; every verb is a
-//! `Song.*` or `Engine.*` behind a C signature. `include/duet.h` is the
-//! header this file honours: the layout pins below, the C example
-//! (examples/cplay.c, compiled by every `zig build`) and its own test
-//! root (`zig build test` runs this file's tests through the REAL
-//! exports) keep the two in step.
+//! The engine for C: the functions of include/duet.h, over the Zig module `duet`. The header is
+//! the manual. Here each one checks its arguments and calls `Song` or `Engine`, nothing more.
 //!
-//! THE LAWS, for a host (§ 5.5): the library opens no file (bytes in;
-//! a `.zon`'s song files arrive through the host's resolver callback),
-//! creates no thread and prints nothing. ONE thread calls the render
-//! verbs; ONE other thread may call the VALUE verbs beside it (the
-//! transport, the loop, mute/solo, the keyboard, position, the event
-//! ring — each an atomic the render thread takes at its next span
-//! head); the STRUCTURAL verbs (`new`/`free`/`rebuild`, the song-level
-//! settings) require that no render is running and none will start
-//! until they return.
+//! The structs and numbers that the header promises are checked at the end of this file, when it
+//! is compiled. Its tests call the exported functions themselves, as a C program would.
 //!
-//! Memory: a C ABI has no allocator parameter, so this file owns one —
-//! libc's in a release build (the wasm allocator on that target), a
-//! DebugAllocator in Debug so the ABI's own tests run under the tree's
-//! leak gate (s129) through the very functions a C host calls.
+//! In C nobody hands over an allocator, so the library has its own: libc's, in a Debug build one
+//! that notices what is not freed, and for the web WebAssembly's.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -48,10 +31,7 @@ fn alloc() std.mem.Allocator {
 
 // ------------------------------------------------------------ handles
 
-/// `duet_song`: the document plus NUL-terminated copies of its labels
-/// (the Song's are slices; a C getter hands out a pointer that lives
-/// as long as the handle — the labels are read-only through this ABI,
-/// so the copies never go stale).
+/// `duet_song`: the song, and its names as C strings, which live as long as it does.
 const Song = struct {
     song: *duet.Song,
     title: [:0]u8,
@@ -68,12 +48,8 @@ const Song = struct {
     }
 };
 
-/// `duet_engine`: the graph plus the s16 road's scratch — ONE FX span
-/// (`fx.FX_SPAN`, twice THE SPAN since XXIX.B5), the slice
-/// `Engine.render` cuts a longer buffer into anyway. The size
-/// is the scratch's, not the bytes': since s135 (THE CHIP CLOCK SLACK)
-/// a chip is chunk-exact, so the call pattern is no longer a property
-/// of the sound (THE CHUNK LAW, § 11 A4.5 — taken).
+/// `duet_engine`: the engine, and room for one piece of a 16-bit render. An `Engine` cuts longer
+/// buffers into pieces of this size itself, so the samples are the same.
 const Engine = struct {
     eng: *duet.Engine,
     scratch: [FX_SPAN * 2]f32 = undefined,
@@ -81,7 +57,7 @@ const Engine = struct {
 
 // ------------------------------------------------------------- errors
 
-/// `duet_error` — the header's enum, mirrored.
+/// `duet_error`
 pub const Err = enum(c_int) {
     ok = 0,
     out_of_memory = 1,
@@ -92,9 +68,7 @@ pub const Err = enum(c_int) {
     unsupported = 6,
 };
 
-/// `duet_open_error`: the code and the library's own words — the
-/// version gate's line, the loader's refusal, the sibling the resolver
-/// could not provide. Fixed-size so a C host frees nothing.
+/// `duet_open_error`. A fixed size, so that nobody has to free it.
 pub const OpenError = extern struct {
     code: c_int,
     message: [128]u8,
@@ -127,10 +101,7 @@ export fn duet_version() [*:0]const u8 {
 
 // ----------------------------------------------------------- the song
 
-/// `duet_resolver_fn`: the host's road to a `.zon`'s song files, by the
-/// spelling the container carries ("song.it", "../x.swm"). Returns the
-/// bytes and their length, or NULL; the bytes stay the host's, valid
-/// until `duet_song_open` returns.
+/// `duet_resolver_fn`
 pub const ResolverFn = *const fn (ud: ?*anyopaque, name: [*:0]const u8, len: *usize) callconv(.c) ?[*]const u8;
 
 const CResolver = struct {
@@ -153,10 +124,8 @@ const CResolver = struct {
     }
 };
 
-// The labels a player shows: the project's, else the module's own —
-// an SW module's one 40-character field split at its `AUTHOR:TITLE`
-// colon, the halves TRIMMED (the cockpit edits the field padded; a
-// getter hands out words).
+// The names a player shows: the project's first, then the module's. SID-Wizard has one field for
+// both, `AUTHOR:TITLE`, filled up with spaces.
 fn titleOf(s: *const duet.Song) []const u8 {
     if (s.name.len > 0) return s.name;
     if (s.module) |m| if (m.name.len > 0) return m.name;
@@ -243,8 +212,6 @@ export fn duet_song_free(h: ?*Song) void {
     s.destroy();
 }
 
-/// `duet_song_kind`: 0 = an `.it`, 1 = a SID-Wizard module, 2 = a `.zon`
-/// project (whatever it holds).
 export fn duet_song_kind(h: ?*const Song) c_int {
     const s = h orelse return -1;
     if (s.song.zon) return 2;
@@ -267,8 +234,7 @@ export fn duet_song_message(h: ?*const Song) [*:0]const u8 {
     return s.message.ptr;
 }
 
-/// Pattern channels: an IT side's USED channels (SD/SYN/DUSK columns
-/// included — they are IT columns), an SWM's tracks.
+/// The SID and synth columns of an .it are columns, too.
 export fn duet_song_num_channels(h: ?*const Song) c_int {
     const s = h orelse return 0;
     if (s.song.module) |m| return @intCast(m.usedChannels());
@@ -276,8 +242,7 @@ export fn duet_song_num_channels(h: ?*const Song) c_int {
     return 0;
 }
 
-/// The order list's length: the IT side's, or an SWM's track-0 sequence
-/// for the selected subtune.
+/// For a SID-Wizard module the list of track 0, in the selected tune.
 export fn duet_song_num_orders(h: ?*const Song) c_int {
     const s = h orelse return 0;
     if (s.song.module) |m| return @intCast(m.orders.len);
@@ -301,7 +266,6 @@ export fn duet_song_num_samples(h: ?*const Song) c_int {
     return 0;
 }
 
-/// IT instruments; for an SWM its SID-Wizard instruments.
 export fn duet_song_num_instruments(h: ?*const Song) c_int {
     const s = h orelse return 0;
     if (s.song.module) |m| return @intCast(m.instrumentCount());
@@ -309,7 +273,6 @@ export fn duet_song_num_instruments(h: ?*const Song) c_int {
     return 0;
 }
 
-/// SID chips the song's rig arms (0 for a pure IT song).
 export fn duet_song_num_chips(h: ?*const Song) c_int {
     const s = h orelse return 0;
     return @intCast(s.song.rig.activeCount());
@@ -326,8 +289,6 @@ export fn duet_song_subtune(h: ?*const Song) c_int {
     return s.song.subtune;
 }
 
-/// STRUCTURAL: before `duet_engine_new`, or followed by
-/// `duet_engine_rebuild` on every engine over this song.
 export fn duet_song_select_subtune(h: ?*Song, subtune: c_int) c_int {
     const s = h orelse return -1;
     const sm = s.song.sw_module orelse return -1;
@@ -336,15 +297,13 @@ export fn duet_song_select_subtune(h: ?*Song, subtune: c_int) c_int {
     return 0;
 }
 
-/// `duet_sid_model`: 0 = 6581, 1 = 8580 — the model the song's chips
-/// are born as (a rig may name a model per chip; this reads the default).
+/// The rig can name another model for each chip. This is the one it falls back to.
 export fn duet_song_sid_model(h: ?*const Song) c_int {
     const s = h orelse return -1;
     return @intFromEnum(s.song.sid_model);
 }
 
-/// The host's `--sid-model`: EVERY live chip forced to `model`, and the
-/// default with it (the CLI's typed flag, DESIGN-LIBDUET § 11 A2). STRUCTURAL.
+/// Every chip that is on, and the one it falls back to.
 export fn duet_song_set_sid_model(h: ?*Song, model: c_int) c_int {
     const s = h orelse return -1;
     if (model < 0 or model > 1) return -1;
@@ -354,15 +313,12 @@ export fn duet_song_set_sid_model(h: ?*Song, model: c_int) c_int {
     return 0;
 }
 
-/// `duet_sid_quality`: 0 = fast, 1 = interpolate, 2 = resample — reSID's
-/// sampling, rig-wide (the `.zon`'s knob; the CLI's `--sid-quality`).
 export fn duet_song_sid_quality(h: ?*const Song) c_int {
     const s = h orelse return -1;
     return @intFromEnum(s.song.rig.quality);
 }
 
-/// STRUCTURAL (s129's ruling: a host treats quality as structural —
-/// set it, rebuild between renders; the tracker alone has a live road).
+/// It only counts after a `duet_engine_rebuild`.
 export fn duet_song_set_sid_quality(h: ?*Song, quality: c_int) c_int {
     const s = h orelse return -1;
     if (quality < 0 or quality > 2) return -1;
@@ -375,9 +331,6 @@ export fn duet_song_num_markers(h: ?*const Song) c_int {
     return @intCast(s.song.markerSlice().len);
 }
 
-/// THE MARKERS (§ 5.3): the sync table as the song carries it — a demo
-/// reads it up front; the ring fires each entry as `DUET_EVENT_MARKER`
-/// at its row's frame.
 export fn duet_song_marker(h: ?*const Song, index: c_int, out: ?*events.Marker) c_int {
     const s = h orelse return -1;
     const o = out orelse return -1;
@@ -388,53 +341,34 @@ export fn duet_song_marker(h: ?*const Song, index: c_int, out: ?*events.Marker) 
 }
 
 // ---------------------------------------------------- the pattern data
-// XXIII.d THE GRID VIEW: four READS of the document — no state, no
-// lock, no atomic, nothing on the render road. A host fetches a
-// pattern once (the ring says when the pattern changed) and draws it.
-// The spelling is the library's (`duet.grid`), so a page's grid and
-// the tracker's own read the same characters.
+// Reading a song and nothing else: no state, no lock, and not on the render thread's way.
 
-/// `duet_cell` — the header's struct, and the library's `grid.Cell`.
+/// `duet_cell`
 pub const CellOut = duet.grid.Cell;
 
-/// THE PATTERN ADDRESS SPACE. An IT side's patterns are numbered as
-/// the file numbers them — 0-based; a SID-Wizard module's live above
-/// `DUET_SW_PATTERN` and keep SW's OWN 1-based numbering, which is the
-/// number the event ring carries (`duet_event.pattern` on a
-/// `DUET_DIALECT_SW` row) and the number its sequences hold. A co-play
-/// carries both modules and one number has to say which it means; a
-/// pure SWM song uses the same offset, so a host never has to ask what
-/// it opened.
+/// `DUET_SW_PATTERN`: a SID-Wizard module's patterns count from here, because a project can hold
+/// an .it as well.
 pub const SW_PATTERN_BASE: c_int = 256;
 
-/// Which module a pattern number addresses, and its index there.
+/// Whose pattern a number means, and its place in the module, from 0.
 const PatRef = union(enum) { it: usize, sw: usize };
 
 fn patRef(pattern: c_int) ?PatRef {
     if (pattern < 0) return null;
     if (pattern >= SW_PATTERN_BASE) {
         const n = pattern - SW_PATTERN_BASE;
-        if (n < 1) return null; // SW numbers its patterns from 1; 0 is "unused"
+        if (n < 1) return null; // SID-Wizard's patterns count from 1
         return .{ .sw = @intCast(n - 1) };
     }
     return .{ .it = @intCast(pattern) };
 }
 
-/// The dialect a pattern channel wears: an IT column, or the SW-in-IT
-/// face where the song's rig put a chip (the same `sdMask` the
-/// tracker's grid asks).
+/// A column of an .it belongs to a chip when the song's rig says so.
 fn cellDialect(s: *const Song, channel: usize) duet.grid.Dialect {
     if (channel < 64 and (s.song.rig.sdMask() >> @intCast(channel)) & 1 != 0) return .sd;
     return .it;
 }
 
-/// `duet_song_order_pattern`: what the order list plays at `index`.
-/// LIST 0 is an `.it`'s order list; a SID-Wizard module's TRACKS are
-/// its lists (list 1 = track 0, of the SELECTED subtune), and their
-/// pattern numbers come back offset by `DUET_SW_PATTERN`. 254 = a skip
-/// (IT's `+++`, and every SW sequence entry that is not a pattern —
-/// a transpose, a volume, a tempo, a separator), 255 = the end (IT's
-/// `---`, an SW `end` or `jump`), -1 = past the end or no such list.
 export fn duet_song_order_pattern(h: ?*const Song, list: c_int, index: c_int) c_int {
     const s = h orelse return -1;
     if (index < 0) return -1;
@@ -442,7 +376,7 @@ export fn duet_song_order_pattern(h: ?*const Song, list: c_int, index: c_int) c_
     if (list == 0) {
         const m = s.song.module orelse return -1;
         if (i >= m.orders.len) return -1;
-        return m.orders[i]; // a pattern as the file numbers it, or 254 / 255
+        return m.orders[i];
     }
     if (list < 1) return -1;
     const sm = s.song.sw_module orelse return -1;
@@ -463,9 +397,6 @@ export fn duet_song_order_pattern(h: ?*const Song, list: c_int, index: c_int) c_
     return -1;
 }
 
-/// `duet_song_pattern_rows`: how many rows a pattern has, -1 for no
-/// such pattern. A SID-Wizard pattern is ONE track's phrase, so it has
-/// exactly one channel (0).
 export fn duet_song_pattern_rows(h: ?*const Song, pattern: c_int) c_int {
     const s = h orelse return -1;
     const ref = patRef(pattern) orelse return -1;
@@ -483,8 +414,6 @@ export fn duet_song_pattern_rows(h: ?*const Song, pattern: c_int) c_int {
     }
 }
 
-/// `duet_song_cell`: the cell's bytes, as its dialect stores them —
-/// never converted. 0, or -1 for no such pattern, row or channel.
 export fn duet_song_cell(
     h: ?*const Song,
     pattern: c_int,
@@ -518,10 +447,6 @@ export fn duet_song_cell(
     }
 }
 
-/// `duet_song_format_cell`: that cell as the GRID DRAWS IT — UTF-8,
-/// the pieces in their places, `·` where a piece is empty. Returns the
-/// length written (without the NUL), or -1. `n` must be at least
-/// `DUET_CELL_TEXT_MAX`.
 export fn duet_song_format_cell(
     h: ?*const Song,
     pattern: c_int,
@@ -541,14 +466,11 @@ export fn duet_song_format_cell(
 
 // --------------------------------------------------------- the engine
 
-/// `duet_engine_opts` — NULL means the defaults: once, no keyboard.
+/// `duet_engine_opts`
 pub const Opts = extern struct {
-    /// -1 forever, 0 once (the library's default, ruled s129), n = n
-    /// extra passes before the song-end verdict counts
+    /// -1 = forever, 0 = once, n = n times more
     loop: c_int,
-    /// 1 = THE KEYBOARD: chip 0 built and kept, the SW jam lane warm —
-    /// a game's "instruments as SFX" road for `duet_engine_note_on`'s
-    /// SID-Wizard family. 0 = nothing the song does not name.
+    /// 1 = there is always a SID chip to play notes on
     jam: c_int,
 };
 
@@ -564,8 +486,7 @@ export fn duet_engine_new(h: ?*Song, sample_rate: u32, opts: ?*const Opts) ?*Eng
     const o: Opts = if (opts) |p| p.* else .{ .loop = 0, .jam = 0 };
     const gpa = alloc();
     const eh = gpa.create(Engine) catch return null;
-    // the saved per-voice mutes ride every render (the `.zon` room fact
-    // `--render` carries; `--bare` is the CLI's own switch, not a host's)
+    // the voices the project has muted are muted here, too, as in `duet --render`
     const eng = graph.Engine.create(gpa, s.song, .{ .sid_mute = s.song.sid_mute }, .{
         .sample_rate = sample_rate,
         .loop = loopOf(o.loop),
@@ -584,10 +505,6 @@ export fn duet_engine_free(h: ?*Engine) void {
     alloc().destroy(e);
 }
 
-/// STRUCTURAL: the graph torn down and built again over the song as it
-/// stands now — after `duet_song_select_subtune` / `set_sid_model` /
-/// `set_sid_quality`. -1 = the build failed (the engine then plays
-/// nothing until a rebuild succeeds).
 export fn duet_engine_rebuild(h: ?*Engine) c_int {
     const e = h orelse return -1;
     e.eng.rebuild() catch return -1;
@@ -601,11 +518,6 @@ export fn duet_engine_sample_rate(h: ?*const Engine) u32 {
 
 // ---------------------------------------------------------- the render
 
-/// Interleaved stereo f32 at the engine's rate, ANY length. Returns the
-/// frames written — `frames`, or 0 once the song has ENDED (the `.once`
-/// / `.times` verdict, an SWM whose tracks all halted). A stopped or
-/// paused engine renders silence and still returns `frames`; a fresh
-/// one plays nothing until `duet_engine_play`.
 export fn duet_engine_render_f32(h: ?*Engine, out: ?[*]f32, frames: usize) usize {
     const e = h orelse return 0;
     const o = out orelse return 0;
@@ -615,8 +527,7 @@ export fn duet_engine_render_f32(h: ?*Engine, out: ?[*]f32, frames: usize) usize
     return frames;
 }
 
-/// The same render as 16-bit PCM through THE PCM16 LAW (`wav.pcm16` —
-/// what `--render` writes), one FX span of scratch at a time.
+/// The same, converted as `duet --render` does it (`wav.pcm16`).
 export fn duet_engine_render_s16(h: ?*Engine, out: ?[*]i16, frames: usize) usize {
     const e = h orelse return 0;
     const o = out orelse return 0;
@@ -640,8 +551,6 @@ export fn duet_engine_play(h: ?*Engine) void {
     e.eng.play();
 }
 
-/// `resume` — § 5.2's word (Zig's `playOn`): carry on from where the
-/// transport stands; an ended one starts over.
 export fn duet_engine_resume(h: ?*Engine) void {
     const e = h orelse return;
     e.eng.playOn();
@@ -669,12 +578,10 @@ export fn duet_engine_unpause(h: ?*Engine) void {
 
 fn orderRowOk(e: *const Engine, order: c_int, row: c_int) bool {
     if (order < 0 or row < 0 or order > 0xFFFF or row > 0xFFFF) return false;
-    const m = e.eng.song.module orelse return false; // the words are the IT transport's
+    const m = e.eng.song.module orelse return false;
     return order < m.orders.len;
 }
 
-/// A fresh IT transport onto (order, row) — -1 without an IT side or
-/// past the order list.
 export fn duet_engine_play_from(h: ?*Engine, order: c_int, row: c_int) c_int {
     const e = h orelse return -1;
     if (!orderRowOk(e, order, row)) return -1;
@@ -682,7 +589,6 @@ export fn duet_engine_play_from(h: ?*Engine, order: c_int, row: c_int) c_int {
     return 0;
 }
 
-/// Loop ONE IT pattern from `row`.
 export fn duet_engine_play_pattern(h: ?*Engine, pattern: c_int, row: c_int) c_int {
     const e = h orelse return -1;
     if (pattern < 0 or row < 0 or pattern > 0xFFFF or row > 0xFFFF) return -1;
@@ -692,8 +598,6 @@ export fn duet_engine_play_pattern(h: ?*Engine, pattern: c_int, row: c_int) c_in
     return 0;
 }
 
-/// Park the IT transport on (order, row) without playing (a playing one
-/// jumps).
 export fn duet_engine_seek(h: ?*Engine, order: c_int, row: c_int) c_int {
     const e = h orelse return -1;
     if (!orderRowOk(e, order, row)) return -1;
@@ -701,13 +605,12 @@ export fn duet_engine_seek(h: ?*Engine, order: c_int, row: c_int) c_int {
     return 0;
 }
 
-/// The loop law, live: -1 forever, 0 once, n = n extra passes.
 export fn duet_engine_set_loop(h: ?*Engine, times: c_int) void {
     const e = h orelse return;
     e.eng.setLoop(loopOf(times));
 }
 
-/// `duet_position` — the header's struct, mirrored.
+/// `duet_position`
 pub const Position = extern struct {
     frames: u64,
     order: u16,
@@ -742,8 +645,6 @@ export fn duet_engine_position(h: ?*const Engine, out: ?*Position) void {
 
 // ------------------------------------------------------ the event ring
 
-/// One event out of the ring (§ 5.3), oldest first: 1 = got one, 0 =
-/// none waiting. ONE host thread.
 export fn duet_engine_next_event(h: ?*Engine, out: ?*events.Event) c_int {
     const e = h orelse return 0;
     const o = out orelse return 0;
@@ -757,9 +658,6 @@ export fn duet_engine_events_pending(h: ?*const Engine) u32 {
     return e.eng.events.pending();
 }
 
-/// Events the ring had to DROP since the last call (a full ring: the
-/// host fell behind), zeroed. Nonzero = the stream has a hole; re-sync
-/// from `duet_engine_position`.
 export fn duet_engine_events_dropped(h: ?*Engine) u32 {
     const e = h orelse return 0;
     return e.eng.events.takeDropped();
@@ -770,7 +668,7 @@ export fn duet_engine_events_clear(h: ?*Engine) void {
     e.eng.events.clear();
 }
 
-// --------------------------------------------------------- the glances
+// ------------------------------------------------------- mute and solo
 
 fn targetOf(kind: c_int, index: c_int) ?graph.Target {
     if (index < 0 or index > 255) return null;
@@ -787,7 +685,6 @@ fn targetOf(kind: c_int, index: c_int) ?graph.Target {
     };
 }
 
-/// A performance mute by target (`duet_target`) — -1 = no such target.
 export fn duet_engine_set_mute(h: ?*Engine, target: c_int, index: c_int, on: c_int) c_int {
     const e = h orelse return -1;
     const tg = targetOf(target, index) orelse return -1;
@@ -795,8 +692,6 @@ export fn duet_engine_set_mute(h: ?*Engine, target: c_int, index: c_int, on: c_i
     return 0;
 }
 
-/// A performance solo by the same targets: any solo silences everything
-/// not soloed.
 export fn duet_engine_set_solo(h: ?*Engine, target: c_int, index: c_int, on: c_int) c_int {
     const e = h orelse return -1;
     const tg = targetOf(target, index) orelse return -1;
@@ -804,7 +699,6 @@ export fn duet_engine_set_solo(h: ?*Engine, target: c_int, index: c_int, on: c_i
     return 0;
 }
 
-/// The song's GLOBAL VOL, live (0..128; the road a `Vxx` takes).
 export fn duet_engine_set_global_volume(h: ?*Engine, volume: c_int) void {
     const e = h orelse return;
     e.eng.setGlobalVol(@intCast(std.math.clamp(volume, 0, 128)));
@@ -826,8 +720,6 @@ fn jamOf(family: c_int, slot: c_int, note: c_int, ins: c_int) ?graph.Jam {
     };
 }
 
-/// A note through the keyboard's road of its family (`duet_family`):
-/// 1 = queued, 0 = the family has no rack or player in this graph.
 export fn duet_engine_note_on(h: ?*Engine, family: c_int, slot: c_int, note: c_int, ins: c_int) c_int {
     const e = h orelse return 0;
     const j = jamOf(family, slot, note, ins) orelse return 0;
@@ -845,7 +737,6 @@ export fn duet_engine_all_notes_off(h: ?*Engine) void {
     e.eng.allNotesOff();
 }
 
-/// THE KEYBOARD's arming (needs `opts.jam` for the SW family).
 export fn duet_engine_set_jam_armed(h: ?*Engine, on: c_int) void {
     const e = h orelse return;
     e.eng.setJamArmed(on != 0);
@@ -853,11 +744,6 @@ export fn duet_engine_set_jam_armed(h: ?*Engine, on: c_int) void {
 
 // ---------------------------------------------------------- the length
 
-/// THE LENGTH in frames (§ 5.1, libopenmpt's own way): a dry run of a
-/// private engine over the same song until the song-end verdict or
-/// `cap_frames`. STRUCTURAL-class (it builds a graph; never from the
-/// render thread), costs the song's render time — cache it. 0 = the dry
-/// run could not be built.
 export fn duet_engine_duration_frames(h: ?*const Engine, cap_frames: u64) u64 {
     const e = h orelse return 0;
     return e.eng.duration(cap_frames) catch 0;
@@ -871,10 +757,8 @@ export fn duet_engine_duration_seconds(h: ?*const Engine, cap_seconds: f64) f64 
     return @as(f64, @floatFromInt(fr)) / rate;
 }
 
-// ------------------------------------------------------ the layout pins
-// The header's structs, byte for byte: a change here without the same
-// change in include/duet.h is a silent ABI break, so the offsets the
-// header documents are asserted against the Zig types.
+// ------------------------------------------------ what the header promises
+// Its structs and numbers, once more. Whoever changes one here has to change include/duet.h.
 
 comptime {
     std.debug.assert(@sizeOf(Position) == 24);
@@ -901,13 +785,11 @@ comptime {
     std.debug.assert(@offsetOf(events.Event, "a") == 18);
     std.debug.assert(@offsetOf(events.Event, "b") == 19);
     std.debug.assert(@offsetOf(events.Event, "c") == 20);
-    // the header's enum values ARE the Zig tags
     std.debug.assert(@intFromEnum(events.Kind.row) == 0);
     std.debug.assert(@intFromEnum(events.Kind.marker) == 9);
     std.debug.assert(@intFromEnum(events.Dialect.it) == 0);
     std.debug.assert(@intFromEnum(events.Dialect.sw) == 4);
 
-    // XXIII.d: `duet_cell`, the grid's own eight bytes
     std.debug.assert(@sizeOf(CellOut) == 8);
     std.debug.assert(@offsetOf(CellOut, "dialect") == 0);
     std.debug.assert(@offsetOf(CellOut, "note") == 1);
