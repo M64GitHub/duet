@@ -1,9 +1,9 @@
 diff --git a/include/duet.h b/include/duet.h
-index 7d86fb3..050ce40 100644
+index 1c6d2bc..e323789 100644
 --- a/include/duet.h
 +++ b/include/duet.h
-@@ -363,6 +363,37 @@ void duet_engine_all_notes_off(duet_engine *eng);
- /** Arm the keyboard (the SW lane warm; a chipless song's chip enabled). */
+@@ -333,6 +333,37 @@ void duet_engine_all_notes_off(duet_engine *eng);
+ /** 0 lets the SID chip rest that only the keyboard needs (opts.jam), 1 wakes it. It begins awake. */
  void duet_engine_set_jam_armed(duet_engine *eng, int on);
  
 +/* ------------------------------------------------------ the console */
@@ -39,12 +39,12 @@ index 7d86fb3..050ce40 100644
 +
  /* ------------------------------------------------------- the length */
  
- /** THE LENGTH, libopenmpt's own way: a dry run of a private engine over
+ /** How long the song is: it is played once, silently and as fast as possible, until it ends or
 diff --git a/src/capi.zig b/src/capi.zig
-index c71914e..3010df6 100644
+index 7ffa98b..411c0d6 100644
 --- a/src/capi.zig
 +++ b/src/capi.zig
-@@ -238,6 +238,14 @@ export fn duet_song_open(
+@@ -207,6 +207,14 @@ export fn duet_song_open(
      };
  }
  
@@ -59,7 +59,7 @@ index c71914e..3010df6 100644
  export fn duet_song_free(h: ?*Song) void {
      const s = h orelse return;
      s.destroy();
-@@ -804,6 +812,181 @@ export fn duet_engine_set_solo(h: ?*Engine, target: c_int, index: c_int, on: c_i
+@@ -699,6 +707,181 @@ export fn duet_engine_set_solo(h: ?*Engine, target: c_int, index: c_int, on: c_i
      return 0;
  }
  
@@ -238,10 +238,10 @@ index c71914e..3010df6 100644
 +    };
 +}
 +
- /// The song's GLOBAL VOL, live (0..128; the road a `Vxx` takes).
  export fn duet_engine_set_global_volume(h: ?*Engine, volume: c_int) void {
      const e = h orelse return;
-@@ -1396,6 +1579,42 @@ test "a .zon through the resolver callback: the transport moves and the ring spe
+     e.eng.setGlobalVol(@intCast(std.math.clamp(volume, 0, 128)));
+@@ -1270,6 +1453,42 @@ test "a .zon through the resolver callback: the transport moves and the ring spe
      try noLeaks();
  }
  

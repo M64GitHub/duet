@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# build.sh: the engine of DUET's product page, duet.wasm, from this repository.
+# build.sh: the three WebAssembly programs of DUET's product page, from this repository.
 #
 #   page-engine/build.sh <new folder>
 #
-# It takes DUET at the tag below, applies page-engine.patch, builds, and puts duet.wasm and the two scripts that
-# drive it into the new folder. It works in a temporary clone: this checkout stays as it is.
+# duet.wasm is the engine, with page-engine.patch, and comes with the two scripts that drive it. viz.wasm is the
+# visualizer, xlat.wasm the translating paste. All of them are built from the tag below, in a temporary clone: this
+# checkout stays as it is.
 set -euo pipefail
-tag=v0.10.0
+tag=v1.0.0-beta.1
 
 stop() { printf 'STOPPED: %s\n' "$@" >&2; exit 1; }
-(($# == 1)) && [[ $1 != -* ]] || { sed -n '2,7s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; exit 2; }
+(($# == 1)) && [[ $1 != -* ]] || { sed -n '2,8s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; exit 2; }
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 [[ ! -e $1 ]] || stop "$1 exists already, and nothing is overwritten. Give a new folder."
 [[ $(zig version 2>/dev/null) = 0.15.* ]] || stop "this DUET is built with Zig 0.15.2, and here 'zig version' says: $(zig version 2>&1 | head -1)"
@@ -19,11 +20,44 @@ git -C "$root" rev-parse --verify --quiet "$tag^{commit}" >/dev/null || stop "th
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/page-engine.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-git clone -q --shared --no-checkout "$root" "$tmp/duet"
-git -C "$tmp/duet" -c advice.detachedHead=false checkout -q "$tag"
-git -C "$tmp/duet" apply "$here/page-engine.patch"
-(cd "$tmp/duet" && zig build wasm)
+clone() { git clone -q --shared --no-checkout "$root" "$tmp/$1" && git -C "$tmp/$1" -c advice.detachedHead=false checkout -q "$tag"; }
 
+# the engine
+clone engine
+git -C "$tmp/engine" apply "$here/page-engine.patch"
+(cd "$tmp/engine" && zig build wasm)
+
+# the other two are small programs around DUET as it is
+clone duet
+cd "$tmp/duet"
+cp "$here"/{viz,xlat}.zig .
+: >sizes.zig # the buffer sizes of src/options.zig: none is chosen
+common=(-target wasm32-wasi -mexec-model=reactor -fno-entry -rdynamic -O ReleaseSmall)
+
+# movy draws for the visualizer. The build above has fetched it
+movy=$(zig env | sed -n 's/^ *\.global_cache_dir = "\(.*\)",$/\1/p')/p/$(grep -o 'movy-[0-9][^"]*' build.zig.zon)
+png=$(dirname "$(find "$movy" -name lodepng.h | head -1)")
+cat >src/app/page_app.zig <<'Z'
+pub const vizview = @import("ui/vizview.zig");
+pub const logoview = @import("ui/logoview.zig");
+pub const hud = @import("ui/hud.zig");
+pub const theme = @import("ui/theme.zig");
+pub const TextCanvas = @import("ui/canvas.zig").TextCanvas;
+Z
+zig build-exe "${common[@]}" -fsingle-threaded -lc -lc++ --name viz \
+  --dep app --dep movy --dep duet -Mroot=viz.zig \
+  --dep movy --dep duet --dep duet_logo_png -Mapp=src/app/page_app.zig \
+  -I "$png" "$png/lodepng.c" -Mmovy="$movy/src/movy.zig" \
+  --dep duet_options -I vendor/resid -I src/sid -cflags -DVERSION='"0.16"' -- vendor/resid/*.cc src/sid/sid_shim.cpp -Mduet=src/duet.zig \
+  -Mduet_options=sizes.zig -Mduet_logo_png=assets/duet.png
+
+echo 'pub const page_chordedit = @import("chordedit.zig");' >>src/app/ui/fxacross.zig
+zig build-exe "${common[@]}" -lc --name xlat \
+  --dep fxacross --dep duet -Mroot=xlat.zig \
+  --dep duet -Mfxacross=src/app/ui/fxacross.zig \
+  --dep duet_options -Mduet=src/duet.zig -Mduet_options=sizes.zig
+
+cd "$OLDPWD"
 mkdir -p "$1"
-cp "$tmp"/duet/zig-out/web/{duet.wasm,duet-web.js,duet-worklet.js} "$1/"
+cp "$tmp"/engine/zig-out/web/{duet.wasm,duet-web.js,duet-worklet.js} "$tmp"/duet/{viz,xlat}.wasm "$1/"
 ls -l "$1"
