@@ -683,6 +683,8 @@ LISTS = {
     "envelope": ("tests/corpus/classics/1_channel_moog.it", "f4 enter up right right down", "up " * 30 + "down", "adown " * 5),
     "dust-table": ("rack.zon", "f4 f4 f4 enter up right down down down down down" + " enter" * 14, "home", "adown " * 5),
     "dusk-table": ("rack.zon", "f4 f4 f4 f4 enter up right down down down down down" + " enter" * 14, "home", "adown " * 5),
+    "dust-macro": ("rack.zon", "f4 f4 f4 enter up right right right down", "aup " * 3, "adown " * 3),
+    "dusk-macro": ("rack.zon", "f4 f4 f4 f4 enter up right right right down", "aup " * 3, "adown " * 3),
     "dialog": ("rack.zon", "^o", "home", "end"),
     "commands": ("rack.zon", "f2 ^p", "home", "end"),
     "effects": ("rack.zon", "f2 + right right right enter", "home", "end"),
@@ -791,7 +793,7 @@ def jump_while_it_plays(home):
 FORMS = {
     "project": "f12", "mixer": "sf4", "mixer-fx": "sf4 tab", "export": "^e", "length": "f2 l", "subtune-line": "sf2 home up",
     "sample": "f4 enter", "sid-header": "f4 f4 enter", "voice": "f4 f4 f4 enter",
-    "mod": "f4 f4 f4 enter up right right down", "macro": "f4 f4 f4 f4 enter up right right right down",
+    "mod": "f4 f4 f4 enter up right right down", "mod-of-dusk": "f4 f4 f4 f4 enter up right right down",
 }
 
 

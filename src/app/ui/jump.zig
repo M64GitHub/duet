@@ -106,14 +106,16 @@ fn editor(st: *hud.State, up: bool) usize {
             const ed = &st.dust_ed;
             return switch (ed.face) {
                 .tables => if (ed.zone == .steps) to(up, ed.row) else 1,
-                .voice, .mod, .macro, .fm => 1,
+                .macro => if (ed.zone == .steps) to(up, ed.mac_row) else 1, // VEL and the sixteen
+                .voice, .mod, .fm => 1,
             };
         },
         .dusk => {
             const ed = &st.dusk_ed;
             return switch (ed.face) {
                 .tables => if (ed.zone == .fields) to(up, ed.row) else 1,
-                .voice, .mod, .macro => 1,
+                .macro => if (ed.zone == .fields) to(up, ed.mac_row) else 1,
+                .voice, .mod => 1,
             };
         },
     }
@@ -330,8 +332,15 @@ fn patchTables(d: *hud.FullDuet, sec: hud.RackSec, comptime ed: type, cur: *ed.E
             try expectWalk(row, last, up, cur.row);
         };
     };
+    const last: usize = ed.MACRO_ROWS - 1;
+    for (0..last + 1) |row| for ([_]bool{ true, false }) |up| {
+        cur.* = .{ .face = .macro, .zone = zone, .mac_row = @intCast(row) };
+        for (0..steps(st, false, up)) |_| try t.expect(ed.moveVert(cur, patch, if (up) -1 else 1));
+        try t.expectEqual(zone, cur.zone);
+        try expectWalk(row, last, up, cur.mac_row);
+    };
     for (std.enums.values(ed.Face)) |face| for (std.enums.values(ed.Zone)) |z| {
-        if (face == .tables and z == zone) continue;
+        if ((face == .tables or face == .macro) and z == zone) continue;
         cur.* = .{ .face = face, .zone = z };
         for ([_]bool{ true, false }) |up| try t.expectEqual(@as(usize, 1), steps(st, false, up));
     };
