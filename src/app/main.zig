@@ -3308,7 +3308,8 @@ fn exportTwinPhase(st: *hud.State, phase: exportedit.Phase) void {
 fn failExport(st: *hud.State, e: anyerror) void {
     st.exp.phase = .failed;
     st.exp.rc = .{};
-    st.exp.rc.setMessage(@errorName(e));
+    // the WAV goes beside the song, and there is no other place to choose
+    st.exp.rc.setMessage(if (e == error.ReadOnlyFileSystem) "read-only disk: SAVE AS elsewhere first" else exportReason(e));
 }
 
 fn partLabel(er: *const ExportRun, buf: *[8]u8) []const u8 {
@@ -11666,7 +11667,7 @@ fn writeSwiSlot(
 ) void {
     var buf: [96]u8 = undefined;
     wavfile.writeSwiFile(allocator, &sess.song.swi_pool.insts[i], path) catch |err| {
-        st.setStatusImportant(std.fmt.bufPrint(&buf, "SWI SAVE FAILED: {}", .{err}) catch "SWI SAVE FAILED");
+        st.setStatusImportant(std.fmt.bufPrint(&buf, "SWI SAVE FAILED: {s}", .{exportReason(err)}) catch "SWI SAVE FAILED");
         return;
     };
     st.setStatus(std.fmt.bufPrint(&buf, "SAVED {s} - a copy; S{X:0>2} stays in the project", .{
@@ -11704,7 +11705,7 @@ fn applySwiSaveAs(
     if (wi >= sm.instruments.len) return;
     var buf: [96]u8 = undefined;
     wavfile.writeSwiFile(allocator, &sm.instruments[wi], path) catch |err| {
-        st.setStatusImportant(std.fmt.bufPrint(&buf, "SWI SAVE FAILED: {}", .{err}) catch "SWI SAVE FAILED");
+        st.setStatusImportant(std.fmt.bufPrint(&buf, "SWI SAVE FAILED: {s}", .{exportReason(err)}) catch "SWI SAVE FAILED");
         return;
     };
     st.setStatus(std.fmt.bufPrint(&buf, "SAVED {s} - a copy (W{X:0>2} keeps living in the .swm)", .{
@@ -19327,6 +19328,20 @@ fn titleFromFile(sess: *const Session, m: *itf.Module, path: []const u8) void {
 /// so a road can end on it.
 fn saveFailed(st: *hud.State, what: []const u8, save: *const savefile.Save, err: anyerror) bool {
     var buf: [200]u8 = undefined;
+    // No file of a song goes onto such a disk (a DMG): no name, the way out
+    // instead, short enough for 80 columns.
+    if (err == error.ReadOnlyFileSystem and std.mem.endsWith(u8, what, "SAVE")) {
+        const key = if (st.km) |km| km.label(.page_project) else "";
+        st.setStatusImportant(std.fmt.bufPrint(&buf, "{s} FAILED: {s} - SAVE AS elsewhere{s}{s}{s}", .{
+            what,
+            savefile.why(err),
+            @as([]const u8, if (key.len > 0) " (" else ""),
+            key,
+            @as([]const u8, if (key.len > 0) ")" else ""),
+        }) catch "SAVE FAILED");
+        toRead(st);
+        return false;
+    }
     st.setStatusImportant(std.fmt.bufPrint(&buf, "{s} FAILED: {s}{s}{s} - {s}", .{
         what,
         save.failed,

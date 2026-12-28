@@ -8,6 +8,11 @@ before 1.0 were steps of the development.
 - The source code is public.
 - The web player plays m64's songs, and its strip names every note right.
 
+## 0.16.2 (2026-12-28)
+
+- A song opened inside the Mac's DMG, or on any disk that is read-only, says so when you
+  save it or export a `.wav`, and names SAVE AS. Before, it said "Unexpected".
+
 ## 0.16.1 (2026-12-28)
 
 - Packages to download: `DUET.app` and `duet` for the Mac, `duet-gui.exe` for Windows,

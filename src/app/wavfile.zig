@@ -100,7 +100,8 @@ pub const StreamWriter = struct {
 };
 
 pub fn streamBegin(path: []const u8, rate: u32, format: wav.Format, channels: u8) !StreamWriter {
-    return streamInto(try std.fs.cwd().createFile(path, .{}), rate, format, channels);
+    const file = std.fs.cwd().createFile(path, .{}) catch |err| return savefile.named(err, path);
+    return streamInto(file, rate, format, channels);
 }
 
 /// ... into an open file, which is the writer's from here.

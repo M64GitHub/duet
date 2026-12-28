@@ -7,9 +7,10 @@
          Every kind over every kind, with a loud old song.
   edit   an edit no undo step carries still counts as unsaved: `^N` asks.
   save   a save that fails leaves every old file as it was, and nothing beside
-         them; links, permissions and pipes stay what they are. A text output
-         (`--dump x > f`) arrives whole. The name one types is the name of the
-         file, and a song sounds the same after it (XXXV.2).
+         them; links, permissions and pipes stay what they are, and a read-only
+         disk (a real image, on a Mac) is named, with SAVE AS as the way out. A
+         text output (`--dump x > f`) arrives whole. The name one types is the
+         name of the file, and a song sounds the same after it (XXXV.2).
   chip   a module opens on the chip its `X.swm.chip` names, on every road, and
          every save of it keeps that file true, or leaves it alone (XXXIV.2e).
 
@@ -510,6 +511,46 @@ def read_only(home):
     os.chmod(x.path("old.zon"), 0o644)
     a.keys("^s").see(r"SAVED old\.zon \+ old\.it \+ old\.swm")
     return "three files stood, then three are written"
+
+
+def read_only_disk(home):
+    """A song opened inside a DMG: every save says that nothing goes there, and
+    names SAVE AS, which gets the work out."""
+    if not shutil.which("hdiutil"):
+        return "NOT RUN: a disk image needs a Mac"
+    x = Box(home)
+    src, disk = os.path.join(home, "src"), x.path("disk")
+    os.makedirs(src)
+    os.makedirs(disk)
+    for k in "duo", "it", "swm":
+        put(src, k, OLD[k])
+    image = os.path.join(home, "songs.dmg")
+    subprocess.run(["hdiutil", "create", "-quiet", "-srcfolder", src, image], check=True)
+    subprocess.run(["hdiutil", "attach", "-quiet", "-readonly", "-nobrowse", "-mountpoint", disk, image], check=True)
+    try:
+        for name, what in ("it.it", "IT SAVE"), ("swm.swm", "SWM SAVE"), ("duo.zon", "SAVE"):
+            d = Duet(x.home, name, per=0.05, cwd=disk)
+            edit_and_fail(d, rf"{what} FAILED: the disk is read-only - SAVE AS elsewhere \(F12\)")
+            asked(d.keys("^n"))
+            if name != "duo.zon":
+                d.quit()
+                x.forget()
+        d.keys("^e").see("EXPORT AUDIO", None)
+        d.keys("down " * 4 + "enter").see(r"FAILED  read-only disk: SAVE AS elsewhere first +│", None)
+        d.keys("enter")
+        # BKSP takes the name's letters, one more goes up a folder
+        d.keys(SAVE_AS + " bksp" * len("duo")).see(r"❯ [ █]*│", None)
+        d.keys("bksp").see(r"DIR ▾ \S*/songs +", None)
+        d.keys("m i n e enter").see(r"SAVED mine\.zon \+ mine\.it \+ mine\.swm")
+        d.keys("^n")
+        if settle(lambda: "UNSAVED CHANGES" in "\n".join(d.rows()), 0.3):
+            raise Fail("saved elsewhere, and still unsaved")
+        d.quit()
+    finally:
+        subprocess.run(["hdiutil", "detach", "-quiet", "-force", disk], check=False)
+    got = sorted(f for f in os.listdir(x.dir) if f != "disk")
+    want(got, ["mine.it", "mine.swm", "mine.zon"], "beside the disk")
+    return "three kinds and a WAV refused, then out by SAVE AS"
 
 
 def closed_folder(home):
@@ -1112,6 +1153,7 @@ CASES |= {
     "save duet it": (duet_it,),
     "save sheet": (sheet,),
     "save read-only": (read_only,),
+    "save disk": (read_only_disk,),
     "save closed folder": (closed_folder,),
     "save link": (linked,),
     "save pipe": (piped,),

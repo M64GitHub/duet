@@ -183,7 +183,10 @@ pub const Save = struct {
         };
         if (was) |s| if (s.kind != .file) return null;
         // A file nobody may write is refused, as ever: a rename would not ask.
-        const old: ?std.fs.File = if (was != null) try cwd.openFile(to, .{ .mode = .write_only }) else null;
+        const old: ?std.fs.File = if (was != null)
+            cwd.openFile(to, .{ .mode = .write_only }) catch |err| return named(err, to)
+        else
+            null;
         errdefer if (old) |f| f.close();
         const tmp, const new = self.create(to, was) catch |err| switch (err) {
             error.AccessDenied, error.PermissionDenied => {
@@ -191,7 +194,7 @@ pub const Save = struct {
                 f.close();
                 return null;
             },
-            else => return err,
+            else => return named(err, to),
         };
         return .{ .tmp = tmp, .file = new, .old = old, .was = was };
     }
@@ -251,6 +254,15 @@ pub fn one(gpa: std.mem.Allocator, path: []const u8, bytes: []const u8) !void {
     defer save.deinit();
     try save.add(path, bytes);
     try save.commit();
+}
+
+/// Zig 0.15 opens a file on a read-only disk (a DMG, a CD) with `Unexpected`.
+/// The folder itself says what it is.
+pub fn named(err: anytype, path: []const u8) (@TypeOf(err) || error{ReadOnlyFileSystem}) {
+    if (err == error.Unexpected)
+        std.fs.cwd().access(std.fs.path.dirname(path) orelse ".", .{ .mode = .write_only }) catch |why_not|
+            if (why_not == error.ReadOnlyFileSystem) return error.ReadOnlyFileSystem;
+    return err;
 }
 
 /// Why a file could not be written, in words short enough for the top row.
@@ -382,6 +394,19 @@ test "a folder that takes no new file: the old way, and never for a file that is
     if (std.posix.getuid() != 0)
         try t.expectError(error.AccessDenied, one(t.allocator, try b.path("other.it"), "x"));
     try b.count(1);
+}
+
+test "a disk that is read-only says so" {
+    // the root of a Mac is one for everybody; elsewhere none is sure to be there
+    if (builtin.os.tag != .macos or std.posix.getuid() == 0) return error.SkipZigTest;
+    const path = "/duet-savefile-test.it";
+    try t.expectError(error.ReadOnlyFileSystem, one(t.allocator, path, "x"));
+    var save = Save.init(t.allocator);
+    defer save.deinit();
+    try t.expectError(error.ReadOnlyFileSystem, save.stream(path));
+    try t.expectEqualStrings("duet-savefile-test.it", save.failed);
+    try t.expect(!save.touched);
+    try t.expectEqual(error.Unexpected, named(@as(error{Unexpected}, error.Unexpected), "/tmp/x"));
 }
 
 test "what is no plain file is written straight" {
