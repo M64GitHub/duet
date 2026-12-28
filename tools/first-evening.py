@@ -839,6 +839,17 @@ def picture(d):
     raise Fail("the screen does not come to rest")
 
 
+def moved(d, was):
+    """The picture after a key that changes something. On a busy machine DUET
+    draws later than two looks take, and `was` would count as the answer."""
+    now = was
+    for _ in range(10):
+        now = picture(d)
+        if now != was:
+            break
+    return now
+
+
 def at_once(d, keys):
     """All of them in one write, as a held key's are in one frame."""
     os.write(d.fd, b"".join(pd.keybytes(k, d.answered) for k in keys.split()))
@@ -928,7 +939,9 @@ def one_field(form):
         def walk(*keys):
             """In a session of its own, under one name: the page prints the path."""
             s = Desk(home, song).keys(FORMS[form])
-            seen = [picture(s.d)] + [picture(at_once(s.d, k)) for k in keys]
+            seen = [picture(s.d)]
+            for k in keys:
+                seen.append(moved(at_once(s.d, k), seen[-1]))
             s.d.quit()
             shutil.rmtree(s.box.home)
             return seen
