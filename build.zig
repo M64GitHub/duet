@@ -264,10 +264,15 @@ pub fn build(b: *std.Build) void {
         .file = b.path("vendor/stb/stb_impl.c"),
         .flags = &.{"-std=c99"},
     });
-    // the console window beside a double-clicked duet-gui.exe
-    if (target.result.os.tag == .windows) gui_mod.addCSourceFile(.{
-        .file = b.path("src/app/win_console.c"),
-        .flags = &.{"-std=c99"},
+    if (target.result.os.tag == .windows) {
+        // the console window beside a double-clicked duet-gui.exe
+        gui_mod.addCSourceFile(.{ .file = b.path("src/app/win_console.c"), .flags = &.{"-std=c99"} });
+        // ... and its icon, the window's as well: SDL takes the first one in it
+        gui_mod.addWin32ResourceFile(.{ .file = b.path("assets/icon/duet.rc") });
+    }
+    // Linux: the program hands its window the icon itself (frontend/sdl.zig)
+    if (target.result.os.tag == .linux) gui_mod.addAnonymousImport("duet_icon_ico", .{
+        .root_source_file = b.path("assets/icon/duet.ico"),
     });
 
     const gui_exe = b.addExecutable(.{

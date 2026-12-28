@@ -277,6 +277,7 @@ pub const GuiFrontend = struct {
             return error.SdlWindow;
         };
         errdefer c.SDL_DestroyWindow(window);
+        if (builtin.os.tag == .linux) setIcon(window);
         _ = c.SDL_SetWindowMinimumSize(
             window,
             cw * @as(c_int, @intCast(fe.MIN_COLS)),
@@ -315,6 +316,17 @@ pub const GuiFrontend = struct {
         };
         _ = self.recomputeGrid(); // letterbox offsets for the start size
         return self;
+    }
+
+    /// The window's icon on Linux, the large picture of duet.ico (the only PNG in
+    /// it). A Mac takes it from DUET.app, and on Windows SDL takes it from
+    /// duet-gui.exe. A desktop that wants none from a program shows its own.
+    fn setIcon(window: *c.SDL_Window) void {
+        const ico = @embedFile("duet_icon_ico");
+        const png = ico[std.mem.indexOf(u8, ico, "\x89PNG") orelse return ..];
+        const picture = c.SDL_LoadPNG_IO(c.SDL_IOFromConstMem(png.ptr, png.len), true) orelse return;
+        defer c.SDL_DestroySurface(picture);
+        _ = c.SDL_SetWindowIcon(window, picture);
     }
 
     pub fn deinit(self: *GuiFrontend, allocator: std.mem.Allocator) void {
