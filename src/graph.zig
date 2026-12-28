@@ -2602,7 +2602,7 @@ const CorpusResolver = struct {
 fn openCorpusZon(gpa: std.mem.Allocator, dir: []const u8, file: []const u8) !*song_mod.Song {
     var pbuf: [512]u8 = undefined;
     const path = try std.fmt.bufPrint(&pbuf, "{s}/{s}", .{ dir, file });
-    const zon = std.fs.cwd().readFileAlloc(gpa, path, 1 << 20) catch return error.SkipZigTest;
+    const zon = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
     defer gpa.free(zon);
     var r = CorpusResolver{ .gpa = gpa, .dir = dir };
     defer r.deinit();
@@ -3010,7 +3010,7 @@ test "XXIX.B5: duration()'s dry run never builds the rack, and measures what a d
     cases[3] = .{ .doc = try openCorpusZon(gpa, "tests/corpus/dusk", "dusk-strips.zon"), .cap = CAP, .ends = true };
     defer cases[3].doc.destroy();
     {
-        const swm = std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swm/congabeat.swm", 1 << 20) catch return error.SkipZigTest;
+        const swm = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swm/congabeat.swm", 1 << 20);
         defer gpa.free(swm);
         cases[4] = .{ .doc = try song_mod.Song.openSwm(gpa, swm), .cap = CAP, .ends = false };
     }
@@ -3270,7 +3270,7 @@ test "host: duration() is the frame the transport ends on, whatever Engine asks 
 
 test "stop: a SID-Wizard module's chips go silent on a player with NO jam lane (s136e, the web player's road)" {
     const gpa = t.allocator;
-    const bytes = std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swm/congabeat.swm", 1 << 20) catch return error.SkipZigTest;
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swm/congabeat.swm", 1 << 20);
     defer gpa.free(bytes);
     const doc = try song_mod.Song.open(gpa, bytes, .swm, null, null);
     defer doc.destroy();
@@ -3302,7 +3302,7 @@ test "stop: a SID-Wizard module's chips go silent on a player with NO jam lane (
 
 test "ring: a standalone SWM's rows ride the rack's lane clock, chunk-independently" {
     const gpa = t.allocator;
-    const bytes = std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swm/demo-example.swm", 1 << 20) catch return error.SkipZigTest;
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swm/demo-example.swm", 1 << 20);
     defer gpa.free(bytes);
     const doc = try song_mod.Song.open(gpa, bytes, .swm, null, null);
     defer doc.destroy();

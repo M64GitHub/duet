@@ -281,6 +281,14 @@ class Song:
         self.patterns = []
         self.orders = []
         self.message = b""
+        # THE EMBEDDED MIDI CONFIGURATION (ITTECH, Flags bit 7 and Special
+        # bit 3): ITMIDI.CFG's own layout, 153 strings of 32 bytes each: 9
+        # global messages, SF0-SFF, Z80-ZFF. Here a dict of slot -> text,
+        # a slot nobody names stays empty; None writes no block. `history`
+        # is the edit history in front of it (Special bit 1): a count and
+        # eight bytes an entry, which a reader has to step over.
+        self.midi_cfg = None
+        self.history = []  # 8-byte entries
 
     def add_sample(self, name, data, c5speed=8363, vol=64, loop=None,
                    dfp=0, vib=None, gvl=64, bits=8, pingpong=False,
@@ -336,7 +344,17 @@ class Song:
         # flags: stereo | linear slides; any instrument = instrument mode
         flags = ((0x0008 if self.linear else 0) | (0x0001 if self.stereo else 0)
                  | (0x0004 if n_ins else 0) | (0x0010 if self.old_effects else 0))
-        struct.pack_into("<HH", hdr, 0x2C, flags, 0)
+        special = 0
+        extra = b""  # between the parapointers and the first block
+        if self.history:
+            special |= 2
+            extra += struct.pack("<H", len(self.history)) + b"".join(self.history)
+        if self.midi_cfg is not None:
+            flags |= 128
+            special |= 8
+            extra += b"".join(self.midi_cfg.get(i, "").encode().ljust(32, b"\0")
+                              for i in range(9 + 16 + 128))
+        struct.pack_into("<HH", hdr, 0x2C, flags, special)
         hdr[0x30] = self.gvol
         hdr[0x31] = self.mixvol
         hdr[0x32] = self.speed
@@ -346,7 +364,7 @@ class Song:
             hdr[0x40 + i] = self.chan_pan[i]
             hdr[0x80 + i] = 64  # channel vol
 
-        pos = 0xC0 + n_ord + 4 * (n_ins + n_smp + n_pat)
+        pos = 0xC0 + n_ord + 4 * (n_ins + n_smp + n_pat) + len(extra)
         body = bytearray()
         ins_offsets, smp_offsets, pat_offsets = [], [], []
 
@@ -411,6 +429,7 @@ class Song:
             out += struct.pack("<I", o)
         for o in pat_offsets:
             out += struct.pack("<I", o)
+        out += extra
         out += body
         with open(path, "wb") as f:
             f.write(out)
@@ -2959,6 +2978,28 @@ def inst_corpus(dirpath):
     mono_flag(False, "mono-flag.it")
     mono_flag(True, "mono-flag-stereo.it")
 
+    # midi-macros: THE EMBEDDED MIDI CONFIGURATION, a parse probe like
+    # semantics.it (src/it/tests.zig asserts it, s164's test). OpenMPT's
+    # ZxxSecrets.it asked first; that file is not ours to pass on, so
+    # this one carries the same kinds of slot: SF0 and SF1 with one of
+    # the two letters no document names (h = the host channel, o = the
+    # last Oxx), SF2 EMPTY where IT's own table is empty too, Z80-Z8F as
+    # IT ships them, and three fixed macros that are one MIDI status byte
+    # each. Two entries of edit history stand in front of the block and
+    # are not zero, so a reader that does not step over them reads
+    # garbage. One empty 32-row pattern, no sample: nothing sounds.
+    s = Song("midi macros")
+    s.history = [bytes((0x9C, 0x5B, 0x41, 0x63, 0x10, 0x27, 0, 0)),
+                 bytes((0x9D, 0x5B, 0x07, 0x5A, 0x20, 0x4E, 0, 0))]
+    s.midi_cfg = {9: "F0F000h", 10: "F0F000o"}
+    for i in range(16):
+        s.midi_cfg[25 + i] = f"F0F001{i * 8:02X}"
+    for z, text in ((0xFA, "FA"), (0xFC, "FC"), (0xFF, "FF")):
+        s.midi_cfg[25 + z - 0x80] = text
+    s.pattern(rows=32)
+    s.orders = [0]
+    emit(s, "midi-macros.it")
+
 
 def patloop_corpus(dirpath):
     """tests/corpus/patloop/ — the IT pattern-loop TRANSPORT laws
@@ -3127,6 +3168,41 @@ def patloop_corpus(dirpath):
     rungs(s, p2, 5)
     s.orders = [0, 1, 2]
     emit(s, "patloop-fullcount.it")
+
+    # patloop-rowdelay: THE ROW THAT STANDS LONGER. SEx plays a row x+1
+    # times, S6x adds x ticks to each time round (ITTECH: "Pattern row
+    # delay", "Pattern delay for x ticks"), and what comes AFTER such a
+    # row is what this file is for: src/player/player.zig predicts the
+    # next row from the current one, and a delayed row asks that several
+    # times. Two SEx on one row do not add up (the first one counts),
+    # several S6x do; a break stands on a delayed row, and a loop has
+    # one in its body. (SBx on the delayed row itself is left out: both
+    # players count it once per time round and end the song there.)
+    #
+    #   pat0  r0 SE2 | r1 SE1 + SE3 | r2 S62 + S63 | r3 SE1 + S62
+    #         r4 SE1 + C02 (the break, taken after the second time round)
+    #   pat1  r2 SB0 | r4 SE1 | r5 SB1
+    #
+    # 15 rows, 2.82 s (openmpt-traced, row for row).
+    s, t = song("patloop rowdelay")
+    p0 = s.pattern(rows=8)
+    p0.set(0, 0, fx="SE2")
+    p0.set(1, 0, fx="SE1")
+    p0.set(1, 1, fx="SE3")
+    p0.set(2, 0, fx="S62")
+    p0.set(2, 1, fx="S63")
+    p0.set(3, 0, fx="SE1")
+    p0.set(3, 1, fx="S62")
+    p0.set(4, 0, fx="SE1")
+    p0.set(4, 1, fx="C02")
+    rungs(s, p0, 0)
+    p1 = s.pattern(rows=8)
+    p1.set(2, 0, fx="SB0")
+    p1.set(4, 1, fx="SE1")
+    p1.set(5, 0, fx="SB1")
+    rungs(s, p1, 3)
+    s.orders = [0, 1]
+    emit(s, "patloop-rowdelay.it")
 
 
 def main():

@@ -6016,48 +6016,79 @@ pub fn slideFreq(linear: bool, freq: i32, slide: i32) i32 {
     }
 }
 
-test "peekNextPosition predicts every row transition (jump/loop/delay corpus)" {
-    const itl = @import("../it/loader.zig");
-    const gpa = std.testing.allocator;
-    var total_checked: usize = 0;
-    for ([_][]const u8{
-        "tests/corpus/classics/dk-tune.it",
-        "tests/corpus/openmpt-tests/LoopBreak.it",
-        "tests/corpus/openmpt-tests/sbx-priority.it",
-        "tests/corpus/openmpt-tests/PatternDelays.it",
-        "tests/corpus/openmpt-tests/PatternDelay-NoteDelay.it",
-    }) |path| {
-        const bytes = try std.fs.cwd().readFileAlloc(gpa, path, 256 << 20);
-        defer gpa.free(bytes);
-        const m = try itl.load(gpa, bytes);
-        defer m.deinit();
+/// Drives the tick machine bare over a whole module and checks each stage-A
+/// prediction (same condition sidTick uses) against the row that then latches.
+/// Answers how many it checked.
+fn checkPeek(gpa: std.mem.Allocator, bytes: []const u8) !usize {
+    const m = try @import("../it/loader.zig").load(gpa, bytes);
+    defer m.deinit();
 
-        const p = try gpa.create(Player);
-        defer gpa.destroy(p);
-        p.init(m, 48000);
-        p.loop_song = false;
-        p.playing.store(true, .release);
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.init(m, 48000);
+    p.loop_song = false;
+    p.playing.store(true, .release);
 
-        // drive the tick machine bare and check each stage-A prediction
-        // (same condition sidTick uses) against the row that then latches
-        var predicted: ?Player.NextPos = null;
-        var ticks: usize = 0;
-        while (!p.ended and ticks < 200000) : (ticks += 1) {
-            p.processTick();
-            if (p.ended) break;
-            if (p.tick_was_new_row) {
-                if (predicted) |np| {
-                    try std.testing.expectEqual(np.pattern, p.cur_pattern);
-                    try std.testing.expectEqual(np.row, p.row);
-                    total_checked += 1;
-                }
-                predicted = null;
+    var predicted: ?Player.NextPos = null;
+    var checked: usize = 0;
+    var ticks: usize = 0;
+    while (!p.ended and ticks < 200000) : (ticks += 1) {
+        p.processTick();
+        if (p.ended) break;
+        if (p.tick_was_new_row) {
+            if (predicted) |np| {
+                try std.testing.expectEqual(np.pattern, p.cur_pattern);
+                try std.testing.expectEqual(np.row, p.row);
+                checked += 1;
             }
-            if (p.tick_count == 2 and p.row_count <= 1)
-                predicted = p.peekNextPosition();
+            predicted = null;
         }
+        if (p.tick_count == 2 and p.row_count <= 1)
+            predicted = p.peekNextPosition();
     }
-    try std.testing.expect(total_checked > 200);
+    return checked;
+}
+
+test "peekNextPosition predicts every row transition (jump/loop/delay corpus)" {
+    const gpa = std.testing.allocator;
+    // how many each one checks; armcarry never ends here (the end oracle is
+    // the Engine's), so it runs into the tick cap
+    const Case = struct { path: []const u8, checked: usize };
+    for ([_]Case{
+        .{ .path = "tests/corpus/patloop/patloop-armcarry.it", .checked = 33333 },
+        .{ .path = "tests/corpus/patloop/patloop-breakinflight.it", .checked = 5 },
+        .{ .path = "tests/corpus/patloop/patloop-carrytarget.it", .checked = 17 },
+        .{ .path = "tests/corpus/patloop/patloop-fullcount.it", .checked = 207 },
+        .{ .path = "tests/corpus/patloop/patloop-listend.it", .checked = 3 },
+        .{ .path = "tests/corpus/patloop/patloop-pastend.it", .checked = 21 },
+        .{ .path = "tests/corpus/patloop/patloop-plain.it", .checked = 11 },
+        .{ .path = "tests/corpus/patloop/patloop-rowdelay.it", .checked = 14 }, // SEx, S6x, both, a Cxx on one
+        .{ .path = "tests/corpus/inst/order-oor.it", .checked = 159 }, // orders that name no pattern
+        .{ .path = "tests/corpus/inst/tick-residue.it", .checked = 767 }, // Txx and Axx on the way
+        .{ .path = "tests/corpus/coplay/co3-demo.it", .checked = 48 }, // Cxx and Bxx in a song
+    }) |c| {
+        errdefer std.debug.print("{s}\n", .{c.path});
+        const bytes = try std.fs.cwd().readFileAlloc(gpa, c.path, 256 << 20);
+        defer gpa.free(bytes);
+        try std.testing.expectEqual(c.checked, try checkPeek(gpa, bytes));
+    }
+}
+
+test "peekNextPosition over other people's modules (skips without local/_corpus)" {
+    const foreign = @import("../it/foreign.zig");
+    const gpa = std.testing.allocator;
+    inline for (.{
+        .{ "openmpt-tests", "LoopBreak.it", 33333 },
+        .{ "openmpt-tests", "sbx-priority.it", 10 },
+        .{ "openmpt-tests", "PatternDelays.it", 13 },
+        .{ "openmpt-tests", "PatternDelay-NoteDelay.it", 3 },
+        .{ "classics", "dk-tune.it", 603 },
+    }) |f| {
+        const bytes = try foreign.read(gpa, f[0], f[1]);
+        defer gpa.free(bytes);
+        errdefer std.debug.print("{s}\n", .{f[1]});
+        try std.testing.expectEqual(@as(usize, f[2]), try checkPeek(gpa, bytes));
+    }
 }
 
 test "M7 oracle: hybrid binding is call-exact vs the SWM transport (speed 6)" {
@@ -6836,7 +6867,7 @@ fn coHookFor(comptime SwPlayerT: type) *const fn (ctx: *anyopaque) void {
 test "PCM jam: voices sound while the transport is stopped, release decays" {
     const itl = @import("../it/loader.zig");
     const gpa = std.testing.allocator;
-    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/classics/dk-tune.it", 16 << 20);
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/inst/fadeout-rates.it", 16 << 20);
     defer gpa.free(bytes);
     const m = try itl.load(gpa, bytes);
     defer m.deinit();

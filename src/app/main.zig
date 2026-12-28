@@ -4015,7 +4015,7 @@ fn bounceWriteSlot(
 /// XII.7's boot twin (`--dump-screen --page fxreport`). Everything the
 /// popup shows comes back through the SAME `fxacross.decode`/`encode`
 /// the paste calls, over a row of cells taken from the reference tune
-/// (`tests/corpus/fx/class05.it`) — so this draws the layout AND
+/// (`local/_corpus/fx/class05.it`) — so this draws the layout AND
 /// re-checks the correspondences every time the dumps run. The one
 /// invention is the chord NUMBER, which only a Session can allocate.
 fn fxReportTwin(st: *hud.State) void {

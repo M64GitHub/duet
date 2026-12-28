@@ -347,6 +347,7 @@ fn name(gpa: std.mem.Allocator, out: *std.ArrayList(u8), s: []const u8, width: u
 // ------------------------------------------------------------------ tests
 
 const loader = @import("loader.zig");
+const foreign = @import("foreign.zig");
 
 fn expectModulesEqual(m1: *const itf.Module, m2: *const itf.Module) !void {
     const t = std.testing;
@@ -431,61 +432,80 @@ fn expectModulesEqual(m1: *const itf.Module, m2: *const itf.Module) !void {
     }
 }
 
-test "writer round-trips the entire corpus (semantic + byte idempotence)" {
+/// Every `.it` of a folder: load -> write -> load says the same, and the
+/// second write gives the first one's bytes.
+fn roundTripsWhole(dir: std.fs.Dir, dirpath: []const u8) !usize {
     const gpa = std.testing.allocator;
     var total: usize = 0;
+    var iter = dir.iterate();
+    while (try iter.next()) |e| {
+        if (e.kind != .file or !std.mem.endsWith(u8, e.name, ".it")) continue;
+        // m64's WIP lives beside the corpus, untracked on purpose
+        // (co2-demo, session 7) — and since I.4d a ^S writes the
+        // .zon+.it PAIR, so the WIP now has an .it sibling too.
+        // The walk pins the CORPUS, not the workbench.
+        if (std.mem.startsWith(u8, e.name, "co2-demo")) continue;
+        const bytes = try dir.readFileAlloc(gpa, e.name, 64 << 20);
+        defer gpa.free(bytes);
+        const m1 = try loader.load(gpa, bytes);
+        defer m1.deinit();
+
+        const b2 = write(gpa, m1) catch |err| {
+            std.debug.print("WRITE failed for {s}/{s}: {}\n", .{ dirpath, e.name, err });
+            return err;
+        };
+        defer gpa.free(b2);
+        const m2 = loader.load(gpa, b2) catch |err| {
+            std.debug.print("RELOAD failed for {s}/{s}: {}\n", .{ dirpath, e.name, err });
+            return err;
+        };
+        defer m2.deinit();
+
+        expectModulesEqual(m1, m2) catch |err| {
+            std.debug.print("ROUND-TRIP diff in {s}/{s}\n", .{ dirpath, e.name });
+            return err;
+        };
+
+        // writing the reloaded module must reproduce the bytes exactly
+        const b3 = try write(gpa, m2);
+        defer gpa.free(b3);
+        try std.testing.expectEqualSlices(u8, b2, b3);
+        total += 1;
+    }
+    return total;
+}
+
+test "writer round-trips the entire corpus (semantic + byte idempotence)" {
+    var total: usize = 0;
     for ([_][]const u8{
-        "tests/corpus/classics",
-        "tests/corpus/openmpt-tests",
         "tests/corpus/hybrid",
         "tests/corpus/coplay",
         "tests/corpus/inst",
+        "gallery/it",
     }) |dirpath| {
         var dir = try std.fs.cwd().openDir(dirpath, .{ .iterate = true });
         defer dir.close();
-        var iter = dir.iterate();
-        while (try iter.next()) |e| {
-            if (e.kind != .file or !std.mem.endsWith(u8, e.name, ".it")) continue;
-            // m64's WIP lives beside the corpus, untracked on purpose
-            // (co2-demo, session 7) — and since I.4d a ^S writes the
-            // .zon+.it PAIR, so the WIP now has an .it sibling too.
-            // The walk pins the CORPUS, not the workbench.
-            if (std.mem.startsWith(u8, e.name, "co2-demo")) continue;
-            const bytes = try dir.readFileAlloc(gpa, e.name, 64 << 20);
-            defer gpa.free(bytes);
-            const m1 = try loader.load(gpa, bytes);
-            defer m1.deinit();
-
-            const b2 = write(gpa, m1) catch |err| {
-                std.debug.print("WRITE failed for {s}/{s}: {}\n", .{ dirpath, e.name, err });
-                return err;
-            };
-            defer gpa.free(b2);
-            const m2 = loader.load(gpa, b2) catch |err| {
-                std.debug.print("RELOAD failed for {s}/{s}: {}\n", .{ dirpath, e.name, err });
-                return err;
-            };
-            defer m2.deinit();
-
-            expectModulesEqual(m1, m2) catch |err| {
-                std.debug.print("ROUND-TRIP diff in {s}/{s}\n", .{ dirpath, e.name });
-                return err;
-            };
-
-            // writing the reloaded module must reproduce the bytes exactly
-            const b3 = try write(gpa, m2);
-            defer gpa.free(b3);
-            try std.testing.expectEqualSlices(u8, b2, b3);
-            total += 1;
-        }
+        total += try roundTripsWhole(dir, dirpath);
     }
-    // 23 corpus + 3 demos + 25 inst (s104: +bounce-voices; s112: +bam1;
-    // s147: +tick-residue, +surround, +play-backward, +panbrello,
-    // +dpan-restore), and +125 in s147's XXV.j when openmpt-tests went
-    // 15 -> 140. That is the widest the round trip has ever been: 140
-    // modules written by OTHER PEOPLE'"'"'S trackers, every one of them
-    // load -> write -> load -> write byte-identical.
-    try std.testing.expectEqual(@as(usize, 190), total); // +glissando-snap, +tremor, +tremor-oldfx, +note-cut-sc0 s165; +dxy-both, +retrig-y0, +offset-past-end, +amiga-porta-top, +d0f-first-tick s161; +s78-env-on s158; +mono-flag{,-stereo} s153
+    // 3 hybrid + 2 coplay + 39 inst + the gallery's 7 by other musicians
+    try std.testing.expectEqual(@as(usize, 51), total); // +midi-macros, and gallery/it for the foreign ones that moved out; +glissando-snap, +tremor, +tremor-oldfx, +note-cut-sc0 s165; +dxy-both, +retrig-y0, +offset-past-end, +amiga-porta-top, +d0f-first-tick s161; +s78-env-on s158; +mono-flag{,-stereo} s153
+}
+
+test "writer round-trips OpenMPT's 140 player tests (skips without local/_corpus/openmpt-tests)" {
+    // the widest the round trip has ever been (s147): modules written to
+    // break a player, each load -> write -> load -> write byte-identical
+    var dir = try foreign.open("openmpt-tests");
+    defer dir.close();
+    try std.testing.expectEqual(@as(usize, foreign.OPENMPT_TESTS), try roundTripsWhole(dir, "openmpt-tests"));
+}
+
+test "writer round-trips the scene modules (skips without local/_corpus/classics)" {
+    var classics = try foreign.open("classics");
+    defer classics.close();
+    try std.testing.expectEqual(@as(usize, foreign.CLASSICS), try roundTripsWhole(classics, "classics"));
+    var fx = try foreign.open("fx");
+    defer fx.close();
+    try std.testing.expectEqual(@as(usize, foreign.FX), try roundTripsWhole(fx, "fx"));
 }
 
 test "a fresh createEmpty song round-trips through write + load" {
@@ -698,10 +718,13 @@ test "M27: an add fills THE FIRST BLANK SLOT, and $FF of them is the rail" {
 
 test "written files carry our version stamp and stay loadable" {
     const gpa = std.testing.allocator;
-    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/classics/dk-tune.it", 16 << 20);
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "gallery/it/pxf_squarevox.it", 16 << 20);
     defer gpa.free(bytes);
     const m1 = try loader.load(gpa, bytes);
     defer m1.deinit();
+    // OpenMPT 1.23 wrote it, with 8-bit samples: there is something to change
+    try std.testing.expect(m1.cwtv != CWTV);
+    try std.testing.expect(!m1.samples[0].flags.bits16 and m1.samples[0].data.len > 0);
     const b2 = try write(gpa, m1);
     defer gpa.free(b2);
     const m2 = try loader.load(gpa, b2);

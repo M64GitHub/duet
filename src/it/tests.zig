@@ -5,54 +5,67 @@ const std = @import("std");
 const loader = @import("loader.zig");
 const itf = @import("format.zig");
 const writer = @import("writer.zig");
+const foreign = @import("foreign.zig");
 
 test {
     _ = @import("writer.zig"); // round-trip corpus tests live there
 }
 
-const CORPUS_DIRS = [_][]const u8{
-    "tests/corpus/classics",
-    "tests/corpus/openmpt-tests",
-    "tests/corpus/inst",
-};
-
-test "entire corpus loads" {
+/// Every `.it` of a folder, loaded, with the invariants every module holds.
+fn loadsWhole(dir: std.fs.Dir, dirpath: []const u8) !usize {
     const gpa = std.testing.allocator;
     var total: usize = 0;
-    for (CORPUS_DIRS) |dirpath| {
+    var iter = dir.iterate();
+    while (try iter.next()) |e| {
+        if (e.kind != .file) continue;
+        if (!std.mem.endsWith(u8, e.name, ".it")) continue;
+        const bytes = try dir.readFileAlloc(gpa, e.name, 64 << 20);
+        defer gpa.free(bytes);
+        const mod = loader.load(gpa, bytes) catch |err| {
+            std.debug.print("FAILED to load {s}/{s}: {}\n", .{ dirpath, e.name, err });
+            return err;
+        };
+        defer mod.deinit();
+        // basic invariants on every module
+        try std.testing.expect(mod.patternCount() > 0 or mod.orders.len > 0);
+        for (mod.samples) |s| {
+            try std.testing.expectEqual(
+                @as(usize, s.length) * s.channels,
+                s.data.len,
+            );
+            if (s.flags.loop) try std.testing.expect(s.loop_end <= s.length);
+        }
+        total += 1;
+    }
+    return total;
+}
+
+test "entire corpus loads" {
+    var total: usize = 0;
+    for ([_][]const u8{ "tests/corpus/inst", "gallery/it" }) |dirpath| {
         var dir = try std.fs.cwd().openDir(dirpath, .{ .iterate = true });
         defer dir.close();
-        var iter = dir.iterate();
-        while (try iter.next()) |e| {
-            if (e.kind != .file) continue;
-            if (!std.mem.endsWith(u8, e.name, ".it")) continue;
-            const bytes = try dir.readFileAlloc(gpa, e.name, 64 << 20);
-            defer gpa.free(bytes);
-            const mod = loader.load(gpa, bytes) catch |err| {
-                std.debug.print("FAILED to load {s}/{s}: {}\n", .{ dirpath, e.name, err });
-                return err;
-            };
-            defer mod.deinit();
-            // basic invariants on every module
-            try std.testing.expect(mod.patternCount() > 0 or mod.orders.len > 0);
-            for (mod.samples) |s| {
-                try std.testing.expectEqual(
-                    @as(usize, s.length) * s.channels,
-                    s.data.len,
-                );
-                if (s.flags.loop) try std.testing.expect(s.loop_end <= s.length);
-            }
-            total += 1;
-        }
+        total += try loadsWhole(dir, dirpath);
     }
-    // 7 classics + 140 openmpt-tests + 25 inst. The openmpt-tests
-    // directory went 15 -> 140 in s147 (XXV.j THE CONFORMANCE SUITE:
-    // the whole published set, tests/corpus/MANIFEST.md), which makes
-    // THIS the loader's widest third-party gate -- 140 modules written
-    // by other people's trackers, every one of which must parse. The
-    // inst half is I.2a + I.2e + I.3d + I.3d++ + s147's tick-residue,
-    // surround, play-backward, panbrello and dpan-restore.
-    try std.testing.expectEqual(@as(usize, 185), total); // +inst/glissando-snap, +inst/tremor, +inst/tremor-oldfx, +inst/note-cut-sc0 s165; +inst/dxy-both, +inst/retrig-y0, +inst/offset-past-end, +inst/amiga-porta-top, +inst/d0f-first-tick s161; +inst/s78-env-on s158; +inst/mono-flag{,-stereo} s153
+    // 39 inst + the gallery's 7 by other musicians (OpenMPT and Impulse Tracker files)
+    try std.testing.expectEqual(@as(usize, 46), total); // +inst/midi-macros, and gallery/it for the foreign ones that moved out; +inst/glissando-snap, +inst/tremor, +inst/tremor-oldfx, +inst/note-cut-sc0 s165; +inst/dxy-both, +inst/retrig-y0, +inst/offset-past-end, +inst/amiga-porta-top, +inst/d0f-first-tick s161; +inst/s78-env-on s158; +inst/mono-flag{,-stereo} s153
+}
+
+test "OpenMPT's 140 player tests load (skips without local/_corpus/openmpt-tests)" {
+    // the widest third-party gate the loader has: 140 modules written to
+    // break a player (s147, XXV.j THE CONFORMANCE SUITE)
+    var dir = try foreign.open("openmpt-tests");
+    defer dir.close();
+    try std.testing.expectEqual(@as(usize, foreign.OPENMPT_TESTS), try loadsWhole(dir, "openmpt-tests"));
+}
+
+test "the scene modules load (skips without local/_corpus/classics)" {
+    var classics = try foreign.open("classics");
+    defer classics.close();
+    try std.testing.expectEqual(@as(usize, foreign.CLASSICS), try loadsWhole(classics, "classics"));
+    var fx = try foreign.open("fx");
+    defer fx.close();
+    try std.testing.expectEqual(@as(usize, foreign.FX), try loadsWhole(fx, "fx"));
 }
 
 test "semantics.it — the mkit cross-check: two implementations, one meaning" {
@@ -158,20 +171,27 @@ test "sanitizeEnvelope drops flags whose indices name no node (the 1.x guard)" {
     try std.testing.expect(ok.loop and ok.sustain); // valid flags survive
 }
 
-test "dk-tune counts match openmpt123 --info" {
+test "a module's counts match openmpt123 --info" {
     const gpa = std.testing.allocator;
-    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/classics/dk-tune.it", 16 << 20);
-    defer gpa.free(bytes);
-    const mod = try loader.load(gpa, bytes);
-    defer mod.deinit();
-    // openmpt123 --info reports: Patterns 5, Instruments 2, Samples 2
-    try std.testing.expectEqual(@as(usize, 5), mod.patternCount());
-    try std.testing.expectEqual(@as(usize, 2), mod.instrumentCount());
-    try std.testing.expectEqual(@as(usize, 2), mod.sampleCount());
-    try std.testing.expect(mod.flags.instruments);
-    // both samples must carry PCM data (the used ones — M27 fills the
-    // rest of the address space with blanks)
-    for (mod.samples[0..mod.sampleCount()]) |s| try std.testing.expect(s.data.len > 0);
+    const Info = struct { path: []const u8, patterns: usize, instruments: usize, samples: usize };
+    for ([_]Info{
+        .{ .path = "tests/corpus/inst/tick-residue.it", .patterns = 4, .instruments = 3, .samples = 3 },
+        // ... and one Impulse Tracker itself wrote (2.15)
+        .{ .path = "gallery/it/djfl_-_unafraid.it", .patterns = 31, .instruments = 9, .samples = 13 },
+    }) |info| {
+        errdefer std.debug.print("{s}\n", .{info.path});
+        const bytes = try std.fs.cwd().readFileAlloc(gpa, info.path, 16 << 20);
+        defer gpa.free(bytes);
+        const mod = try loader.load(gpa, bytes);
+        defer mod.deinit();
+        try std.testing.expectEqual(info.patterns, mod.patternCount());
+        try std.testing.expectEqual(info.instruments, mod.instrumentCount());
+        try std.testing.expectEqual(info.samples, mod.sampleCount());
+        try std.testing.expect(mod.flags.instruments);
+        // every sample must carry PCM data (the used ones — M27 fills the
+        // rest of the address space with blanks)
+        for (mod.samples[0..mod.sampleCount()]) |s| try std.testing.expect(s.data.len > 0);
+    }
 }
 
 test "C5a: the loader keeps the file's PatNum, and order-oor.it is its shape" {
@@ -202,14 +222,11 @@ test "C5a: the loader keeps the file's PatNum, and order-oor.it is its shape" {
     );
 }
 
-test "s164: the embedded MIDI configuration is read on either header bit and written back whole" {
-    const gpa = std.testing.allocator;
+/// A module that carries its own macro table (Flags bit 7 + Special bit 3,
+/// behind an edit history): SF0 = host channel, SF1 = the last Oxx, and
+/// three fixed macros that are one MIDI status byte each.
+fn expectMidiConfig(gpa: std.mem.Allocator, bytes: []const u8) !void {
     const t = std.testing;
-    // ZxxSecrets.it carries its own table (Flags bit 7 + Special bit 3,
-    // behind an edit history): SF0 = host channel, SF1 = the last Oxx,
-    // and three fixed macros that are one MIDI status byte each
-    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/openmpt-tests/ZxxSecrets.it", 1 << 20);
-    defer gpa.free(bytes);
     const mod = try loader.load(gpa, bytes);
     defer mod.deinit();
     try t.expectEqual(itf.MIDI_CFG_LEN, mod.midi_cfg.?.len);
@@ -238,9 +255,18 @@ test "s164: the embedded MIDI configuration is read on either header bit and wri
     defer m1.deinit();
     try t.expectEqualStrings("F0F000o", m1.midiMacro(.sfx, 1));
 
+}
+
+test "s164: the embedded MIDI configuration is read on either header bit and written back whole" {
+    const gpa = std.testing.allocator;
+    const t = std.testing;
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/inst/midi-macros.it", 1 << 20);
+    defer gpa.free(bytes);
+    try expectMidiConfig(gpa, bytes);
+
     // a file with none plays IT's own ITMIDI.CFG: SF0 = cutoff, Z80..Z8F
     // = resonance 00..78 in eights, nothing else
-    const plain = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/openmpt-tests/filter-reset.it", 1 << 20);
+    const plain = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/inst/flt-zxx.it", 1 << 20);
     defer gpa.free(plain);
     const pm = try loader.load(gpa, plain);
     defer pm.deinit();
@@ -253,6 +279,13 @@ test "s164: the embedded MIDI configuration is read on either header bit and wri
     const pout = try writer.write(gpa, pm);
     defer gpa.free(pout);
     try t.expectEqual(@as(u16, 0), std.mem.readInt(u16, pout[0x2C..0x2E], .little) & 128);
+}
+
+test "s164: ... and out of OpenMPT's ZxxSecrets.it (skips without local/_corpus/openmpt-tests)" {
+    const gpa = std.testing.allocator;
+    const bytes = try foreign.read(gpa, "openmpt-tests", "ZxxSecrets.it");
+    defer gpa.free(bytes);
+    try expectMidiConfig(gpa, bytes);
 }
 
 test "non-IT data is rejected" {

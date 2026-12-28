@@ -948,8 +948,12 @@ fn noLeaks() !void {
     if (builtin.mode == .Debug) try t.expect(!debug_gpa.detectLeaks());
 }
 
+/// A song of the tree's own: one that is not there FAILS its test.
 fn readCorpus(gpa: std.mem.Allocator, path: []const u8) ![]u8 {
-    return std.fs.cwd().readFileAlloc(gpa, path, 16 << 20) catch return error.SkipZigTest;
+    return std.fs.cwd().readFileAlloc(gpa, path, 16 << 20) catch |err| {
+        std.debug.print("{s}: {}\n", .{ path, err });
+        return err;
+    };
 }
 
 test "duet_version is the tree's one string" {
@@ -1048,8 +1052,9 @@ fn expectRenderParity(path: []const u8, name: [*:0]const u8, kind: song_mod.Kind
     return total < cap;
 }
 
-test "dk-tune.it through the C ABI renders what the bounce renders (the cap cuts it)" {
-    try t.expect(!try expectRenderParity("tests/corpus/classics/dk-tune.it", "dk-tune.it", .it));
+test "an .it through the C ABI renders what the bounce renders (the cap cuts it)" {
+    // instrument mode, 83 s, and four tempos whose tick is no whole sample
+    try t.expect(!try expectRenderParity("tests/corpus/inst/tick-residue.it", "tick-residue.it", .it));
     try noLeaks();
 }
 
@@ -1118,10 +1123,10 @@ test "a song that ENDED comes back: play, resume, rewind + resume, play_from ren
 test "the f32 road and the s16 road render the same samples" {
     {
         const gpa = t.allocator;
-        const bytes = try readCorpus(gpa, "tests/corpus/classics/dk-tune.it");
+        const bytes = try readCorpus(gpa, "tests/corpus/inst/tick-residue.it");
         defer gpa.free(bytes);
         var err: OpenError = undefined;
-        const s = duet_song_open(bytes.ptr, bytes.len, "dk-tune.it", null, null, &err).?;
+        const s = duet_song_open(bytes.ptr, bytes.len, "tick-residue.it", null, null, &err).?;
         defer duet_song_free(s);
         const a = duet_engine_new(s, 48000, null).?;
         defer duet_engine_free(a);
@@ -1147,10 +1152,10 @@ test "the f32 road and the s16 road render the same samples" {
 test "the song's metadata reads off the handle" {
     {
         const gpa = t.allocator;
-        const bytes = try readCorpus(gpa, "tests/corpus/classics/dk-tune.it");
+        const bytes = try readCorpus(gpa, "tests/corpus/inst/tick-residue.it");
         defer gpa.free(bytes);
         var err: OpenError = undefined;
-        const s = duet_song_open(bytes.ptr, bytes.len, "dk-tune.it", null, null, &err).?;
+        const s = duet_song_open(bytes.ptr, bytes.len, "tick-residue.it", null, null, &err).?;
         defer duet_song_free(s);
         try t.expectEqual(@as(c_int, 0), duet_song_kind(s));
         try t.expect(std.mem.span(duet_song_title(s)).len > 0);
@@ -1198,10 +1203,10 @@ const HybridResolver = struct {
 test "XXIII.d the pattern data: known cells out of an .it, and the two faces over one byte" {
     {
         const gpa = t.allocator;
-        const bytes = try readCorpus(gpa, "tests/corpus/classics/dk-tune.it");
+        const bytes = try readCorpus(gpa, "tests/corpus/coplay/co3-demo.it");
         defer gpa.free(bytes);
         var err: OpenError = undefined;
-        const s = duet_song_open(bytes.ptr, bytes.len, "dk-tune.it", null, null, &err).?;
+        const s = duet_song_open(bytes.ptr, bytes.len, "co3-demo.it", null, null, &err).?;
         defer duet_song_free(s);
         // the order list: list 0 is the .it's, and it starts on pattern 0
         try t.expectEqual(@as(c_int, 0), duet_song_order_pattern(s, 0, 0));
@@ -1209,25 +1214,25 @@ test "XXIII.d the pattern data: known cells out of an .it, and the two faces ove
         try t.expectEqual(@as(c_int, -1), duet_song_order_pattern(s, 1, 0)); // no SW module
         try t.expectEqual(@as(c_int, 64), duet_song_pattern_rows(s, 0));
         try t.expectEqual(@as(c_int, -1), duet_song_pattern_rows(s, 9999));
-        // `--dump-pat 0` row 00: "E-4 02 v38 ..." on channel 0, "A03" on 3
+        // `--dump-pat 0`: "C-6 03 v28 ..." on row 00 channel 2, "H64" on row 0A channel 5
         var cell: CellOut = .{};
-        try t.expectEqual(@as(c_int, 0), duet_song_cell(s, 0, 0, 0, &cell));
+        try t.expectEqual(@as(c_int, 0), duet_song_cell(s, 0, 0, 2, &cell));
         try t.expectEqual(@intFromEnum(duet.grid.Dialect.it), cell.dialect);
-        try t.expectEqual(@as(u8, 53), cell.note); // E-4
-        try t.expectEqual(@as(u8, 2), cell.ins);
-        try t.expectEqual(@as(u8, 38), cell.vol);
+        try t.expectEqual(@as(u8, 73), cell.note); // C-6
+        try t.expectEqual(@as(u8, 3), cell.ins);
+        try t.expectEqual(@as(u8, 28), cell.vol);
         var buf: [duet.grid.FORMAT_MAX]u8 = undefined;
         // 14 CHARACTERS, 17 bytes — the three dots are two bytes each
-        const wrote = duet_song_format_cell(s, 0, 0, 0, &buf, buf.len);
+        const wrote = duet_song_format_cell(s, 0, 0, 2, &buf, buf.len);
         try t.expectEqual(@as(c_int, 17), wrote);
-        try t.expectEqualStrings("E-4 02  38 ···", buf[0..@intCast(wrote)]);
+        try t.expectEqualStrings("C-6 03  28 ···", buf[0..@intCast(wrote)]);
         try t.expectEqual(@as(u8, 0), buf[@intCast(wrote)]); // ... and it is NUL-terminated
-        const n = duet_song_format_cell(s, 0, 0, 3, &buf, buf.len);
-        try t.expectEqualStrings("··· ·· ··· A03", buf[0..@intCast(n)]);
+        const n = duet_song_format_cell(s, 0, 0x0A, 5, &buf, buf.len);
+        try t.expectEqualStrings("··· ·· ··· H64", buf[0..@intCast(n)]);
         // an empty cell is dots all the way across, and off the pattern is -1
         try t.expectEqual(@as(c_int, -1), duet_song_cell(s, 0, 64, 0, &cell));
         try t.expectEqual(@as(c_int, -1), duet_song_cell(s, 0, 0, 64, &cell));
-        try t.expectEqual(@as(c_int, -1), duet_song_format_cell(s, 0, 0, 0, &buf, 4));
+        try t.expectEqual(@as(c_int, -1), duet_song_format_cell(s, 0, 0, 2, &buf, 4));
         try t.expectEqual(@as(c_int, -1), duet_song_cell(null, 0, 0, 0, &cell));
         try t.expectEqual(@as(c_int, -1), duet_song_cell(s, 0, 0, 0, null));
     }
@@ -1399,10 +1404,10 @@ test "a .zon through the resolver callback: the transport moves and the ring spe
 test "the keyboard: a note through every family answers, or says the family is absent" {
     {
         const gpa = t.allocator;
-        const bytes = try readCorpus(gpa, "tests/corpus/classics/dk-tune.it");
+        const bytes = try readCorpus(gpa, "tests/corpus/inst/fadeout-rates.it");
         defer gpa.free(bytes);
         var err: OpenError = undefined;
-        const s = duet_song_open(bytes.ptr, bytes.len, "dk-tune.it", null, null, &err).?;
+        const s = duet_song_open(bytes.ptr, bytes.len, "fadeout-rates.it", null, null, &err).?;
         defer duet_song_free(s);
         const opts = Opts{ .loop = -1, .jam = 1 };
         const e = duet_engine_new(s, 48000, &opts).?;
