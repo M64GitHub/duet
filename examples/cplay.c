@@ -41,6 +41,7 @@
 #endif
 #define MA_NO_ENCODING
 #define MA_NO_DECODING
+#define MA_NO_NULL /* no sound card is an error, not a silent device */
 #define MA_IMPLEMENTATION
 #include "miniaudio.h"
 

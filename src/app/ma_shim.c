@@ -9,6 +9,9 @@
 #define MA_NO_RUNTIME_LINKING /* link CoreAudio & friends directly (see build.zig) */
 #endif
 #define MA_NO_ENCODING
+/* miniaudio's last resort plays into nothing and never fails: with it a machine
+ * without a sound card said AUDIO 48000Hz. No device is no device. */
+#define MA_NO_NULL
 #define MA_IMPLEMENTATION
 #include "miniaudio.h"
 
@@ -43,7 +46,12 @@ int sm_audio_start(uint32_t sample_rate, uint32_t channels)
 
     g_channels = channels;
 
-    if (ma_device_init(NULL, &cfg, &g_device) != MA_SUCCESS)
+    /* DUET_NO_CARD is for our own tests: the same call, and no backend to try */
+    if (getenv("DUET_NO_CARD") != NULL) {
+        const ma_backend none = ma_backend_null;
+        if (ma_device_init_ex(&none, 1, NULL, &cfg, &g_device) != MA_SUCCESS)
+            return -1;
+    } else if (ma_device_init(NULL, &cfg, &g_device) != MA_SUCCESS)
         return -1;
     if (ma_device_start(&g_device) != MA_SUCCESS) {
         ma_device_uninit(&g_device);

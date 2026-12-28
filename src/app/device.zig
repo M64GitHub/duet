@@ -141,7 +141,8 @@ export fn sm_audio_callback(out: [*]f32, frame_count: u32, channels: u32) void {
 }
 
 pub fn start(sample_rate: u32) !void {
-    silent = std.process.hasEnvVarConstant("DUET_SILENT");
+    // `DUET_NO_CARD`, for a test: a machine without a sound card (ma_shim.c)
+    silent = std.process.hasEnvVarConstant("DUET_SILENT") and !std.process.hasEnvVarConstant("DUET_NO_CARD");
     gate_dead = std.process.hasEnvVarConstant("DUET_GATE_DEAD");
     gate = .{ .silent = .init(gate.silent.load(.monotonic)) }; // a stopped device answers nobody
     state.sample_rate.store(sample_rate, .monotonic);

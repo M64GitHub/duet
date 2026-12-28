@@ -7039,7 +7039,15 @@ fn runBench(allocator: std.mem.Allocator) !void {
 
 fn runAudioTest() !void {
     std.debug.print("audio: starting device ({d} Hz, 2ch, f32)...\n", .{SAMPLE_RATE});
-    try audio.start(SAMPLE_RATE);
+    audio.start(SAMPLE_RATE) catch {
+        std.debug.print("audio: no sound device: no sound service on this machine lets DUET play\n", .{});
+        if (@import("builtin").os.tag == .linux) std.debug.print(
+            "audio: DUET asks PulseAudio (or PipeWire in its place), ALSA and JACK; for ALSA the user\n" ++
+                "audio: has to be in the group `audio`\n",
+            .{},
+        );
+        std.process.exit(1);
+    };
     std.Thread.sleep(400 * std.time.ns_per_ms);
     const cbs = audio.state.callbacks.load(.monotonic);
     const frames = audio.state.frames.load(.monotonic);
@@ -9073,6 +9081,16 @@ fn playsHere(sess: *const Session, st: *const hud.State) bool {
     };
 }
 
+const NO_CARD_MSG = "NO SOUND DEVICE: nothing can play - EXPORT WAV still writes the song";
+
+/// Without a sound device no key starts the song: nothing would move it on, and
+/// the header would say that it plays.
+fn noCard(st: *hud.State) bool {
+    if (st.audio_rate > 0) return false;
+    st.setStatusImportant(NO_CARD_MSG);
+    return true;
+}
+
 /// F7, and `^P`'s PLAY FROM HERE. IT's F7 = play from mark: on the SONG
 /// screen the mark is the selected order — the arranging gesture, since what
 /// you want to hear is the transition INTO the section you are looking at.
@@ -9080,6 +9098,7 @@ fn playsHere(sess: *const Session, st: *const hud.State) bool {
 /// ROW is the mark, for every track at once. Everywhere else it keeps meaning
 /// "carry on". True = it started somewhere, so the clock starts at 0:00.
 fn playHere(sess: *Session, st: *hud.State) bool {
+    if (noCard(st)) return false;
     if (sess.eng.sw_player == null and itPlacesNothing(sess)) {
         st.setStatusImportant(EMPTY_ORDERS_MSG);
         return false;
@@ -20649,6 +20668,7 @@ fn applyRig(
     if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
         audio_ok.* = false;
     };
+    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
     sess.dirty = true;
     st.dirty = true;
     // and the SCREEN — st.rig is a copy, so without this the table and
@@ -23102,7 +23122,7 @@ fn runSession(
 
     // a tracker loads stopped; --play restores the player behavior
     // (autostart on launch) — F1/F2 are always one key away
-    if (start_play) {
+    if (start_play and !noCard(&st)) {
         if (player_inst) |p| p.playing.store(true, .release);
         if (sw_player) |p| p.playing.store(true, .release);
     }
@@ -24404,6 +24424,7 @@ fn runSession(
                         }
                         if (km.action(ik)) |act| switch (act) {
                             .play_start => {
+                                if (noCard(&st)) continue;
                                 // VIII.4: an empty orderlist has no song
                                 // to start. Say so — the SW half of a
                                 // co-play has its own lists and still
@@ -24423,6 +24444,7 @@ fn runSession(
                                 play_t_anchor = audio.state.frames.load(.monotonic);
                             },
                             .play_pattern => {
+                                if (noCard(&st)) continue;
                                 st.follow = true;
                                 play_t_carry = 0;
                                 play_t_anchor = audio.state.frames.load(.monotonic);
