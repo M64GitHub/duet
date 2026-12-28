@@ -41,7 +41,7 @@ STAMP="$OMP --end-time $CAP  [$OMP_VER]"
 if [ "$(cat "$T/.oracle-stamp" 2>/dev/null)" != "$STAMP" ]; then
     if [ -f "$T/.oracle-stamp" ]; then
         was=$(sed -n 's/.*\[\(.*\)\]$/\1/p' "$T/.oracle-stamp")
-        echo "it-conform: the oracle changed (${was:-a stamp from before s158, no version} -> $OMP_VER) — re-rendering every reference"
+        echo "it-conform: the oracle changed (${was:-a version nobody noted down} -> $OMP_VER) — re-rendering every reference"
     fi
     rm -f "$T"/*.it.wav
     printf '%s' "$STAMP" > "$T/.oracle-stamp"

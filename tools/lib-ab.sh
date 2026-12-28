@@ -25,11 +25,11 @@ OPT=${LIB_AB_OPT:-}                                # how this one is built
 TAG_OPT=${LIB_AB_TAG_OPT:--Doptimize=ReleaseFast}  # and the older one: only once, so the fast way
 cd "$ROOT" || exit 2
 command -v xcrun >/dev/null 2>&1 || { echo "lib-ab: no xcrun on PATH; try PATH=\"\$PWD/tools/zig-sdk:\$PATH\" (README.md)"; exit 2; }
-TAG_SHA=$(git rev-parse --short "$TAG") || exit 2
+TAG_SHA=$(git rev-parse --short --verify -q "$TAG") || { echo "lib-ab: there is no $TAG here; name a version: LIB_AB_TAG=v0.16.1 sh tools/lib-ab.sh"; exit 2; }
 
 mkdir -p "$CACHE"
 # A DUET from before 28 August 2026 expects the source of movy beside it. Later ones fetch it.
-if [ -d "$ROOT/../movy" ]; then ln -sfn "$ROOT/../movy" "$CACHE/movy"; else echo "lib-ab: no ../movy sibling — a baseline tag older than s140 cannot build"; fi
+if [ -d "$ROOT/../movy" ]; then ln -sfn "$ROOT/../movy" "$CACHE/movy"; else echo "lib-ab: no movy beside this folder, so a DUET from before 28 August 2026 cannot be built"; fi
 TREE="$CACHE/tree-$TAG_SHA"
 git worktree prune >/dev/null 2>&1
 [ -d "$TREE" ] || git worktree add "$TREE" "$TAG" >/dev/null 2>&1 || { echo "lib-ab: worktree add FAILED ($TREE)"; exit 2; }
