@@ -558,3 +558,38 @@ test "spec limits: a dense pattern over 249 stream bytes is refused" {
     };
     try std.testing.expectError(Error.PatternTooBig, write(gpa, &m));
 }
+
+test "XXXV.6: a phrase goes back to untouched, whatever stood in it, and its rows are used again" {
+    const gpa = std.testing.allocator;
+    const mod = try swmod.createTemplate(gpa, 1);
+    defer mod.deinit();
+    const first = try write(gpa, mod);
+    defer gpa.free(first);
+    const was = mod.patterns[40].len();
+    var rows: [swmod.ROWS_CAP]swmod.Row = @splat(.{ .note = 0x20, .ins = 1 });
+    // shorter, as long, longer - and with another PHRASE LEN set in between,
+    // which reaches nobody who has a length already
+    for ([_]usize{ 8, was, swmod.ROWS_CAP }, [_]u8{ 0, 0, 24 }) |n, dpl| {
+        if (dpl != 0) mod.header.default_pattern_len = dpl;
+        try std.testing.expect(mod.setPatternRows(40, rows[0..n]));
+        const had = mod.patterns[40].rows_data.ptr;
+        try std.testing.expectEqual(@as(usize, 41), mod.patternCount());
+        try std.testing.expect(mod.releasePattern(40, was));
+        try std.testing.expect(!mod.patterns[40].live() and mod.patternIsBlank(40));
+        try std.testing.expectEqual(was, mod.patterns[40].len());
+        try std.testing.expect(mod.releasePattern(40, was)); // twice is once
+        // the same rows again, and nothing of the old ones in them
+        try std.testing.expect(mod.materializePattern(40));
+        try std.testing.expectEqual(had, mod.patterns[40].rows_data.ptr);
+        for (mod.patterns[40].rows_data) |r| try std.testing.expectEqual(swmod.Row{}, r);
+        try std.testing.expect(mod.releasePattern(40, was));
+        mod.header.default_pattern_len = @intCast(was);
+        const now = try write(gpa, mod);
+        defer gpa.free(now);
+        try std.testing.expectEqualSlices(u8, first, now);
+    }
+    try std.testing.expect(!mod.releasePattern(swmod.PATTERNS_CAP, 8));
+    try std.testing.expect(!mod.releasePattern(1, 0) and !mod.releasePattern(1, swmod.ROWS_CAP + 1));
+    for ([_]usize{ 100, 105, 105, 102 }, 1..) |n, chips|
+        try std.testing.expectEqual(n, swmod.layoutForChips(chips).maxPhrases());
+}

@@ -29,6 +29,7 @@ const swmsongview = @import("swmsongview.zig");
 const mixerview = @import("mixerview.zig");
 const fxview = @import("fxview.zig");
 const seqland = @import("../seqland.zig");
+const seqdup = @import("../seqdup.zig");
 
 const Press = opspick.Press;
 const Place = opspick.Place;
@@ -49,6 +50,10 @@ pub fn keyOf(p: Press, ch: *[1]u8) ?movy.input.Key {
         .row_again => {
             k.type = .Insert;
             k.alt = true;
+        },
+        .dup_voice => {
+            k.type = .AltChar;
+            k.sequence = "d";
         },
         .char => |c| {
             ch[0] = c;
@@ -142,6 +147,17 @@ pub fn seqKey(k: anytype) ?seqedit.Key {
 /// ... and is it the whole ROW's key: the grid's own widening, ALT.
 pub fn isRowAgain(k: anytype) bool {
     return k.alt and (k.type == .Insert or (k.type == .Backspace and k.shift));
+}
+
+/// DUPLICATE AS NEW there: the whole row (`^D`, the order list's own key), or
+/// the one voice under the cursor (`ALT+D`).
+pub fn dupKey(k: anytype) ?enum { row, voice } {
+    if (!std.mem.eql(u8, k.sequence, "d")) return null;
+    return switch (k.type) {
+        .CtrlChar => .row,
+        .AltChar => if (k.shift) null else .voice,
+        else => null,
+    };
 }
 
 /// MIXER.
@@ -454,6 +470,11 @@ fn swmLands(st: *const hud.State, place: Place, k: movy.input.Key) bool {
         },
         else => {},
     }
+    if (dupKey(k)) |what| {
+        var d = seqdup.Dup{};
+        seqdup.plan(sm, sub, st.seq_pos, if (what == .row) null else st.seq_track, &d);
+        return d.no == null;
+    }
     if (isRowAgain(k)) {
         var row = seqland.Row{};
         seqland.planRow(sm, sub, st.seq_pos, &row);
@@ -609,13 +630,13 @@ test "XXXIV.2b: SWM SONG, every kind of row and only what it can do" {
     b.st.setPage(.song_swm);
     b.st.seq_on_subtune = false;
 
-    try b.expect("SW01 - ROW 00", &([_][]const u8{ "OPEN PHRASE", "OPEN WHOLE ROW", "PLAY FROM HERE", "REPEAT", "REPEAT WHOLE ROW", "INSERT UNUSED PHRASE", "DELETE" } ++ KINDS));
+    try b.expect("SW01 - ROW 00", &([_][]const u8{ "OPEN PHRASE", "OPEN WHOLE ROW", "PLAY FROM HERE", "DUPLICATE ROW AS NEW", "DUPLICATE PHRASE AS NEW", "REPEAT", "REPEAT WHOLE ROW", "INSERT UNUSED PHRASE", "DELETE" } ++ KINDS));
     // a transpose: nothing to open, and `t` turns its sign
     b.st.seq_pos = 1;
-    try b.expect("SW01 - ROW 01", &([_][]const u8{ "OPEN WHOLE ROW", "PLAY FROM HERE", "REPEAT", "REPEAT WHOLE ROW", "INSERT UNUSED PHRASE", "DELETE" } ++ KINDS));
+    try b.expect("SW01 - ROW 01", &([_][]const u8{ "OPEN WHOLE ROW", "PLAY FROM HERE", "DUPLICATE ROW AS NEW", "REPEAT", "REPEAT WHOLE ROW", "INSERT UNUSED PHRASE", "DELETE" } ++ KINDS));
     // ... a transpose of 0 has no sign to turn
     try t.expect(sm.setSeq(0, &.{ 1, 0x90, 0xA5, 0xB6, 0xF0, 2, 0xFF, 5 }));
-    try b.expect("SW01 - ROW 01", &([_][]const u8{ "OPEN WHOLE ROW", "PLAY FROM HERE", "REPEAT", "REPEAT WHOLE ROW", "INSERT UNUSED PHRASE", "DELETE" } ++ KINDS[1..].*));
+    try b.expect("SW01 - ROW 01", &([_][]const u8{ "OPEN WHOLE ROW", "PLAY FROM HERE", "DUPLICATE ROW AS NEW", "REPEAT", "REPEAT WHOLE ROW", "INSERT UNUSED PHRASE", "DELETE" } ++ KINDS[1..].*));
     // VOLUME, TEMPO, SEPARATOR: not again; and no phrase on these rows
     const body = [_][]const u8{ "PLAY FROM HERE", "REPEAT", "REPEAT WHOLE ROW", "INSERT UNUSED PHRASE", "DELETE" };
     b.st.seq_pos = 2;
@@ -633,10 +654,10 @@ test "XXXIV.2b: SWM SONG, every kind of row and only what it can do" {
     // an END: no END again, and track 1 and 3 still play this row
     b.st.seq_track = 1;
     b.st.seq_pos = 1;
-    try b.expect("SW02 - ROW 01", &([_][]const u8{ "OPEN WHOLE ROW", "PLAY FROM HERE", "INSERT PHRASE 01", "REPEAT WHOLE ROW", "INSERT UNUSED PHRASE" } ++ KINDS ++ [_][]const u8{ "JUMP", "SUBTUNE JUMP" }));
+    try b.expect("SW02 - ROW 01", &([_][]const u8{ "OPEN WHOLE ROW", "PLAY FROM HERE", "DUPLICATE ROW AS NEW", "INSERT PHRASE 01", "REPEAT WHOLE ROW", "INSERT UNUSED PHRASE" } ++ KINDS ++ [_][]const u8{ "JUMP", "SUBTUNE JUMP" }));
     // ... BELOW it the row verbs mean this row and the track's keys its end
     b.st.seq_pos = 5;
-    try b.expect("SW02 - ROW 05, ENDED AT 01", &([_][]const u8{ "OPEN WHOLE ROW", "PLAY FROM HERE", "REPEAT WHOLE ROW", "INSERT UNUSED PHRASE" } ++ KINDS ++ [_][]const u8{ "JUMP", "SUBTUNE JUMP" }));
+    try b.expect("SW02 - ROW 05, ENDED AT 01", &([_][]const u8{ "OPEN WHOLE ROW", "PLAY FROM HERE", "DUPLICATE ROW AS NEW", "REPEAT WHOLE ROW", "INSERT UNUSED PHRASE" } ++ KINDS ++ [_][]const u8{ "JUMP", "SUBTUNE JUMP" }));
     try t.expectEqual(@as(usize, 5), b.st.seq_pos); // the cursor did not move
     // a subtune jump to where you are leads nowhere
     b.st.seq_track = 2;
@@ -647,7 +668,7 @@ test "XXXIV.2b: SWM SONG, every kind of row and only what it can do" {
     b.plays = false;
     b.st.seq_track = 0;
     b.st.seq_pos = 0;
-    try b.expect("SW01 - ROW 00", &([_][]const u8{ "OPEN PHRASE", "OPEN WHOLE ROW", "REPEAT", "REPEAT WHOLE ROW", "INSERT UNUSED PHRASE", "DELETE" } ++ KINDS));
+    try b.expect("SW01 - ROW 00", &([_][]const u8{ "OPEN PHRASE", "OPEN WHOLE ROW", "DUPLICATE ROW AS NEW", "DUPLICATE PHRASE AS NEW", "REPEAT", "REPEAT WHOLE ROW", "INSERT UNUSED PHRASE", "DELETE" } ++ KINDS));
 }
 
 test "XXXIV.2b: SWM SONG at its limits - a lone end, a full list, every phrase placed" {
@@ -660,7 +681,7 @@ test "XXXIV.2b: SWM SONG at its limits - a lone end, a full list, every phrase p
 
     // an orderlist cannot BEGIN with a jump, and its only entry stays
     try t.expect(sm.setSeq(0, &.{0xFE}));
-    try b.expect("SW01 - ROW 00", &([_][]const u8{ "OPEN WHOLE ROW", "INSERT PHRASE 01", "REPEAT WHOLE ROW", "INSERT UNUSED PHRASE" } ++ KINDS));
+    try b.expect("SW01 - ROW 00", &([_][]const u8{ "OPEN WHOLE ROW", "DUPLICATE ROW AS NEW", "INSERT PHRASE 01", "REPEAT WHOLE ROW", "INSERT UNUSED PHRASE" } ++ KINDS));
 
     // 126 bytes: nothing goes in any more, on this track or as a row
     var long: [swmod.SEQ_MAX]u8 = @splat(1);
@@ -685,7 +706,7 @@ test "XXXIV.2b: SWM SONG at its limits - a lone end, a full list, every phrase p
     defer two.deinit();
     b.st.swm = two;
     b.st.seq_track = 4;
-    try b.expect("2:2 - ROW 00", &([_][]const u8{ "OPEN PHRASE", "OPEN WHOLE ROW", "REPEAT", "REPEAT WHOLE ROW", "INSERT UNUSED PHRASE", "DELETE" } ++ KINDS));
+    try b.expect("2:2 - ROW 00", &([_][]const u8{ "OPEN PHRASE", "OPEN WHOLE ROW", "DUPLICATE ROW AS NEW", "DUPLICATE PHRASE AS NEW", "REPEAT", "REPEAT WHOLE ROW", "INSERT UNUSED PHRASE", "DELETE" } ++ KINDS));
 }
 
 test "XXXIV.2b: SWM SONG, the SUBTUNE line and the TEMPO pane, not the cell behind them" {

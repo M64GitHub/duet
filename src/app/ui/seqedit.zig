@@ -538,10 +538,12 @@ pub fn hint(seq: []const u8, pos: usize, ctx: Ctx, w: usize, buf: []u8) []const 
     return switch (step.entry) {
         // the keys that edit it; the line above says what opens it and
         // names `^P`, which lists all of them (XXXIV.2b)
-        .pattern => if (wide)
-            "0-F phrase  t v s seq-FX  '+' separator  n repeat  ALT+INS repeat ROW  N unused  DEL delete"
+        .pattern => if (w >= 132)
+            "0-F phrase  t v s seq-FX  '+' separator  n repeat, ALT+INS repeat ROW  ^D ROW as new, ALT+D phrase as new  N unused  DEL delete"
+        else if (wide)
+            "0-F phrase  t v s seq-FX  n repeat, ALT+INS repeat ROW  ^D ROW as new, ALT+D phrase  N unused"
         else
-            "0-F phrase  t v s FX  '+' line  n repeat  ALT+INS repeat ROW  N  DEL",
+            "0-F phrase  t v s FX  n repeat, ALT+INS ROW  ^D ROW as new, ALT+D phrase",
         .transpose => if (wide)
             "TRANSPOSE: digits set the amount, 't' flips the sign, Shift+arrows count through zero"
         else
@@ -861,10 +863,12 @@ test "hint: one line per kind, and the ragged-end signpost names the row" {
     try t.expect(std.mem.startsWith(u8, hint(&SEQ, 6, CTX, 80, &buf), "JUMP"));
     const past = hint(&SEQ, 20, CTX, 80, &buf);
     try t.expect(std.mem.indexOf(u8, past, "006") != null);
-    // the pattern line fits its window beside the frame, at both widths
-    for ([_]usize{ 80, 100 }) |w| {
+    // the pattern line fits its window beside the frame, at every width, and
+    // names the keys that make more of the row and of the phrase
+    for ([_]usize{ 80, 99, 100, 131, 132, 150 }) |w| {
         const h = hint(&SEQ, 0, CTX, w, &buf);
         try t.expect(h.len <= w - 4);
-        try t.expect(std.mem.indexOf(u8, h, "ALT+INS repeat ROW") != null);
+        for ([_][]const u8{ "n repeat, ALT+INS ", "^D ROW as new, ALT+D phrase" }) |k|
+            try t.expect(std.mem.indexOf(u8, h, k) != null);
     }
 }

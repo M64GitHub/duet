@@ -119,6 +119,8 @@ pub const Press = union(enum) {
     ctrl: u8,
     /// ALT+INS, SWM SONG's whole row
     row_again,
+    /// ALT+D there, one voice as new
+    dup_voice,
     /// the keymap's own two: `play_resume` and `chan_mute`
     play_here,
     mute,
@@ -142,6 +144,7 @@ pub const Press = union(enum) {
             .char => |c| &[1]u8{c},
             .ctrl => |c| &[2]u8{ '^', std.ascii.toUpper(c) },
             .row_again => "ALT+INS",
+            .dup_voice => "ALT+D",
             .play_here, .mute => "",
         };
     }
@@ -347,6 +350,8 @@ pub const PLACE_ROWS = [_]Entry{
     row(set(&.{ .sw_jump, .sw_end_jump }), .enter, "FOLLOW JUMP", "go to the row or subtune it names"),
     row(SW_ROW, .shift_enter, "OPEN WHOLE ROW", "every track's phrase of this row, on the grid"),
     row(SW_ROW, .play_here, "PLAY FROM HERE", "start all tracks at this row"),
+    row(SW_ROW, .{ .ctrl = 'd' }, "DUPLICATE ROW AS NEW", "this row below, every phrase as a copy to change"),
+    row(set(&.{.sw_phrase}), .dup_voice, "DUPLICATE PHRASE AS NEW", "a copy to change under it, on this track alone"),
     row(SW_BODY, .{ .char = 'n' }, "REPEAT", "this entry once more, under it"),
     row(SW_LAST, .{ .char = 'n' }, "INSERT PHRASE 01", "above the track's last row"),
     row(SW_ROW, .row_again, "REPEAT WHOLE ROW", "every track's entry of this row once more, under it"),
@@ -726,6 +731,7 @@ test "XXXIV.2b: every row of a page prints the key it presses, and its sentence 
             .mute => try t.expectEqualStrings("^M ALT+F9", lab),
             .ctrl => try t.expectEqualStrings("^D", lab),
             .row_again => try t.expectEqualStrings("ALT+INS", lab),
+            .dup_voice => try t.expectEqualStrings("ALT+D", lab),
             else => try t.expect(lab.len >= 3),
         }
     }

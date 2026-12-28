@@ -5,7 +5,8 @@
 //! record it in that track's own `.swm_seq`. `planRow` + `repeatRow` write
 //! a whole ROW, a list per track, and record it as ONE step in the
 //! subtune's `.swm_rows`: a step that stood in one of the tracks' own
-//! histories could only be taken back from there.
+//! histories could only be taken back from there. DUPLICATE AS NEW
+//! (`seqdup.zig`) is one of each, with its phrases linked to it (`take`).
 //!
 //! THE RULE THAT KEEPS THE TWO APART (`pick`): **a step is taken only if
 //! every list it writes is exactly what that step left behind.** Asked
@@ -183,7 +184,7 @@ pub fn planRow(sm: *const Mod, sub: usize, row: usize, out: *Row) void {
 }
 
 /// The entry this track plays on that row; null = it has ended by then.
-fn rowEntry(seq: []const u8, row: usize) ?swmod.SeqStep {
+pub fn rowEntry(seq: []const u8, row: usize) ?swmod.SeqStep {
     var it = swmod.SeqIter{ .seq = seq };
     var n: usize = 0;
     while (it.next()) |s| : (n += 1) {
@@ -198,22 +199,29 @@ fn rowEntry(seq: []const u8, row: usize) ?swmod.SeqStep {
 /// All of it or none of it, as one step.
 pub fn repeatRow(sm: *Mod, store: *Store, sub: usize, p: *const Row, run: u64) bool {
     if (!p.lands()) return false;
-    var was: [PACK_MAX]u8 = undefined;
-    var now: [PACK_MAX]u8 = undefined;
+    store.closeRun(); // every press its own step
+    landRow(sm, store, sub, p, run);
+    store.closeRun();
+    return true;
+}
+
+/// Every list of a row that lands (`p.lands()`), and the record of it.
+pub fn landRow(sm: *Mod, store: *Store, sub: usize, p: *const Row, run: u64) void {
+    var was: [undo.SeqLists.MAX]u8 = undefined;
+    var now: [undo.SeqLists.MAX]u8 = undefined;
     var nw: usize = 0;
     var nn: usize = 0;
     // `seqReplace` grew each of these lists inside SEQ_MAX, so `setSeq`
     // takes every one: there is no half of a row
     for (0..swmod.MAX_TRACKS) |t| {
         if (p.trks & bit(t) == 0) continue;
-        pack(&was, &nw, t, listOf(sm, sub, t).?);
+        undo.SeqLists.pack(&was, &nw, t, listOf(sm, sub, t).?);
         const list = p.bufs[t][0..p.lens[t]];
-        pack(&now, &nn, t, list);
+        undo.SeqLists.pack(&now, &nn, t, list);
         const ok = sm.setSeq(sub * sm.tracks() + t, list);
         std.debug.assert(ok);
     }
     branch(store, sub, p.trks, true);
-    store.closeRun(); // every press its own step
     store.push(
         rowScope(sub),
         .{ .seq_row = .{ .row = @intCast(@min(p.row, 0xFF)), .trks = p.trks } },
@@ -221,36 +229,15 @@ pub fn repeatRow(sm: *Mod, store: *Store, sub: usize, p: *const Row, run: u64) b
         .{ .blob = now[0..nn] },
         run,
     );
-    store.closeRun();
-    return true;
 }
-
-// One side of a row step: track, length, bytes, for every list it wrote.
-const PACK_MAX = swmod.MAX_TRACKS * (3 + CAP);
-
-fn pack(out: *[PACK_MAX]u8, n: *usize, trk: usize, seq: []const u8) void {
-    out[n.*] = @intCast(trk);
-    std.mem.writeInt(u16, out[n.* + 1 ..][0..2], @intCast(seq.len), .little);
-    @memcpy(out[n.* + 3 ..][0..seq.len], seq);
-    n.* += 3 + seq.len;
-}
-
-const Lists = struct {
-    bytes: []const u8,
-
-    fn next(self: *Lists) ?struct { trk: usize, seq: []const u8 } {
-        if (self.bytes.len < 3) return null;
-        const len = std.mem.readInt(u16, self.bytes[1..3], .little);
-        if (self.bytes.len < 3 + @as(usize, len)) return null;
-        defer self.bytes = self.bytes[3 + @as(usize, len) ..];
-        return .{ .trk = self.bytes[0], .seq = self.bytes[3..][0..len] };
-    }
-};
 
 /// The undo road: one side of a row step, back into every list it wrote.
-pub fn putRow(sm: *Mod, sub: usize, blob: []const u8) void {
-    var it = Lists{ .bytes = blob };
-    while (it.next()) |l| _ = sm.setSeq(sub * sm.tracks() + l.trk, l.seq);
+/// False = one of them could not be written.
+pub fn putRow(sm: *Mod, sub: usize, blob: []const u8) bool {
+    var ok = true;
+    var it = undo.SeqLists{ .bytes = blob };
+    while (it.next()) |l| ok = sm.setSeq(sub * sm.tracks() + l.trk, l.seq) and ok;
+    return ok;
 }
 
 // ------------------------------------------------------ the two histories
@@ -258,8 +245,9 @@ pub fn putRow(sm: *Mod, sub: usize, blob: []const u8) void {
 pub const Pick = union(enum) {
     /// Take the next step of this history.
     step: undo.Scope,
-    /// A row is next, but this track has to go first.
-    first: struct { trk: usize, row: u8 },
+    /// A row is next, but this track has to go first. `by` = what made the
+    /// row: repeated, or duplicated as new.
+    first: struct { trk: usize, row: u8, by: undo.By },
     /// What the next step stood on has left a full history.
     gone,
     none,
@@ -269,7 +257,7 @@ const Fit = union(enum) {
     none,
     fits: u32, // its group: when it was made
     /// something else goes first: a track's own edit under a row ...
-    trk: struct { trk: usize, row: u8 },
+    trk: struct { trk: usize, row: u8, by: undo.By },
     /// ... or a row under a track's own edit
     row,
     gone,
@@ -288,8 +276,42 @@ pub fn pick(store: *const Store, sm: *const Mod, sub: usize, trk: usize, dir: un
     }
     if (r == .fits) return .{ .step = rowScope(sub) };
     if (o == .fits) return .{ .step = ownScope(sub, trk) };
-    if (r == .trk) return .{ .first = .{ .trk = r.trk.trk, .row = r.trk.row } };
+    if (r == .trk) return .{ .first = .{ .trk = r.trk.trk, .row = r.trk.row, .by = r.trk.by } };
     return if (r == .none and o == .none) .none else .gone;
+}
+
+/// THE STEP `^Z` (or `^Y`) TAKES ON ANY THING, with the rule above for the
+/// lists in it. DUPLICATE AS NEW is one step for its phrases and the lists that
+/// play them, so it can be asked from inside a copy, and the store counts one
+/// line a thing: it does not know that two of them write the same list. Where
+/// the rule says no, only the part under the cursor goes, and it says why.
+pub fn take(store: *Store, sm: ?*const Mod, scope: undo.Scope, dir: undo.Dir) ?undo.Take {
+    var what = store.next(scope, dir) orelse return null;
+    if (what.whole and what.things > 1) if (sm) |m| if (listHeld(store, m, scope, what.group, dir)) |h| {
+        what = .{ .group = what.group, .whole = false, .hold = h };
+    };
+    return store.takeAs(scope, dir, what);
+}
+
+/// What keeps the lists of this step where they are; null = nothing. The lists
+/// of the line that was asked have been through `pick`.
+fn listHeld(store: *const Store, sm: *const Mod, asked: undo.Scope, group: u32, dir: undo.Dir) ?undo.Hold {
+    for (store.stacks.items) |st| {
+        if (std.meta.eql(st.scope, asked)) continue;
+        if ((next(store.view(st.scope), dir) orelse continue).group != group) continue;
+        const sub, const fit = switch (st.scope) {
+            .swm_rows => |sub| .{ @as(usize, sub), rowFit(store, sm, sub, dir) },
+            .swm_seq => |q| .{ @as(usize, q.sub), ownFit(store, sm, q.sub, q.trk, dir) },
+            else => continue,
+        };
+        return switch (fit) {
+            .fits => continue,
+            .trk => |x| .{ .scope = ownScope(sub, x.trk), .why = .covered },
+            .row => .{ .scope = rowScope(sub), .why = .covered },
+            .gone, .none => .{ .scope = st.scope, .why = .changed },
+        };
+    }
+    return null;
 }
 
 /// The history `^U` shows: the one `^Z` would use, else the one `^Y` would.
@@ -330,10 +352,10 @@ fn stands(sm: *const Mod, sub: usize, trk: usize, bytes: []const u8) bool {
 fn rowFit(store: *const Store, sm: *const Mod, sub: usize, dir: undo.Dir) Fit {
     const r = next(store.view(rowScope(sub)), dir) orelse return .none;
     var gone = false;
-    var it = Lists{ .bytes = blobOf(r, dir) };
+    var it = undo.SeqLists{ .bytes = blobOf(r, dir) };
     while (it.next()) |l| {
         if (next(store.view(ownScope(sub, l.trk)), dir)) |e| if (goesFirst(e, r, dir))
-            return .{ .trk = .{ .trk = l.trk, .row = r.addr.seq_row.row } };
+            return .{ .trk = .{ .trk = l.trk, .row = r.addr.seq_row.row, .by = r.by } };
         if (!stands(sm, sub, l.trk, l.seq)) gone = true;
     }
     return if (gone) .gone else .{ .fits = r.group };
@@ -421,7 +443,7 @@ const Bench = struct {
         const recs = self.store.step(p.step, dir).?;
         const v = if (dir == .undo) recs[0].before else recs[0].after;
         switch (p.step) {
-            .swm_rows => |sub| putRow(self.sm, sub, v.blob),
+            .swm_rows => |sub| std.debug.assert(putRow(self.sm, sub, v.blob)),
             .swm_seq => |s| _ = self.sm.setSeq(s.trk, v.blob),
             else => unreachable,
         }

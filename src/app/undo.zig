@@ -143,9 +143,9 @@ pub const Addr = union(enum) {
     /// ≤ 126 bytes the list is smaller than the IT one. `describe`
     /// diffs the two blobs back into a readable line.
     seq_all,
-    /// A whole orderlist ROW repeated (`.swm_rows` scope): the row, and a bit
-    /// for every track it wrote. The values are `seqland`'s pack of those
-    /// lists, each one whole.
+    /// A whole orderlist ROW, repeated or duplicated as new (`.swm_rows`
+    /// scope): the row, and a bit for every track it wrote. The values are
+    /// those lists, each one whole (`SeqLists`).
     seq_row: struct { row: u8, trks: u16 },
     chan_field: struct { chan: u8, field: u8 }, // @intFromEnum(ordedit.ChanField)
     proj_field: u8,
@@ -288,6 +288,11 @@ pub const Addr = union(enum) {
     /// is the new position, an `orders_all` in the order list's line. The song
     /// may be playing (`stepland.needsGate`).
     pat_dup: u16,
+    /// ... and on SWM SONG (XXXV.6, `.swm_pattern` scope): an empty phrase
+    /// became the copy of this one, 0-based. `after` is `swm_pat_len`'s blob;
+    /// `before` that too, or, where nobody had typed in it yet, a `.word`: the
+    /// length such a phrase has. The other half are the lists that play it.
+    sw_pat_dup: u16,
     /// One SWM phrase the verb emptied; the u16 is its 0-based index.
     /// The value is `swm_pat_len`'s blob (4 bytes a row), and the
     /// apply is the same LIVE `setPatternRows`.
@@ -466,6 +471,30 @@ pub const RackDel = struct {
     }
 };
 
+/// SEVERAL ORDER LISTS IN ONE VALUE — a side of a `seq_row`: track, length,
+/// bytes, one list after the other.
+pub const SeqLists = struct {
+    bytes: []const u8,
+
+    /// What every list of a subtune needs.
+    pub const MAX = swmod.MAX_TRACKS * (3 + swmod.SEQ_CAP);
+
+    pub fn pack(out: *[MAX]u8, n: *usize, trk: usize, seq: []const u8) void {
+        out[n.*] = @intCast(trk);
+        std.mem.writeInt(u16, out[n.* + 1 ..][0..2], @intCast(seq.len), .little);
+        @memcpy(out[n.* + 3 ..][0..seq.len], seq);
+        n.* += 3 + seq.len;
+    }
+
+    pub fn next(self: *SeqLists) ?struct { trk: usize, seq: []const u8 } {
+        if (self.bytes.len < 3) return null;
+        const len = std.mem.readInt(u16, self.bytes[1..3], .little);
+        if (self.bytes.len < 3 + @as(usize, len)) return null;
+        defer self.bytes = self.bytes[3 + @as(usize, len) ..];
+        return .{ .trk = self.bytes[0], .seq = self.bytes[3..][0..len] };
+    }
+};
+
 /// The line a slot's steps stand in.
 pub fn slotScope(kind: RackKind, at: usize) Scope {
     const i: u16 = @intCast(at);
@@ -533,7 +562,7 @@ pub const By = enum {
     rack, // the instrument lists: clear, load, paste, import, duplicate
     move, // ... and MOVE TO, whose parts all go by that name
     block, // a block verb on the SWM grid
-    dup, // DUPLICATE AS NEW, on an order list
+    dup, // DUPLICATE AS NEW, on an order list or on SWM SONG
     clear_all, // the save report's button
 };
 
@@ -986,7 +1015,13 @@ pub const Store = struct {
     /// TAKE IT: move the cursor of every line that `next` names. The caller
     /// writes what comes back and nothing else.
     pub fn take(self: *Store, scope: Scope, dir: Dir) ?Take {
-        const what = self.next(scope, dir) orelse return null;
+        return self.takeAs(scope, dir, self.next(scope, dir) orelse return null);
+    }
+
+    /// ... as the caller judged it, who knows more about the lines than the
+    /// store does (`seqland.take`). `what` is `next`'s, whole or cut to the part
+    /// in this line.
+    pub fn takeAs(self: *Store, scope: Scope, dir: Dir, what: Next) Take {
         self.closeRun();
         const own = self.find(scope).?;
         for (self.stacks.items) |st| {
@@ -1569,7 +1604,7 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
         .tempo_pair => |s| std.fmt.bufPrint(buf, "SUBT {d}", .{s + 1}) catch "SUBTUNE",
         // VIII.5: the scope is the whole table, so the addr says WHICH
         .pat_clear => |p| std.fmt.bufPrint(buf, "PAT {X:0>2}", .{p}) catch "PATTERN",
-        .pat_dup => "DUPLICATE",
+        .pat_dup, .sw_pat_dup => "DUPLICATE",
         .sw_pat_clear => |p| std.fmt.bufPrint(buf, "PHRASE {X:0>2}", .{p + 1}) catch "PHRASE",
         .pat_block => |b| std.fmt.bufPrint(buf, "PAT {X:0>2}", .{b.pat}) catch "PATTERN",
         .sw_block => |b| std.fmt.bufPrint(buf, "PHRASE {X:0>2}", .{b.pat + 1}) catch "PHRASE",
@@ -1632,11 +1667,15 @@ pub fn describeIn(scope: ?Scope, rec: Record, buf: []u8) []const u8 {
     };
     // ... and what an order list got from DUPLICATE AS NEW: its new number, the
     // first byte that is another one, because no position had it before
-    if (rec.by == .dup and rec.addr == .orders_all) {
-        const was = valText(rec.before);
-        for (valText(rec.after), 0..) |n, i| if (i >= was.len or was[i] != n)
-            return std.fmt.bufPrint(buf, "DUPLICATE  ORDER {d:0>3} plays {X:0>2}", .{ i, n }) catch "DUPLICATE";
-    }
+    if (rec.by == .dup) switch (rec.addr) {
+        .orders_all => {
+            const was = valText(rec.before);
+            for (valText(rec.after), 0..) |n, i| if (i >= was.len or was[i] != n)
+                return std.fmt.bufPrint(buf, "DUPLICATE  ORDER {d:0>3} plays {X:0>2}", .{ i, n }) catch "DUPLICATE";
+        },
+        .seq_all, .seq_row => return describeSeqDup(rec, buf),
+        else => {},
+    };
     var a: [14]u8 = undefined;
     var b: [14]u8 = undefined;
     return switch (rec.addr) {
@@ -1884,6 +1923,7 @@ pub fn describeIn(scope: ?Scope, rec: Record, buf: []u8) []const u8 {
             where, valText(rec.before).len / 4, valText(rec.after).len / 4,
         }) catch where,
         .pat_dup => |from| std.fmt.bufPrint(buf, "{s} of PATTERN {X:0>2}", .{ where, from }) catch where,
+        .sw_pat_dup => |from| std.fmt.bufPrint(buf, "{s} of PHRASE {X:0>2}", .{ where, from + 1 }) catch where,
         // ... and CLEARED says so: a length pair here would read as a
         // resize, which is the one thing this record is not
         .pat_clear => std.fmt.bufPrint(buf, "{s}  CLEARED ({X} rows)", .{
@@ -2060,6 +2100,38 @@ fn describeSeqDiff(before: []const u8, after: []const u8, buf: []u8) ?[]const u8
         }
         return null; // further apart than one gesture: the plain label
     }
+}
+
+/// DUPLICATE AS NEW on SWM SONG: the row it made and what plays there. A
+/// copy's number is one its list did not have before.
+fn describeSeqDup(rec: Record, buf: []u8) []const u8 {
+    const lists = rec.addr == .seq_row;
+    var was = SeqLists{ .bytes = valText(rec.before) };
+    var now = SeqLists{ .bytes = valText(rec.after) };
+    var w = std.Io.Writer.fixed(buf);
+    var said: u128 = 0;
+    while (true) {
+        const b = if (lists) (was.next() orelse break).seq else was.bytes;
+        const a = if (lists) (now.next() orelse break).seq else now.bytes;
+        var had: u128 = 0;
+        var it = swmod.SeqIter{ .seq = b };
+        while (it.next()) |s| if (s.entry == .pattern) {
+            had |= @as(u128, 1) << @intCast(s.entry.pattern & 0x7F);
+        };
+        it = .{ .seq = a };
+        var at: usize = 0;
+        while (it.next()) |s| : (at += 1) {
+            if (s.entry != .pattern) continue;
+            const bit = @as(u128, 1) << @intCast(s.entry.pattern & 0x7F);
+            if (had & bit != 0) continue;
+            if (said == 0) w.print("DUPLICATE  ROW {X:0>2} plays", .{at}) catch {};
+            if (said & bit == 0) w.print(" {X:0>2}", .{s.entry.pattern}) catch {};
+            said |= bit;
+            break;
+        }
+        if (!lists) break;
+    }
+    return if (said == 0) "DUPLICATE" else w.buffered();
 }
 
 /// An order-list entry as the song screen prints it: a pattern number,
@@ -3492,6 +3564,26 @@ test "XXXIV.5d: DUPLICATE AS NEW by its name, in both lines and in the history" 
         try t.expectEqualStrings("DUPLICATE", verbOf(&r).?);
         try t.expectEqualStrings(say[2], describeIn(.orders, r, &buf));
     }
+    // ... and on SWM SONG: one track's list, or all that a row wrote. Tracks
+    // that share a phrase share its copy, and a seq-FX is no copy
+    const sw = Record{ .addr = .{ .sw_pat_dup = 0x11 }, .before = .{ .word = 64 }, .after = .{ .blob = &.{ 1, 2, 3, 4 } }, .by = .dup };
+    try t.expectEqualStrings("DUPLICATE", verbOf(&sw).?);
+    try t.expectEqualStrings("DUPLICATE of PHRASE 12", describeIn(.{ .swm_pattern = 0x2C }, sw, &buf));
+    const one = Record{ .addr = .seq_all, .before = .{ .blob = &.{ 2, 0x12, 0x22, 0xFF, 2 } }, .after = .{ .blob = &.{ 2, 0x12, 0x2D, 0x22, 0xFF, 3 } }, .by = .dup };
+    try t.expectEqualStrings("DUPLICATE  ROW 02 plays 2D", describeIn(.{ .swm_seq = .{ .sub = 0, .trk = 1 } }, one, &buf));
+    var sides: [2][SeqLists.MAX]u8 = undefined;
+    var n: [2]usize = .{ 0, 0 };
+    for ([_][2][]const u8{
+        .{ &.{ 0x11, 0xFE }, &.{ 0x11, 0x2D, 0xFE } },
+        .{ &.{ 0x92, 0x11, 0xFE }, &.{ 0x92, 0x92, 0x11, 0xFE } },
+        .{ &.{ 0x11, 0xFE }, &.{ 0x11, 0x2D, 0xFE } },
+        .{ &.{ 0x23, 0xFE }, &.{ 0x23, 0x2E, 0xFE } },
+    }, 0..) |l, trk| for (l, 0..) |x, i| SeqLists.pack(&sides[i], &n[i], trk, x);
+    const all = Record{ .addr = .{ .seq_row = .{ .row = 0, .trks = 0b1111 } }, .before = .{ .blob = sides[0][0..n[0]] }, .after = .{ .blob = sides[1][0..n[1]] }, .by = .dup };
+    try t.expectEqualStrings("DUPLICATE  ROW 01 plays 2D 2E", describeIn(.{ .swm_rows = 0 }, all, &buf));
+    var again = all;
+    again.by = .hand;
+    try t.expectEqualStrings("ROW 00  repeated on 4 tracks", describeIn(.{ .swm_rows = 0 }, again, &buf));
     // no list hands it out: a pattern or a slot without steps does not take
     // back a copy made on the order list
     for ([_]List{ .rack, .patterns, .clear_all }) |l| try t.expect(!l.made(.dup));

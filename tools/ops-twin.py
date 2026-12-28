@@ -30,7 +30,7 @@ Duet, Fail = ct.Duet, ct.Fail
 
 pd.KEYS["asbksp"] = pd.E + "[127;4u"
 KEY = {"ENTER": "enter", "SHIFT+ENTER": "senter", "INS": "ins", "DEL": "del",
-       "ALT+INS": "ains", "^M ALT+F9": "af9", "^D": "^d"}
+       "ALT+INS": "ains", "ALT+D": "alt+d", "^M ALT+F9": "af9", "^D": "^d"}
 SWM, ZON = "gallery/swm/60minuteman.swm", "gallery/duet/co3-demo.zon"
 
 # place: (song, the keys that put the cursor there from a fresh start)

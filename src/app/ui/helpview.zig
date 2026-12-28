@@ -585,6 +585,8 @@ const SONG = [_]Section{
         fix("SH+ARROWS", "number -/+ 1, +/- 10"),
         fix("n INS", "repeat entry"),
         fix("ALT+INS", "repeat whole row"),
+        fix("^D", "duplicate row as new"),
+        fix("ALT+D", "duplicate phrase as new"),
         fix("N", "insert unused phrase"),
         fix("DEL BKSP", "delete entry"),
         fix("ENTER", "open phrase, follow jump"),
@@ -1564,7 +1566,9 @@ test "XXXIV.5c: no key of the built-in layout is typed into the table" {
         for (s.lines) |l| {
             try expectNoneTyped(&km, l.text, true);
             switch (l.key) {
-                .fixed => |k| try expectNoneTyped(&km, k, false),
+                // (SWM SONG takes ALT+D itself, before the layout is asked)
+                .fixed => |k| if (!std.mem.eql(u8, s.title, "SWM SONG") or !std.mem.eql(u8, k, "ALT+D"))
+                    try expectNoneTyped(&km, k, false),
                 .act_and => |k| try expectNoneTyped(&km, k[1], false),
                 else => {},
             }

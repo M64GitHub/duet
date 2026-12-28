@@ -1,6 +1,6 @@
 //! WHAT A STEP WRITES (XXXIV.2d3) — the document's half of undo, for every
 //! thing that has a line of steps: a phrase, an IT pattern, an instrument
-//! slot, the chord table.
+//! slot, the chord table, the order lists of both kinds.
 //!
 //! THE RULE the whole of it stands on: **all that is ever done to a thing is
 //! in ITS line, in order.** Then the last step always fits what is there, and
@@ -33,6 +33,7 @@ const sidrig = duet.sid.rig;
 const Song = duet.song.Song;
 const undo = @import("undo.zig");
 const swland = @import("swland.zig");
+const seqland = @import("seqland.zig");
 const savereport = @import("ui/savereport.zig");
 const songview = @import("ui/songview.zig");
 const smpedit = @import("ui/smpedit.zig");
@@ -298,7 +299,7 @@ pub const Slots = struct {
 /// Does this module write the scope's records?
 pub fn owns(scope: undo.Scope) bool {
     return switch (scope) {
-        .it_pattern, .swm_pattern, .swi, .sample, .it_instrument, .dust, .dusk, .synth, .swm_chords, .orders => true,
+        .it_pattern, .swm_pattern, .swi, .sample, .it_instrument, .dust, .dusk, .synth, .swm_chords, .orders, .swm_seq, .swm_rows => true,
         else => false,
     };
 }
@@ -453,6 +454,16 @@ pub fn put(s: *Song, scope: undo.Scope, rec: *const undo.Record, dir: undo.Dir) 
             if (rec.addr != .chords_all) return false;
             return swland.setChords(s, v.blob);
         },
+        // a whole list both ways, through the store the editor uses (`setSeq`:
+        // grow payload first, shrink length first), so the tune may play on
+        .swm_seq => |q| {
+            const sm = s.sw_module orelse return false;
+            return rec.addr == .seq_all and sm.setSeq(@as(usize, q.sub) * sm.tracks() + q.trk, v.blob);
+        },
+        .swm_rows => |sub| {
+            const sm = s.sw_module orelse return false;
+            return rec.addr == .seq_row and seqland.putRow(sm, sub, v.blob);
+        },
         else => return false,
     }
     return true;
@@ -498,6 +509,8 @@ fn putCells(s: *Song, p: usize, addr: undo.Addr, v: undo.Value) bool {
 
 fn putRows(s: *Song, p: usize, addr: undo.Addr, v: undo.Value) bool {
     const sm = s.sw_module orelse return false;
+    // a copy goes back to the phrase nobody had typed in
+    if (addr == .sw_pat_dup and v == .word) return sm.releasePattern(p, v.word);
     if (p >= sm.patterns.len or !sm.materializePattern(p)) return false;
     const pat = &sm.patterns[p];
     switch (addr) {
@@ -505,7 +518,7 @@ fn putRows(s: *Song, p: usize, addr: undo.Addr, v: undo.Value) bool {
             if (row >= pat.len()) return false;
             writeSwRow(pat, row, v.swrow);
         },
-        .swm_pat_len, .sw_pat_clear, .sw_block => {
+        .swm_pat_len, .sw_pat_clear, .sw_block, .sw_pat_dup => {
             var buf: [swmod.ROWS_CAP]swmod.Row = undefined;
             const rows = unpackSwRows(v.blob, &buf) orelse return false;
             // the transport may be playing this phrase: a block never

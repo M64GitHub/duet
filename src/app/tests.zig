@@ -10,6 +10,7 @@ test {
     _ = @import("stepland.zig"); // XXXIV.2d3 WHAT A STEP WRITES — one line per thing, a gesture over several is linked
     _ = @import("swland.zig"); // XXXIV.2 A SID INSTRUMENT LANDS — import, IMPORT ALL, ^D, LOAD: one group, one ^Z
     _ = @import("seqland.zig"); // XXXIV.2b AN ORDERLIST EDIT LANDS — one track's or a whole row, and which history ^Z takes
+    _ = @import("seqdup.zig"); // XXXV.6 DUPLICATE AS NEW ON SWM SONG — a row or one voice as new, one step for the lists and the phrases
     _ = @import("wavsheet.zig"); // XXXI THE WAV SHEET — addresses, names
     _ = @import("ui/keymap.zig");
     _ = @import("ui/vizmath.zig"); // visualizer FFT/ballistics/geometry

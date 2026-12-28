@@ -219,6 +219,52 @@ def duplicate_as_new(home):
 
 
 @case
+def row_as_new(home):
+    """XXXV.6: a row of SWM SONG once more, its phrases as copies: one step for
+    the lists and the phrases, from the page and from inside a copy."""
+    s = Song(home, SWM).keys("f11 home down ^d", r"ROW 02 is ROW 01 as new: 33 is a copy of 23, 34 of 26, 35 of 27")
+    one = s.save()
+    if one == s.first:
+        raise Fail("nothing new in the file")
+    s.d.keys("^u").see(r"001 DUPLICATE  ROW 02 plays 33 34 35", None)
+    s.keys("esc").z(r"undo ROW 01 duplicated on 3 tracks  \(0 more\)")
+    s.is_(s.first, "the row taken back")
+    s.y(r"redo ROW 01 duplicated on 3 tracks")
+    s.is_(one, "the row again")
+    # the cursor stands on the copy: ENTER is the phrase to change
+    s.keys("up down enter up z").z(r"undo SW PHRASE 33 R\w\w  \(1 more\)", r"undo SW PHRASE 33 \+ 3 others DUPLICATE  \(0 more\)")
+    s.is_(s.first, "a note, then the copy itself, from inside it")
+    s.y(r"redo SW PHRASE 33 \+ 3 others DUPLICATE", r"redo SW PHRASE 33 R\w\w")
+    # changed, it stays when the lists go, and says so
+    s.keys("f11").z(r"undo DUPLICATE in SWM ROWS only - SW PHRASE 33 was changed after it")
+    s.y(r"redo DUPLICATE in SWM ROWS only")
+    s.keys("enter").z(r"undo SW PHRASE 33 R\w\w", r"undo SW PHRASE 33 \+ 3 others DUPLICATE")
+    s.home()
+    return "there and back, and through a changed copy"
+
+
+@case
+def voice_as_new(home):
+    """... and one voice: a step of its own track, and a list that was changed
+    since is never overwritten from inside the copy."""
+    s = Song(home, SWM).keys("f11 home down right alt+d", r"SW02, ROW 02: 33 is a copy of 26")
+    s.keys("alt+d", r"SW02, ROW 03: 34 is a copy of 33")
+    two = s.save()
+    s.keys("left").z(r"nothing to undo in SWM SEQ 1:1")
+    s.is_(two, "^Z on another track")
+    s.keys("right").z(r"undo SWM SEQ 1:2 \+ 1 other DUPLICATE  \(1 more\)", r"undo SWM SEQ 1:2 \+ 1 other DUPLICATE  \(0 more\)")
+    s.is_(s.first, "both taken back")
+    s.keys("home down alt+d", r"33 is a copy of 26").keys("enter f11 n", r"33 again")
+    more = s.save()
+    s.keys("enter").z(r"undo DUPLICATE in SW PHRASE 33 only - SWM SEQ 1:2 was changed after it")
+    s.y(r"redo DUPLICATE in SW PHRASE 33 only")
+    s.is_(more, "the copy there and back under a changed list")
+    s.keys("f11").z(r"undo SWM SEQ 1:2 ", r"undo SWM SEQ 1:2 \+ 1 other DUPLICATE  \(0 more\)")
+    s.is_(s.first, "all of it undone")
+    return "track by track, and never over a newer list"
+
+
+@case
 def paste_leaves_no_mark(home):
     """XXXIV.5d: ^P marks a side to name it, and after a paste that mark is
     gone: DEL means one row. The user's own mark stays."""

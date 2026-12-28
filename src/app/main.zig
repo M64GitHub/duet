@@ -212,6 +212,7 @@ const clipitem = @import("clipitem.zig"); // ... and what an item holds, as byte
 const stepland = @import("stepland.zig"); // XXXIV.2d3 WHAT A STEP WRITES — and the verbs that make one
 const swland = @import("swland.zig"); // a SID instrument lands: import, IMPORT ALL, ^D, LOAD (XXXIV.2)
 const seqland = @import("seqland.zig"); // XXXIV.2b an orderlist edit lands, one track's or a whole row
+const seqdup = @import("seqdup.zig"); // XXXV.6 ... and a row or one voice of it as new
 const swiedit = @import("ui/swiedit.zig");
 const smpedit = @import("ui/smpedit.zig");
 const insedit = @import("ui/insedit.zig");
@@ -10484,6 +10485,12 @@ fn swmSongNav(sess: *Session, st: *hud.State, k: anytype) bool {
     if (k.type == .Enter and k.shift and (k.event == .Press or k.event == .Repeat))
         return seqShowRow(st, sm);
 
+    // DUPLICATE AS NEW: the row, as `^D` takes one on the order list, or ALT+D
+    // and this voice alone
+    if (pageops.dupKey(k)) |what| {
+        seqDuplicate(sess, st, if (what == .row) null else st.seq_track);
+        return true;
+    }
     // ALT WIDENS THE INSERT TO THE WHOLE ROW, as it does on the grid
     if (pageops.isRowAgain(k)) {
         seqRowAgain(sess, st);
@@ -10882,6 +10889,28 @@ fn seqRowAgain(sess: *Session, st: *hud.State) void {
         w.writeAll(if (out == 1) " has ended" else " have ended") catch {};
     }
     st.setStatus(w.buffered());
+}
+
+/// `^D` / `ALT+D` on the SWM matrix, DUPLICATE AS NEW (XXXV.6): the entry of
+/// every track or of `only` one once more under the cursor, its phrases as
+/// copies with numbers of their own (`seqdup`). The cursor goes with it, as it
+/// does on the order list; ENTER is then the copy.
+fn seqDuplicate(sess: *Session, st: *hud.State, only: ?usize) void {
+    const sm = sess.song.sw_module orelse return;
+    const sub = @min(st.sub_view, sm.subtuneCount() -| 1);
+    var d = seqdup.Dup{};
+    seqdup.plan(sm, sub, st.seq_pos, only, &d);
+    var buf: [120]u8 = undefined;
+    if (d.no != null) return st.setStatus(seqdup.refusal(sm, &d, &buf));
+    const had = sm.patternCount();
+    if (!seqdup.land(sess.song, &sess.undo, sub, &d, undoRun(st)))
+        return st.setStatusImportant("DUPLICATE AS NEW: out of memory - nothing was duplicated");
+    st.seq_pos += 1;
+    sess.swm_dirty = true;
+    st.dirty = true;
+    syncPattern(st); // a copy may be on the grid, by its number
+    const said = seqdup.receipt(sm, &d, had, &buf);
+    if (said.past) st.setStatusImportant(said.text) else st.setStatus(said.text);
 }
 
 /// **One orderlist ROW onto the columns** — one phrase per track,
@@ -15253,11 +15282,12 @@ fn applySwCellWrite(
     if (w.preview) |swn| previewSwEntry(sess, st, jam_hold, swn, hold);
 }
 
-/// Put one record of the SONG screens, the mixers and the tempo pane back —
+/// Put one record of the CHANNELS, the mixers and the tempo pane back —
 /// they are alone on their things, one line each. It writes through the SAME
 /// store helpers the editor uses, and it moves the cursor to the address it
 /// touched: an undo you cannot see is an undo you cannot trust. Patterns,
-/// slots and chords are `stepland.put`'s, and `undoFollow` is their cursor.
+/// slots, chords and the order lists are `stepland.put`'s, and `undoFollow` is
+/// their cursor.
 fn applyUndoRecord(
     sess: *Session,
     st: *hud.State,
@@ -15446,37 +15476,6 @@ fn applyUndoRecord(
                 st.song.field = f;
             }
         },
-        // AN SWM SEQUENCE — the whole list both ways, published through
-        // the same setSeq the editor uses (grow payload-first, shrink
-        // length-first), so an undo mid-playback is as safe as the edit
-        // it takes back. The cursor follows to the list it touched.
-        .swm_seq => |sq| {
-            const sm = sess.song.sw_module orelse return;
-            if (rec.addr != .seq_all) return;
-            const bytes = switch (v) {
-                .blob => |b| b,
-                else => return,
-            };
-            const idx = @as(usize, sq.sub) * sm.tracks() + sq.trk;
-            if (!sm.setSeq(idx, bytes)) return;
-            st.sub_view = sq.sub;
-            st.seq_track = sq.trk;
-            st.seq_pos = @min(st.seq_pos, swmod.seqLen(sm.sequences[idx]) -| 1);
-            sess.swm_dirty = true;
-        },
-        // A WHOLE ROW, every track's list in one record (XXXIV.2b). The
-        // cursor stays on its track: the step belongs to all of them.
-        .swm_rows => |sub| {
-            const sm = sess.song.sw_module orelse return;
-            if (rec.addr != .seq_row) return;
-            seqland.putRow(sm, sub, switch (v) {
-                .blob => |b| b,
-                else => return,
-            });
-            st.sub_view = sub;
-            st.seq_pos = @min(st.seq_pos, swmsongview.rowCount(sm, sub) -| 1);
-            sess.swm_dirty = true;
-        },
         // THE TEMPO TABLE (s80): the chords' shape one table over —
         // whole blobs for the programs, the 2-byte pair per subtune —
         // both LIVE through setTempoTable/setSubtuneTempo plus the
@@ -15532,7 +15531,7 @@ fn undoStep(
         return;
     };
     if (seqHeld(sess, st, dir, &buf)) |why| return st.setStatus(why);
-    const step = sess.undo.take(scope, dir) orelse {
+    const step = seqland.take(&sess.undo, sess.song.sw_module, scope, dir) orelse {
         var ebuf: [32]u8 = undefined;
         const here = undo.scopeName(scope, &nbuf);
         st.setStatus(if (sess.undo.elsewhere(scope, dir)) |e|
@@ -15553,10 +15552,12 @@ fn undoStep(
         return;
     }
     var abuf: [24]u8 = undefined;
-    if (addr == .seq_row) {
+    // the whole row, asked from the page it is on; from inside one of its
+    // copies the line below names the phrase
+    if (addr == .seq_row and step.what.whole) {
         const n = @popCount(addr.seq_row.trks);
-        st.setStatus(std.fmt.bufPrint(&buf, "{s} ROW {X:0>2} repeated on {d} track{s}  ({d} more)", .{
-            verb, addr.seq_row.row, n, @as([]const u8, if (n == 1) "" else "s"), undoLeft(sess, st, dir),
+        st.setStatus(std.fmt.bufPrint(&buf, "{s} ROW {X:0>2} {s} on {d} track{s}  ({d} more)", .{
+            verb, addr.seq_row.row, rowDone(own.by), n, @as([]const u8, if (n == 1) "" else "s"), undoLeft(sess, st, dir),
         }) catch verb);
         return;
     }
@@ -15582,6 +15583,11 @@ fn undoStep(
     }) catch verb);
 }
 
+/// What was done to a whole row of the matrix.
+fn rowDone(by: undo.By) []const u8 {
+    return if (by == .dup) "duplicated" else "repeated";
+}
+
 /// How many PRESSES are left here, not records: this thing's own, and with
 /// none of those the ones its list has. On the matrix a track's own steps and
 /// the rows', because `^Z` there takes from both.
@@ -15604,12 +15610,12 @@ fn seqHeld(sess: *const Session, st: *const hud.State, dir: undo.Dir, buf: []u8)
     return switch (seqland.pick(&sess.undo, sm, scope.swm_seq.sub, scope.swm_seq.trk, dir)) {
         .step, .none => null,
         .first => |f| (if (dir == .undo)
-            std.fmt.bufPrint(buf, "undo on {s} first - it was changed after ROW {X:0>2} was repeated", .{
-                swColLabel(sm, f.trk, &lb), f.row,
+            std.fmt.bufPrint(buf, "undo on {s} first - it was changed after ROW {X:0>2} was {s}", .{
+                swColLabel(sm, f.trk, &lb), f.row, rowDone(f.by),
             })
         else
-            std.fmt.bufPrint(buf, "redo on {s} first - it was changed before ROW {X:0>2} was repeated", .{
-                swColLabel(sm, f.trk, &lb), f.row,
+            std.fmt.bufPrint(buf, "redo on {s} first - it was changed before ROW {X:0>2} was {s}", .{
+                swColLabel(sm, f.trk, &lb), f.row, rowDone(f.by),
             })) catch "another track goes first",
         .gone => std.fmt.bufPrint(buf, "nothing more to {s} here - the older steps are out of reach", .{
             if (dir == .undo) "undo" else "redo",
@@ -15636,6 +15642,7 @@ fn applyUndoTake(sess: *Session, st: *hud.State, audio_ok: *bool, step: undo.Tak
         if (stepland.needsGate(x.rec)) gated = true;
         if (x.scope == .it_pattern or x.scope == .swm_pattern) rows = true;
         if (x.scope == .swm_pattern or (x.scope == .swi and x.scope.swi.bank == .swm)) sess.swm_dirty = true;
+        if (x.scope == .swm_seq or x.scope == .swm_rows) sess.swm_dirty = true;
         if (x.scope == .swm_chords and sess.song.sw_module != null) sess.swm_dirty = true;
     }
     var edit: Edit = undefined;
@@ -15644,6 +15651,7 @@ fn applyUndoTake(sess: *Session, st: *hud.State, audio_ok: *bool, step: undo.Tak
     if (gated) edit.end(st, stepland.movedBy(step)) else followFrames(sess, st, audio_ok);
     // the list may be shorter now, whatever page the hand is on
     if (sess.song.module) |m| st.song.order = @min(st.song.order, m.orders.len -| 1);
+    if (sess.song.sw_module) |sm| st.seq_pos = @min(st.seq_pos, swmsongview.rowCount(sm, @min(st.sub_view, sm.subtuneCount() -| 1)) -| 1);
     if (gated) syncRackMirrors(sess, st);
     if (rig) syncRigToState(st, sess);
     const at = if (ok) undoHand(sess, st, step) else step.scope;
@@ -15741,6 +15749,15 @@ fn undoFollow(sess: *Session, st: *hud.State, scope: undo.Scope, rec: *const und
             st.song.panel = .orders;
         },
         .orders_all => st.song.panel = .orders,
+        // the list it touched, and a row there still is; a whole row belongs to
+        // all its tracks, so there the cursor stays on its own
+        .seq_all => {
+            const q = scope.swm_seq;
+            st.sub_view = q.sub;
+            st.seq_track = q.trk;
+            if (seqland.listOf(sess.song.sw_module.?, q.sub, q.trk)) |seq| st.seq_pos = @min(st.seq_pos, swmod.seqLen(seq) -| 1);
+        },
+        .seq_row => st.sub_view = scope.swm_rows,
         .cell => |c| {
             st.cursor_row = @min(c.row, st.n_rows -| 1);
             st.cursor_chan = c.chan;
@@ -15906,7 +15923,7 @@ fn undoTravel(
             held = true;
             break;
         };
-        const step = sess.undo.take(scope, dir) orelse break;
+        const step = seqland.take(&sess.undo, sess.song.sw_module, scope, dir) orelse break;
         steps += 1;
         parts += @intFromBool(!step.what.whole);
         if (!applyUndoTake(sess, st, audio_ok, step)) return st.setStatusImportant("travel: out of memory - a part was not written");

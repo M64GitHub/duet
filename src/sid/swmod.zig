@@ -111,6 +111,17 @@ pub const Layout = struct {
             else => 1,
         };
     }
+
+    /// `maxptnamount`: how many phrases SID-Wizard itself has room for
+    /// (`SWM-spec.src:6`, `settings.cfg:101/129/158`). DUET plays all 127 a
+    /// list can name, so a tune past this one is only heard here.
+    pub fn maxPhrases(self: *const Layout) usize {
+        return switch (self.chips) {
+            1 => 100,
+            2, 3 => 105,
+            else => 102,
+        };
+    }
 };
 
 pub const LAYOUTS = [MAX_CHIPS]Layout{
@@ -162,6 +173,9 @@ pub const Pattern = struct {
     rows_data: []Row,
     /// Row-count byte from the file (the C64 editor's pattern length).
     rows: u8,
+    /// The rows it had before `releasePattern`: the audio thread may be
+    /// reading one of them still, so they stay for whoever types here next.
+    spare: ?[*]Row = null,
 
     pub fn rowAt(self: *const Pattern, i: usize) Row {
         return if (i < self.rows_data.len) self.rows_data[i] else .{};
@@ -389,7 +403,10 @@ pub fn allocPatternTable(a: std.mem.Allocator, n: usize, dpl: u8) ![]Pattern {
 /// the walk covers the whole capacity region.
 pub fn freePatternTable(a: std.mem.Allocator, patterns: []Pattern) void {
     const buf = patterns.ptr[0..@max(PATTERNS_CAP, patterns.len)];
-    for (buf) |p| freePatternRows(a, p.rows_data);
+    for (buf) |p| {
+        freePatternRows(a, p.rows_data);
+        if (p.spare) |r| a.free(r[0..ROWS_CAP]);
+    }
     a.free(buf);
 }
 
@@ -831,10 +848,29 @@ pub const SwModule = struct {
         // SAME LENGTH as the block it replaces, so the publish is a
         // pointer swap the audio thread cannot read into trouble.
         const dpl: usize = @min(@max(p.rows_data.len, 1), ROWS_CAP);
-        var tmp: [ROWS_CAP]Row = undefined;
-        @memset(tmp[0..dpl], .{});
-        p.rows_data = allocPatternRows(self.allocator, tmp[0..dpl]) catch return false;
+        if (p.spare) |r| {
+            @memset(r[0..dpl], .{});
+            p.rows_data = r[0..dpl];
+            p.spare = null;
+        } else p.rows_data = allocPatternRows(self.allocator, emptyRows(dpl)) catch return false;
         p.rows = @intCast(dpl);
+        return true;
+    }
+
+    /// ... and BACK: nobody has typed in this phrase, and it is `rows` long, as
+    /// it was then. The file does not count it any more. LIVE like the way in:
+    /// its own rows go blank at that length first, and then the shared silence
+    /// takes their place, a pointer swap at one length. false = out of range,
+    /// or a foreign oversize phrase, which stays as it is.
+    pub fn releasePattern(self: *SwModule, idx: usize, rows: usize) bool {
+        if (idx >= self.patterns.len or rows == 0 or rows > ROWS_CAP) return false;
+        const p = &self.patterns[idx];
+        if (p.live()) {
+            if (!self.setPatternRows(idx, emptyRows(rows))) return false;
+            p.spare = p.rows_data.ptr;
+        }
+        p.rows_data = emptyRows(rows);
+        p.rows = @intCast(rows);
         return true;
     }
 
