@@ -8,8 +8,8 @@
 #   duet-<version>-linux-x86_64.tar.gz
 #
 # In each: README.txt, five songs, the key layouts, and licences/ with what THIRD-PARTY.md § What goes with a release
-# asks for. It needs Zig 0.15.2 and python3; the Mac's part can only be made on a Mac. The two archives come out byte
-# for byte the same from the same commit in the same folder.
+# asks for. It needs Zig 0.15.2 and python3; the Mac's part can only be made on a Mac. The same commit gives the same
+# bytes, in every folder (duet-gui for Linux has the path of Zig's package cache in it, out of a header of SDL's).
 set -euo pipefail
 macos=13.0 glibc=2.29 # the oldest systems
 
