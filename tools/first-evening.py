@@ -699,7 +699,7 @@ def open_lights_the_first_hit(home):
 def open_one_line_a_song(home):
     hint = r"type \.it for the \.it files"
     s = songs(home)
-    want = ["agogo.swi", "clock-mix.zon", "clock-mix.it", "clockwork-lullaby.zon + .it", "ins.it", "kick.wav", "patches.zon + .it",
+    want = ["bass-drum.swi", "clock-mix.zon", "clock-mix.it", "clockwork-lullaby.zon + .it", "ins.it", "kick.wav", "patches.zon + .it",
             "rack.zon + .it", "torn.zon", "torn.it", "tune.swm"]
     if listed(s.d) != want:
         raise Fail(f"{listed(s.d)}")
