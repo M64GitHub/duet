@@ -61,7 +61,8 @@ of `duet/co-demo.zon`.
 
 DUET's demonstration songs, copied from `tests/corpus/` (and, for
 `test1`, from m64's own working folder). Part of this repository:
-**GPL-2.0-or-later**, © m64. A project (`.zon`) and its song file
+**GPL-2.0-or-later**, © m64. The samples in them are
+from m64's own collection, made by m64 or out of free sample packs. A project (`.zon`) and its song file
 (`.it`) are one song, so only the project is listed.
 
 | entry | what it shows |
