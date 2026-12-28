@@ -11,7 +11,10 @@
 //!   ╰ ↵ open  ⌫ up  1-8 fav  esc ──────────────╯
 //!
 //! - typing filters the listing FUZZY (subsequence + word-start bonus,
-//!   matched chars highlighted); Enter opens the selection
+//!   matched chars highlighted); Enter opens the selection. Every letter
+//!   typed or deleted puts the light on the first hit, wherever it was
+//! - OPEN SHOWS ONE LINE A SONG: an `.it` whose project stands beside it is
+//!   left out, and the project's row says `+ .it`. `.it` typed shows them all
 //! - plain arrows move (they auto-repeat), PgUp/PgDn page, Backspace
 //!   deletes — on an empty query it goes to the parent directory
 //! - 1-8 jump to the shared favorite dirs (query empty); Tab opens the
@@ -62,6 +65,11 @@ const Entry = struct {
     name: []u8, // gpa-owned
     is_dir: bool,
     size: u64, // files only
+    pair: Pair = .none,
+
+    /// OPEN's one line a song: a project, and the `.it` of the same name that
+    /// it plays.
+    const Pair = enum { none, project, it };
 };
 
 const QUERY_MAX = 40;
@@ -110,6 +118,8 @@ pub const FileDialog = struct {
 
     entries: std.ArrayList(Entry) = .{},
     matches: std.ArrayList(u32) = .{}, // indices into entries, ranked
+    /// How many files fit what is typed and are not on the list.
+    left_out: usize = 0,
     sel: usize = 0,
     scroll: usize = 0,
     scan_err: bool = false,
@@ -502,6 +512,7 @@ pub const FileDialog = struct {
         }
 
         std.mem.sort(Entry, self.entries.items, {}, entryLess);
+        if (self.ctx == .any and !self.save_mode) self.findPairs();
         self.refilter();
 
         if (sel_name) |want| {
@@ -512,6 +523,47 @@ pub const FileDialog = struct {
                 }
             }
         }
+    }
+
+    /// Mark each project whose `.it` stands beside it, and that `.it`. Only a
+    /// `.zon` that has one there is read: a folder of modules costs nothing.
+    fn findPairs(self: *FileDialog) void {
+        const all = self.entries.items;
+        for (all, 0..) |*z, i| {
+            if (z.is_dir or !std.ascii.endsWithIgnoreCase(z.name, ".zon")) continue;
+            const stem = z.name[0 .. z.name.len - "zon".len]; // with its dot
+            // behind it stand the files that begin as it does (`nameLess`)
+            for (all[i + 1 ..]) |*e| {
+                if (!std.ascii.startsWithIgnoreCase(e.name, stem)) break;
+                if (!std.ascii.eqlIgnoreCase(e.name[stem.len..], "it")) continue;
+                if (!self.plays(z.name, e.name)) continue;
+                z.pair = .project;
+                e.pair = .it;
+            }
+        }
+    }
+
+    /// Is `it` the song file that the project `zon` names, both in this folder?
+    /// A project that DUET cannot read names none.
+    fn plays(self: *const FileDialog, zon: []const u8, it: []const u8) bool {
+        var arena = std.heap.ArenaAllocator.init(self.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const path = std.fs.path.join(a, &.{ self.dir(), zon }) catch return false;
+        // (a link to a pipe is on the list, and reading one can wait for ever)
+        if ((std.fs.cwd().statFile(path) catch return false).kind != .file) return false;
+        const bytes = std.fs.cwd().readFileAlloc(a, path, 1 << 20) catch return false;
+        const p = duet.project.parse(a, bytes, null) catch return false;
+        const ref = p.it orelse return false;
+        if (std.mem.eql(u8, ref, it)) return true;
+        // `./a.it`, a whole path, a link: the disk knows
+        const there = if (std.fs.path.isAbsolute(ref)) ref else std.fs.path.join(a, &.{ self.dir(), ref }) catch return false;
+        return seenm.same(there, std.fs.path.join(a, &.{ self.dir(), it }) catch return false);
+    }
+
+    /// `.it` anywhere in what is typed: every file is on the list.
+    fn showsAll(self: *const FileDialog) bool {
+        return std.ascii.indexOfIgnoreCase(self.query(), ".it") != null;
     }
 
     fn entryLess(_: void, a: Entry, b: Entry) bool {
@@ -538,12 +590,19 @@ pub const FileDialog = struct {
     }
 
     /// Rebuild matches[] from the query: everything (query empty) or
-    /// fuzzy-ranked hits, best first; stable by list order on ties.
+    /// fuzzy-ranked hits, best first; stable by list order on ties. The light
+    /// is on the first: it stood on a row of another list.
     fn refilter(self: *FileDialog) void {
         self.in_list = false; // another list: nobody has moved in it yet
         self.matches.clearRetainingCapacity();
+        self.left_out = 0;
         const q = self.query();
+        const every = self.showsAll();
         for (self.entries.items, 0..) |e, i| {
+            if (e.pair == .it and !every) {
+                if (fuzzyScore(e.name, q, null) != null) self.left_out += 1;
+                continue;
+            }
             if (q.len == 0) {
                 self.matches.append(self.gpa, @intCast(i)) catch return;
                 continue;
@@ -556,7 +615,7 @@ pub const FileDialog = struct {
             const ctx_sort = SortCtx{ .dlg = self };
             std.mem.sort(u32, self.matches.items, ctx_sort, SortCtx.less);
         }
-        self.sel = @min(self.sel, self.matches.items.len -| 1);
+        self.sel = 0;
         self.scroll = 0;
     }
 
@@ -976,8 +1035,14 @@ pub const FileDialog = struct {
         if (!self.save_mode) {
             const oct_hint = " shift+up/dn = audition octave ";
             const oy = y0 + r.h;
-            if (oct_hint.len + 4 < r.w and oy + 1 < c.h)
-                c.putStr(x0 + r.w - oct_hint.len - 2, oy, oct_hint, theme.text_dim, theme.header_bg);
+            if (oy + 1 < c.h) {
+                var x = x0 + r.w - 2; // from the right, one beside the other
+                for ([_][]const u8{ oct_hint, if (self.left_out > 0) " type .it for the .it files " else "" }) |hint| {
+                    if (hint.len + 2 > x - x0) break;
+                    x -= hint.len;
+                    c.putStr(x, oy, hint, theme.text_dim, theme.header_bg);
+                }
+            }
         }
 
         // DIR row
@@ -1053,6 +1118,11 @@ pub const FileDialog = struct {
                 var sbuf: [8]u8 = undefined;
                 const hs = humanSize(e.size, &sbuf);
                 c.putStr(x0 + r.w - 2 - hs.len, y, hs, theme.text_dim, row_bg);
+                // ... and the file that is not on the list, where there is room
+                const more = " + .it";
+                if (e.pair == .project and !self.showsAll() and
+                    name_x + e.name.len + more.len + 1 <= x0 + r.w - 2 - hs.len)
+                    c.putStr(name_x + e.name.len, y, more, theme.text_dim, row_bg);
             }
         }
         widgets.scrollbar(c, x0 + r.w - 1, list_y, list_h, total, list_h, self.scroll);
@@ -1240,6 +1310,105 @@ test "XXXIV.5d: among files of one name the project stands first, with and witho
     // an order at all: nothing before itself, and no two before each other
     for (d.entries.items) |x| for (d.entries.items) |y|
         try std.testing.expect(!(FileDialog.entryLess({}, x, y) and FileDialog.entryLess({}, y, x)));
+}
+
+test "OPEN shows one line a song: an .it its project plays is left out, and `.it` typed shows it" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var rb: [std.fs.max_path_bytes]u8 = undefined;
+    const root = try tmp.dir.realpath(".", &rb);
+    var whole: [std.fs.max_path_bytes + 32]u8 = undefined;
+    for ([_][2][]const u8{
+        .{ "a.zon", ".{ .it = \"a.it\" }" },
+        .{ "a.mix.zon", ".{ .it = \"a.it\" }" }, // no name of its own: a.it is a's
+        .{ "b.ZON", ".{ .it = \"./b.it\", .swm = \"b.swm\" }" },
+        .{ "c.zon", ".{ .it = \"a.it\" }" }, // it names another file
+        .{ "d.zon", ".{ .it = \"d.it\", " }, // it cannot be read
+        .{ "e.zon", ".{ .version = 9999, .it = \"e.it\" }" }, // a newer DUET's
+        .{ "f.zon", ".{ .swm = \"f.swm\" }" },
+        .{ "g.zon", ".{ .it = \"g.it\" }" }, // its .it is gone
+        .{ "h.zon", ".{ .it = \"sub/h.it\" }" }, // another folder's, of the same name
+        .{ "i.zon", try std.fmt.bufPrint(&whole, ".{{ .it = \"{s}/i.it\" }}", .{root}) },
+    }) |f| try tmp.dir.writeFile(.{ .sub_path = f[0], .data = f[1] });
+    try tmp.dir.makeDir("sub");
+    for ([_][]const u8{ "a.it", "b.it", "b.swm", "c.it", "d.it", "e.it", "f.it", "f.swm", "h.it", "sub/h.it", "i.it", "lone.it" }) |f|
+        try tmp.dir.writeFile(.{ .sub_path = f, .data = "x" });
+
+    var d = FileDialog{ .gpa = std.testing.allocator };
+    defer d.deinit();
+    const Say = struct {
+        fn list(dlg: *FileDialog, typed: []const u8, left_out: usize, want: []const []const u8) !void {
+            @memcpy(dlg.query_buf[0..typed.len], typed);
+            dlg.query_len = typed.len;
+            dlg.refilter();
+            try std.testing.expectEqual(left_out, dlg.left_out);
+            try std.testing.expectEqual(want.len, dlg.matches.items.len);
+            for (want, dlg.matches.items) |w, i| try std.testing.expectEqualStrings(w, dlg.entries.items[i].name);
+        }
+        fn row(dlg: *FileDialog, name: []const u8) !Entry.Pair {
+            for (dlg.entries.items) |e| if (std.mem.eql(u8, e.name, name)) return e.pair;
+            return error.NoSuchRow;
+        }
+    };
+    d.openAt(.any, .zon, .{}, root);
+    try Say.list(&d, "", 3, &.{
+        "..",    "sub",   "a.zon", "a.mix.zon", "b.ZON", "b.swm", "c.zon", "c.it", "d.zon",
+        "d.it",  "e.zon", "e.it",  "f.zon",     "f.it",  "f.swm", "g.zon", "h.zon", "h.it",
+        "i.zon", "lone.it",
+    });
+    for ([_][]const u8{ "a.zon", "b.ZON", "i.zon" }) |z| try std.testing.expectEqual(.project, try Say.row(&d, z));
+    for ([_][]const u8{ "a.mix.zon", "c.zon", "d.zon", "e.zon", "f.zon", "g.zon", "h.zon", "lone.it" }) |f|
+        try std.testing.expectEqual(.none, try Say.row(&d, f));
+    try Say.list(&d, "b", 1, &.{ "b.ZON", "b.swm", "sub" });
+    try Say.list(&d, "b.", 1, &.{ "b.ZON", "b.swm" });
+    try Say.list(&d, "b.IT", 0, &.{"b.it"});
+    try Say.list(&d, "c", 0, &.{ "c.zon", "c.it" });
+    try Say.list(&d, ".it", 0, &.{ "a.it", "b.it", "c.it", "d.it", "e.it", "f.it", "h.it", "i.it", "lone.it" });
+
+    // every other dialog lists what it did
+    d.openAt(.module, .zon, .{}, root);
+    try Say.list(&d, "a", 0, &.{"a.it"});
+    d.openAt(.import, .zon, .{ .dust = true }, root);
+    try Say.list(&d, "a.", 0, &.{ "a.zon", "a.it", "a.mix.zon" });
+    d.openForSaveIn(.any, .zon, .{ .own = "a." }, root);
+    try Say.list(&d, "a.", 0, &.{ "a.zon", "a.it", "a.mix.zon" });
+}
+
+fn says(c: *const TextCanvas, want: []const u8) !bool {
+    const text = try c.dumpAlloc(std.testing.allocator);
+    defer std.testing.allocator.free(text);
+    return std.mem.indexOf(u8, text, want) != null;
+}
+
+test "the project's row says `+ .it` where it has room, and the line under the box how to see them" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var rb: [std.fs.max_path_bytes]u8 = undefined;
+    const root = try tmp.dir.realpath(".", &rb);
+    // the box holds 60 columns: the name stands at 4, the size ends at 62
+    const fits, const tight = .{ "f" ** 45, "t" ** 46 };
+    inline for (.{ fits, tight }) |n| {
+        try tmp.dir.writeFile(.{ .sub_path = n ++ ".zon", .data = ".{ .it = \"" ++ n ++ ".it\" }" });
+        try tmp.dir.writeFile(.{ .sub_path = n ++ ".it", .data = "x" });
+    }
+    var d = FileDialog{ .gpa = std.testing.allocator };
+    defer d.deinit();
+    d.openAt(.any, .zon, .{}, root);
+    var c = try TextCanvas.init(std.testing.allocator, 80, 24);
+    defer c.deinit();
+    const st = hud.State{};
+    const hint = "type .it for the .it files  shift+up/dn = audition octave";
+    d.draw(&c, &st);
+    try std.testing.expect(try says(&c, fits ++ ".zon + .it 61"));
+    try std.testing.expect(try says(&c, tight ++ ".zon      62"));
+    try std.testing.expect(try says(&c, hint));
+    c.clear();
+    @memcpy(d.query_buf[0..3], ".it");
+    d.query_len = 3;
+    d.refilter();
+    d.draw(&c, &st);
+    try std.testing.expect(try says(&c, tight ++ ".it"));
+    try std.testing.expect(!try says(&c, "+ .it") and !try says(&c, "type .it") and try says(&c, "shift+up/dn"));
 }
 
 test "fuzzy: subsequence + ranking basics" {
