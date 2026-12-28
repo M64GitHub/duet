@@ -15,7 +15,7 @@
 //!                                 put the finished TextCanvas + pixel
 //!                                 Frame on the glass
 //!
-//! plus init/deinit/hasReleases(). Everything here is plain data: a
+//! plus init/deinit/hasReleases() and OWN_WINDOW. Everything here is plain data: a
 //! frontend never reaches into the session, and the session's key
 //! cascade consumes movy-SHAPED keys no matter who synthesized them.
 

@@ -89,6 +89,8 @@ fn drainPendingInput() void {
 }
 
 pub const TermFrontend = struct {
+    pub const OWN_WINDOW = false;
+
     screen: movy.Screen,
     dout: *movy.DiffOutput,
     kitty: bool,

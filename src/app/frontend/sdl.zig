@@ -211,6 +211,9 @@ const PushSpec = struct {
 };
 
 pub const GuiFrontend = struct {
+    /// It keeps a few keys for itself (`ownKey`), and the help says which.
+    pub const OWN_WINDOW = true;
+
     opts: Opts,
     window: *c.SDL_Window,
     renderer: *c.SDL_Renderer,

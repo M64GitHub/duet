@@ -150,6 +150,9 @@ const On = enum {
     sections, // more than one group of columns
     ins_fx, // some column takes the instrument effects
     no_kitty,
+    window, // DUET runs in a window of its own
+    window_mac,
+    window_pc,
     one_list,
     lists,
     iti,
@@ -179,6 +182,9 @@ const On = enum {
             .pair => "[IT], [DUET] without a SID",
             .sections => "[DUET] [CO]",
             .ins_fx => "[SWM] [CO], [DUET] with a SID",
+            .window => "duet-gui",
+            .window_mac => "macOS",
+            .window_pc => "Linux, Windows",
             .one_list => "one list",
             .lists => "more lists",
             .iti => "I##",
@@ -202,6 +208,7 @@ const Shape = struct {
     dust: bool,
     dusk: bool,
     kitty: bool,
+    window: @FieldType(hud.State, "window"),
     sec: hud.RackSec,
     n_lists: usize,
     hop: u8,
@@ -218,6 +225,7 @@ const Shape = struct {
             .dust = st.rig.dustCount() > 0,
             .dusk = st.rig.duskCount() > 0,
             .kitty = st.kitty,
+            .window = st.window,
             .sec = st.rackSec(),
             .n_lists = n,
             .hop = st.pat_hop,
@@ -248,6 +256,9 @@ const Shape = struct {
             .sections => self.mode == .co or (it and (self.sid or self.dust or self.dusk)),
             .ins_fx => sw or self.sid,
             .no_kitty => !self.kitty,
+            .window => self.window != .none,
+            .window_mac => self.window == .mac,
+            .window_pc => self.window == .pc,
             .one_list => self.n_lists < 2,
             .lists => self.n_lists > 1,
             .iti => self.sec == .iti,
@@ -490,6 +501,13 @@ const GLOBAL = [_]Section{
     } },
     .{ .title = "RESCUE COPY", .right = true, .lines = &.{
         fix("crash", "next start offers the song"),
+    } },
+    .{ .title = "WINDOW", .right = true, .on = .window, .lines = &.{
+        at(.window_mac, fix("CMD + -", "text larger / smaller")),
+        at(.window_mac, fix("CMD 0", "text back to its size")),
+        at(.window_pc, fix("^SH + -", "text larger / smaller")),
+        at(.window_pc, fix("^SH 0", "text back to its size")),
+        at(.window, fix("ALT+ENTER", "full screen on / off")),
     } },
 };
 
@@ -1420,6 +1438,7 @@ test "help: over every kind of song, layout and window nothing leaves the frame 
         defer c.deinit();
         for (&songs.all, Songs.KINDS) |*st, kind| for (&kms) |*km| {
             st.kitty = false; // the one with more lines
+            st.window = .pc; // (no window has both)
             var first = true;
             for (hud.RACK_SEC_ORDER) |sec| {
                 if (!st.secShowable(sec)) continue;
@@ -1558,6 +1577,24 @@ test "XXXIV.5c: KITTY OFF stands only where ALT is dead" {
         const text = try tabText(st, &km, 0);
         defer tt.allocator.free(text);
         try tt.expectEqual(!kitty, has(text, "KITTY OFF"));
+    };
+}
+
+test "the window's own keys stand in the window's help, for the system it runs on" {
+    var songs: Songs = undefined;
+    try songs.init();
+    defer songs.deinit();
+    const kms = try layouts();
+    for (&kms) |*km| for (&songs.all) |*st| {
+        for ([_]@FieldType(hud.State, "window"){ .none, .mac, .pc }) |w| {
+            st.window = w;
+            const text = try tabText(st, km, 0);
+            defer tt.allocator.free(text);
+            try tt.expectEqual(w != .none, has(text, "WINDOW\n") and has(text, "  ALT+ENTER full screen on / off\n"));
+            try tt.expectEqual(w == .mac, has(text, "  CMD + -   text larger / smaller\n") and has(text, "  CMD 0     "));
+            try tt.expectEqual(w == .pc, has(text, "  ^SH + -   text larger / smaller\n") and has(text, "  ^SH 0     "));
+            try tt.expectEqual(w != .none, has(text, "text back to its size") and has(text, "full screen"));
+        }
     };
 }
 

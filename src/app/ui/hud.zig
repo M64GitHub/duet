@@ -456,6 +456,9 @@ pub const State = struct {
     last_swm_sel: ?usize = null, // W## — the SWM-cell stamp namespace
     blink_on: bool = true,
     kitty: bool = false,
+    /// DUET is a window of its own (duet-gui), and which keys that window keeps
+    /// for itself (frontend/sdl.zig). A terminal has its own; so has a dump.
+    window: enum { none, mac, pc } = .none,
     audio_rate: u32 = 0,
     /// THE CPU METER (s64, m64's ask): the audio callback's smoothed
     /// load, in whole percent, refreshed once a frame from

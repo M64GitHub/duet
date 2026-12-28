@@ -22934,6 +22934,7 @@ fn runSession(
 
     var st = hud.State{
         .kitty = fe.hasReleases(),
+        .window = if (!FE.OWN_WINDOW) .none else if (@import("builtin").os.tag == .macos) .mac else .pc,
         .audio_rate = if (audio_ok) audio.actualRate() else 0,
         .grid = grid,
     };
