@@ -25,7 +25,7 @@ python3 -m http.server -b 127.0.0.1 8000     # in this directory
 ```
 
 Niceties, not requirements: serve `.wasm` as `application/wasm` and
-gzip it (2.4 MB becomes 250 KB). The page's scripts and the module
+gzip it (1 MB becomes 280 KB). The page's scripts and the module
 carry a build stamp on their URLs (`?v=…`, the footer shows it), so
 they may be cached for as long as you like; `index.html` itself should
 be revalidated.

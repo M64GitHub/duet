@@ -1,21 +1,14 @@
-//! THE VERSION (s80, the first tag; s189, semantic) — one constant, and
-//! everything else follows it: the git tag `v0.9.0`, `--help`'s masthead,
-//! `duet_version()`, the web dist's name, and the SHORT form in the title
-//! bar. m64, 2026-12-27: *"we can start semantic versioning on our repo with
-//! tags"*, *"every new build, we should increase a minor version or so"*:
-//! a step he has accepted raises the MINOR number, a repair of one the PATCH.
+//! DUET's version. The title bar, `--version`, `duet_version()` in the C library and the names
+//! of the packages all come from here.
 //!
-//! `python3 tools/version.py 0.10.0` writes it here, into `build.zig.zon`
-//! (comptime imports cannot cross into the manifest) and into the pages that
-//! print it; without a number it checks that they agree.
+//! `python3 tools/version.py 0.17.0` writes a new one here and in every other file that has it,
+//! build.zig.zon among them. Without a number it checks that they agree.
 
 const std = @import("std");
 
 pub const STRING = "0.16.2";
 
-/// What the title bar wears beside the wordmark: `0.9`. A version is
-/// identity, not news, and the bar's columns belong to the page name and
-/// the receipts. Four characters are its room (hud.zig's `drawHeader`).
+/// The short form for the title bar, `0.16`: there is room for four characters.
 pub const BAR = blk: {
     const minor = std.mem.indexOfScalar(u8, STRING, '.').? + 1;
     const end = std.mem.indexOfScalarPos(u8, STRING, minor, '.').?;
@@ -23,11 +16,10 @@ pub const BAR = blk: {
     break :blk STRING[0..end];
 };
 
-/// What `-v` and `--version` print, in both exes: for a script, and for the
-/// first question of a bug report.
+/// What `-v` and `--version` print.
 pub const LINE = "duet " ++ STRING ++ "\n";
 
-test "XXXV.5: the version line is the word, a space and the number, and nothing else" {
+test "the version line is the word, a space and the number, and nothing else" {
     const t = std.testing;
     var parts = std.mem.splitScalar(u8, LINE, ' ');
     try t.expectEqualStrings("duet", parts.next().?);

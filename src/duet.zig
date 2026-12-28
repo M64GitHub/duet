@@ -1,29 +1,20 @@
-//! LIBDUET — the engine as a Zig module (block XXI; the authority is
-//! internal_docs/DESIGN-LIBDUET.md). This file is the module's ROOT:
-//! everything a client touches is reached through it. A file belongs
-//! to ONE module, so the tracker — the library's first client, under
-//! src/app/ — spells every engine name `@import("duet").…` and the
-//! compiler enforces the boundary (XXI.c THE MODULE BOUNDARY).
+//! The DUET engine as a Zig module. Everything a program needs to play DUET's songs is
+//! reached from here:
 //!
-//! What it is: the formats (read AND write — .it, .swm/.sws/.swt/.swq,
-//! .swi, .wav, the .zon container), the two players (IT, SID-Wizard),
-//! the three synth families (the rig's reSID chips, DUST, DUSK), the
-//! room, the song level, the probe, the bounce. Bytes in, samples out.
-//! What it is NOT: the audio device, the terminal, the window, the
-//! config, the undo store, the editors — those are src/app/'s.
-//! (The writers' one-line path wrappers and the WAV stream writer still
-//! open files today; the I/O purge rides the surface letters, XXI.d/e —
-//! DESIGN-LIBDUET § 3 "the library does no I/O".)
+//!   const song = try duet.Song.open(gpa, bytes, .it, null, null);
+//!   const engine = try duet.Engine.create(gpa, song, .{}, .{ .sample_rate = 48000 });
+//!   engine.play();
+//!   engine.render(buffer); // interleaved stereo, f32
 //!
-//! Layout: src/it, src/player, src/sid, src/audio/{dsp,fx,wav,tap},
-//! src/project.zig, src/song.zig (XXI.b), src/graph.zig (XXI.a),
-//! src/bounce.zig (M18's job), src/version.zig; src/capi.zig is the C
-//! ABI (XXI.e; a stub in XXI.c) that `zig build lib` builds into
-//! libduet.a / libduet.dylib|.so. The tests: this file's `test` block
-//! reaches the three library roots, so the module tests ITSELF.
+//! A `Song` is the document: patterns, instruments, mixer settings. An `Engine` plays one:
+//! the players, the SID chips, the synths and the mixer. Bytes go in, samples come out.
+//! The module opens no file and no sound device, starts no thread and prints nothing.
+//!
+//! It reads and writes Impulse Tracker's .it, SID-Wizard's .swm, .sws, .swt, .swq and .swi,
+//! and DUET's own projects (.zon). examples/zigplay.zig is a whole player in one file.
+//! The same engine for C: src/capi.zig, with include/duet.h.
 
-/// The IT side — the format, the loader (bytes in), the writer (bytes
-/// out), the text dump.
+/// Impulse Tracker modules: the format, reading, writing, and a dump as text.
 pub const it = struct {
     pub const format = @import("it/format.zig");
     pub const loader = @import("it/loader.zig");
@@ -31,16 +22,13 @@ pub const it = struct {
     pub const dump = @import("it/dump.zig");
 };
 
-/// The IT transport: `player.Player`, ALL playback state, owned by the
-/// render thread (+ `player.tables`, the pitch tables).
+/// `player.Player` plays an IT module and holds everything that changes while it does.
+/// The render thread owns it.
 pub const player = @import("player/player.zig");
 
-/// The SID side: the chips (`engine`, reSID behind `SidBackend`), the
-/// rig, the SID-Wizard formats and their drivers (module, instrument,
-/// player, voice, jam, rig lanes, the SW-in-IT hybrid, the SD column's
-/// dialect, the export, the two writers, the tables), the two DUET
-/// synths — DUST and DUSK, each a pure core + its rack — and the
-/// register-level self-test player.
+/// Everything around the SID: the chip itself (`engine`, over reSID), which chips and synths
+/// a song has (`rig`), SID-Wizard's modules and instruments (`sw...`), and DUET's two synths,
+/// DUST (on SID chips) and DUSK (wavetables).
 pub const sid = struct {
     pub const dusk = @import("sid/dusk.zig");
     pub const duskrack = @import("sid/duskrack.zig");
@@ -66,9 +54,8 @@ pub const sid = struct {
     pub const testplayer = @import("sid/testplayer.zig");
 };
 
-/// The room (`dsp`: faders, EQs, dynamics, the master chain), the SEND
-/// FX and their returns (`fx`), the WAV reader + stream writer (`wav`),
-/// the master ring + the scope's probe (`tap`).
+/// The mixer: channel strips and master (`dsp`), the send effects (`fx`), WAV as bytes
+/// (`wav`), and the finished sound for whoever wants to draw it (`tap`).
 pub const audio = struct {
     pub const dsp = @import("audio/dsp.zig");
     pub const fx = @import("audio/fx.zig");
@@ -76,66 +63,52 @@ pub const audio = struct {
     pub const tap = @import("audio/tap.zig");
 };
 
-/// The `.zon` container's grammar: `parse` / `serialize`, bytes in,
-/// bytes out, a `Diag` for the receipt. The file reads are the host's.
+/// DUET's project file, a .zon: `parse` and `serialize`, from bytes and to bytes. `Diag` has
+/// the reason when one is refused.
 pub const project = @import("project.zig");
 
-/// THE SONG IS ONE (XXI.b): the document with an owner — `Song.open`
-/// from bytes through a `Resolver` the host provides, `shadow` for a
-/// bounce, the verbs.
+/// The document. `Song.open` makes one from a file's bytes.
 pub const song = @import("song.zig");
 pub const Song = song.Song;
 
-/// THE GRAPH IS ONE (XXI.a): `Engine`, the one assembly the device
-/// callback and the bounce both drive, bound to a `*const Song`.
+/// The engine, bound to one `Song`. The programs, the export and the examples all play
+/// through this one.
 pub const graph = @import("graph.zig");
 pub const Engine = graph.Engine;
 
-/// THE BOUNCE (M18): the stepping offline job over an Engine — the
-/// chunk loop, the exact cut, the fade ring, the stats.
+/// A song rendered to its end, step by step: what an export is made with.
 pub const bounce = @import("bounce.zig");
 pub const Bounce = bounce.Job;
 
-/// THE WAV SHEET (XXXI, s174): an instrument as a multisample — N notes a
-/// semitone apart in equal slices of NOTE + TAIL, each the note alone
-/// (a fresh Engine per note), through the bounce's own `Sink`.
+/// An instrument as one WAV of many notes, a semitone apart and all equally long, to be cut
+/// up by a sampler.
 pub const sheet = @import("sheet.zig");
 
-/// THE GRID SPELLING (XXIII.d): `Cell` — a pattern cell in any of the
-/// three dialects — and `spell`/`format`, the ONE place it becomes the
-/// characters DUET draws. The tracker's grid and the C ABI's
-/// `duet_song_format_cell` read the same spelling.
+/// A pattern's cell as the text that DUET draws, for all three kinds of column.
 pub const grid = @import("grid.zig");
 
-/// THE EVENT RING (XXI.d): `Event` — what an Engine tells a host at
-/// every dispatch (rows, notes, effects, THE MARKERS), stamped in the
-/// output clock; `Marker` — the `.zon`'s sync table's entry.
+/// What an `Engine` tells while it plays: rows, notes, effects and the song's own markers,
+/// each with the frame it sounds at.
 pub const events = @import("events.zig");
 pub const Event = events.Event;
 pub const Marker = events.Marker;
 
-/// One constant, three faces (s80) — and the C ABI's `duet_version()`.
+/// The version, `duet.version.STRING`.
 pub const version = @import("version.zig");
 
-/// THE COMPILE-TIME SIZES (XXIX.B5): the span, the tap feed's rings, the
-/// event ring and the song-end map's table, as this build of the module
-/// has them. The module's `duet_options` import chooses them (DUET's
-/// `build.zig` passes `-Dspan_frames=…` and the rest through, and only
-/// those); every size not chosen is today's (`options.defaults`).
+/// The buffer sizes this module was built with. A small machine can choose smaller ones.
 pub const options = @import("options.zig");
 
 test {
-    // THE LIBRARY TESTS ITSELF: the loaders' corpus walk (it/), the SW
-    // formats and their drivers (sid/), and the engine's own root
     _ = @import("it/tests.zig");
     _ = @import("sid/tests.zig");
     _ = @import("tests.zig");
-    _ = @import("tight_tests.zig"); // TIGHT through the real Engine (XXXV.3b)
-    _ = @import("parked_tests.zig"); // ... and a switched-off slot's columns (XXXV.7)
-    _ = @import("atomic.zig"); // THE 64-BIT ATOMIC's two pins (XXII.a)
-    _ = @import("inplace.zig"); // BIG STRUCTS BUILT IN PLACE: the mechanism's pins (XXIX.B2)
-    _ = @import("options.zig"); // THE COMPILE-TIME SIZES: the defaults' pin (XXIX.B5)
-    _ = @import("grid.zig"); // THE GRID SPELLING's own pins (XXIII.d)
-    _ = @import("sheet.zig"); // THE WAV SHEET's pure pins (XXXI)
-    _ = @import("version.zig"); // ... and what `--version` prints (XXXV.5)
+    _ = @import("tight_tests.zig"); // SID notes that start exactly on their row
+    _ = @import("parked_tests.zig"); // columns whose synth is switched off
+    _ = @import("atomic.zig");
+    _ = @import("inplace.zig");
+    _ = @import("options.zig");
+    _ = @import("grid.zig");
+    _ = @import("sheet.zig");
+    _ = @import("version.zig");
 }

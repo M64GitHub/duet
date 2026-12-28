@@ -1,31 +1,29 @@
+# what a build makes
 zig-out/
 .zig-cache/
 .DS_Store
+
+# what the tools render. The logo and the documentation's pictures are no such thing
 *.png
-# assets/duet.png is a BUILD INPUT (the embedded logo mask) and the
-# documentation's screenshots ship with the docs — stray renders stay
-# ignored. docs/img/ is regenerated whole by tools/shots.sh.
 !assets/*.png
 !docs/img/*.png
 *.wav
-# the 40 Polyend wavetables (~40 MB) are m64's working material, kept
-# OUT of the repo by his s94 ruling — corpus tests use tiny mkit tables
+# 40 MB of wavetables: the tests have small ones, from tools/mkit.py
 tests/corpus/samples/wavetables/
+
+# what tools/build-oracle.sh makes, and Python
 .oracle-build/
-# tools/build-oracle.sh makes these two
 tools/sidrender
 tools/regplay
 __pycache__/
-# session tooling worktrees (Claude Code), never sources
+
+# Claude Code's
 .claude/worktrees/
-# ... and the local settings file, so a stray `git add -A` can never
-# commit it
 .claude/settings.local.json
-# local/ is THE LOCAL GALLERY (s145): songs kept for m64's own machine —
-# scene modules with no licence deed, talk material — that play in duet
-# and in `zig build wasm-local`, and never ship. Only its README is tracked.
+
+# songs of your own go into local/, and `zig build wasm-local` puts them into the web player
 local/*
 !local/README.md
 
-# XXX — DUST FM listening sets (tools/fm-listen.py), renders not sources
+# tools/fm-listen.py writes here
 wav-renders/

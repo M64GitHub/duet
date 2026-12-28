@@ -1,109 +1,84 @@
-//! THE EVENT RING (XXI.d THE HOST SURFACE; DESIGN-LIBDUET § 5.3) —
-//! sync for demos and games.
+//! What an Engine tells the program around it while it plays, for demos and games that move with
+//! the music: a row begins, a note starts, an effect runs, the song loops or ends, one of the
+//! song's own markers is reached.
 //!
-//! A demo needs "row 32 of order 5 started at output frame N", not a
-//! poll: `position()` (§ 5.4) is one word per render call, and a row
-//! can start anywhere inside a buffer. So the render thread writes an
-//! event at every dispatch it makes — a row entry, an order change, a
-//! song loop or end, a note-on, an effect at its tick-0 dispatch, a
-//! MARKER (the `.zon`'s own sync table, § 5.3) — stamped with the
-//! Engine's OUTPUT CLOCK (`Engine.frames` + the offset of the tick's
-//! sample inside the buffer: the tick's own boundary, the way DUSK's
-//! `trace_pos` reasons), and ONE host thread drains it.
+//! A row can begin anywhere inside a buffer, so every event carries the frame it sounds at, in
+//! the Engine's own clock (`Engine.frames`). The render thread writes them into a ring, without
+//! a lock and without waiting, and one other thread takes them out:
 //!
-//! THE LAW OF THE RING: a fixed-capacity SPSC ring, written under the
-//! audio callback law (no lock, no allocation — a store and two
-//! atomics), never blocking. When the host falls behind the ring DROPS
-//! the newest event and says so (`dropped` counts; the host reads it
-//! beside `pop`). Four thousand events (the default `CAP`) is ~100 KB
-//! and a few seconds of the busiest song; a host that drains once per
-//! frame never sees a drop — over 185 real songs the busiest 128-frame
-//! block holds 130 events and the busiest 60 Hz frame's worth 152
-//! (XXIX.B5, the measurement behind a small build's `event_ring_cap`).
-//! The `--dust-trace`/`--dusk-trace` roads keep their own
-//! attribution streams (offline, synchronous — the oracles); this is
-//! the LIVE stream, a change of law and not a refactor.
+//!   while (engine.events.pop()) |ev| if (ev.kind == .row) flash(ev.frame);
+//!
+//! When nobody takes them the ring fills up, and new events are dropped and counted
+//! (`takeDropped`). Of 185 songs the busiest has 152 events in a sixtieth of a second, so a
+//! program that empties the ring once per picture never loses one.
 
 const std = @import("std");
 
-/// The ring's capacity in events: 4,096 unless the build chooses
-/// (`src/options.zig` `event_ring_cap`, XXIX.B5), a power of two.
+/// How many events the ring holds, 4096 unless the build chose another number (options.zig).
 pub const CAP: usize = @import("options.zig").event_ring_cap;
 
-/// THE MARKERS (m64's s125b ruling, § 5.3): a song can carry INAUDIBLE
-/// sync points with a VALUE — *"callbacks for demo sync, or purposes we
-/// do not know yet"*. They live in the `.zon` as a table (v12), never in
-/// an `.it` cell (measured: no free cell byte is inert in openmpt on a
-/// sounding channel — `tools/fxcompat.py`). PATTERN-addressed: a reused
-/// pattern fires its markers at every occurrence, and the event's
-/// `order` tells the occurrences apart. `chan` is an IT column — where
-/// the grid draws and edits them (an OVERLAY at the row, not a cell).
+/// The most a song can have.
 pub const MAX_MARKERS: usize = 256;
+/// A point in the song that makes no sound and carries a number, for whatever a demo wants to do
+/// there. Markers are part of a project (.zon), not of the .it. One belongs to a row of a
+/// pattern, so it comes each time the pattern plays: the event's `order` tells which time it is.
 pub const Marker = extern struct {
     pattern: u8,
-    /// 0-based IT column
+    /// the column it is drawn in, counted from 0
     chan: u8,
     row: u16,
     value: u16,
 };
 
-/// What happened. `extern` so the C ABI (XXI.e) hands the same bytes
-/// across; the enums are one byte each for the same reason.
+/// What happened. The numbers are the C library's, too.
 pub const Kind = enum(u8) {
-    /// a row entered — THE SYNC WORKHORSE (order/pattern/row; tick 0)
+    /// a row begins: the one to synchronize with
     row = 0,
-    /// the order walk moved to another order-list position
+    /// the song moved to another place in its order list
     order = 1,
-    /// an `SBx` loop jumped back (a = the target row)
+    /// a pattern loop (`SBx`) jumped back; a = the row it jumps to
     pattern_loop = 2,
-    /// the order list wrapped (its end, or a `---`): `a` = the loop
-    /// count so far under `.forever`/`.times`
+    /// the song started over; a = how often it has by now
     song_loop = 3,
-    /// the song ended (`.once`/`.times` — the map's verdict, a
-    /// scoped bounce's cut, an orderlist that halts)
     song_end = 4,
-    /// a note started on `channel` (a = note, b = instrument/patch)
+    /// a = the note, b = the instrument or patch
     note_on = 5,
-    /// a note ended by a cell (`===` / `^^^` / `~~~`; a = the cell's
-    /// note byte)
+    /// the pattern ends a note; a = the byte in its note column (IT: 255 `===`, 254 `^^^`,
+    /// 253 `~~~`)
     note_off = 6,
-    /// an effect at its tick-0 dispatch (a = the effect byte the
-    /// dialect spells — IT's `A`=1..`Z`=26 and the letters past Z,
-    /// the SD dialect's decoded byte, DUST/DUSK's own letters — b =
-    /// its parameter; `tick` = the delay an `SDx` put on it)
+    /// an effect, on the first tick it runs: a = the effect (IT: `A` = 1; a SID voice: SID-Wizard's
+    /// number), b = its parameter, `tick` = the delay an `SDx` gave it
     effect = 7,
-    /// a volume-column command at tick 0 (a = the command, b = value)
+    /// the volume column: a = its command, b = the value; for DUST and DUSK a = the volume
     volcol = 8,
-    /// a MARKER from the song's table (`Song.markers`): channel = the
-    /// marker's column, a|b<<8 = its value
+    /// `channel` = the marker's column, a | b << 8 = its value
     marker = 9,
 };
 
-/// Whose cell it was.
+/// The kind of column it comes from.
 pub const Dialect = enum(u8) {
-    /// the IT column (a PCM channel)
+    /// samples, as in every IT module
     it = 0,
-    /// an SD column (the SW-in-IT dialect, a chip voice)
+    /// a voice of a SID chip, inside an IT pattern
     sd = 1,
-    /// a SYN column (DUST)
+    /// the DUST synth
     dust = 2,
-    /// a DUSK column
+    /// the DUSK synth
     dusk = 3,
-    /// a SID-Wizard track (a co-played or standalone `.swm`: `channel`
-    /// is the TRACK, `pattern` its 1-based phrase, `order` its
-    /// orderlist position — the SW numbers)
+    /// a track of a SID-Wizard module, with its numbers: `channel` = the track, `pattern`
+    /// counted from 1, `order` = the place in the track's own order list
     sw = 4,
 };
 
 pub const Event = extern struct {
-    /// ENGINE frames: the output clock at the tick this event belongs
-    /// to — monotonic since `create`, never reset by a transport verb.
+    /// the frame its tick begins at, counted since the Engine was made: play, stop and seek
+    /// do not set it back
     frame: u64,
     kind: Kind,
     dialect: Dialect,
-    /// the pattern channel (IT/SD/DUST/DUSK: 0-based; SW: the track)
+    /// the column in the pattern, or the SID-Wizard track, counted from 0
     channel: u8,
-    /// the tick inside the row the dispatch ran on (0 = the row's own)
+    /// the tick of the row, 0 = its first
     tick: u8,
     order: u16,
     pattern: u16,
@@ -115,26 +90,21 @@ pub const Event = extern struct {
 };
 
 comptime {
-    // the C ABI's promise: 24 bytes, naturally aligned
+    // the C header promises it
     std.debug.assert(@sizeOf(Event) == 24);
 }
 
-/// The ring. Heap-pinned inside the Engine (it never moves — the
-/// producer holds a pointer for the life of the graph).
+/// One writer, the render thread, and one reader. It must not move while an Engine writes to it.
 pub const Ring = struct {
     buf: [CAP]Event = undefined,
-    /// written by the producer (the render thread), read by both
+    /// moved by the writer; both counters only go up, and wrap
     head: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
-    /// written by the consumer (the host thread), read by both
+    /// moved by the reader
     tail: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
-    /// events the producer had to drop (the ring was full); the host
-    /// reads it beside `pop` — a nonzero value means the stream has a
-    /// hole and the host should re-sync from `position()`
+    /// events that found the ring full
     dropped: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
 
-    /// RENDER THREAD: one event in, or one drop counted. Two atomic
-    /// loads, one store of 24 bytes, one atomic store — the callback
-    /// law holds.
+    /// The render thread's: one event in, or one drop counted.
     pub fn push(self: *Ring, ev: Event) void {
         const h = self.head.load(.monotonic);
         const tl = self.tail.load(.acquire);
@@ -146,7 +116,7 @@ pub const Ring = struct {
         self.head.store(h +% 1, .release);
     }
 
-    /// HOST THREAD: the oldest event not yet taken, or null.
+    /// The reader's: the oldest event still there, or null.
     pub fn pop(self: *Ring) ?Event {
         const tl = self.tail.load(.monotonic);
         const h = self.head.load(.acquire);
@@ -156,19 +126,19 @@ pub const Ring = struct {
         return ev;
     }
 
-    /// HOST THREAD: how many events wait.
+    /// The reader's: how many are waiting.
     pub fn pending(self: *const Ring) u32 {
         return self.head.load(.acquire) -% self.tail.load(.monotonic);
     }
 
-    /// HOST THREAD: forget everything queued (a seek, a song swap — the
-    /// old stream's rows are nobody's business now). The drop counter
-    /// is the host's to read and reset (`takeDropped`).
+    /// The reader's: forget what is waiting, after a jump for example. The count of dropped
+    /// events stays.
     pub fn clear(self: *Ring) void {
         self.tail.store(self.head.load(.acquire), .release);
     }
 
-    /// HOST THREAD: the drop count since the last call, zeroed.
+    /// The reader's: how many were dropped since the last call. If any, there is a hole in what
+    /// you heard, and `Engine.position` says where the song is.
     pub fn takeDropped(self: *Ring) u32 {
         return self.dropped.swap(0, .monotonic);
     }
@@ -194,7 +164,7 @@ test "event ring: FIFO, capacity, the drop counter, clear" {
     try t.expectEqual(Kind.note_on, second.kind);
     try t.expectEqual(@as(u8, 61), second.a);
     try t.expect(r.pop() == null);
-    // fill it whole: CAP events fit, the next one is a counted drop
+    // CAP events fit, the next one is dropped and counted
     var i: u32 = 0;
     while (i < CAP) : (i += 1)
         r.push(.{ .frame = i, .kind = .row, .dialect = .it, .channel = 0, .tick = 0, .order = 0, .pattern = 0, .row = @intCast(i & 0xFFFF) });
@@ -202,14 +172,13 @@ test "event ring: FIFO, capacity, the drop counter, clear" {
     r.push(.{ .frame = 99999, .kind = .row, .dialect = .it, .channel = 0, .tick = 0, .order = 0, .pattern = 0, .row = 0 });
     try t.expectEqual(@as(u32, 1), r.takeDropped());
     try t.expectEqual(@as(u32, 0), r.takeDropped());
-    // the oldest survives, the newest was the drop; the order holds
-    // across the wrap
+    // the oldest is still there, the newest was dropped
     try t.expectEqual(@as(u64, 0), r.pop().?.frame);
     try t.expectEqual(@as(u64, 1), r.pop().?.frame);
     r.clear();
     try t.expect(r.pop() == null);
     try t.expectEqual(@as(u32, 0), r.pending());
-    // ... and the indices keep counting past the clear
+    // after a clear the ring goes on
     r.push(.{ .frame = 5, .kind = .song_end, .dialect = .it, .channel = 0, .tick = 0, .order = 0, .pattern = 0, .row = 0 });
     try t.expectEqual(Kind.song_end, r.pop().?.kind);
 }

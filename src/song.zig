@@ -1,29 +1,17 @@
-//! THE SONG IS ONE (XXI.b, block XXI LIBDUET) — `Song`, the DOCUMENT.
+//! `Song`, the document: everything a file holds and a save writes, and nothing that plays.
 //!
-//! Everything loadable and savable, and nothing that renders: the IT
-//! module, the SW module, the S## pool (an ADDRESS SPACE that belongs
-//! to the session even when empty — the slot law), the two patch
-//! banks, the rig, the room and its saved mutes, the chord table, the
-//! bounce knobs, the labels the container carries. It is what the
-//! tracker's `Session` used to hold in ITS fields beside the UI half,
-//! and what `render.Spec` used to copy by value beside its job facts —
-//! the same shape twice (DESIGN-LIBDUET § 4.1), given one owner here.
+//! A song can hold an IT module, a SID-Wizard module, or both side by side. With them come the
+//! loose SID instruments (S01 to S24, in hex), the patches of the two synths DUST and DUSK, the
+//! mixer's settings, the chord table, and the rig: which SID chips and synths are switched on,
+//! and which columns of the pattern they play.
 //!
-//! The Engine (graph.zig) binds to a `*const Song` and reads it by
-//! pointer forever after: the module (patterns, orders, the sample
-//! bank), the pool (the jam's voices hold pointers into it — GOTCHAS),
-//! the room and its generation, the chord slice (re-read every frame:
-//! the buffer never moves, a torn length is one of two valid lengths),
-//! the two banks (THE STALE JAM: never a copy). So a Song is HEAP-
-//! ALLOCATED and does not move while an Engine is bound; a bounce
-//! takes a `shadow` — the by-value parts copied, the module pointers
-//! shared — and binds its own Engine to that.
+//! `open` takes a file's bytes. A project (.zon) names other files, and a `Resolver` from the
+//! caller hands over theirs: nothing here opens a file. For saving, `saveSpec` gives
+//! `project.serialize` what it needs.
 //!
-//! Opening is bytes-in: `open` takes a file's bytes and, for the `.zon`
-//! container, a RESOLVER the host provides for the song files the
-//! container names — the library never opens a file (§ 3). Saving is
-//! the writers' business (`project.serialize`, `it/writer`, ...);
-//! `saveSpec` hands them this document's half.
+//! An `Engine` (graph.zig) keeps a pointer to its Song and reads through it while it plays, so a
+//! Song is made on the heap and stays where it is. An export plays a `shadow`, a copy of the
+//! settings over the same modules.
 
 const std = @import("std");
 const itf = @import("it/format.zig");
@@ -33,49 +21,28 @@ const swmod = @import("sid/swmod.zig");
 const swexport = @import("sid/swexport.zig");
 const sid_eng = @import("sid/engine.zig");
 const sidrig = @import("sid/rig.zig");
-const dustm = @import("sid/dust.zig"); // DUST (XIII) — the pure core
-const duskm = @import("sid/dusk.zig"); // DUSK (XIV) — the wavetable core
+const dustm = @import("sid/dust.zig");
+const duskm = @import("sid/dusk.zig");
 const dsp = @import("audio/dsp.zig");
 const project = @import("project.zig");
-const events = @import("events.zig"); // THE MARKERS' type (XXI.d)
-const inplace = @import("inplace.zig"); // XXIX.B2: the document is built through a pointer
+const events = @import("events.zig");
+const inplace = @import("inplace.zig");
 
-// ------------------------------------------------------------ the pool
+// ---------------------------------------------------- the SID instruments
 
-/// THE S## POOL — and since M27/VIII.3b it is an ADDRESS SPACE, not a
-/// list: all `CAP` slots exist from the first frame, the ones nobody
-/// filled holding `swinst.blankInstrument()`. Shared read-only between
-/// the UI, the audio-thread jam and the hybrid.
+/// The loose SID instruments. All `CAP` slots are there from the start, the unused ones blank,
+/// because a pattern names an instrument by its number. The keyboard and the SID columns read
+/// them from the render thread while the program edits them.
 pub const SwiPool = struct {
-    /// THE S## ADDRESS SPACE (m64's ruling, VIII.3b). 36 =
-    /// `instCap(1)` = `MAX_SW_INSTRUMENTS`, and it does NOT move with
-    /// the rig. An S## number is a name the user typed into an SD
-    /// column, so the array must not shrink under a running session
-    /// when a chip is switched on — and the array is what the audio
-    /// thread holds a slice of. The EXPORT cap (36/29/26/22 by chip
-    /// count) stays exactly what it always was: a refusal at the door,
-    /// drawn per-slot in the rack and said again at export.
-    ///
-    /// It also fits comfortably inside what an SD column can NAME: the
-    /// SW dialect rails the ins byte at `$3E` (`$3F` legato, `$40+`
-    /// small-FX), so `$01-$24` is a pool the grid can always reach.
+    /// 36, SID-Wizard's own limit. It does not depend on the number of chips: only an export to
+    /// more than one chip has room for fewer, and refuses then.
     pub const CAP: usize = swexport.MAX_SW_INSTRUMENTS;
 
     insts: []swinst.SwInstrument = &.{},
-    /// XVII — the ORIGIN LABELS, parallel to `insts`: the basename an
-    /// instrument arrived under, heap-duped. Never a path, never
-    /// resolved, never written to. The `paths[]` and `dirty[]` arrays
-    /// that used to sit here are GONE with block XVII: an instrument
-    /// lives in the project now, so there is no file behind a slot to be
-    /// out of date with, and nothing here to write through to.
+    /// The file name each came with, only as a label. Allocated, one for each slot.
     names: [][]const u8 = &.{},
 
-    /// Build the pool's address space: `CAP` slots, blank, with `src`
-    /// copied into the head (the loader hands them over packed, in the
-    /// order the CLI named them). Every construction path goes through
-    /// here, so "all 36 slots exist" is true by construction rather than
-    /// by everyone remembering — `Module.initSamples`' rule, one file
-    /// over. `names` MOVE (the caller duped them).
+    /// `insts` into the first slots, the rest blank. Takes over the strings in `names`.
     pub fn init(
         allocator: std.mem.Allocator,
         insts: []const swinst.SwInstrument,
@@ -92,11 +59,7 @@ pub const SwiPool = struct {
         return .{ .insts = list, .names = nm };
     }
 
-    /// XVII.A1 — THE POOL, FROM THE CONTAINER. A `.zon` open reads no
-    /// file outside itself: the bodies came in with the project and
-    /// `project.parse` already parsed them, so this is a copy. An empty
-    /// bank is a session with no SW instruments, which still gets the
-    /// full address space (THE ADDRESS SPACE BELONGS TO THE SESSION).
+    /// The instruments a project file holds.
     pub fn fromBank(allocator: std.mem.Allocator, bank: []const project.SwiSlot) !SwiPool {
         var pool = try init(allocator, &.{}, &.{});
         errdefer pool.deinit(allocator);
@@ -109,20 +72,15 @@ pub const SwiPool = struct {
         return pool;
     }
 
-    /// THE SLOT LAW's derivation, the pool's half: how many slots hold
-    /// something = the highest non-blank + 1. `insts.len` is the
-    /// ADDRESS SPACE and answers "what can a cell name"; this answers
-    /// "what does this session have" — the export cap, the file mode,
-    /// the receipts and every count on screen read THIS one.
+    /// How many slots the song uses: up to the last one that is not blank. (`insts.len` is
+    /// always all of them.)
     pub fn count(self: *const SwiPool) usize {
         var n = self.insts.len;
         while (n > 0 and self.insts[n - 1].isBlank()) n -= 1;
         return n;
     }
 
-    /// Where an add LANDS (the `firstBlankSample` rule, s51): clearing
-    /// S01 and adding puts the newcomer back in S01 and leaves S02
-    /// alone. Null = every slot holds something.
+    /// The first blank slot, where a new instrument goes. Null when all are taken.
     pub fn firstBlank(self: *const SwiPool) ?usize {
         for (self.insts, 0..) |*i, k| {
             if (i.isBlank()) return k;
@@ -130,14 +88,8 @@ pub const SwiPool = struct {
         return null;
     }
 
-    /// Put an instrument in the FIRST BLANK SLOT, taking ownership of
-    /// `name` (heap-duped by the caller). Returns the slot.
-    ///
-    /// Since M27 nothing grows: the address space was allocated once, so
-    /// this is a store, not a realloc — which is also why the whole
-    /// "run it inside the device-stopped window" dance no longer has an
-    /// array to protect. The caller still does, for the graph.
-    /// `error.PoolFull` is the address space's own ceiling ($24).
+    /// Puts an instrument into the first blank slot and returns its number, counted from 0.
+    /// Takes over `name`.
     pub fn add(
         self: *SwiPool,
         allocator: std.mem.Allocator,
@@ -151,8 +103,7 @@ pub const SwiPool = struct {
         return idx;
     }
 
-    /// Store an instrument in a NAMED slot (the per-slot LOAD, the undo
-    /// road's restore); the label is duped here.
+    /// Puts an instrument into this slot, with a copy of `name`.
     pub fn set(
         self: *SwiPool,
         allocator: std.mem.Allocator,
@@ -167,9 +118,7 @@ pub const SwiPool = struct {
         self.names[idx] = name_d;
     }
 
-    /// Blank a slot IN PLACE — under THE SLOT LAW a hole is a legal
-    /// state of the pool (the `poolRemove`/`poolInsert` pair that used
-    /// to close and re-open holes is gone with VIII.3b).
+    /// Blanks a slot. The others keep their numbers.
     pub fn clear(self: *SwiPool, allocator: std.mem.Allocator, idx: usize) void {
         if (idx >= self.insts.len) return;
         self.insts[idx] = swinst.blankInstrument();
@@ -184,34 +133,25 @@ pub const SwiPool = struct {
     }
 };
 
-// -------------------------------------------------------- the rig laws
-// Engine logic that used to wear a keypress in main.zig (DESIGN-LIBDUET
-// § 6.4): how a document's rig is derived from its files and flags.
+// ---------------------------------------------------------------- the rig
 
-/// The fresh duet's rig: the default PCM width, chip 0 at its home.
+/// A new song's: a few columns for samples, and one chip.
 pub fn templateRig(model: sid_eng.Model) sidrig.Rig {
-    var r = sidrig.Rig.init(); // chans are already the fixed home
+    var r = sidrig.Rig.init(); // every chip has its columns already
     r.it_channels = sidrig.DEFAULT_IT_CHANNELS;
     r.chips[0].model = @enumFromInt(@intFromEnum(model));
     return r;
 }
 
-/// The legacy single-chip rig: `--sid-channels 4,5,6` and every
-/// pre-session-17 project file. Chip 0 is bound free-form wherever the
-/// flag pointed it; chips 1-3 stay parked. `it_channels` is what the
-/// module actually uses, clamped under the SD home while there is a chip.
+/// One chip on any three columns: `--sid-channels 4,5,6`, and projects from before there were
+/// more chips. `it_chans` is how many columns the module uses.
 pub fn legacyRig(chans: [3]u8, count: usize, model: sid_eng.Model, it_chans: usize) sidrig.Rig {
     var r = sidrig.Rig.init();
-    // with no chip there is no SD home to stay under (XXXV.7: 52 here hid
-    // CH53-CH64 of a 64-channel `.it`)
+    // with a chip the samples stay below the columns that chips have by default
     var limit = @min(it_chans, if (count > 0) sidrig.IT_CAP else sidrig.MAX_CHANNELS);
     if (count > 0) {
-        // The PCM columns are the ones BELOW the SD block. A free-form
-        // rig puts its voices mid-grid (the template's own SD05-07 sit at
-        // 0-based 4,5,6 under four PCM columns), so the IT count is the
-        // first bound SID channel — not the module's used-channel count,
-        // which counts the SID columns too. An IT channel that somehow
-        // lives ABOVE the block parks: honest, and no rig has one.
+        // The columns of samples are the ones below the chip's first voice. The module's own
+        // count would take in the SID columns as well.
         var cs: [3]u8 = @splat(sidrig.UNBOUND);
         for (0..@min(count, 3)) |v| {
             cs[v] = chans[v];
@@ -224,25 +164,21 @@ pub fn legacyRig(chans: [3]u8, count: usize, model: sid_eng.Model, it_chans: usi
     return r;
 }
 
-/// `--sid-model`, TYPED: every live chip takes the model; a parked chip
-/// stays parked and a DUST slot keeps its own (`rig.DustSlot.model`).
+/// `--sid-model`: every chip that is on gets this model. DUST's chips keep theirs.
 pub fn forceChipModels(r: *sidrig.Rig, model: sid_eng.Model) void {
     for (&r.chips) |*c| {
         if (c.model != null) c.model = @enumFromInt(@intFromEnum(model));
     }
 }
 
-/// A MODULE'S PCM WIDTH, and the one place the two answers live
-/// (IX.1, m64's ruling): a song **with** content opens at the columns
-/// it uses, a song **without** any opens at the fresh default. The cap is
-/// what the live rig leaves free (`Rig.itCap`).
+/// How many columns of samples a module needs: up to the last one with something in it, or the
+/// default when the song is empty, and no more than the rig leaves free.
 pub fn itColsOf(m: *const itf.Module, r: *const sidrig.Rig) u8 {
     const cap = r.itCap();
-    // a co-play's grid ends before the song does: full, and it all plays
-    // (`Rig.notSamples`)
+    // beside a SID-Wizard module the grid is narrower than 64: use all of it
     if (r.rigChanCount() == 0 and (m.contentChannels() orelse 0) > cap) return @intCast(cap);
-    // measured BELOW the cap: the cells above it are the SID, DUST and
-    // DUSK columns' own, kept in the `.it` at the channels they stand on
+    // Only below the cap: above it are the columns of the chips and synths, which keep their
+    // notes in the same .it.
     const want: usize = if (m.contentChannelsBelow(cap)) |n|
         @max(n, itf.MIN_CHANNELS)
     else
@@ -250,12 +186,7 @@ pub fn itColsOf(m: *const itf.Module, r: *const sidrig.Rig) u8 {
     return @intCast(@max(@as(usize, 1), @min(want, cap)));
 }
 
-/// THE MEASURED PCM WIDTH of a module under a rig (IX.1): the columns
-/// the song uses below the rig's cap, and below the lowest bound voice —
-/// legacyRig's own rule, because a free-form rig sits mid-grid. One
-/// function, because the live open and the `--dump-screen` twin must
-/// answer alike for a project that does not declare `.it_channels`
-/// (the twin used to keep the project reader's inference instead).
+/// The same for a chip on any columns (`legacyRig`): the samples end where its voices begin.
 pub fn measuredItChannels(r: *const sidrig.Rig, m: *const itf.Module) u8 {
     var limit: usize = itColsOf(m, r);
     for (r.chips) |c| {
@@ -267,11 +198,9 @@ pub fn measuredItChannels(r: *const sidrig.Rig, m: *const itf.Module) u8 {
     return @intCast(@max(@as(usize, 1), limit));
 }
 
-/// The channel pans as a project's `.it` carries them: the columns that hold
-/// no samples pan-DISABLED (bit 7), so that another tracker is silent there and
-/// does not play what our dialects happen to mean to it (the SID's, and since
-/// XXXV.5b DUST's and DUSK's; since XXXV.7 a switched-off slot's too). A column
-/// of samples is never touched: a mute there is the song's own.
+/// The channel pans for the .it of a project: columns that hold no samples get the "disabled"
+/// bit (128). Their notes are for a chip or a synth, and another tracker would play them with
+/// samples. On a column of samples that bit is the song's own mute, and stays as it is.
 pub fn sidPanMuted(m: *const itf.Module, r: *const sidrig.Rig) [itf.MAX_CHANNELS]u8 {
     const mask = marked(m, r);
     var out = m.chan_pan;
@@ -281,11 +210,8 @@ pub fn sidPanMuted(m: *const itf.Module, r: *const sidrig.Rig) [itf.MAX_CHANNELS
     return out;
 }
 
-/// ... and its twin, for a project that was just opened: the same columns get
-/// the bit back. All of them, not only those something drives: our player
-/// takes it for a mute as soon as the column is the samples' again. 0.11.0 and
-/// 0.12.0 marked fewer columns, and none that is not in here. Call BEFORE
-/// Player.init.
+/// The other way, for a project that was just opened: takes the bit from every column that may
+/// have got it from a save, else our own player would keep the column mute. Before `Player.init`.
 pub fn takeBackPanMute(m: *itf.Module, r: *const sidrig.Rig) void {
     const mask = marked(m, r);
     for (&m.chan_pan, 0..) |*p, ch| {
@@ -293,9 +219,9 @@ pub fn takeBackPanMute(m: *itf.Module, r: *const sidrig.Rig) void {
     }
 }
 
-/// Which ones: with anything on, all from where the samples end at the latest
-/// (`Rig.itCap`); besides those, a parked column that holds something. An empty
-/// one is silent everywhere, and a song with no slot in it stays the file it is.
+/// The columns that hold no samples, a bit each. With anything switched on, all from the place
+/// where the samples end at the latest. And a column of something that is switched off, if there
+/// are notes in it: so a plain song stays the file it is.
 fn marked(m: *const itf.Module, r: *const sidrig.Rig) u64 {
     var mask = if (r.rigChanCount() == 0) 0 else r.drivenMask() | ~@as(u64, 0) << @intCast(r.itCap());
     const parked = r.silentMask() & ~mask;
@@ -306,17 +232,14 @@ fn marked(m: *const itf.Module, r: *const sidrig.Rig) u64 {
     return mask;
 }
 
-/// `--sid-channels` on such an `.it` alone: the bound channels only, nothing
-/// else says what the others are.
+/// For `--sid-channels` over an .it from a project: only those columns are known to be a chip's.
 pub fn clearSidPanMute(mod: *itf.Module, chans: []const u8) void {
     for (chans) |ch| {
         if (ch < itf.MAX_CHANNELS) mod.chan_pan[ch] &= 0x7f;
     }
 }
 
-/// The chip the whole document is born as where nothing says
-/// otherwise: the first LIVE chip's model, else 8580 (SW content's
-/// default). Boot: CLI > this; a mid-session open: this.
+/// The model of the first chip that is on. Null = there is none.
 pub fn firstLiveModel(r: *const sidrig.Rig) ?sid_eng.Model {
     for (r.chips) |c| {
         if (c.model) |m| return @enumFromInt(@intFromEnum(m));
@@ -324,11 +247,9 @@ pub fn firstLiveModel(r: *const sidrig.Rig) ?sid_eng.Model {
     return null;
 }
 
-// ------------------------------------------------------------ opening
+// ---------------------------------------------------------------- opening
 
-/// What a file's bytes are, sniffed from the name the host passes —
-/// applyOpen's sniff, the CLI's and the dialog's one predicate.
-/// `.swi` and `.wav` are IMPORTS into a Song, not Songs.
+/// Which files are songs. An instrument (.swi) or a sample (.wav) goes into one.
 pub const Kind = enum { it, swm, zon };
 
 pub fn kindOf(name: []const u8) ?Kind {
@@ -338,145 +259,97 @@ pub fn kindOf(name: []const u8) ?Kind {
     return null;
 }
 
-/// THE RESOLVER (DESIGN-LIBDUET § 4.1): the container names its song
-/// files by a spelling ("song.it", "../x.swm" — relative to the `.zon`'s
-/// own directory by convention), and the library asks the HOST for
-/// their bytes. The app's resolver joins and reads the filesystem; a
-/// web host's is a table it pre-fetched (synchronous on purpose). The
-/// bytes stay the HOST's — valid until `open` returns, never freed by
-/// the library. Null = the host cannot provide them (the open fails,
-/// naming the file).
+/// Hands over the files that a project names. `name` is as the project spells it, "song.it" or
+/// "../x.swm", from the project's own folder. The bytes stay the caller's, and are read until
+/// `open` returns. Null = there is no such file, and `open` fails with its name.
 pub const Resolver = struct {
     ctx: *anyopaque,
     fetch: *const fn (ctx: *anyopaque, name: []const u8) ?[]const u8,
 };
 
-// ----------------------------------------------------------- the Song
+// --------------------------------------------------------------- the song
 
 pub const Song = struct {
     gpa: std.mem.Allocator,
 
     module: ?*itf.Module = null,
     sw_module: ?*swmod.SwModule = null,
-    /// THE S## ADDRESS SPACE — every slot, blank ones included, from
-    /// the first frame (the slot law; s58: the space belongs to the
-    /// session, never to a file).
+    /// The loose SID instruments, S01 to S24 (hex).
     swi_pool: SwiPool = .{},
-    /// THE RIG IS THE TRUTH (session 17): the chip inventory + channel
-    /// map + DUST/DUSK slots + THE SAMPLING KNOB + the PCM width.
-    /// `sid_channels`/`sid_chan_count` survive as a read-only VIEW of
-    /// chip 0 for the things that still only understand one chip — the
-    /// SWM export's channel list and the .it pan-disable — refreshed by
-    /// `setRig`, so no mutation site keeps two representations in step.
+    /// Which chips and synths are on, on which columns, how reSID samples, and how many columns
+    /// hold samples. Changed through `setRig`, which keeps the next three in step.
     rig: sidrig.Rig = sidrig.Rig.init(),
+    /// The first live chip's columns, for the places that only know one chip.
     sid_channels: [3]u8 = @splat(sidrig.UNBOUND),
     sid_chan_count: usize = 0,
-    /// The chip a SW module's chips are born as where the rig does not
-    /// say (boot: CLI > .zon > 8580), and the keyboard's chip 0. The
-    /// cockpit MODEL switch edits it, saves persist it.
+    /// The model of a module's chip where nothing else names one, and of the keyboard's.
     sid_model: sid_eng.Model = .mos8580,
-    /// The SWM subtune the Engine binds at build.
+    /// Which of a SID-Wizard module's tunes an Engine plays, from its next `build` on.
     subtune: u8 = 0,
-    /// THE SESSION CHORD TABLE (s37 follow-up, m64's catch): the
-    /// duet/hybrid's own chords — what a session WITHOUT an .swm edits,
-    /// jams, plays through the hybrid, saves in the .zon and hands the
-    /// SWM export. With an .swm present the MODULE's table is the truth
-    /// and this one is shadowed. The buffer is inline (the Song is
-    /// heap-stable for its life), so the jam/hybrid chips' per-frame
-    /// slice re-read is torn-safe: the pointer never moves, a torn read
-    /// is one of two valid lengths (the swplayer argument). `chords`
-    /// MUST point into chords_buf from `create` on.
+    /// The chords of the SID columns. A SID-Wizard module brings its own table, and then that one
+    /// counts. `chords` is always a part of `chords_buf`: the render thread reads it while it is
+    /// edited, so it may change its length but never its place.
     chords_buf: [swmod.CHORDS_CAP]u8 = @splat(0),
     chords: []u8 = &.{},
     chord_bases: [swmod.MAX_CHORDS]u8 = @splat(0),
-    /// The project author (cockpit-editable; saved into the .zon).
+    /// Who made the project.
     author_buf: [26]u8 = undefined,
     author_len: usize = 0,
-    /// The project's own note to itself (`.comment`) — read, kept,
-    /// written back. Owned.
+    /// The `.comment` of the project file: kept and written back.
     comment: []const u8 = "",
-    /// THE BOUNCE's resting knobs (I.4d) — ride the .zon, seed the
-    /// popup, written back when a bounce STARTS (the settings that
-    /// rendered are the ones worth keeping).
+    /// The settings of the last export.
     export_cfg: project.ExportCfg = .{},
-    /// The pattern editor's channel hop (Ctrl+Left/Right) and the
-    /// pattern-list hop, saved too: the stride that fits a grid is a
-    /// fact about that song's layout.
+    /// How many columns and patterns a jump goes in the pattern editor. What fits depends on the
+    /// song, so it is saved with it.
     chan_hop: u8 = project.DEFAULT_CHAN_HOP,
     pat_hop: u8 = 4,
-    /// Per-SID-voice MUTE (bit chip*3+voice) — a SAVED room fact that
-    /// rides the `.zon` (M17 amendment, I.3b: the `.it`'s bit 7 on
-    /// SID-BOUND channels is the pan-disable interchange convention —
-    /// the writer sets it for foreign trackers, the loader strips it —
-    /// so it cannot double as the user's mute).
+    /// Muted SID voices, bit chip * 3 + voice. The .it has no place for them: on a SID column its
+    /// mute bit is there for other trackers (`sidPanMuted`).
     sid_mute: u16 = 0,
-    /// THE ROOM (M17): the mixer's knobs — loaded from the `.zon`,
-    /// edited by the mixer, saved back omit-when-virgin. The audio side
-    /// (player IT-SUM, engine chips, the master chain) reads it through
-    /// `room_gen`, the chan_setup_gen pattern.
+    /// The mixer's settings. The render thread takes them over when `room_gen` has changed: write
+    /// here first, then count up.
     room: dsp.Room = .{},
     room_gen: std.atomic.Value(u32) = std.atomic.Value(u32).init(1),
-    /// DUST (XIII) — THE PATCH BANK. Thirty-two slots, all of them
-    /// existing from the first frame (the slot law), every blank one
-    /// the DEFAULT PATCH. The audio thread reads it LIVE through a
-    /// pointer, never a copy (THE STALE JAM, s44).
+    /// DUST's patches, D01 to D20 (hex). An unused one is the default patch. The render thread
+    /// reads them here, never from a copy, so an edit is heard at once.
     dust_bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch()),
-    /// XIV — DUSK's K## bank, the same live-read contract.
+    /// DUSK's patches, K01 to K20, the same way.
     dusk_bank: [duskm.PATCHES]duskm.Patch = @splat(duskm.defaultPatch()),
-    /// THE MARKERS (XXI.d; DESIGN-LIBDUET § 5.3, ruled s125b): the sync
-    /// table the event ring fires as `kind = .marker` at the row's
-    /// frame. Fixed capacity and a LIVE read (the chord table's
-    /// contract): the buffer never moves, the render thread reads the
-    /// count through the atomic, and the editing key writes the entry
-    /// FIRST and the count LAST (a torn count is one of two valid
-    /// tables; a value moved under a live read can pair an old row with
-    /// a new value for ONE render, which a sync marker survives). Never
-    /// sorted — the player scans the table once per row.
+    /// The song's markers, in no order. The render thread looks through them once a row, also
+    /// while one is edited: the entry is written first, the count last, and at worst one marker
+    /// comes with an old number once.
     markers: [events.MAX_MARKERS]events.Marker = undefined,
     n_markers: std.atomic.Value(u16) = std.atomic.Value(u16).init(0),
 
-    // ---- THE CONTAINER's own facts (a `.zon` open) ----
-    /// Did this document arrive as a project (or become one by a
-    /// save)? The file mode's `zon_open` input.
+    // ---- what only a project (.zon) has ----
+    /// Was this opened from a project, or saved as one?
     zon: bool = false,
-    /// The container's `.name`; the FILES page's PROJECT row. Owned.
+    /// The project's name. Owned.
     name: []const u8 = "",
-    /// The song files the container named, as it SPELLED them — labels
-    /// for the host's path bookkeeping, never opened here. Owned.
+    /// The song files as the project spells them, for the caller, who knows where they are. Owned.
     it_ref: ?[]const u8 = null,
     swm_ref: ?[]const u8 = null,
-    /// Did the container spell `.it_channels` out? When it did not, the
-    /// width is MEASURED off the module (IX.1) — and measured again for
-    /// a song that arrives later than the container did (the boot
-    /// road's `duet proj.zon song.it`).
+    /// Did the project say how many columns hold samples? If not, they are counted, and counted
+    /// again when another module comes in.
     it_channels_declared: bool = false,
-    /// The chips that had a model BEFORE the module's were adopted, by bit:
-    /// a `.zon` named it. `takeSwmModels` leaves those alone.
+    /// The chips whose model the project named itself, a bit each. `takeSwmModels` leaves them.
     swm_named: u8 = 0,
 
-    /// A bounce's SHADOW (§ 4.3): the content pointers and the pool's
-    /// slice are BORROWED from the source Song; `destroy` frees only
-    /// the shadow itself.
+    /// A `shadow`: the modules and instruments belong to the Song it was made from.
     shared: bool = false,
 
-    /// A blank document: no files, the full S## address space, every
-    /// patch the default, a virgin room. What a session is born with.
+    /// An empty song: no module, blank instruments, default patches, a mixer that changes nothing.
     pub fn create(gpa: std.mem.Allocator) !*Song {
         const self = try gpa.create(Song);
         errdefer gpa.destroy(self);
-        // IN PLACE (XXIX.B2): every field its declared default through
-        // the pointer — the two patch banks are 113 KB of one default
-        // patch repeated, and `self.* = .{…}` copied a constant image of
-        // them on every open
+        // in place (inplace.zig): a `Song` is more than 100 KB
         inplace.init(self, .{ .gpa = gpa });
         self.chords = self.chords_buf[0..0];
         self.swi_pool = try SwiPool.init(gpa, &.{}, &.{});
         return self;
     }
 
-    /// The whole document freed — the modules, the pool, the labels,
-    /// the Song itself. Nothing may be bound to it any more (an Engine
-    /// is torn down or destroyed first). A shadow frees only itself.
+    /// Frees the song and everything in it. Not while an Engine plays it.
     pub fn destroy(self: *Song) void {
         const gpa = self.gpa;
         if (!self.shared) {
@@ -493,21 +366,14 @@ pub const Song = struct {
 
     // ---- opening ----
 
-    /// A document from a file's BYTES (DESIGN-LIBDUET § 4.1). `.it` and
-    /// `.swm` open as the plain sessions `duet song.it` / `duet tune.swm`
-    /// boot into; `.zon` opens THE CONTAINER: the project parsed, its
-    /// song files fetched through `resolver` by the spellings the file
-    /// carries, its bank, banks, rig, room, chords, knobs and labels
-    /// taken by value. `diag` gets the refusal's words (the version
-    /// gate's, the parser's first line, or which sibling failed and
-    /// why). The host's flags (a typed `--sid-model`, `--sid-channels`,
-    /// the loose `.swi` arguments) are applied AFTER, by the host — they
-    /// are its will, not the file's.
+    /// A song from a file's bytes, which are the caller's again when this returns.
     ///
-    /// `kind` is a run-time value, so every program that calls `open`
-    /// compiles all three roads — the `.zon` one's `project.parse` and
-    /// `std.zon` with it. A host that only ever opens one kind calls that
-    /// road instead (`openIt`, `openSwm`) and carries no other.
+    /// Only a project needs the `resolver`, and only for a project does `diag` say in words why it
+    /// was refused. What a user asks for beside the file (`--sid-model` and the like) is for the
+    /// caller to set afterwards.
+    ///
+    /// This compiles the readers of all three kinds into your program. If you only need one,
+    /// `openIt` and `openSwm` bring nothing else along.
     pub fn open(
         gpa: std.mem.Allocator,
         bytes: []const u8,
@@ -540,8 +406,7 @@ pub const Song = struct {
                         return err;
                     };
                 }
-                // ownership moves into the Song from here (its own
-                // errdefer frees them on a later failure)
+                // from here on they are the Song's, and freed with it
                 const m = module;
                 module = null;
                 const w = swm;
@@ -551,36 +416,24 @@ pub const Song = struct {
         }
     }
 
-    /// AN `.it`, AND NO OTHER ROAD COMPILED IN (XXIX.B3): the plain IT
-    /// session `duet song.it` boots into — no chip, the PCM width the
-    /// song uses — and exactly the Song `open(.it)` builds, because
-    /// `open` calls this. It exists for the host that opens nothing else:
-    /// through `open`'s run-time `kind`, DUET POCKET's Teensy firmware
-    /// carried the `.zon` road in Debug — 1.12 MB of code and fourteen
-    /// `f128` helpers its libgcc does not have, so the Debug image could
-    /// not link (DESIGN-LIBDUET § 4.1, "One road per kind"). The release
-    /// modes fold a constant `kind` away; Debug folds nothing.
+    /// An .it: no chip, and as many columns as the song uses.
     pub fn openIt(gpa: std.mem.Allocator, bytes: []const u8) !*Song {
         const m = try itl.load(gpa, bytes);
         errdefer m.deinit();
         const self = try create(gpa);
         self.module = m;
-        // a plain IT session: no chip, the PCM width the song uses
         self.setRig(legacyRig(@splat(sidrig.UNBOUND), 0, .mos8580, m.usedChannels()));
         return self;
     }
 
-    /// A SID-Wizard module (`.swm`/`.sws`/`.swt`/`.swq`), and no other
-    /// road compiled in: the session `duet tune.swm` boots into, the
-    /// module's own chips adopted — exactly the Song `open(.swm)` builds,
-    /// because `open` calls this (`openIt` says why the road exists).
+    /// A SID-Wizard module (.swm, .sws, .swt or .swq), with as many chips as it is written for.
     pub fn openSwm(gpa: std.mem.Allocator, bytes: []const u8) !*Song {
         const sm = try swmod.load(gpa, bytes);
         errdefer sm.deinit();
         const self = try create(gpa);
         self.sw_module = sm;
         self.setRig(legacyRig(@splat(sidrig.UNBOUND), 0, .mos8580, 4));
-        self.adoptSwmChips(); // X.2: the module names its own chips
+        self.adoptSwmChips();
         return self;
     }
 
@@ -595,11 +448,8 @@ pub const Song = struct {
         };
     }
 
-    /// XXI.b — TAKE THE CONTAINER: a parsed project's by-value parts
-    /// into a fresh Song (applyOpen's `.zon` swap and the boot road's
-    /// project block were these twenty lines twice). `module`/`swm` are
-    /// the siblings the host fetched; the Song owns them from here,
-    /// on failure too.
+    /// A song from a parsed project and the modules it names. They are the Song's from here on,
+    /// also when this fails.
     pub fn fromProject(
         gpa: std.mem.Allocator,
         p: *const project.Project,
@@ -615,29 +465,21 @@ pub const Song = struct {
         self.module = module;
         self.sw_module = swm;
         self.zon = true;
-        // XVII — the instruments came WITH the project; this reads no
-        // file and can fail only on memory
         self.swi_pool.deinit(gpa);
         self.swi_pool = .{};
         self.swi_pool = try SwiPool.fromBank(gpa, p.swi_bank);
-        self.room = p.room; // the room rides the .zon (M17)
+        self.room = p.room;
         self.sid_mute = p.sid_mute;
         self.export_cfg = p.bounce;
         @memcpy(self.chords_buf[0..p.chords_len], p.chords[0..p.chords_len]);
         self.chords = self.chords_buf[0..p.chords_len];
         swmod.computeChordBases(self.chords, &self.chord_bases);
-        self.adoptDustBank(p.dust_bank); // XIII.b
-        self.adoptDuskBank(p.dusk_bank); // XIV
-        self.adoptMarkers(p.markers); // XXI.d — the sync table (v12)
-        // THE PROJECT'S RIG, whichever version wrote the file: a v1
-        // project's sid_channels + sid_model arrived as chip 0 in
-        // project.buildRig, so nothing here has to know.
+        self.adoptDustBank(p.dust_bank);
+        self.adoptDuskBank(p.dusk_bank);
+        self.adoptMarkers(p.markers);
         self.setRig(p.rig);
-        // a file that did not spell the width out gets it MEASURED
-        // instead of inferred (IX.1)
         if (!p.it_channels_declared) self.adoptItChannels();
-        // X.2: ... and a module in the project names its own chips,
-        // keeping whatever models/pans the `.zon` declared for them
+        // the chips the project describes keep their model and pan
         if (self.sw_module != null) self.adoptSwmChips();
         self.chan_hop = p.chan_hop;
         self.pat_hop = p.pat_hop;
@@ -648,29 +490,17 @@ pub const Song = struct {
         if (p.it) |f| self.it_ref = try gpa.dupe(u8, f);
         if (p.swm) |f| self.swm_ref = try gpa.dupe(u8, f);
         self.it_channels_declared = p.it_channels_declared;
-        // the project's chip: the first live one's model, else the
-        // content default (the boot road's derivation; the CLI's typed
-        // override is the host's and lands after)
         self.sid_model = firstLiveModel(&self.rig) orelse .mos8580;
-        // the save muted what is not samples, for other trackers
         if (self.module) |m| takeBackPanMute(m, &self.rig);
         return self;
     }
 
-    /// THE BOUNCE's copy (DESIGN-LIBDUET § 4.3; SETTLED § `bare` IS A
-    /// RENDER FACT): the module pointers SHARED, every by-value part
-    /// copied — so a render is a pure function of the document as it
-    /// stood when the job began, and nothing the session edits
-    /// mid-bounce can move a sample. `bare` is the honesty switch: the
-    /// song files only — a virgin room and no saved SID mutes. The
-    /// shadow owns nothing it points at; `destroy` knows.
+    /// A copy for an export. The modules are shared, everything else is copied, so that an edit
+    /// during the export changes nothing in it. `bare` leaves the mixer and the saved SID mutes
+    /// out: the song files alone. The original has to live longer.
     pub fn shadow(gpa: std.mem.Allocator, src: *const Song, bare: bool) !*Song {
         const self = try gpa.create(Song);
-        // IN PLACE (XXIX.B2): the small parts by value, the room and the
-        // two banks copied straight across after — never a whole Song
-        // built on the stack. The banks (113 KB) are what had to leave
-        // the args; the room (1.9 KB) would fit under inplace.BIG, and
-        // copying it straight from `src` spares one copy through them
+        // in place as in `create`, the big parts straight across
         inplace.init(self, .{
             .gpa = gpa,
             .shared = true,
@@ -695,17 +525,15 @@ pub const Song = struct {
         if (bare) inplace.set(&self.room, .{}) else self.room = src.room;
         @memcpy(&self.dust_bank, &src.dust_bank);
         @memcpy(&self.dusk_bank, &src.dusk_bank);
-        // the chord slice into the shadow's OWN buffer (the chips point
-        // here), its bases derived from the bytes
+        // the chords point into this copy's own buffer
         self.chords = self.chords_buf[0..src.chords.len];
         swmod.computeChordBases(self.chords, &self.chord_bases);
-        self.adoptMarkers(src.markerSlice()); // the sync table rides a bounce too (XXI.d)
+        self.adoptMarkers(src.markerSlice());
         return self;
     }
 
-    // ---- the markers (XXI.d) ----
+    // ---- the markers ----
 
-    /// The table as the host thread sees it (the count read once).
     pub fn markerSlice(self: *const Song) []const events.Marker {
         return self.markers[0..self.n_markers.load(.acquire)];
     }
@@ -717,15 +545,13 @@ pub const Song = struct {
         return null;
     }
 
-    /// The marker standing at a cell, if any (its value).
+    /// The number of the marker at this place, if there is one.
     pub fn markerAt(self: *const Song, pattern: u8, row: u16, chan: u8) ?u16 {
         const i = self.markerIndex(pattern, row, chan) orelse return null;
         return self.markers[i].value;
     }
 
-    /// Set a marker (a second one at the same cell re-values it). False
-    /// = the table is full. The entry lands before the count (the live
-    /// read's law).
+    /// Sets a marker, or gives the one at this place a new number. False = the table is full.
     pub fn setMarker(self: *Song, m: events.Marker) bool {
         if (self.markerIndex(m.pattern, m.row, m.chan)) |i| {
             self.markers[i] = m;
@@ -738,9 +564,7 @@ pub const Song = struct {
         return true;
     }
 
-    /// Clear the marker at a cell; false = there was none. The last
-    /// entry moves into the hole, then the count drops — one entry may
-    /// read torn for one render (documented above).
+    /// Removes the marker at a place. False = there was none.
     pub fn clearMarker(self: *Song, pattern: u8, row: u16, chan: u8) bool {
         const i = self.markerIndex(pattern, row, chan) orelse return false;
         const n = self.n_markers.load(.acquire);
@@ -749,8 +573,7 @@ pub const Song = struct {
         return true;
     }
 
-    /// The whole table at once (a `.zon` open, a shadow): clamped to
-    /// the capacity, the count last.
+    /// Replaces them all. What is too much is left out.
     pub fn adoptMarkers(self: *Song, table: []const events.Marker) void {
         const n: u16 = @intCast(@min(table.len, events.MAX_MARKERS));
         @memcpy(self.markers[0..n], table[0..n]);
@@ -759,8 +582,7 @@ pub const Song = struct {
 
     // ---- the rig ----
 
-    /// THE RIG IS THE TRUTH (session 17): every mutation lands here, and
-    /// the chip-0 view + the document's model follow.
+    /// The only way to change the rig: what is derived from it follows.
     pub fn setRig(self: *Song, r: sidrig.Rig) void {
         self.rig = r;
         self.sid_channels = @splat(sidrig.UNBOUND);
@@ -772,15 +594,14 @@ pub const Song = struct {
                 self.sid_channels[self.sid_chan_count] = ch;
                 self.sid_chan_count += 1;
             }
-            break; // chip 0 (the first LIVE one) is all this view holds
+            break; // the first live chip is all this view holds
         }
         if (r.chips[0].model) |m| self.sid_model = @enumFromInt(@intFromEnum(m));
     }
 
-    /// Drop every chip: an .swm open, or an .it that brought its own
-    /// channel count. Parked columns keep their bytes as always.
+    /// Switches everything off. The notes stay in their columns.
     pub fn clearRig(self: *Song) void {
-        var r = sidrig.Rig.init(); // no chips left, so the cap is the whole grid
+        var r = sidrig.Rig.init(); // with no chip the samples may have all columns
         r.it_channels = if (self.module) |m|
             itColsOf(m, &r)
         else
@@ -788,14 +609,8 @@ pub const Song = struct {
         self.setRig(r);
     }
 
-    /// THE NEW SONG'S OWN WIDTH (IX.0, m64's report: *"it does not
-    /// update to what is in the IT, when I open different IT files
-    /// after each other"*). The column count is a property of the
-    /// FILE, so it has to be re-derived on EVERY `.it` open — it used
-    /// to happen only while `template_rig` was still true, which is
-    /// the FIRST open of a session and no other. The CHIPS are a
-    /// different fact and stay exactly where they are: this only
-    /// re-sizes the PCM side, under whatever the live rig leaves free.
+    /// Counts the columns of samples again, for a module that has just come in. The chips and
+    /// synths stay as they are.
     pub fn adoptItChannels(self: *Song) void {
         const m = self.module orelse return;
         var r = self.rig;
@@ -803,27 +618,9 @@ pub const Song = struct {
         self.setRig(r);
     }
 
-    /// X.2 — THE FILE'S CHIPS, ADOPTED INTO THE RIG (s58, m64's ruling).
-    ///
-    /// **A session HAS chips; who decides how many depends on the
-    /// shape.** In a duet the USER decides, and arming a chip binds its
-    /// three SD columns. An SW module NAMES its own count —
-    /// `sm.chips()`, the number the mixer's strips and the bounce's stem
-    /// list have derived from since M18 — and DUET still chooses what
-    /// each chip SOUNDS like. So the rig carries them either way: a
-    /// model and a pan per chip and NO channels, which `Rig.validate`
-    /// has always tolerated (an UNBOUND voice has nothing to collide
-    /// with) and which `project.serialize`/`buildRig` already
-    /// round-trip, so the per-chip model and pan of a `.sws` ride the
-    /// `.zon` with no format change at all.
-    ///
-    /// Everything DERIVED stays honest by construction: `sdMask`,
-    /// `sdChanCount` and `colCount` all skip unbound voices, so a
-    /// file-owned chip draws no column, wires no hybrid and hides the
-    /// SD-only buttons exactly as before.
-    ///
-    /// A model a `.zon` already declared WINS — the file's will over the
-    /// default — and every chip above the module's count parks.
+    /// Gives the rig the chips a SID-Wizard module is written for. They have a model and a pan,
+    /// which the module itself cannot say, and no columns: their notes are in the module's own
+    /// tracks. A chip that has a model already keeps it; chips the module does not use go off.
     pub fn adoptSwmChips(self: *Song) void {
         const sm = self.sw_module orelse return;
         self.swm_named = 0;
@@ -836,10 +633,8 @@ pub const Song = struct {
         ));
     }
 
-    /// XXXIV.2e: what a file beside the module says about its chips, one model
-    /// per chip (the host read it: the library opens no file). It ranks under a
-    /// `.zon` that named the model and over the 8580 a chip is born as. The
-    /// chips that took theirs from here come back by bit, 0 = none.
+    /// Models for the module's chips, one each, from a file beside the module that the caller
+    /// read. Chips whose model the project named keep it. Returns the chips that took one, a bit each.
     pub fn takeSwmModels(self: *Song, models: []const sidrig.Model) u8 {
         const sm = self.sw_module orelse return 0;
         var r = self.rig;
@@ -854,61 +649,48 @@ pub const Song = struct {
         return took;
     }
 
-    // ---- the content halves ----
+    // ---- the modules ----
 
-    /// Replace the IT half (the file dialog's `.it` open, `+ CO-PLAY`'s
-    /// guest). The old module goes; the rig is the caller's policy.
+    /// Replaces the IT module and frees the old one. The rig is the caller's to adjust.
     pub fn setModule(self: *Song, m: ?*itf.Module) void {
         if (self.module) |old| old.deinit();
         self.module = m;
     }
 
-    /// Replace the SW half the same way.
+    /// The same for the SID-Wizard module.
     pub fn setSwm(self: *Song, sm: ?*swmod.SwModule) void {
         if (self.sw_module) |old| old.deinit();
         self.sw_module = sm;
     }
 
-    /// THE ADDRESS SPACE BELONGS TO THE SESSION, NOT TO THE DOCUMENT
-    /// (s58, m64's report: *"when I say NEW in the project screen and
-    /// jump to the SID instruments screen: empty list, and I can not
-    /// import or edit any of them"*). A fresh pool: `CAP` blank slots.
+    /// All SID instruments blank again.
     pub fn freshPool(self: *Song) void {
         self.swi_pool.deinit(self.gpa);
         self.swi_pool = SwiPool.init(self.gpa, &.{}, &.{}) catch .{};
     }
 
-    /// XIII.b — TAKE A PROJECT'S PATCH BANK. An absent bank (`&.{}`,
-    /// which is every file written before the tables existed and every
-    /// one whose patches were all left blank) means 32 DEFAULT patches —
-    /// exactly what a fresh document is born with. Never a pointer: the
-    /// audio thread reads `dust_bank` live, and a project's arena dies
-    /// with the project (THE STALE JAM).
+    /// Takes over a project's DUST patches, by value. Those it does not have are the default.
     pub fn adoptDustBank(self: *Song, bank: []const dustm.Patch) void {
-        inplace.set(&self.dust_bank, @splat(dustm.defaultPatch())); // XXIX.B2: patch by patch
+        inplace.set(&self.dust_bank, @splat(dustm.defaultPatch()));
         for (bank, 0..) |p, i| {
             if (i >= dustm.PATCHES) break;
             self.dust_bank[i] = p;
         }
     }
 
-    /// XIV — TAKE A PROJECT'S K## BANK (the same contract, one bank over).
+    /// The same for DUSK.
     pub fn adoptDuskBank(self: *Song, bank: []const duskm.Patch) void {
-        inplace.set(&self.dusk_bank, @splat(duskm.defaultPatch())); // XXIX.B2: patch by patch
+        inplace.set(&self.dusk_bank, @splat(duskm.defaultPatch()));
         for (bank, 0..) |p, i| {
             if (i >= duskm.PATCHES) break;
             self.dusk_bank[i] = p;
         }
     }
 
-    // ---- the labels ----
+    // ---- names ----
 
-    /// The author, or the EMPTY LITERAL when there is none — the
-    /// project writer omits `.author` only when the slice IS its
-    /// default (std.zon.stringify compares the slice, not the bytes),
-    /// so an empty buffer slice would write `.author = ""` on every
-    /// project that never had one. The CLI's save road always passed
-    /// the literal; the session's used to pass the buffer.
+    /// An empty one has to be the literal "": `std.zon` leaves a field out when it is the very
+    /// slice of its default, not when it is equal to it.
     pub fn author(self: *const Song) []const u8 {
         return if (self.author_len == 0) "" else self.author_buf[0..self.author_len];
     }
@@ -930,9 +712,7 @@ pub const Song = struct {
         self.name = d;
     }
 
-    /// A SAVE made this document a project (or renamed it): the
-    /// container's name and the song files it now names, as the writer
-    /// spelled them — so the labels agree with the file on disk.
+    /// After a save as a project: its name, and its song files as they are spelled in it.
     pub fn adoptSaved(self: *Song, name: []const u8, it_ref: ?[]const u8, swm_ref: ?[]const u8) !void {
         try self.setName(name);
         const gpa = self.gpa;
@@ -948,11 +728,9 @@ pub const Song = struct {
 
     // ---- saving ----
 
-    /// This document's half of a project save. The caller sets what is
-    /// POLICY: the `.name` (the module's title on F10, the container's
-    /// own on a migration), the `.it`/`.swm` spellings, whether the PCM
-    /// width is declared, and the header comment it carries across.
-    /// `swi_bank` is the pool as bodies (the app's `bankFromPool`).
+    /// What this song puts into its project file. The caller adds the name, the spelling of the
+    /// song files, `declare_it_channels` and the comment at the top. `swi_bank` holds the SID
+    /// instruments as files.
     pub fn saveSpec(self: *const Song, swi_bank: []const project.SwiOut) project.SaveSpec {
         return .{
             .author = self.author(),
@@ -965,9 +743,9 @@ pub const Song = struct {
             .sid_mute = self.sid_mute,
             .bounce = self.export_cfg,
             .chords = self.chords,
-            .dust_bank = &self.dust_bank, // XIII.b — the patches, non-blank ones only
-            .dusk_bank = &self.dusk_bank, // XIV — the K## bank, same contract
-            .markers = self.markerSlice(), // XXI.d — the sync table, when any
+            .dust_bank = &self.dust_bank,
+            .dusk_bank = &self.dusk_bank,
+            .markers = self.markerSlice(),
         };
     }
 };
@@ -985,7 +763,7 @@ fn mutedIn(pan: [itf.MAX_CHANNELS]u8) u64 {
     return bits;
 }
 
-test "XXXV.2, XXXV.5b: a save mutes the columns that hold no samples, and no other" {
+test "a save mutes the columns that hold no samples, and no other" {
     const m = try itf.Module.createSeeded(t.allocator, "marks");
     defer m.deinit();
     const muted = struct {
@@ -1028,14 +806,14 @@ test "XXXV.2, XXXV.5b: a save mutes the columns that hold no samples, and no oth
     r.chips[0].model = null;
     try t.expectEqual(0, muted(m, &r));
 
-    // a co-play's chips are the module's, no column is theirs: 64 of samples
+    // a module's chips have no columns: 64 of samples
     r = sidrig.Rig.init().adoptFileChips(2, .mos8580);
     try t.expectEqual(0, muted(m, &r));
     r.dust[0].on = true;
     try t.expectEqual(from(49), muted(m, &r));
 
-    // XXXV.7: a parked column that holds a note is muted, whatever is on; an
-    // empty one is not, nor one the grid shows, nor one below CH41
+    // a column of something that is off is muted when it holds a note; not an empty one, not one
+    // that the grid shows, and none below CH41
     const bit = struct {
         fn ch(n: u6) u64 {
             return @as(u64, 1) << (n - 1);
@@ -1049,9 +827,9 @@ test "XXXV.2, XXXV.5b: a save mutes the columns that hold no samples, and no oth
     r.it_channels = 64;
     try t.expectEqual(0, muted(m, &r));
     r = sidrig.Rig.init();
-    r.dust[0].on = true; // DUSK2 parked: 0.12.0 left it
+    r.dust[0].on = true; // and DUSK's second column is off
     try t.expectEqual(bit(42) | from(49), muted(m, &r));
-    r = sidrig.Rig.init().adoptFileChips(1, .mos8580); // a duet's SIDs off, a module beside it
+    r = sidrig.Rig.init().adoptFileChips(1, .mos8580); // the chips off, a module beside it
     try t.expectEqual(bit(42) | bit(56), muted(m, &r));
     r.it_channels = 52; // ... and a wide song beside one
     try t.expectEqual(0, muted(m, &r));
@@ -1068,21 +846,21 @@ test "XXXV.2, XXXV.5b: a save mutes the columns that hold no samples, and no oth
     try t.expectEqual(from(53) | bit(3), muted(m, &r));
 }
 
-test "XXXV.5b: a project's marks go there and back, twice, with every slot and chip on and off" {
+test "a project's marks go there and back, twice, with every slot and chip on and off" {
     const gpa = t.allocator;
     const itw = @import("it/writer.zig");
     // each state is what is on: chips, DUST, DUSK
     const states = [_]struct { u4, u4, u8 }{
         .{ 0, 0, 0 },    .{ 1, 0, 0 }, .{ 0b1010, 0, 0 }, .{ 0, 2, 0 },
         .{ 0, 0, 0x80 }, .{ 1, 1, 1 }, .{ 0, 5, 0x22 },
-        .{ 0, 1, 0 }, // DUST on, DUSK parked: 0.12.0 left CH41-CH48 unmarked
+        .{ 0, 1, 0 }, // DUST on, DUSK off
     };
     for (states) |on| {
         const m = try itf.Module.createSeeded(gpa, "marks");
-        // a note in every home, whether something drives it or not
+        // a note in every column, whether something plays it or not
         for (0..itf.MAX_CHANNELS) |ch| m.patterns[0].cells[ch] = .{ .note = 61, .ins = 1 };
-        m.chan_pan[4] |= 128; // a mute of his, on CH05
-        m.chan_pan[9] = 100; // SURROUND
+        m.chan_pan[4] |= 128; // a mute of the song's own, on CH05
+        m.chan_pan[9] = 100; // surround
         var live = try Song.create(gpa);
         defer live.destroy();
         live.setModule(m);
@@ -1101,7 +879,7 @@ test "XXXV.5b: a project's marks go there and back, twice, with every slot and c
         var doc = live;
         defer if (doc != live) doc.destroy();
         for (0..2) |_| {
-            // the save, as main.zig's `projectIt` makes it
+            // as the program saves it (main.zig, `projectIt`)
             var w = doc.module.?.*;
             w.chan_pan = sidPanMuted(doc.module.?, &doc.rig);
             const it = try itw.write(gpa, &w);
@@ -1110,7 +888,7 @@ test "XXXV.5b: a project's marks go there and back, twice, with every slot and c
                 try t.expectEqualSlices(u8, b, it); // the second save writes nothing new
             }
             last = it;
-            // the file is the module's, but for bit 7 of the pans at $40
+            // the file is the module's, but for the top bit of the pans at $40
             try t.expectEqualSlices(u8, plain[0..0x40], it[0..0x40]);
             try t.expectEqualSlices(u8, plain[0x80..], it[0x80..]);
 
@@ -1124,16 +902,16 @@ test "XXXV.5b: a project's marks go there and back, twice, with every slot and c
             const back = try Song.open(gpa, zon, .zon, tr.resolver(), null);
             if (doc != live) doc.destroy();
             doc = back;
-            // his mute, and nothing else: also where nothing plays now
+            // the song's own mute and nothing else, also where nothing plays
             try t.expectEqualSlices(u8, &pans, &doc.module.?.chan_pan);
             try t.expectEqual(live.rig.it_channels, doc.rig.it_channels);
-            // what is parked is marked, whatever is on
+            // what is off is marked, whatever else is on
             try t.expectEqual(doc.rig.notSamples() | 1 << 4, mutedIn(sidPanMuted(doc.module.?, &doc.rig)));
         }
     }
 }
 
-/// What 0.11.0 and 0.12.0 marked, word for word: theirs were fewer.
+/// The columns that DUET 0.11.0 and 0.12.0 marked: fewer than today.
 const OldMarks = struct {
     fn v0_11(r: *const sidrig.Rig) u64 {
         var bits: u64 = 0;
@@ -1148,7 +926,7 @@ const OldMarks = struct {
     }
 };
 
-test "XXXV.7: a file with the marks of 0.11.0 or 0.12.0 opens with every one of them taken back" {
+test "a file with the marks of 0.11.0 or 0.12.0 opens with every one of them taken back" {
     const gpa = t.allocator;
     const itw = @import("it/writer.zig");
     for ([_]*const fn (*const sidrig.Rig) u64{ OldMarks.v0_11, OldMarks.v0_12 }) |marks| {
@@ -1211,7 +989,7 @@ test "XXXV.7: a file with the marks of 0.11.0 or 0.12.0 opens with every one of 
     }
 }
 
-test "XXXV.7: a co-play's width - a song that goes past CH52 fills the grid, a parked SID's notes do not widen it" {
+test "a co-play's width - a song that goes past CH52 fills the grid, a parked SID's notes do not widen it" {
     const gpa = t.allocator;
     const m = try itf.Module.createSeeded(gpa, "wide");
     defer m.deinit();
@@ -1222,8 +1000,8 @@ test "XXXV.7: a co-play's width - a song that goes past CH52 fills the grid, a p
     try t.expectEqual(@as(u8, 52), itColsOf(m, &r));
     r.it_channels = 52;
     try t.expectEqual(0, r.silentMask());
-    // the SIDs of a duet switched off, then the module: the width it had is not
-    // what the notes say, so a save spells it out
+    // the chips switched off, then the module: the width is not what the notes say, so a save
+    // has to spell it out
     r.it_channels = 10;
     try t.expect(r.it_channels != itColsOf(m, &r));
     try t.expect(r.silentMask() >> 55 & 1 != 0);
@@ -1242,12 +1020,9 @@ test "song: a fresh document is the full S## address space, the default banks, a
     try t.expect(!s.zon);
 }
 
-test "XXIX.B2: the Song built in place is its own default literal, field by field — and so is its shadow" {
-    // THE PIN (src/inplace.zig): `create` against the struct's literal,
-    // garbage under the reference so a field the in-place road forgot
-    // cannot match by luck. The two fields `create` DERIVES (the pool it
-    // allocates, the chord slice into its own buffer) are handed across
-    // and checked on their own.
+test "the Song built in place is its own default literal, field by field — and so is its shadow" {
+    // Garbage under the reference, so that a field `create` forgets cannot match by luck. The two
+    // fields it derives (the instruments, the chords) are handed across and checked on their own.
     const gpa = t.allocator;
     const a = try Song.create(gpa);
     defer a.destroy();
@@ -1260,16 +1035,15 @@ test "XXIX.B2: the Song built in place is its own default literal, field by fiel
     try t.expect(a.chords.ptr == &a.chords_buf);
     try inplace.expectSame(Song, a, b);
 
-    // ... a refilled bank is the default bank again, patch by patch
+    // refilled, a bank is the default again
     a.dust_bank[3].amp = 1;
     a.dusk_bank[30].sample = 7;
     a.adoptDustBank(&.{});
     a.adoptDuskBank(&.{});
     try inplace.expectSame(Song, a, b);
 
-    // ... and the shadow is the literal the old road built by value.
-    // EVERY field it copies gets a value no default gives it first, or
-    // a dropped copy would read back the default and pass.
+    // The shadow. Every field it copies gets a value no default has, or a forgotten one would
+    // read as the default and pass.
     a.module = try itf.Module.createSeeded(gpa, "shadow-pin");
     a.sw_module = try swmod.createTemplate(gpa, 1);
     a.setRig(legacyRig(.{ 4, 5, 6 }, 3, .mos6581, 4));
@@ -1289,8 +1063,7 @@ test "XXIX.B2: the Song built in place is its own default literal, field by fiel
     a.zon = true;
     try t.expect(a.setMarker(.{ .pattern = 2, .chan = 3, .row = 7, .value = 9 }));
     const Ref = struct {
-        /// the shadow `shadow` built by value until XXIX.B2, plus what it
-        /// derives after (the chord slice, the bases, the markers)
+        /// the shadow as a plain literal, and what it derives after it
         fn build(r: *Song, src: *const Song, sh_: *const Song, bare: bool) void {
             r.* = .{
                 .gpa = src.gpa,
@@ -1313,7 +1086,7 @@ test "XXIX.B2: the Song built in place is its own default literal, field by fiel
                 .dusk_bank = src.dusk_bank,
                 .zon = src.zon,
             };
-            r.chords = sh_.chords; // the slice into the shadow's OWN buffer
+            r.chords = sh_.chords; // a part of the shadow's own buffer
             swmod.computeChordBases(src.chords, &r.chord_bases);
             r.adoptMarkers(src.markerSlice());
         }
@@ -1343,10 +1116,8 @@ test "song: open(.it) is the plain IT session — no chip, the song's own width"
     try t.expectEqual(sid_eng.Model.mos8580, s.sid_model);
 }
 
-/// An IT module and the one it should equal, as far as anything can
-/// see them: the writer's bytes, plus the three header facts the writer
-/// never reads — the two tracker stamps, and the pattern count the file
-/// DECLARED, which `patternSpan()` plays by.
+/// Are two IT modules the same? By the writer's bytes, and by three facts of the header that it
+/// does not write: the two version stamps, and how many patterns the file declared.
 fn expectSameModule(gpa: std.mem.Allocator, got: *const itf.Module, want: *const itf.Module) !void {
     const itw = @import("it/writer.zig");
     const g = try itw.write(gpa, got);
@@ -1359,7 +1130,7 @@ fn expectSameModule(gpa: std.mem.Allocator, got: *const itf.Module, want: *const
     try t.expectEqual(want.declared_patterns, got.declared_patterns);
 }
 
-/// A SID-Wizard module and the one it should equal, by the writer's bytes.
+/// Are two SID-Wizard modules the same? By the writer's bytes.
 fn expectSameSwm(gpa: std.mem.Allocator, got: *const swmod.SwModule, want: *const swmod.SwModule) !void {
     const sww = @import("sid/swwriter.zig");
     const g = try sww.write(gpa, got);
@@ -1369,13 +1140,9 @@ fn expectSameSwm(gpa: std.mem.Allocator, got: *const swmod.SwModule, want: *cons
     try t.expectEqualSlices(u8, w, g);
 }
 
-/// Every field of `got` but the five a plain open sets (the two modules,
-/// the rig and its chip-0 view, `sid_channels` + `sid_chan_count`) is a
-/// FRESH document's: by its bits (THE PIN's walk, `inplace.expectSame`,
-/// which skips what is declared `undefined`), the pool and the chord
-/// slice by value, since two documents own two of each. The caller pins
-/// the five itself. Nothing here calls `open`, so a road that writes one
-/// field too many fails it.
+/// Is everything in `got` as in a new song, but for the five fields that opening a module sets
+/// (the two modules, the rig, `sid_channels` and `sid_chan_count`)? Those are the caller's to
+/// check. It does not call `open`, so a field too many is seen.
 fn expectFreshElsewhere(gpa: std.mem.Allocator, got: *const Song) !void {
     const fresh = try Song.create(gpa);
     defer fresh.destroy();
@@ -1395,19 +1162,12 @@ fn expectFreshElsewhere(gpa: std.mem.Allocator, got: *const Song) !void {
     try inplace.expectSame(Song, c, fresh);
 }
 
-test "XXIX.B3: openIt is the plain IT session and nothing else — the loader's module, no chip, the song's own width" {
+test "openIt is the plain IT session and nothing else — the loader's module, no chip, the song's own width" {
     const gpa = t.allocator;
-    // Two songs, because the tree has two width laws and they agree on
-    // any song with a cell: `usedChannels` (the road's: an empty song is
-    // MIN_CHANNELS, 4 wide) and `itColsOf` (an empty song is
-    // DEFAULT_IT_CHANNELS). Until s177 that default was 8 and the empty
-    // song told the two laws apart; since s177 both say 4, so the empty
-    // case pins only the width itself. The 10-wide one tells the road
-    // from the rig's own default (also 4).
+    // ten columns, an empty song, and one that uses all of them
     for ([_]struct { cell_chan: ?usize, width: u8 }{
         .{ .cell_chan = 9, .width = 10 }, // row 0, channel 10
         .{ .cell_chan = null, .width = 4 }, // nothing typed in
-        // 52 until XXXV.7, with no chip in sight: CH53-CH64 were off the grid
         .{ .cell_chan = 63, .width = 64 },
     }) |case| {
         const src = try itf.Module.createSeeded(gpa, "b3-it");
@@ -1417,12 +1177,12 @@ test "XXIX.B3: openIt is the plain IT session and nothing else — the loader's 
         defer gpa.free(bytes);
         const s = try Song.openIt(gpa, bytes);
         defer s.destroy();
-        // the module is what the loader makes of the bytes, and the only one
+        // the loader's module, and no other
         const ref = try itl.load(gpa, bytes);
         defer ref.deinit();
         try expectSameModule(gpa, s.module.?, ref);
         try t.expect(s.sw_module == null);
-        // no chip, and the PCM width the song uses
+        // no chip, and as many columns as the song uses
         try t.expectEqual(@as(usize, case.width), ref.usedChannels());
         var rig = sidrig.Rig.init();
         rig.it_channels = case.width;
@@ -1431,8 +1191,7 @@ test "XXIX.B3: openIt is the plain IT session and nothing else — the loader's 
         try t.expectEqual(@as(usize, 0), s.rig.activeCount());
         try t.expectEqual(@as(usize, 0), s.sid_chan_count);
         try t.expectEqualSlices(u8, &@as([3]u8, @splat(sidrig.UNBOUND)), &s.sid_channels);
-        // a plain session, not a container: the content default chip, no
-        // chords, the whole S## address space and every slot of it blank
+        // no project: the default model, no chords, blank instruments
         try t.expectEqual(sid_eng.Model.mos8580, s.sid_model);
         try t.expect(!s.zon);
         try t.expectEqual(@as(usize, 0), s.chords.len);
@@ -1442,11 +1201,11 @@ test "XXIX.B3: openIt is the plain IT session and nothing else — the loader's 
     }
 }
 
-test "XXIX.B3: openSwm is the plain SID-Wizard session and nothing else — the loader's module, the module's own chips" {
+test "openSwm is the plain SID-Wizard session and nothing else — the loader's module, the module's own chips" {
     const gpa = t.allocator;
     const sm = try swmod.createTemplate(gpa, 2); // a .sws: two chips
     const bytes = try @import("sid/swwriter.zig").write(gpa, sm);
-    sm.deinit(); // frees the module AND itself (GOTCHAS § Zig 0.15)
+    sm.deinit(); // frees the module and itself
     defer gpa.free(bytes);
     const s = try Song.openSwm(gpa, bytes);
     defer s.destroy();
@@ -1454,8 +1213,7 @@ test "XXIX.B3: openSwm is the plain SID-Wizard session and nothing else — the 
     defer ref.deinit();
     try expectSameSwm(gpa, s.sw_module.?, ref);
     try t.expect(s.module == null);
-    // the module names its chips: two, live at the content default
-    // (8580), on no channel; four PCM columns
+    // two chips, both the default model, on no column; four columns of samples
     try t.expectEqual(@as(usize, 2), ref.chips());
     var rig = sidrig.Rig.init();
     for (&rig.chips) |*c| c.chans = @splat(sidrig.UNBOUND);
@@ -1474,11 +1232,8 @@ test "XXIX.B3: openSwm is the plain SID-Wizard session and nothing else — the 
     try expectFreshElsewhere(gpa, s);
 }
 
-/// THE DISPATCH GUARD's comparison: two Songs opened from the same bytes
-/// are the same document, the modules as `expectSameModule` /
-/// `expectSameSwm` see them, the pool by value and every other field by
-/// its bits. Two opens own two of everything, so the owned pointers are
-/// taken from `want` on a scratch copy of `got` before the walk.
+/// Are two songs, opened from the same bytes, the same document? Each has its own modules and
+/// instruments, so those are compared by value, and the rest by its bits.
 fn expectSameDocument(gpa: std.mem.Allocator, got: *const Song, want: *const Song) !void {
     try t.expectEqual(want.module == null, got.module == null);
     if (got.module) |gm| try expectSameModule(gpa, gm, want.module.?);
@@ -1498,11 +1253,9 @@ fn expectSameDocument(gpa: std.mem.Allocator, got: *const Song, want: *const Son
     try inplace.expectSame(Song, c, want);
 }
 
-test "XXIX.B3: open's .it/.swm arms add nothing to the road — open(.it) IS openIt, open(.swm) IS openSwm" {
-    // THE DISPATCH GUARD. `open` calls the roads, so the two sides run
-    // the same code and a defect INSIDE a road sits on both: what a road
-    // builds is pinned by the two fact tests above. This one fails when
-    // `open`'s own arm does anything besides call its road.
+test "open's .it/.swm arms add nothing to the road — open(.it) IS openIt, open(.swm) IS openSwm" {
+    // What `openIt` and `openSwm` build is checked above. This one fails when `open` does more
+    // than call them.
     const gpa = t.allocator;
     {
         const m = try itf.Module.createSeeded(gpa, "b3-it");
@@ -1514,14 +1267,14 @@ test "XXIX.B3: open's .it/.swm arms add nothing to the road — open(.it) IS ope
         const want = try Song.open(gpa, bytes, .it, null, null);
         defer want.destroy();
         try expectSameDocument(gpa, got, want);
-        // a refusal is the same refusal, and nothing is held (the leak gate)
+        // refused the same way, and nothing is left allocated
         try t.expectError(error.NotAnItFile, Song.openIt(gpa, bytes[1..]));
         try t.expectError(error.NotAnItFile, Song.open(gpa, bytes[1..], .it, null, null));
     }
     {
         const sm = try swmod.createTemplate(gpa, 2);
         const bytes = try @import("sid/swwriter.zig").write(gpa, sm);
-        sm.deinit(); // frees the module AND itself (GOTCHAS § Zig 0.15)
+        sm.deinit(); // frees the module and itself
         defer gpa.free(bytes);
         const got = try Song.openSwm(gpa, bytes);
         defer got.destroy();
@@ -1533,7 +1286,7 @@ test "XXIX.B3: open's .it/.swm arms add nothing to the road — open(.it) IS ope
     }
 }
 
-/// One open and one close through `road`, for the allocation-failure walk.
+/// Opens a song and closes it, for the walk below.
 fn openAndClose(gpa: std.mem.Allocator, bytes: []const u8, road: enum { open_it, it, open_swm, swm }) !void {
     const s = switch (road) {
         .open_it => try Song.open(gpa, bytes, .it, null, null),
@@ -1544,12 +1297,8 @@ fn openAndClose(gpa: std.mem.Allocator, bytes: []const u8, road: enum { open_it,
     s.destroy();
 }
 
-test "XXIX.B3: every road gives back all it took when an allocation fails — the loader's module included" {
-    // `std.testing.checkAllAllocationFailures` fails each allocation in
-    // turn and counts the bytes: an `OutOfMemory` anywhere must leave
-    // nothing held, in any build mode. It is what pins the roads'
-    // `errdefer m.deinit()` / `errdefer sm.deinit()`, which only run
-    // when `create` fails after a load succeeded.
+test "every road gives back all it took when an allocation fails — the loader's module included" {
+    // fails each allocation in turn, and counts what is left
     const gpa = t.allocator;
     const m = try itf.Module.createSeeded(gpa, "b3-oom");
     const it_bytes = try @import("it/writer.zig").write(gpa, m);
@@ -1557,7 +1306,7 @@ test "XXIX.B3: every road gives back all it took when an allocation fails — th
     defer gpa.free(it_bytes);
     const sm = try swmod.createTemplate(gpa, 2);
     const swm_bytes = try @import("sid/swwriter.zig").write(gpa, sm);
-    sm.deinit(); // frees the module AND itself (GOTCHAS § Zig 0.15)
+    sm.deinit(); // frees the module and itself
     defer gpa.free(swm_bytes);
     try t.checkAllAllocationFailures(gpa, openAndClose, .{ it_bytes, .it });
     try t.checkAllAllocationFailures(gpa, openAndClose, .{ it_bytes, .open_it });
@@ -1565,7 +1314,7 @@ test "XXIX.B3: every road gives back all it took when an allocation fails — th
     try t.checkAllAllocationFailures(gpa, openAndClose, .{ swm_bytes, .open_swm });
 }
 
-/// A resolver over a two-entry table — the web host's shape (§ 9).
+/// A resolver over a table of two files.
 const TableResolver = struct {
     it: ?[]const u8 = null,
     it_name: []const u8 = "",
@@ -1616,11 +1365,11 @@ test "song: open(.zon) takes the container by value and asks the resolver by the
     try t.expectEqual(@as(usize, 4), s.chords.len);
     try t.expect(s.chords.ptr == &s.chords_buf);
     try t.expectEqual(@as(u16, 0b010), s.sid_mute);
-    // the pan-disable bit is cleared on the bound columns (the interchange convention)
+    // the bit that a save sets on the SID's columns is gone
     try t.expect(s.module.?.chan_pan[5] & 0x80 == 0);
     try t.expectEqual(@as(usize, 0), diag.note().len);
 
-    // a sibling the host cannot provide fails NAMING it — no half-open Song
+    // a file the caller does not have: refused, and the reason names it
     var none = TableResolver{ .it_name = "other.it" };
     try t.expectError(error.ItRef, Song.open(gpa, zon, .zon, none.resolver(), &diag));
     try t.expect(std.mem.indexOf(u8, diag.note(), "../x/song.it") != null);
@@ -1646,10 +1395,10 @@ test "song: the shadow copies the by-value parts, shares the pointers, and bare 
     try t.expect(sh.swi_pool.insts.ptr == src.swi_pool.insts.ptr);
     try t.expectEqual(@as(f32, -6), sh.room.master.fader.db);
     try t.expectEqual(@as(u16, 0b101), sh.sid_mute);
-    try t.expect(sh.chords.ptr == &sh.chords_buf); // its OWN buffer
+    try t.expect(sh.chords.ptr == &sh.chords_buf); // its own buffer
     try t.expectEqualSlices(u8, src.chords, sh.chords);
     try t.expectEqual(@as(usize, 1), sh.rig.activeCount());
-    // the source may move on; the shadow does not
+    // the original may change, the shadow does not
     src.room.master.fader.db = 0;
     try t.expectEqual(@as(f32, -6), sh.room.master.fader.db);
 
@@ -1657,10 +1406,10 @@ test "song: the shadow copies the by-value parts, shares the pointers, and bare 
     defer bare.destroy();
     try t.expectEqual(@as(u16, 0), bare.sid_mute);
     try t.expectEqual(@as(f32, 0), bare.room.master.fader.db);
-    try t.expect(bare.chords.len == 2); // chords are SONG data, not room
+    try t.expect(bare.chords.len == 2); // the chords are the song's, not the mixer's
 }
 
-test "XXXIV.2e: a file beside the module fills the chips no .zon named, and only those" {
+test "a file beside the module fills the chips no .zon named, and only those" {
     const gpa = t.allocator;
     const M = sidrig.Model;
     for (1..5) |n| {
@@ -1741,7 +1490,7 @@ test "song: the markers — set re-values, clear moves the last down, the count 
     try t.expectEqual(@as(?u16, 200), sh.markerAt(1, 16, 2));
 }
 
-test "XXXIV.2h: a project around a lone module holds everything the song has, there and back" {
+test "a project around a lone module holds everything the song has, there and back" {
     const gpa = t.allocator;
     const sww = @import("sid/swwriter.zig");
     for (1..5) |chips| {

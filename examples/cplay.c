@@ -1,32 +1,26 @@
 /*
- * cplay — libduet's C ABI in one file (include/duet.h).
+ * cplay: a player for DUET's songs in one file, over libduet (include/duet.h).
  *
- *   cplay song.it                  play it through miniaudio; the position
- *                                  and every sync marker as they come
- *   cplay -o out.wav song.zon      bounce it to a 16-bit wav instead — in
- *                                  `duet --render`'s 4096-frame chunks, so
- *                                  the file compares byte for byte with a
- *                                  render of the same song (tools/capi-ab.sh)
- *   -r RATE      the sample rate (48000)
- *   -s SECONDS   the safety cap, --render's own default (600)
- *   -l N         the loop law: -1 forever, 0 once (default), n = n extra passes
- *   -m 6581|8580 force every SID chip's model (--sid-model)
- *   -q fast|interpolate|resample   reSID's sampling (--sid-quality)
- *   -t N         the SID-Wizard subtune (0-based)
- *   -i           print the length first — a FULL DRY RENDER of the song
- *                (duet_engine_duration_seconds's cost: seconds in a fast
- *                build, minutes in Debug; an SWM never ends, so it runs
- *                to the cap)
+ *   cplay song.it                 plays it, with the position and the markers as they come
+ *   cplay -o out.wav song.zon     writes a 16-bit WAV instead, the same bytes as `duet --render`
  *
- * The status line carries a render-load meter — the callback's render
- * time over the audio time it produced, the tracker's own CPU meter.
- * Over 100% the device starves and plays SILENCE while the counters
- * keep moving: a Debug build on a heavy song (two chips at `resample`),
- * not a silent song — build with -Doptimize=ReleaseFast.
+ *   -r RATE      sample rate (48000)
+ *   -s SECONDS   the longest a WAV gets (600)
+ *   -l N         -1 = play forever, 0 = once (the default), n = n times more
+ *   -m 6581|8580 the SID model, for every chip
+ *   -q fast|interpolate|resample   how the SID chips are sampled
+ *   -t N         which tune of a SID-Wizard module, counted from 0
+ *   -i           print the length first. That renders the whole song once: seconds in a fast
+ *                build, minutes in a Debug one. Most SID-Wizard modules never end, and then it
+ *                goes on up to -s
  *
- * The library opens no file: this program reads the song, and hands a
- * .zon's song files over through the resolver callback, joined to the
- * project's directory — the convention the container's spellings assume.
+ * The library opens no file and no sound device. Here `resolve` reads the files a project
+ * names, and miniaudio plays. The sound card's thread renders; the main thread prints and
+ * takes the events.
+ *
+ * The last number on the status line is how long rendering takes, compared with the time it
+ * has to be heard. Over 100% there are gaps, or nothing is heard at all: build with
+ * -Doptimize=ReleaseFast.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,7 +31,7 @@
 #include "duet.h"
 
 #ifdef __APPLE__
-#define MA_NO_RUNTIME_LINKING /* link CoreAudio & friends directly */
+#define MA_NO_RUNTIME_LINKING /* link CoreAudio itself */
 #endif
 #define MA_NO_ENCODING
 #define MA_NO_DECODING
@@ -45,7 +39,7 @@
 #define MA_IMPLEMENTATION
 #include "miniaudio.h"
 
-/* ----------------------------------------------------------- the host */
+/* ----------------------------------------------------------- the files */
 
 static void *read_file(const char *path, size_t *len) {
     FILE *f = fopen(path, "rb");
@@ -61,8 +55,8 @@ static void *read_file(const char *path, size_t *len) {
     return b;
 }
 
-/* THE RESOLVER: the .zon names "song.it" / "../x.swm"; join to its
- * directory, read, keep the bytes until duet_song_open returns. */
+/* The files a project names, from its own folder. They are kept until duet_song_open has
+ * returned. */
 struct host {
     const char *dir;
     void *bufs[8];
@@ -81,14 +75,14 @@ static const void *resolve(void *ud, const char *name, size_t *len) {
     return b;
 }
 
-/* ---------------------------------------------------------- the bounce */
+/* ------------------------------------------------------------- the WAV */
 
 static void wav_header(unsigned char h[44], uint32_t rate, uint32_t data_bytes) {
-    /* the minimal 44-byte RIFF header `duet --render` writes: PCM16 stereo */
+    /* 44 bytes, 16-bit stereo */
     uint32_t byte_rate = rate * 4;
     memcpy(h, "RIFF", 4);
     uint32_t riff = 36 + data_bytes;
-    memcpy(h + 4, &riff, 4); /* little-endian hosts only, like the rest of this file */
+    memcpy(h + 4, &riff, 4); /* for little-endian machines, as the rest of this file */
     memcpy(h + 8, "WAVEfmt ", 8);
     uint32_t fmt_len = 16; memcpy(h + 16, &fmt_len, 4);
     uint16_t tag = 1, ch = 2, align = 4, bits = 16;
@@ -99,8 +93,8 @@ static void wav_header(unsigned char h[44], uint32_t rate, uint32_t data_bytes) 
     memcpy(h + 40, &data_bytes, 4);
 }
 
-/* The bounce's law, as duet --render spells it: check ENDED before each
- * chunk, render a whole 4096-frame chunk, write min(4096, cap - total). */
+/* Whole chunks as `duet --render` makes them, cut at `cap`. The header is written again at the
+ * end, when the length is known. */
 static int bounce(duet_engine *e, const char *path, uint32_t rate, uint64_t cap) {
     FILE *f = fopen(path, "wb");
     if (!f) { fprintf(stderr, "cplay: cannot write %s\n", path); return 1; }
@@ -125,18 +119,17 @@ static int bounce(duet_engine *e, const char *path, uint32_t rate, uint64_t cap)
     return 0;
 }
 
-/* ----------------------------------------------------------- the play */
+/* --------------------------------------------------------- the playing */
 
-/* THE LOAD METER: the callback's render time and the frames it made,
- * summed on the audio thread, read on the host thread — 64-bit atomics,
- * no lock, no allocation (the callback law). */
+/* For the status line: the time spent rendering, and the frames it made. The sound card's
+ * thread adds, the main thread reads. */
 static ma_timer g_timer;
 static volatile ma_uint64 g_render_ns, g_render_frames;
 
 static void data_callback(ma_device *dev, void *out, const void *in, ma_uint32 frames) {
     duet_engine *e = dev->pUserData;
     double t0 = ma_timer_get_time_in_seconds(&g_timer);
-    size_t n = duet_engine_render_f32(e, out, frames); /* 0 once the song ended */
+    size_t n = duet_engine_render_f32(e, out, frames); /* 0 once the song has ended */
     if (n < frames) memset((float *)out + n * 2, 0, (frames - n) * 2 * sizeof(float));
     ma_atomic_fetch_add_64(&g_render_ns, (ma_uint64)((ma_timer_get_time_in_seconds(&g_timer) - t0) * 1e9));
     ma_atomic_fetch_add_64(&g_render_frames, (ma_uint64)n);
@@ -159,20 +152,19 @@ static int play(duet_engine *e, uint32_t rate) {
     int warned = 0;
     for (;;) {
         ma_sleep(50);
-        /* the host thread: the position word, and the ring drained —
-         * a demo syncs on the rows' frames, a game on the markers */
+        /* a demo would move with the rows, a game with the markers */
         while (duet_engine_next_event(e, &ev)) {
             if (ev.kind == DUET_EVENT_MARKER)
                 printf("\nmarker %u at frame %" PRIu64 " (order %02X pattern %02X row %02X ch %u)\n",
                        (unsigned)(ev.a | ev.b << 8), ev.frame, ev.order, ev.pattern, ev.row, ev.channel);
         }
         duet_engine_position(e, &pos);
-        /* the meter: render seconds over audio seconds, since the start */
+        /* time spent rendering against time heard, since the start */
         ma_uint64 ns = ma_atomic_load_64(&g_render_ns), fr = ma_atomic_load_64(&g_render_frames);
         double load = fr ? ((double)ns / 1e9) / ((double)fr / rate) : 0;
         printf("\r  order %02X  pattern %02X  row %02X  %6.1f s  (speed %u tempo %u)  render %3.0f%% of real time   ",
                pos.order, pos.pattern, pos.row, (double)pos.frames / rate, pos.speed, pos.tempo, load * 100);
-        if (load > 1.0 && fr > rate && !warned) { /* a settled reading: a second of audio in */
+        if (load > 1.0 && fr > rate && !warned) { /* after a second of sound */
             warned = 1;
             printf("\ncplay: rendering this song takes %.1fx real time here — the audio device starves and plays\n"
                    "       silence while the counters keep moving. A Debug build? Build with: zig build -Doptimize=ReleaseFast\n",
@@ -227,7 +219,7 @@ int main(int argc, char **argv) {
     duet_open_error err;
     duet_song *song = duet_song_open(bytes, len, name, resolve, &host, &err);
     free(bytes);
-    for (int i = 0; i < host.n; i++) free(host.bufs[i]); /* the host's bytes, the host's to free */
+    for (int i = 0; i < host.n; i++) free(host.bufs[i]);
     if (!song) {
         fprintf(stderr, "cplay: %s: %s%s%s\n", song_path, duet_error_string(err.code), err.message[0] ? " - " : "", err.message);
         return 1;
@@ -243,7 +235,7 @@ int main(int argc, char **argv) {
     printf("  libduet %s  ·  %d channels  %d orders  %d patterns  %d chips  %d marker(s)\n",
            duet_version(), duet_song_num_channels(song), duet_song_num_orders(song),
            duet_song_num_patterns(song), duet_song_num_chips(song), duet_song_num_markers(song));
-    if (info) { /* the dry run: the whole song rendered once, before the first sound */
+    if (info) { /* renders the whole song once */
         printf("  measuring the length: a dry render of the whole song first (up to the cap) ...\n");
         fflush(stdout);
         printf("  length %.2f s (cap %.0f s)\n", duet_engine_duration_seconds(eng, seconds), seconds);

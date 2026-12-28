@@ -35,12 +35,12 @@
 <span id="selftest"></span>
 
 <script>
-  // a file:// page has no origin: the module import below would be refused with a bare console error — say why instead
+  // from a file:// address the browser refuses the import below, and says so in the console only
   if (location.protocol === 'file:') document.getElementById('status').textContent = 'this page cannot run from a file:// address — serve the directory and open it over http (python3 -m http.server -b 127.0.0.1 8000 in this folder, then http://localhost:8000/embed.html)';
 </script>
 <script type="module">
 import { DuetEngine } from './duet-web.js';
-const duet = new DuetEngine();                                    // the AudioContext + the worklet; the module found beside duet-web.js
+const duet = new DuetEngine();                                    // makes the AudioContext and loads the engine, from beside duet-web.js
 const say = (t) => (document.getElementById('status').textContent = t);
 const rows = document.getElementById('rows'), last = [];
 duet.ready.then(({ version, mode }) => say(`libduet ${version} (${mode}) is ready — press play`)).catch((e) => say(e.message));
@@ -48,13 +48,13 @@ document.getElementById('demo').onclick = () => duet.open('songs/songs/trance/tw
 document.getElementById('files').onchange = (e) => duet.open(e.target.files, { play: true }).then((i) => i && say(`playing ${i.title || i.name}`)).catch((e) => say(e.message));
 document.getElementById('stop').onclick = () => duet.stop();
 document.getElementById('pause').onclick = () => duet.togglePause();
-// the event ring, fired the moment each event is HEARD: rows for sync, notes for the show, markers for the script
+// events, each at the moment it is heard: rows to move with, notes to show, the song's own markers
 duet.on('row', (ev) => { if (ev.dialect === 4) return; last.push(`order ${ev.order} row ${ev.row}`); if (last.length > 8) last.shift(); });
 duet.on('note_on', (ev) => { last[last.length - 1] += `  <b>ch ${ev.channel + 1} note ${ev.a} ins ${ev.b}</b>`; });
 duet.on('marker', (ev) => say(`marker ${ev.a | (ev.b << 8)} on channel ${ev.channel + 1}`));
 duet.on('ended', () => say('the song ended'));
 duet.on('position', (p) => { rows.innerHTML = `time ${duet.time.toFixed(1)} s · order ${p.order} pattern ${p.pattern} row ${p.row} · tempo ${p.tempo} speed ${p.speed}\n` + last.join('\n'); });
-// tools/webplay-smoke.mjs --page embed.html drives this page like the player: ?autotest=N plays the demo and writes the line it reads
+// ?autotest=N plays the demo and writes a line for tools/webplay-smoke.mjs --page embed.html
 const auto = Number(new URLSearchParams(location.search).get('autotest'));
 if (auto) {
   duet.ready.then(() => document.getElementById('demo').click());

@@ -1,23 +1,22 @@
-//! zigplay — libduet as a ZIG MODULE in one file (DESIGN-LIBDUET § 5.1):
-//! `@import("duet")`, `Song.open` from bytes (a `.zon`'s song files
-//! through a resolver), an `Engine` at the device's rate, `render` from
-//! miniaudio's callback (the app's four-function shim), the host thread
-//! reading `position()` and draining the event ring.
+//! zigplay: a player for DUET's songs in one file, over the Zig module `duet`.
 //!
-//!   zigplay song.it              play it; the position and every marker
-//!   zigplay -o out.wav song.zon  bounce it instead — `duet --render`'s
-//!                                4096-frame chunks, so the file compares
-//!                                byte for byte (tools/capi-ab.sh)
-//!   -r RATE (48000) · -s SECONDS the cap (600) · -l N the loop law
-//!   (-1 forever, 0 once, n passes) · -i print the length first — a FULL
-//!   DRY RENDER of the song (`duration`'s cost: seconds in a fast build,
-//!   minutes in Debug; an SWM never ends, so it runs to the cap)
+//!   zigplay song.it              plays it, with the position and the markers as they come
+//!   zigplay -o out.wav song.zon  writes a 16-bit WAV instead, the same bytes as `duet --render`
 //!
-//! The status line carries a render-load meter — the callback's render
-//! time over the audio time it produced, the tracker's own CPU meter.
-//! Over 100% the device starves and plays SILENCE while the counters
-//! keep moving: a Debug build on a heavy song (two chips at `resample`),
-//! not a silent song — build with -Doptimize=ReleaseFast.
+//!   -r RATE      sample rate (48000)
+//!   -s SECONDS   the longest a WAV gets (600)
+//!   -l N         -1 = play forever, 0 = once (the default), n = n times more
+//!   -i           print the length first. That renders the whole song once: seconds in a fast
+//!                build, minutes in a Debug one. Most SID-Wizard modules never end, and then
+//!                it goes on up to -s
+//!
+//! The library opens no file and no sound device. Here `FsResolver` reads the files a project
+//! names, and miniaudio plays, behind the few functions of src/app/ma_shim.c. The sound card's
+//! thread renders; the main thread prints and takes the events.
+//!
+//! The last number on the status line is how long rendering takes, compared with the time it
+//! has to be heard. Over 100% there are gaps, or nothing is heard at all: build with
+//! -Doptimize=ReleaseFast.
 
 const std = @import("std");
 const duet = @import("duet");
@@ -27,14 +26,12 @@ const CHUNK = 4096;
 
 var engine: *duet.Engine = undefined;
 
-/// THE LOAD METER: the callback's render time and the frames it made,
-/// summed on the audio thread, read on the host thread — two atomics,
-/// no lock, no allocation (the callback law).
+/// For the status line: the time spent rendering, and the frames it made. The sound card's
+/// thread adds, the main thread reads.
 var render_ns = std.atomic.Value(u64).init(0);
 var render_frames = std.atomic.Value(u64).init(0);
 
-/// miniaudio's realtime thread: the one render call. Lock-free,
-/// allocation-free — the callback law.
+/// The sound card's thread. No lock, no allocation, no file in here.
 export fn sm_audio_callback(out: [*]f32, frame_count: u32, channels: u32) void {
     const n: usize = frame_count * channels;
     if (channels != 2 or engine.ended()) {
@@ -49,8 +46,7 @@ export fn sm_audio_callback(out: [*]f32, frame_count: u32, channels: u32) void {
     } else |_| {};
 }
 
-/// THE RESOLVER: the container's spelling joined to the project's
-/// directory, read, kept until `open` returns.
+/// The files a project names, from its own folder. They are kept until `open` has returned.
 const FsResolver = struct {
     gpa: std.mem.Allocator,
     dir: []const u8,
@@ -76,9 +72,8 @@ const FsResolver = struct {
     }
 };
 
-/// The bounce's law, as `--render` spells it: check ENDED before each
-/// chunk, render a whole one, write min(CHUNK, cap - total), PCM16 by
-/// `wav.pcm16` (the one conversion), the 44-byte header patched last.
+/// The WAV: whole chunks as `duet --render` makes them, cut at `cap`. The header is written
+/// again at the end, when the length is known.
 fn bounce(gpa: std.mem.Allocator, path: []const u8, rate: u32, cap: u64) !void {
     _ = gpa;
     const wav = duet.audio.wav;
@@ -106,8 +101,7 @@ fn play(rate: u32) !void {
     var warned = false;
     while (true) {
         std.Thread.sleep(50 * std.time.ns_per_ms);
-        // the host thread: the ring drained (a demo syncs on the rows'
-        // frames, a game on the markers), the position word read
+        // a demo would move with the rows, a game with the markers
         while (engine.events.pop()) |ev| {
             if (ev.kind == .marker)
                 std.debug.print("\nmarker {d} at frame {d} (order {X:0>2} pattern {X:0>2} row {X:0>2} ch {d})\n", .{
@@ -115,7 +109,7 @@ fn play(rate: u32) !void {
                 });
         }
         const pos = engine.position();
-        // the meter: render seconds over audio seconds, since the start
+        // time spent rendering against time heard, since the start
         const ns = render_ns.load(.monotonic);
         const fr = render_frames.load(.monotonic);
         const frate: f64 = @floatFromInt(rate);
@@ -123,7 +117,7 @@ fn play(rate: u32) !void {
         std.debug.print("\r  order {X:0>2}  pattern {X:0>2}  row {X:0>2}  {d:6.1} s  (speed {d} tempo {d})  render {d:3.0}% of real time   ", .{
             pos.order, pos.pattern, pos.row, @as(f64, @floatFromInt(pos.frames)) / frate, pos.speed, pos.tempo, load * 100,
         });
-        if (load > 1.0 and fr > rate and !warned) { // a settled reading: a second of audio in
+        if (load > 1.0 and fr > rate and !warned) { // after a second of sound
             warned = true;
             std.debug.print("\nzigplay: rendering this song takes {d:.1}x real time here — the audio device starves and plays\n" ++
                 "         silence while the counters keep moving. A Debug build? Build with: zig build -Doptimize=ReleaseFast\n", .{load});
@@ -133,9 +127,7 @@ fn play(rate: u32) !void {
     std.debug.print("\n", .{});
 }
 
-/// The labels a player shows — the C ABI's `titleOf`/`authorOf` and
-/// `duet_song_num_*` spelled over the module: the project's, else the
-/// module's own (an SW module's AUTHOR:TITLE field split and trimmed).
+/// What a player shows. A project's own name comes first, then the module's.
 fn titleOf(s: *const duet.Song) []const u8 {
     if (s.name.len > 0) return s.name;
     if (s.module) |m| if (m.name.len > 0) return m.name;
@@ -211,7 +203,7 @@ pub fn main() !u8 {
     const path = song_path orelse return usage();
     if (rate == 0) return usage();
 
-    // bytes in — the library opens no file
+    // the library opens no file: bytes go in
     const bytes = std.fs.cwd().readFileAlloc(gpa, path, 256 << 20) catch {
         std.debug.print("zigplay: cannot read {s}\n", .{path});
         return 1;
@@ -230,7 +222,7 @@ pub fn main() !u8 {
     };
     defer song.destroy();
 
-    // the graph: no keyboard (a player builds nothing the song does not name)
+    // no keyboard: a player builds only what the song needs
     engine = try duet.Engine.create(gpa, song, .{ .sid_mute = song.sid_mute }, .{ .sample_rate = rate, .loop = loop, .jam = false });
     defer engine.destroy();
     std.debug.print("{s}  ({s})\n  libduet {s}  ·  {d} channels  {d} orders  {d} patterns  {d} chips  {d} marker(s)\n", .{
@@ -239,7 +231,7 @@ pub fn main() !u8 {
         song.rig.activeCount(),     song.markerSlice().len,
     });
     const cap: u64 = @intFromFloat(@max(0.0, seconds) * @as(f64, @floatFromInt(rate)));
-    if (info) { // the dry run: the whole song rendered once, before the first sound
+    if (info) { // renders the whole song once
         std.debug.print("  measuring the length: a dry render of the whole song first (up to the cap) ...\n", .{});
         const len = try engine.duration(cap);
         std.debug.print("  length {d:.2} s (cap {d:.0} s)\n", .{ @as(f64, @floatFromInt(len)) / @as(f64, @floatFromInt(rate)), seconds });
