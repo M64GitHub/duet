@@ -43,13 +43,18 @@ cache (`~/.cache/zig/p/`), the licence files are in there.
 ## What the compiler adds
 
 Every program built with Zig 0.15.2 has parts of Zig's own library in it. Their
-licences are in the Zig download.
+licences are in the Zig download, all but Go's.
 
 | part | licence | its text | in the binaries |
 |---|---|---|---|
 | Zig's standard library and compiler-rt | MIT, © Zig contributors | `LICENSE` | all of them |
+| musl's mathematics, written in Zig in `lib/std/math/` and `lib/compiler_rt/` (`tanh.zig`, `sin.zig` and more say so in their heads) | MIT, © Rich Felker and others | `lib/libc/musl/COPYRIGHT` | all of them |
+| Go's `pow`, written in Zig in `lib/std/math/pow.zig` (its head says so) | BSD-3-Clause, © The Go Authors | `tools/package/Go-LICENSE.txt` in this repository, a copy of Go's `LICENSE` (<https://go.dev/LICENSE>) | all of them |
 | libc++ and libc++abi, for reSID's C++, and libunwind | Apache-2.0 with LLVM Exceptions | `LICENSE.TXT` in `lib/libcxx/`, `lib/libcxxabi/` and `lib/libunwind/` | all of them, libunwind on Windows and Linux |
 | mingw-w64's runtime | ZPL 2.1, parts of it public domain, BSD or LGPL | `lib/libc/mingw/COPYING` | those for Windows |
+| gdtoa, inside mingw-w64: numbers as text | a short one of its own, © Lucent Technologies | the head of `lib/libc/mingw/gdtoa/gdtoaimp.h` | those for Windows |
+| `strtok_r`, inside mingw-w64 | BSD-3-Clause, © Softweyr LLC and the University of California | the head of `lib/libc/mingw/stdio/strtok_r.c` | those for Windows |
+| the start code of the GNU C library | LGPL-2.1-or-later with an exception: a program with this code in it can be passed on without conditions. `csu/init.c`, one number, is without it | the heads of `lib/libc/glibc/sysdeps/x86_64/start.S` and of the files in `lib/libc/glibc/csu/` | those for Linux |
 | wasi-libc, with dlmalloc, musl and cloudlibc in it | Apache-2.0 (with or without the LLVM Exceptions) or MIT, CC0, MIT, BSD-2-Clause | `lib/libc/wasi/LICENSE` and the files it names | `duet.wasm` |
 
 ## What goes with a release
@@ -58,14 +63,19 @@ A zip, a DMG or a web folder with DUET in it carries this page and the texts
 below. The source of each release is this repository at the release's tag.
 
 - **Every one**: `LICENSE` (the GPL, for DUET and reSID), movy's `LICENSE` (MIT),
-  Zig's `LICENSE` (MIT), and `lib/libcxx/LICENSE.TXT` of the Zig download.
+  Zig's `LICENSE` (MIT), of the Zig download also `lib/libcxx/LICENSE.TXT` and
+  `lib/libc/musl/COPYRIGHT`, and `tools/package/Go-LICENSE.txt`.
 - **With `duet-gui`**: `src/app/gui/assets/OFL.txt` (the font), and `LICENSE.txt` of
   the SDL package (zlib, and the BSD, MIT and other notices inside SDL).
-- **For Windows**: `lib/libc/mingw/COPYING` of the Zig download as well.
+- **For Windows**: of the Zig download `lib/libc/mingw/COPYING` as well, and the
+  heads of `lib/libc/mingw/gdtoa/gdtoaimp.h` and `lib/libc/mingw/stdio/strtok_r.c`.
 - **For Linux with `duet-gui`**: `LICENSE.txt` of SDL_linux_deps as well.
 - **The web player**: `LICENSES/` as `zig build web-dist` makes it (the GPL, the OFL,
-  SID-Wizard's text), Zig's `LICENSE`, `lib/libcxx/LICENSE.TXT`, and the licence
-  files of `lib/libc/wasi/`. movy is not in it.
+  SID-Wizard's text), Zig's `LICENSE`, `lib/libcxx/LICENSE.TXT`,
+  `tools/package/Go-LICENSE.txt`, and the licence files of `lib/libc/wasi/`. movy is
+  not in it.
+
+`tools/package.sh` puts them beside the programs, for the Mac, Windows and Linux.
 
 miniaudio, stb_truetype, LodePNG and SDL itself ask for nothing beside a binary.
 They are named here because we are glad to have them.
