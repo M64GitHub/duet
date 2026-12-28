@@ -1,12 +1,10 @@
-// duet-worklet.js — THE ENGINE'S THREAD (XXII.d). An AudioWorkletProcessor
-// owns the wasm instance: the whole of libduet runs here, on the audio
-// rendering thread, single-threaded — the render road and the value
-// verbs on ONE thread, which is what src/atomic.zig's plain words assume
-// and what the C header's threading contract allows. The page talks to
-// it through the port only: verbs in, batches of ring events + the
-// position out. Every event is re-stamped from the engine's output
-// clock into the AudioContext's, so the page shows a row the moment it
-// is HEARD, not the moment it was rendered.
+// The engine on the browser's audio thread. This owns duet.wasm: it renders each 128 frames the
+// browser asks for, and takes every call in between, so the engine is only ever used by one
+// thread and needs no locks.
+//
+// The page talks to it with messages (duet-web.js does): calls come in, and events and the
+// position go out, a few blocks at a time. Each event gets the time on the page's audio clock at
+// which it is heard, which is later than when it was rendered.
 
 const KIND = ['row', 'order', 'pattern_loop', 'song_loop', 'song_end', 'note_on', 'note_off', 'effect', 'volcol', 'marker'];
 const ENOSYS = 52, EBADF = 8, ENOENT = 44;

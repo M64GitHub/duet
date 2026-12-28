@@ -1,18 +1,11 @@
 #!/bin/sh
-# capi-ab — THE C ABI's byte-identity pin (block XXI.e, s132).
+# Does a program that uses the library get the same sound as DUET itself? Eight songs, one of each
+# kind, as WAVs from `duet --render`, from cplay (the C library) and from zigplay (the Zig module):
+# all three have to be the same, byte for byte.
 #
-# The two library examples bounce a song to a wav the way `duet
-# --render` does (4096-frame chunks, the PCM16 law, the 44-byte header)
-# — `examples/cplay.c` through include/duet.h + libduet.a, `examples/
-# zigplay.zig` through the Zig module — and this script `cmp`s both
-# against the tracker's own render of the same file, one song per
-# family: a plain .it, a 1-chip and a 2-chip SID-Wizard module, a DUST
-# project, a DUSK project, a co-play project, the sends' room, a
-# hybrid .it. The library's surface is the tracker's render, byte for
-# byte, or this says which road moved.
+#   sh tools/capi-ab.sh     after `zig build`. Ends with ALL IDENTICAL, or fails
 #
-# Green = "ALL IDENTICAL", exit 0. Runs the installed zig-out/bin
-# binaries (`zig build` first). LIB_AB_SECONDS caps each render (20).
+# LIB_AB_SECONDS is how much of each song is rendered (20).
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT" || exit 2

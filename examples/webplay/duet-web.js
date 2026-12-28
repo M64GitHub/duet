@@ -1,22 +1,19 @@
-// duet-web.js — THE ENGINE AS A DROP-IN (XXIII.e). One class, `DuetEngine`,
-// over the two files that ARE the engine in a browser: duet-worklet.js (an
-// AudioWorkletProcessor that owns the WebAssembly instance and renders every
-// 128-frame quantum on the audio thread) and duet.wasm (libduet, the DUET
-// engine — Impulse Tracker, SID-Wizard through real reSID chips, the two
-// synths, the mixer). A page embeds it the way a C program uses duet.h:
+// The DUET engine for a page of your own: one class, `DuetEngine`. It needs two files beside it,
+// duet-worklet.js, which runs on the browser's audio thread, and duet.wasm, the engine itself.
 //
 //   import { DuetEngine } from './duet-web.js';
-//   const duet = new DuetEngine();                 // the AudioContext + the worklet; the module beside this script
-//   await duet.ready;                              // the module compiled in the worklet
+//   const duet = new DuetEngine();
+//   await duet.ready;                              // the engine is loaded
 //   await duet.open('music/tune.swm');             // a URL, a File, a FileList, or [{ name, bytes }]
 //   duet.play(); duet.stop(); duet.pause(); duet.seek(order, row); duet.loop = true;
 //   duet.mute(TARGET.CHANNEL, 2, true); duet.subtune = 1; duet.model = '8580'; duet.quality = 'resample';
-//   duet.on('row' | 'note_on' | 'marker' | 'ended' | 'position', fn);   // stamped in the context's clock: fired when HEARD
+//   duet.on('row' | 'note_on' | 'marker' | 'ended' | 'position', fn);   // called at the moment it is heard
 //   duet.gain.connect(yourAnalyser); duet.info; duet.position; duet.time;
 //
-// The three files sit beside each other; `base` moves them. Nothing here
-// knows a format: the words are include/duet.h's. GPL-2.0-or-later — the
-// module is a reSID build, and so is any page that links it.
+// embed.html is a whole page that does this. The numbers below are those of include/duet.h, where
+// each one is explained.
+//
+// GPL-2.0-or-later: reSID is in duet.wasm, and so is any page that uses it.
 
 export const DIALECT = ['IT', 'SD', 'DUST', 'DUSK', 'SW'];                       // duet_dialect, by number
 export const TARGET = { CHANNEL: 0, IT_SUM: 1, CHIP: 2, DUST: 3, DUSK: 4, VOICE: 5, FX: 6 };   // duet_target

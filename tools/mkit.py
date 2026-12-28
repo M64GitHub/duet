@@ -1,35 +1,26 @@
 #!/usr/bin/env python3
-"""mkit — minimal Impulse Tracker writer for authoring test/demo songs.
+"""mkit: writes Impulse Tracker files, for tests and small demo songs.
 
-Corpus songs that need exact, reproducible content are generated here —
-a second, independent implementation of the format, so a misreading
-shared by DUET's loader and writer cannot hide inside a round trip.
-Uncompressed 8-bit
-PCM, full-mask pattern packing (no RLE compression — loaders must accept
-it, ITTECH allows it). Since I.2a it also authors INSTRUMENT-MODE files:
-2.x IMPI blocks (554 bytes, ITTECH-nominal — 4 trailing wasted bytes),
-all three envelopes, note maps, NNA/DCT/DCA. Adding an instrument sets
-header flags bit 0x04; a song with none is byte-identical to what mkit
-wrote before instruments existed.
+DUET reads and writes .it itself. This is a second writer, made on its own from the description
+of the format: a mistake that DUET's reader and writer share cannot hide from it.
 
-mkit is deliberately a SECOND implementation of the format (the Zig
-loader/writer being the first): tests/corpus/inst/semantics.it authored
-here and parsed there is the cross-check a write(load(f)) round trip
-cannot provide.
+It writes samples of 8 bit, uncompressed; instruments with their envelopes, note maps and note
+actions, as soon as a song has one; and patterns with every field spelled out.
 
-Library use:
+In Python:
     s = Song("name", speed=6, tempo=125)
-    k = s.add_sample("kick", kick())          # 1-based sample number
+    k = s.add_sample("kick", kick())                 # a sample's number, from 1
     i = s.add_instrument(Instrument("lead", sample=k,
-            vol_env=Env([(0, 64), (100, 0)])))  # 1-based instrument
+            vol_env=Env([(0, 64), (100, 0)])))       # an instrument's number, from 1
     p = s.pattern(rows=64)
-    p.set(0, 0, note="C-5", ins=i)            # row, 0-based channel
+    p.set(0, 0, note="C-5", ins=i)                   # row 0, channel 0
     s.orders = [0]
     s.write("out.it")
 
-CLI:
-    python3 tools/mkit.py hybrid-demo out.it  # the M7 hybrid demo song
-    python3 tools/mkit.py inst-corpus tests/corpus/inst  # I.2a corpus
+The files in tests/corpus/ that it made can be made again:
+    python3 tools/mkit.py inst-corpus tests/corpus/inst        # one behaviour in each file
+    python3 tools/mkit.py patloop-corpus tests/corpus/patloop  # pattern loops, breaks and jumps
+    python3 tools/mkit.py hybrid-demo out.it                   # a song; main() lists the others
 """
 
 import math

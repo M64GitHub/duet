@@ -1,46 +1,20 @@
 #!/bin/sh
-# lib-ab — THE TRANSITION ORACLE (block XXI.0, s126).
+# Has anything changed that should not have? Builds an older DUET and this one, lets both do the
+# same things, and compares every file that comes out, byte for byte.
 #
-# THE SOUND IS NOT A CONTRACT WE BREAK: every letter of block XXI ended
-# with this script ALL IDENTICAL, and it stands after the block as THE
-# SOUND'S STANDING PIN. It builds the baseline tree once (tag $TAG —
-# `LIB_AB_TAG` overrides; cached in ~/.cache/duet-lib-ab, a git
-# worktree per tag beside a movy symlink so a tag OLDER THAN s140 —
-# whose zon still names ../movy as a PATH dep; HEAD fetches movy by
-# release tag since s140 — resolves; ReleaseFast, `LIB_AB_TAG_OPT`
-# overrides), builds HEAD in
-# the default mode (Debug — the leak gate, and identical bytes across
-# the two modes is part of the proof; `LIB_AB_OPT=-Doptimize=ReleaseFast`
-# for a fast run or a mode A/B), then drives BOTH binaries through the
-# same roads and `cmp`s every artifact:
+#   LIB_AB_TAG=v0.16.1 sh tools/lib-ab.sh     against that version; any tag or commit will do
 #
-#   1. every corpus song under tests/corpus/ and local/_corpus/ (.it/
-#      .swm/.sws/.swt/.swq/.zon), rendered at --seconds
-#      ${LIB_AB_SECONDS:-20}. local/_corpus/ is other people's modules
-#      (a tag up to 0.15.0 has them under tests/corpus/ or gallery/);
-#      without it the run ends NOT COMPLETE, never ALL IDENTICAL. A file
-#      both binaries refuse IDENTICALLY counts skipped-consistent;
-#      DIFFERING exit codes fail like differing bytes. A file the TAG's
-#      tree does not have is counted NEW and not compared: the tag
-#      cannot be a baseline for a song it never rendered, and a corpus
-#      file authored to pin a fix differs BY CONSTRUCTION (s147, T5 —
-#      the alternative was a standing KNOWN_DIFF, which is exactly what
-#      the block below says a baseline must not carry). It joins the
-#      baseline by itself the next time the tag moves.
-#   2. the four self-tests (--sid-test --dust-test --dusk-test
-#      --swi-test) and the three trace streams (--swm-trace
-#      --dust-trace --dusk-trace)
-#   3. a --bounce-block, a --stems (the stems DIRECTORY compared,
-#      loudly — a missing dir is a failure, never a silent skip),
-#      a --fade
-#   4. the text layer: --dump, --dump-pat and --dump-screen for every
-#      page on three session shapes (.it / .zon / .swm)
-#   5. the pixel layer: one duet-gui --gui-shot
+# What it compares: every song in tests/corpus/ and local/_corpus/ as a WAV, the first
+# LIB_AB_SECONDS (20) of it. The self-tests, and the SID and synth traces. An export of a block,
+# of stems, and with a fade. Every page of the program as text, and one picture of the window.
 #
-# Green = "FAILURES 0" + "ALL IDENTICAL", exit 0. Any BYTE-DIFF /
-# TEXT-DIFF / EXIT-DIFF line is a transition regression: stop, look.
-# First run builds the tag (~minutes); later runs reuse the cache.
-# POSIX sh on purpose — the battery spells `sh tools/lib-ab.sh`.
+# It ends with ALL IDENTICAL, or names what differs and fails. A song that the older DUET does not
+# have is counted as new and not compared. Without local/_corpus/, other people's songs that are
+# not ours to pass on, it ends with NOT COMPLETE.
+#
+# The first run builds the older DUET, which takes minutes. It is kept in ~/.cache/duet-lib-ab
+# (LIB_AB_CACHE), as a git worktree. This one is built the usual way, with the safety checks; for a
+# faster run: LIB_AB_OPT=-Doptimize=ReleaseFast. The bytes are the same.
 set -u
 export DUET_SILENT=1 # a driven DUET plays into nothing (tools/ptydrive.py)
 ROOT=$(cd "$(dirname "$0")/.." && pwd)

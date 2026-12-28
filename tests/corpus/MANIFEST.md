@@ -1,28 +1,26 @@
-# Impulse Tracker (.it) Test Corpus
+# The songs DUET is tested with
 
-Corpus for tracker-player testing. All files verified to start with the `IMPM` magic;
-embedded song names are read from the 26-byte field at offset 4 (CP437).
-Fetched 2026-08-01.
+What each file is for, and where it comes from. The song names in the tables
+are the ones inside the files.
 
-**Everything in `tests/corpus/` may be passed on**: files `tools/mkit.py`
-writes, DUET's own songs, and the examples that come with SID-Wizard (WTF
-licence). Three sets described below are other people's music and are NOT
-here: `openmpt-tests/`, `classics/` and `fx/` live in `local/_corpus/`, and
-a clone comes without that folder.
-`tools/fetch-openmpt-tests.sh` gets the first one from OpenMPT's server.
-Without a folder the unit tests that walk it are skipped
-(`src/it/foreign.zig`), a row of `tools/it-ab.sh` says NOT RUN,
-`tools/it-conform.sh` has no board and `tools/lib-ab.sh` ends NOT
-COMPLETE. The other tests and tools stand on `tests/corpus/` and
-`gallery/`.
+**Everything in `tests/corpus/` may be passed on**: files that `tools/mkit.py`
+writes, DUET's own songs, and examples that come with SID-Wizard (WTF licence).
 
-Two more folders are there: `sid-wizard/`, all of SID-Wizard's instruments
-(`swi/`, 324) and example tunes (`swm/`, 70, and beside the two folders
-`banditradio.swm` as DUET has saved it), and `old-demos/` with `test1`, a
-project of m64's with 58 channels and two chips. SID-Wizard's files may be
-passed on; here are the few of them that a test or a tool names. The tests
-over all of them are skipped without that folder (`src/sid/testfiles.zig`),
-and `tools/move-to.py` says what it did not run.
+Other people's songs are not here. They belong into `local/_corpus/`, a folder
+that a clone comes without: `openmpt-tests/`, which
+`tools/fetch-openmpt-tests.sh` gets from OpenMPT's server, `classics/` and
+`fx/`. All three are described below. Without them the unit tests that need
+them are skipped (`src/it/foreign.zig`), a row of `tools/it-ab.sh` says NOT
+RUN, `tools/it-conform.sh` has nothing to judge, and `tools/lib-ab.sh` ends
+with NOT COMPLETE. Everything else needs only `tests/corpus/` and `gallery/`.
+
+Two more folders can be in there. `sid-wizard/` has all of SID-Wizard's
+instruments (`swi/`, 324) and example tunes (`swm/`, 70), and
+`banditradio.swm`, one of these tunes as DUET has saved it. They may be passed
+on, but only the few that a test or a tool names are in `tests/corpus/`. The
+tests over all of them are skipped without the folder
+(`src/sid/testfiles.zig`). `old-demos/` has `test1`, a project with 58 channels
+and two chips, for `tools/move-to.py`, which says so when it is not there.
 
 ## local/_corpus/openmpt-tests/ (140 files, 8,921,690 bytes)
 

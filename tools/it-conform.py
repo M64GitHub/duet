@@ -1,169 +1,50 @@
 #!/usr/bin/env python3
-"""THE CONFORMANCE SUITE's judge (s147, XXV.j) — the board, file by file.
+"""Judges what tools/it-conform.sh has rendered: OpenMPT's 140 player tests, a row for each.
 
-`tools/it-conform.sh` renders every module in local/_corpus/openmpt-tests/
-with both engines and hands the directory to this script, which picks
-each file's judge from THE TABLE below, measures it, and prints one row.
+    it-conform.py <dir>            every row
+    it-conform.py <dir> --gaps     only those that DUET does not pass
+    it-conform.py <dir> --cross    DUET's gaps beside Schism Tracker's
+    it-conform.py <dir> --csv      the numbers alone
+    it-conform.py <dir> --pins     TABLE with today's numbers, to paste in when one is changed
+                                   on purpose
 
-WHY A TABLE AND NOT ONE METRIC. These 140 modules are openmpt's own IT
-player tests: each one is built so that a WRONG engine is audible, and
-each one says HOW in its song name or on the wiki. Three quarters of
-them do it in one of two ways that an RMS-envelope correlation — the
-instrument every other row in this tree is judged with — cannot see:
+Each test is built so that a wrong player can be heard, but not all in the same way. Many play
+the effect on the left, and on the right a recording of how it should sound, which is part of
+the file. Others play the same thing twice so that it cancels out, and should be silent. So the
+judge is chosen for each file, in TABLE below:
 
-  * channel 1 is panned hard LEFT and carries the effect under test,
-    channel 2 is panned hard RIGHT and plays a RECORDING of what the
-    left should sound like, baked into the module as a sample. The
-    published pass criterion is then literally "the left and right
-    channel should sound identical" — an assertion THE FILE CARRIES,
-    needing no oracle and no second player.
-  * the two channels are the same music through different spellings,
-    one of them phase-inverted, so a correct engine CANCELS them and
-    the module's own song name says "Should remain silent". A
-    correlation is scale-invariant, so it reads the same whether we
-    cancel to -45 dBFS or play the whole thing 35 dB loud —
-    dct_smp_note_test.it did exactly that behind a pinned +0.883
-    `corr` row in tools/it-ab.sh for six sessions.
+  sides    left and right have to go up and down together, 0.95 or better. For files with the
+           recording in them. When both sides are the same samples this can never fail, and the
+           row says VACUOUS
+  silent   how loud the whole is, in dBFS. For files that should cancel out
+  corr     loud and quiet at the same moments as OpenMPT's render, 0.95 or better. Both are cut
+           where our sound ends: openmpt123 goes on for 100 ms and fades out, which Impulse
+           Tracker does not do
+  pitch    left against right in cents, the median. For an effect that only moves the pitch
+  pitch90  the same at the 90th percentile, for a mistake that is only in a small part of a file
+  pitchvs  our pitch against OpenMPT's in cents, also at the 90th percentile
+  level    the loudness against OpenMPT's, in dB. For files of half a second, too short for corr
+  side     what differs between left and right, against OpenMPT's, in dB. For panning, which
+           nothing that listens in mono can hear
+  swing    the song is random by design. Not scored
+  none     there is nothing to hear. Not scored
 
-So the judge is chosen per file, by how the file is built, and the
-choice is DATA in the table below rather than a rule re-derived at run
-time. The nine judges:
+Each row has two numbers. The bar is what passing means: a row on the wrong side of it is a GAP.
+The pin is what the row measured when it was last looked at: when it moves by more than a
+little, the row says DRIFT, and DUET plays something differently than before. A GAP that sits on
+its pin is no news.
 
-  sides   the file's own assertion: the envelope correlation of OUR
-          render's own two channels, at lag 0 (they share a clock by
-          construction; a lag search would hide a timing defect).
-          Chosen only when the module is built L-vs-R, when neither
-          render's channels are the same samples (identical channels
-          make the judge VACUOUS — it would print +1.000 for any
-          engine at all) and when the ORACLE's own sides correlation
-          reaches 0.95, which is what certifies the premise. Bar 0.95.
-  silent  the whole render's RMS in dBFS against a bar. Chosen when
-          the module's own expectation is silence, or when the oracle
-          renders it at or below -45 dBFS — under that a mono RMS is a
-          click floor, not music, and correlating a click floor against
-          anything is noise (the same trap as FINDINGS F51).
-  corr    the RMS-envelope correlation against `openmpt123 --render`,
-          BOTH renders cut at OUR song's end (s164b, F47 — m64's ruling:
-          "it is right, and our player. I do not want to do artificial
-          ramps, especially when IT also does not do it"): openmpt123
-          renders 100 ms PAST the end with a linear fade, Schism's and
-          ours stop there (ours pads to a 2048 chunk), and a file that
-          ends mid-note then scored our padding against the fade — five
-          of the pool's last GAPs were this. The cut is the last
-          non-zero sample of OUR render on either channel, taken only
-          when the oracle runs on past it by no more than the fade plus
-          one chunk (6848 samples), so a render of ours that falls
-          silent EARLY is still scored against everything the oracle
-          plays there. `silent`, `sides`, `side`, `level` and the LEN
-          check read the whole renders as before.
-          the M4 oracle, for everything else. Bar 0.95.
-  pitch   the same L-vs-R assertion measured in CENTS instead of
-          amplitude. When the effect under test is a pitch effect over
-          a steady tone, the sides ENVELOPE is a proxy for pitch so
-          sharp that a few cents of interpolation wobble sinks it --
-          VibratoDouble.it reads +0.347 there with its pitch correct to
-          2.5 cents against the oracle's 1.4. Bar in cents.
-  pitch90 the same in cents, judged at the 90th PERCENTILE of the
-          windows instead of the median (s162, F37). For a file whose
-          defect lives in a minority of its windows -- PortaSampleCompat's
-          wrong render sat 500 c off for a third of its 0.5 s and read a
-          median of 0.1 c, the same as the right one -- the median judge
-          cannot fail and is VACUOUS; the p90 reads 502.9 c against 3.4.
-          Bar in cents, wider (20) because a p90 carries the windows at
-          a glide's edges.
-  pitchvs OUR pitch track against the ORACLE's, |cents| at the 90th
-          percentile (s164b, F48). For a pitch effect on a file whose
-          channels are identical (so `pitch`/`pitch90` read 0) and whose
-          envelope is flat (so `corr` reads the song's END and nothing
-          else): glissando.it — S1x unimplemented here — reads 87 c where
-          PortaReset reads 1.3, LinearSlides 0.09 and Fade-Porta 0.01.
-          Bar in cents, the `pitch90` bar.
-  level   the whole render's RMS against the oracle's, in dB. For the
-          files under ~0.6 s, where 50 ms windows leave too few
-          samples for a correlation to mean anything.
-  side    the SIDE signal's RMS, (L-R)/2, against the oracle's, in dB
-          (s164, XXVII.e). For a PAN test whose two channels cancel in
-          the mono fold whatever the pan does -- every judge above reads
-          the mono mix or the two sides' envelopes, and "a mono mix
-          cannot see a pan bug" (CLAUDE.md). PanbrelloHold.it: the
-          porta-cluster tag's render reads +17.3 dB and FAILS, HEAD +0.1,
-          Schism -0.1. Bar in dB.
-  swing   RANDOM by design ("you are not supposed to produce the same
-          sequence of random numbers" — the wiki, swing3.it). Only the
-          per-note level SPREAD can agree; tools/wav_swing.py is the
-          judge, exactly as it-ab's rand-vol row uses it.
-  none    nothing measurable (both engines render digital silence over
-          a module with no audible content). Reported, never scored.
+A judge with a `~` hears something that OpenMPT plays differently each time, because the song
+asks for chance. Its pin is the median of many renders, and it may move further. A small change
+of DUET's own can hide in that; tools/lib-ab.sh would see it, for it compares DUET with DUET.
 
-A JUDGE MARKED `~` IS STOCHASTIC IN THE ORACLE. Thirteen of the 140
-modules re-roll their own randomness every render (random vibrato or
-panbrello waveforms, RV/RP swing, a random MIDI macro) -- `--dither 0`
-cannot help, because the randomness is the MODULE's, not the
-renderer's. s171 measured it: a second render of each of the 140
-references differs from the first in exactly these thirteen. The `~`
-marks the rows whose JUDGE reads that randomness, and it widens only
-`corr`, `side` and `level` (parse_table refuses it on any other judge).
-A `~` row's pin is a CENTRE: the median of many oracle renders with
-ours fixed, never one render (s171, m64's ruling). `--pins` keeps a `~`
-row's pin and says so on stderr.
-  * The four `corr~` rows carry DRIFT_CORR_RANDOM (0.10), except
-    GlobalVolume-Macro: its oracle spreads too far for that, so
-    DRIFT_RANDOM_RULED gives it 0.25, and its note states the cost.
-  * The one `side~` row, RandomWaveform, carries DRIFT_DB_RANDOM
-    (2.5 dB). Over 232 renders the oracle's side RMS moved 3.5 dB, and
-    ours is the same on every run.
-A `~` tolerance is wide, so a small regression of OUR render can hide
-inside it. tools/lib-ab.sh is the net for that: it renders every
-local/_corpus/openmpt-tests/*.it byte for byte against its tag.
-The other eight re-rolling files are not marked, because the re-roll
-does not reach their judge (s171, 30 renders or more each). gxsmp and
-gxsmp2 are `sides` rows, and `sides`, `pitch` and `silent` judge OUR
-render alone: the oracle only ever certified the premise. The `corr`
-of RandomPan moves by less than 0.0001 with the re-roll, test-notes1c's
-by less than 0.00001 and swing1's not at all, all far inside
-DRIFT_CORR (0.03). swing3-5 are not scored.
+Every row compares the length as well. A render that is too long or too short is a GAP, whatever
+the judge says, for then DUET is not playing what is in the file. The one exception is in
+LEN_RULED, with its reason.
 
-EVERY row also checks the RENDER LENGTH against the oracle's, because a
-transport divergence makes every other judge untrustworthy and no `corr`
-row in this tree has ever looked (the trap FINDINGS F8 names: "moog
-matches openmpt to the sample" stood in a comment for five sessions
-while the two renders differed by 1216 frames). A LEN-DIFF is a GAP
-whatever the judge says -- it is not "slightly wrong", it is NOT PLAYING
-THE FILE, and it is never waived by a tolerance. One row is waived by a
-RULING instead and prints LEN-RULED; LEN_RULED below carries the whole
-argument, and adding a second entry there is a decision, not a fix.
-
-TWO NUMBERS PER ROW, AND THEY ANSWER DIFFERENT QUESTIONS.
-  * `pin` is the REGRESSION bar: what we measured at pinning. Drifting
-    off it by more than the tolerance prints DRIFT — that is a change
-    in OUR engine, good or bad, and it has to be explained.
-  * `bar` is the CONFORMANCE bar: what passing the file means. A row
-    can sit exactly on its pin and still read GAP, and 69 of them do.
-    That is the point: a scored known-bad row is worth more than an
-    unscored one, and until XXV.j these 125 files had no row at all.
-
-THE SECOND WITNESS (s158). When the directory also holds
-`<name>-schism.wav` — Schism Tracker's render, made by
-tools/schism-render.sh at 48 kHz — every row is judged a SECOND time,
-with the same judge and the same bar, on that render, and the result
-is the `schism` column: PASS, GAP, or `-` when there is no render.
-Schism plays Impulse Tracker's law with no tracker-stamp branch,
-exactly as DUET does, so the column sorts our GAPs into two pools:
-the files a second IT-law player gets RIGHT (both players agree there
-is a right answer we miss — chase these) and the files it fails too
-(a contested corner, or an openmpt-ism). It also lists the files WE
-pass and Schism fails, which is why it is a witness and never the
-oracle: the `pin`, DRIFT and LEN-DIFF stay OURS, and the schism column
-carries no pin at all — it is re-measured every run and moves when
-Schism does. `--cross` prints the three lists in full.
-
-  it-conform.py <dir>            # the board
-  it-conform.py <dir> --gaps     # the GAP rows only
-  it-conform.py <dir> --cross    # the second witness's three lists
-  it-conform.py <dir> --csv      # raw rows
-  it-conform.py <dir> --pins     # THE TABLE with today's numbers in the
-                                 #   pin and bar columns, to paste back
-                                 #   when a row is re-pinned on purpose
+When Schism Tracker has rendered the file, too, it is judged in the same way, in a column of its
+own. It says which gaps another player closes, so that there is a right answer to look for. It
+is a second opinion and no measure: it has gaps where DUET has none.
 """
 import array
 import math

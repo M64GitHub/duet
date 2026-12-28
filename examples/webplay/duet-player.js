@@ -1,18 +1,13 @@
-// duet-player.js — THE PAGE (XXII.d): the main thread. Everything a PLAYER
-// is — the file roads (a drop, the file dialog, a whole FOLDER, the gallery,
-// ?song=), the live note strip (a row appears the instant it is heard), the
-// pattern grid, the HUD, the help box and a movy-style glow visualiser over
-// the master mix — drawn over the ENGINE, which is duet-web.js's DuetEngine
-// (XXIII.e): the AudioContext, the worklet that owns duet.wasm, the verbs,
-// the event ring re-stamped into the audio clock, the playing time. Nothing
-// here knows a format; the page speaks include/duet.h's words. The palette
-// is src/app/ui/theme.zig's; the meter ballistics are ui/vizmath.zig's.
+// The player's page: opening songs (dropped, picked, a whole folder, the gallery, `?song=`), the
+// notes as they are heard, the pattern, the help, and the picture that moves with the music.
 //
-// THE STAMP: index.html imports this file with `?v=<build stamp>` and the
-// engine's files are fetched with the same one (duet-web.js reads it off its
-// own URL) — a browser can never pair a new page with an old script, and an
-// unchanged file stays cached. Served straight from the source tree there is
-// no stamp, and every file is revalidated on each load instead.
+// It knows nothing about formats or sound. That is all in `DuetEngine` (duet-web.js), which runs
+// duet.wasm; if you want DUET in a page of your own, take that one. The colours are those of
+// DUET itself (src/app/ui/theme.zig).
+//
+// `zig build wasm` gives index.html a stamp, a hash of these files, and every file is loaded with
+// it as `?v=`. So a browser never runs an old script in a new page, and keeps what has not
+// changed. Straight from the source folder there is no stamp, and every file is checked each time.
 
 const STAMP = new URL(import.meta.url).searchParams.get('v') || '';
 const { DuetEngine, TARGET, QUALITY, SW_PATTERN } = await import('./duet-web.js' + (STAMP ? '?v=' + STAMP : ''));

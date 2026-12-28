@@ -1,47 +1,26 @@
 #!/usr/bin/env python3
-"""THE INSTRUMENT MATRIX — can every session still take an instrument?
+"""Can an instrument be loaded and imported everywhere? Starts DUET with every kind of song it can
+have, presses the real keys, and reads on the screen what came of it.
 
-s69 found the same defect for the third time: a capacity guard that had
-gone stale against the SLOT LAW, so LOAD and IMPORT refused every `.swi`
-into a `.swm` with "bank full (36 of 36)" over a bank holding one. It
-hid for many sessions because the DUET pool road was never wrong — the
-identical gesture worked in [DUET] and refused in [SWM] and [CO] — and
-nothing in `zig build test` could see it, because these roads live in
-main.zig behind a KEYPRESS.
+    python3 tools/ins-matrix.py      all 57 cases, after `zig build`
+    tools/ins-matrix.py --only swm   those with `swm` in the name
+    tools/ins-matrix.py --jobs 1     one at a time, to watch one that fails
+    tools/ins-matrix.py -v           with DUET's answer to each
 
-So this is a keypress battery. For every session shape DUET can be in,
-it opens the real dialogs with the real keys and reads the real receipt
-back off the screen:
+Eight songs: a new one and a loaded one for SID-Wizard, Impulse Tracker and DUET, one with a
+module beside it, and one with both synths on. Each of them loads and imports what it can take,
+and turns a selection into a sample, if it has samples. And which instrument does the next note
+get?
 
-    python3 tools/ins-matrix.py      every case (57)
-    tools/ins-matrix.py --only swm   just the rows whose name matches
-    tools/ins-matrix.py --jobs 1     serially, when a failure needs watching
-    tools/ins-matrix.py -v           print the status line of every case
+A case passes when DUET says which slot the instrument went to (`-> W16`), and says nowhere that
+there is no room. That is worth a tool of its own: "no room" with 35 slots free has been there
+three times, always in one kind of song only, and the unit tests do not see it, because it takes
+a key to get there.
 
-WHAT EACH CASE PROVES. A gesture that lands prints a receipt naming the
-slot it landed in (`-> W16`, `P02 IMPORTED …`); a bank or pool that
-wrongly believes itself full prints a refusal instead. So every positive
-case asserts BOTH: the receipt's shape, and that no refusal is anywhere
-on screen. The s69 bug fails ~14 of these.
+The dialogs are looked at, too: a song that cannot take a kind of file does not offer it.
 
-THE DIALOG ROWS are the other half. What a mode will not take, it
-declines by NOT OFFERING IT (s46's narrowing): [IT]'s instrument dialog
-lists `.wav` and no `.swi` at all. Those rows pin the narrowing itself,
-which is why there is no "and it refused" case — nothing gets far
-enough to refuse.
-
-ISOLATION. Every case runs with $HOME pointed at a fresh empty
-directory: ~/.config/duet/config.zon is where the file dialog's
-last-used folder lives and where picking a file WRITES one, so a battery
-that skipped this would be neither repeatable (it would open wherever
-you last browsed) nor polite (it would edit that memory). The files a
-case picks are copied into a scratch directory that is the tracker's
-CWD, which is where the dialog opens when nothing is remembered.
-
-NOT COVERED, deliberately: the co-play pairing verb (+ CO-PLAY), the
-per-slot [LOAD] destination (covered by the receipt naming the cursor's
-own slot in tests/... — see s69's notes), and SAVE. This battery is
-about one question: can an instrument still get IN.
+Each case has a home folder of its own, or DUET would open the folder you used last, and would
+remember the test's. Not tested here: saving, and loading a module beside a song.
 """
 import os
 import re

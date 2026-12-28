@@ -1,83 +1,34 @@
 #!/bin/sh
-# IT oracle A/B — our --render vs openmpt123 --render over the
-# instrument-bearing corpus. RMS-envelope Pearson correlation via
-# tools/swm_compare.py (50 ms windows, mono mix, ±1 s lag search).
-# This is the M4 oracle, COMMITTED at last (I.2a) — before this it
-# lived in shell history and DESIGN.md quoted unreproducible numbers.
+# Does DUET play Impulse Tracker songs the way OpenMPT does? Both render the same files, and each
+# row compares the two.
 #
-#   sh tools/it-ab.sh            # the scoreboard
+#   sh tools/it-ab.sh       after `zig build`, with openmpt123 installed
 #
-# Rows: tests/corpus/inst/ (one instrument behavior per file — see
-# tests/corpus/MANIFEST.md) plus the instrument-mode openmpt tests,
-# the patloop transport rows and classics. semantics.it is a PARSE
-# probe (asserted field-by-field in src/it/tests.zig), not an audio
-# row. beyond_the_network.it is skipped on purpose: our subsong-0
-# render is 31 min and openmpt123's would be 41 (it concatenates the
-# seven hidden subsongs behind the B00 — s31 settled that this is
-# accounting, not a bug). The two PAN rows print STEREO THIRDS
-# (tools/wav_lr.py) instead of a correlation — a mono mix cannot see a
-# pan bug; compare the two lines section by section.
+# Most of the songs are in tests/corpus/inst/, one behaviour in each (tests/corpus/MANIFEST.md
+# says which). The rest are pattern loops, a few of OpenMPT's own tests and some well-known songs.
 #
-# EXPECTED column pinned 2026-08-06 (I.2a, session 26); filter rows +
-# classic re-pins 2026-08-07 (I.3d, session 30); patloop rows 2026-08-07
-# (I.3d+, session 31); pitch rows + classic re-pins 2026-08-07 (I.3d++,
-# session 32 — the pitch-envelope UNIT SCALE went openmpt's law, half a
-# semitone per unit, and razorbck jumped +0.832 -> +0.989: its
-# "un-attributed residue" had been the halved scale all along). A
-# measured score more than 0.03 away prints DRIFT. Known ceilings:
-#   1_channel_moog — the FILTER plays since I.3d, the TRANSPORT is
-#     openmpt-law since I.3d+, the pitch-envelope staircase LEAD is
-#     interval-exact since I.3d++ (the solo probe's clean windows agree
-#     to a fraction of a cent) and THE CLOCK AGREES since s147.
-#     This paragraph used to say the residue was "the s31-characterized
-#     NNA-CONTINUE voice-level pileup divergence". It was not: it was
-#     mostly THE TICK (s147, T2/T4 — F7/F10/F13, archived in
-#     internal_docs/HISTORY.md: The old plans/CORRECTIONS.md).
-#     moog runs BPM 176, where a tick is 681.818 samples; we CARRIED
-#     that remainder and openmpt FLOORS it (measured sample-exactly with
-#     tools/omptick.c, 0.0 residual over 8 files / 7 BPMs), so we ran
-#     0.12% slow and read 60 ms late over 45 s and an RMS envelope
-#     correlation read that as beat placement. Dropping the carry —
-#     internal_docs/SETTLED.md, THE TICK TRUNCATES — took this row from
-#     +0.899 to +0.992 and its level row from median 0.85 dB to 0.26.
-#     WHAT IS LEFT, for whoever picks it up: about 0.008 of correlation,
-#     and a TRANSPORT-END difference of 1216 frames — our render is
-#     3141632 frames against openmpt's 3142848, ~1.8 ticks. That is not
-#     the clock (the clock now agrees per tick) and it is not the
-#     durations either: a duration is a row walk in exact arithmetic and
-#     both engines' agree, which is exactly the trap F8 names — this
-#     comment claimed "moog matches openmpt to the sample" for five
-#     sessions while the two RENDERS differed. razorbck/beyond differ
-#     for an unrelated reason: openmpt123 CONCATENATES hidden subsongs
-#     while we play subsong 0, like Impulse Tracker itself.
-#   env-pitch — RMS is nearly blind to pitch; the CORRELATION row only
-#     catches catastrophe. Its real judge exists now: the pitch row
-#     below (tools/wav_pitch.py, the I.3d++ vibrato comparator).
-#   EnvLoops/dct — pinned where the rows below say (+0.994, +0.883);
-#     the ceilings are measured, not targets. s77 was one of them at
-#     +0.999 and reaches +1.000 with the tick (s147).
-# Absolute RMS differs ~2x between the engines (gain conventions);
-# correlation is scale-invariant and wav_lr compares SIDE and SHAPE,
-# so neither check cares.
+# A row prints what it measured. Look for DRIFT and for words that end in -DIFF: the script does
+# not fail by itself. There are several kinds of rows, because no one of them sees everything:
 #
-# FIVE ROWS RE-PINNED s150 (D4 THE STALE-PIN SWEEP), none of them a
-# regression: env-pitch +0.987 -> +0.991, nna-modes +0.995 -> +1.000,
-# pitch-scale +0.981 -> +0.982, autovib +0.976 -> +0.975 and moog
-# +0.994 -> +0.995. All five sit inside the 0.03 DRIFT bar, so nothing
-# ever flagged and nobody looked. Four moved at s147's T4 (THE TICK
-# TRUNCATES, which re-pinned the rows it went looking at and not these)
-# and moog at s149's XXVI.a/7, one commit after XXVI.a/6 had pinned it
-# at +0.994. EVERY ONE WAS PROVEN A STALE PIN AND NOT A MOVE THE SAME
-# WAY: the render at HEAD is `cmp`-identical to the same render from a
-# build of the baseline tag (`env-cluster`, 730d287), so the number the
-# file carried was already wrong when the tag was cut. That is the
-# check to repeat before re-pinning anything here — a pin is stale only
-# if the SOUND did not move.
+#   corr      is it loud and quiet at the same moments? 1.000 = yes. More than 0.03 beside the
+#             expected number is DRIFT. It also compares the lengths
+#   dur       only the length
+#   pitch     in cents. `corr` hardly notices a wrong note
+#   level     in dB, moment by moment. `corr` does not notice a voice that is too loud all along
+#   pan       left and right, part by part. `corr` hears mono
+#   swing     random volume, no two renders are alike: only how much it varies can be compared
 #
-# THE PAN VERDICT (dpan-priority, pinned 2026-08-06): when both default
-# pans are set, the SAMPLE's wins — openmpt renders section 1 hard LEFT.
-# player.zig's noteOn (the sample pan applied last, unconditionally) is CORRECT;
-# a schism reading once suggested the opposite. Do not "fix" it.
+# The expected numbers were measured, they are no goals. Before you change one, render the song
+# with an older DUET as well. If that gives the same file, the number was wrong before, and the
+# sound has not moved.
+#
+# One of the two may be louder all the way through. No row minds that.
+#
+# Not in here: tests/corpus/inst/semantics.it, which is only read (src/it/tests.zig), and
+# beyond_the_network.it, several songs in one file. openmpt123 plays them all one after the other,
+# DUET plays the first, as Impulse Tracker does.
+#
+# When a sample and its instrument both have a pan, the sample's wins. dpan-priority.it shows it.
 set -e
 T="${IT_AB_DIR:-/tmp/it-ab}"
 mkdir -p "$T"

@@ -1,36 +1,28 @@
-//! DUET (`duet`) — the Impulse Tracker × SID duo terminal tracker.
+//! The DUET program. `duet` runs it in a terminal; gui_main.zig starts the same one in a window
+//! of its own, `duet-gui`.
 //!
-//! Usage:
-//!   duet song.it              interactive (kitty-class terminal)
-//!   duet --sid-channels 4,5,6 song.it a.swi b.swi c.swi
-//!                           M7 hybrid: those pattern channels play
-//!                           SID voices; ins column = .swi pool 1-based
-//!   duet song.swm             SID-Wizard song playback
-//!   duet --render out.wav …   headless render (any of the above)
-//!   duet --dump song.it       module info -> stdout
-//!   duet --dump-pat N song.it pattern N as text -> stdout
-//!   duet --dump-screen [song.it]   headless: text layer -> stdout
-//!   duet --shot N out.png     headless: pixel/glow layer -> PNG
-//!   duet --viz plasma …       start on the VISUALIZER screen
-//!                           (vu|spectrum|scope|plasma; with --shot
-//!                           a synthesized demo mix drives it)
-//!   duet --audio-test         init audio device, report callback stats
+//! Here are the command line, the loop that reads keys and draws, opening and saving, and what a
+//! key does to the song. The pages and their editors are in ui/, the terminal and the window in
+//! frontend/. All sound comes from the engine, the module `duet` (src/duet.zig).
 //!
-//! Full mode list + oracle workflow: CLAUDE.md / internal_docs/DESIGN.md.
+//!   duet song.it                      play and edit: .it, .swm, .zon and the like
+//!   duet --render out.wav song.it     write it as a WAV, without a screen
+//!   duet --dump-screen song.it        a page as text, for looking at it without a terminal
+//!   duet --help                       every option
 
 const std = @import("std");
-const duet = @import("duet"); // THE LIBRARY (XXI.c) — every engine name comes through the module
+const duet = @import("duet"); // the engine
 const movy = @import("movy");
 const audio = @import("device.zig");
 const wavfile = @import("wavfile.zig");
-const savefile = @import("savefile.zig"); // XXXIV.2d1: a save destroys nothing
-const seenm = @import("seen.zig"); // XXXIV.2f: what DUET last saw of the song's files
-const chipfile = @import("chipfile.zig"); // XXXIV.2e: `X.swm.chip`, the chip a module was written for
-const wavsheet = @import("wavsheet.zig"); // XXXI THE WAV SHEET // XXI.e THE I/O PURGE — the wav writer, uniquePath, the bounce sinks, the file writers
-const fmrender = @import("fmrender.zig"); // XXX — DUST FM's sound lab, `--fm-render`
+const savefile = @import("savefile.zig"); // a save that fails leaves the old file as it was
+const seenm = @import("seen.zig"); // did another program change the song's files?
+const chipfile = @import("chipfile.zig"); // `x.swm.chip`: the SID a module was written for
+const wavsheet = @import("wavsheet.zig"); // an instrument as one WAV of many notes
+const fmrender = @import("fmrender.zig"); // `--fm-render`
 const hud = @import("ui/hud.zig");
 const theme = @import("ui/theme.zig");
-/// The scheme names as the CLI spells them (s166): `duet|sidwizard|...`.
+/// The colour schemes for `--scheme`: `duet|sidwizard|...`.
 const SCHEME_LIST = blk: {
     var out: []const u8 = "";
     for (theme.SCHEMES, 0..) |sc, i| {
@@ -40,7 +32,7 @@ const SCHEME_LIST = blk: {
     }
     break :blk out;
 };
-/// ... and as many of them as a line of 80 has room for behind `used` columns.
+/// As many of them as fit into a line of 80 after `used` columns.
 fn schemesIn(comptime used: usize) []const u8 {
     comptime {
         if (used + SCHEME_LIST.len <= 80) return SCHEME_LIST;
@@ -48,11 +40,11 @@ fn schemesIn(comptime used: usize) []const u8 {
         return SCHEME_LIST[0..cut] ++ "|..";
     }
 }
-/// `--scheme` named one: the config's pick does not override it (s166).
+/// `--scheme` was given, and the config's choice does not count.
 var scheme_cli = false;
-/// `--gui-shot`: a scripted frame, which never reads the config's scheme.
+/// `--gui-shot`: a picture has the same colours everywhere, whatever the config says.
 var scripted_shot = false;
-/// `--gui-motion` (XXVIII D): the scripted shot runs its animations.
+/// `--gui-motion`: pictures show an animation as it runs, not where it ends.
 var gui_motion = false;
 const insview = @import("ui/insview.zig");
 const motion = @import("ui/motion.zig");
@@ -73,54 +65,38 @@ const swexport = duet.sid.swexport;
 const swplayer = duet.sid.swplayer;
 const swrig = duet.sid.swrig;
 const swhy = duet.sid.swhybrid;
-// THE RIG — chips, the fixed home, the view column map. Imported as
-// `sidrig` because `rig` is already the swrig.Rig local in the terminal
-// loop (the jam/song engine's rig, a different thing entirely).
+// `rig` is a variable in the main loop
 const sidrig = duet.sid.rig;
-// DUST (XIII) — the DUET-native SID synth: `dustm` is the pure core
-// (patches, the note engine, the write funnel), `dustrack` the reSID
-// side (one instance per armed slot). `internal_docs/DESIGN-DUST.md` is the
-// authority for both.
 const dustm = duet.sid.dust;
 const dustrack = duet.sid.dustrack;
-const dustedit = @import("ui/dustedit.zig"); // ... and the patch faces (XIII.b)
-const duskm = duet.sid.dusk; // DUSK (XIV) — the wavetable synth
+const dustedit = @import("ui/dustedit.zig");
+const duskm = duet.sid.dusk;
 const duskrack = duet.sid.duskrack;
-const duskedit = @import("ui/duskedit.zig"); // ... and the K## faces (XIV.a)
+const duskedit = @import("ui/duskedit.zig");
 const dsp = duet.audio.dsp;
-// THE BOUNCE (M18) — the stepping RenderJob — over THE GRAPH (XXI.a):
-// graph.zig is the ONE assembly the device callback and the bounce
-// both drive; the wiring glue lives there now.
 const render = duet.bounce;
 const graph = duet.graph;
-// THE SONG IS ONE (XXI.b): the DOCUMENT — the Session's loadable and
-// savable half, with an owner; the Engine binds to it, the bounce
-// shadows it, the S## pool and the rig laws moved down with it.
 const song_mod = duet.song;
 const exportedit = @import("ui/exportedit.zig");
 const exportview = @import("ui/exportview.zig");
 const bounceedit = @import("ui/bounceedit.zig");
 const bounceview = @import("ui/bounceview.zig");
-const sheetview = @import("ui/sheetview.zig"); // XXXI THE WAV SHEET
+const sheetview = @import("ui/sheetview.zig");
 const sheetedit = @import("ui/sheetedit.zig");
 const pcmedit = @import("ui/pcmedit.zig");
 const question = @import("ui/question.zig");
-const slotmove = @import("ui/slotmove.zig"); // XXXIV.4 MOVE TO ...
-const rescue = @import("rescue.zig"); // XXXIV.2g THE RESCUE COPY
-const rescueask = @import("ui/rescueask.zig"); // ... and the offer to open it
+const slotmove = @import("ui/slotmove.zig");
+const rescue = @import("rescue.zig"); // a copy of unsaved work, for after a crash
+const rescueask = @import("ui/rescueask.zig");
 const pcmview = @import("ui/pcmview.zig");
 
 comptime {
-    // rig.zig stays reSID-free, so it carries its own Model enum. The two
-    // are converted with @intFromEnum in wireHybrid and below — pin the
-    // pairing here rather than discovering a 6581 rig playing back as an
-    // 8580 one.
+    // The rig has its own enums, so that it does not need reSID. They are converted by number:
+    // a difference would play a 6581 as an 8580.
     std.debug.assert(@intFromEnum(sidrig.Model.mos6581) ==
         @intFromEnum(sid_eng.Model.mos6581));
     std.debug.assert(@intFromEnum(sidrig.Model.mos8580) ==
         @intFromEnum(sid_eng.Model.mos8580));
-    // ... and the same pairing for THE SAMPLING KNOB (s64): the rig's
-    // three stops are reSID's first three methods, in reSID's order.
     std.debug.assert(@intFromEnum(sidrig.Quality.fast) ==
         @intFromEnum(sid_eng.Sampling.fast));
     std.debug.assert(@intFromEnum(sidrig.Quality.interpolate) ==
@@ -129,16 +105,7 @@ comptime {
         @intFromEnum(sid_eng.Sampling.resample));
 }
 
-/// THE DUET TEMPLATE'S RIG: four PCM columns and one chip AT ITS FIXED
-/// HOME. Deliberately not free-form any more (session 17) — a new song
-/// should never be born in the legacy mid-grid layout, because that is
-/// the one thing that blocks widening the IT side (a voice sitting at
-/// channel 5 collides with PCM column 5). Old projects still arrive
-/// free-form and migrate on demand; new ones never have to.
-// THE RIG LAWS — templateRig / legacyRig / forceChipModels / itColsOf /
-// measuredItChannels / clearSidPanMute — moved into song.zig with the
-// document they derive (XXI.b, DESIGN-LIBDUET § 6.4); the names stay
-// for the roads that spell them. `adoptSwmChips` is the Song's verb.
+// what a song's rig is made of, and how many columns hold samples
 const templateRig = song_mod.templateRig;
 const legacyRig = song_mod.legacyRig;
 const forceChipModels = song_mod.forceChipModels;
@@ -157,32 +124,26 @@ const tempoedit = @import("ui/tempoedit.zig");
 const version = duet.version;
 const fxpick = @import("ui/fxpick.zig");
 const insimport = @import("ui/insimport.zig");
-const insclip = @import("ui/insclip.zig"); // XXXII AN INSTRUMENT, COPIED
-const tabclip = @import("ui/tabclip.zig"); // ... and one table of it, or a chord (XXXIV.3c)
+const insclip = @import("ui/insclip.zig"); // a copied instrument
+const tabclip = @import("ui/tabclip.zig"); // a copied table or chord
 const savereport = @import("ui/savereport.zig");
 const mixerview = @import("ui/mixerview.zig");
 const mixedit = @import("ui/mixedit.zig");
-const fxview = @import("ui/fxview.zig"); // THE SEND FX page (M32)
+const fxview = @import("ui/fxview.zig");
 const fxedit = @import("ui/fxedit.zig");
 const fx = duet.audio.fx;
 const helpview = @import("ui/helpview.zig");
-const jump = @import("ui/jump.zig"); // ALT+UP and ALT+DOWN: eight steps at once (XXXV.8)
+const jump = @import("ui/jump.zig"); // ALT and an arrow: eight steps at once
 const vizview = @import("ui/vizview.zig");
-const oscview = @import("ui/oscview.zig"); // XVIII THE SCOPE — the panel
-const scope_mod = @import("ui/scope.zig"); // ... and its engine
+const oscview = @import("ui/oscview.zig");
+const scope_mod = @import("ui/scope.zig");
 
-/// The two windows this file copies straight out of the master tap: the
-/// beat pulse's RMS (~11 ms) and the MASTER strip meter's peak/RMS.
+/// Frames of the finished sound: for the pulse in the picture, and for the master's meter.
 const PULSE_TAP_FRAMES = 512;
 const METER_TAP_FRAMES = 1600;
 
-// THE TAP'S READERS FIT ITS RINGS (XXIX.B5, review 1). The ring is a
-// compile-time size now (`-Dtap_ring_frames`, src/options.zig), and
-// `Tap.copyLatest` wraps SILENTLY when asked for more than it holds, so
-// an app built with a ring shorter than any of its four readers' windows
-// is refused here instead of drawing a scope out of overwritten frames.
-// The test roots never reach main.zig, so `zig build test` at DUET
-// POCKET's 128-frame ring still runs; building the APP there does not.
+// Whoever reads more from the tap than it holds gets frames that are already overwritten, and
+// nothing says so. So a build with a ring too small for these four stops here.
 comptime {
     const ring = duet.audio.tap.RING_FRAMES;
     const readers = .{
@@ -203,17 +164,17 @@ const filedialog = @import("ui/filedialog.zig");
 const screens = @import("ui/screens.zig");
 const widgets = @import("ui/widgets.zig");
 const patedit = @import("ui/patedit.zig");
-const patchpick = @import("ui/patchpick.zig"); // XXXV.3 THE PICKED PATCH
+const patchpick = @import("ui/patchpick.zig");
 const patsel = @import("ui/patsel.zig");
-const fxacross = @import("ui/fxacross.zig"); // ... and THE FX TRANSLATE (XII.7)
-const opspick = @import("ui/opspick.zig"); // ... and the ops picker, ^P on the grid and on an instrument (XII.3, XXXIV.2)
-const pageops = @import("ui/pageops.zig"); // ... and on SONG, SWM SONG and the mixers (XXXIV.2b)
-const clipfile = @import("clipfile.zig"); // XXXIV.3 ONE CLIPBOARD: the folder every DUET shares
-const clipitem = @import("clipitem.zig"); // ... and what an item holds, as bytes
-const stepland = @import("stepland.zig"); // XXXIV.2d3 WHAT A STEP WRITES — and the verbs that make one
-const swland = @import("swland.zig"); // a SID instrument lands: import, IMPORT ALL, ^D, LOAD (XXXIV.2)
-const seqland = @import("seqland.zig"); // XXXIV.2b an orderlist edit lands, one track's or a whole row
-const seqdup = @import("seqdup.zig"); // XXXV.6 ... and a row or one voice of it as new
+const fxacross = @import("ui/fxacross.zig"); // effects from an IT column to a SID column and back
+const opspick = @import("ui/opspick.zig"); // CTRL+P: what can be done here
+const pageops = @import("ui/pageops.zig");
+const clipfile = @import("clipfile.zig"); // one clipboard for every DUET that runs
+const clipitem = @import("clipitem.zig");
+const stepland = @import("stepland.zig"); // edits, with what undo needs
+const swland = @import("swland.zig");
+const seqland = @import("seqland.zig");
+const seqdup = @import("seqdup.zig");
 const swiedit = @import("ui/swiedit.zig");
 const smpedit = @import("ui/smpedit.zig");
 const insedit = @import("ui/insedit.zig");
@@ -223,8 +184,7 @@ const term_fe = @import("frontend/term.zig");
 const winconsole = @import("winconsole.zig");
 const gui_fe = @import("frontend/sdl.zig");
 
-// the cell-grid bounds live in the frontend contract now (both
-// presenters enforce them); aliased for the sites that predate M19
+// what a terminal or a window has to offer
 const MIN_COLS: usize = fe_event.MIN_COLS;
 const MIN_ROWS: usize = fe_event.MIN_ROWS;
 const MAX_COLS: usize = fe_event.MAX_COLS;
