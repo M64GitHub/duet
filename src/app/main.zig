@@ -18139,7 +18139,8 @@ fn openImportPicker(
     };
     const view = owned.view();
     if (view.count() == 0) {
-        owned.deinit();
+        defer owned.deinit();
+        if (kind == .zon) if (insimport.offRefusal(owned.zon, base, &buf)) |why| return st.setStatusImportant(why);
         st.setStatus(std.fmt.bufPrint(&buf, "IMPORT: {s} has no {s}", .{ base, kind.noun() }) catch "IMPORT: nothing to take");
         return;
     }

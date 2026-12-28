@@ -215,6 +215,20 @@ pub fn famRefusal(fam: Fam, arms: screens.Arms) ?[]const u8 {
     };
 }
 
+/// A project whose patches are all for the synth that is off here: which one,
+/// how many, and what to do. null = it has none for that one either. The file's
+/// name comes last, a narrow window cuts the end.
+pub fn offRefusal(z: *const ZonSrc, base: []const u8, buf: []u8) ?[]const u8 {
+    var rows: @TypeOf(z.rows) = undefined;
+    const n = patchRows(&z.dust, &z.dusk, .{ .dust = !z.arms.dust, .dusk = !z.arms.dusk }, &rows);
+    if (n == 0) return null;
+    const dust = rows[0].fam == .dust;
+    return std.fmt.bufPrint(buf, "{s} is off - arm a slot on the PROJECT page for the {d} {s} patch{s} in {s}", .{
+        @as([]const u8, if (dust) "DUST" else "DUSK"), n, @as([]const u8, if (dust) "D##" else "K##"),
+        @as([]const u8, if (n == 1) "" else "es"),     base,
+    }) catch famRefusal(rows[0].fam, z.arms);
+}
+
 /// The picker's cursor and its one switch. The caller owns it; the
 /// source module is the session's (see main.zig's import_src).
 pub const Picker = struct {
@@ -1090,6 +1104,19 @@ test "THE ARMED INSTANCE IS THE PATCH GATE (m64, s107)" {
     var out: [dustm.PATCHES + duskm.PATCHES]PatchRef = undefined;
     try t.expectEqual(@as(usize, 2), patchRows(&dust, &dusk, both, &out));
     try t.expectEqual(@as(usize, 0), patchRows(&dust, &dusk, .{}, &out));
+    // ... and a file that has patches for the other one says so
+    var z = ZonSrc{ .alloc = t.allocator, .dust = @splat(dustm.defaultPatch()), .dusk = dusk, .it = null, .arms = .{ .dust = true } };
+    var buf: [160]u8 = undefined;
+    z.reindex();
+    try t.expectEqual(0, z.rows_len);
+    try t.expectEqualStrings("DUSK is off - arm a slot on the PROJECT page for the 1 K## patch in a.zon", offRefusal(&z, "a.zon", &buf).?);
+    z.dusk[0] = duskm.defaultPatch();
+    try t.expectEqual(null, offRefusal(&z, "a.zon", &buf)); // it has none at all
+    z.dust = dust;
+    z.dust[4].pw = .{ 1, 2, 3 };
+    z.arms = .{ .dusk = true };
+    try t.expectEqualStrings("DUST is off - arm a slot on the PROJECT page for the 2 D## patches in a.zon", offRefusal(&z, "a.zon", &buf).?);
+    try t.expect(offRefusal(&z, "a" ** 200, &buf) != null);
     // DUSK armed alone: the K row only, and it is row 0
     try t.expectEqual(@as(usize, 1), patchRows(&dust, &dusk, .{ .dusk = true }, &out));
     try t.expectEqual(Fam.dusk, out[0].fam);
