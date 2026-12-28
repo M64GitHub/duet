@@ -26,7 +26,7 @@ const Song = duet.song.Song;
 const undo = @import("undo.zig");
 const seqland = @import("seqland.zig");
 const stepland = @import("stepland.zig");
-const swtunes = @import("swtunes.zig"); // tests only
+const testfiles = duet.sid.testfiles; // tests only
 const hud = @import("ui/hud.zig");
 const swmsongview = @import("ui/swmsongview.zig");
 
@@ -931,35 +931,35 @@ test "XXXV.6: every message fits 80 columns, and SID-Wizard's own number is said
     }
 }
 
-test "XXXV.6: every row of SID-Wizard's 70 tunes as new, its phrases read back, and taken back: the old file" {
+/// What a walk over tunes saw: rows of all lists, and how many of them landed
+/// as a row and as one voice.
+const Rows = struct { all: usize = 0, landed: usize = 0, voices: usize = 0 };
+
+fn everyRowAsNew(set: testfiles.Set) !Rows {
     const a = t_.allocator;
-    var all = try swtunes.Tunes.open();
-    defer all.close();
-    var tunes: usize = 0;
-    var rows: usize = 0;
-    var landed: usize = 0;
-    var voices: usize = 0;
-    while (try all.next(a)) |f| {
+    var walk = try set.open(a);
+    defer walk.close();
+    var seen = Rows{};
+    while (try walk.next()) |f| {
         const bytes = f.bytes;
         defer a.free(bytes);
         var b = Bench{ .s = try Song.open(a, bytes, .swm, null, null), .store = Store.init(a) };
         defer b.deinit();
         const m = b.sm();
-        tunes += 1;
         const first = try b.file();
         defer a.free(first);
         for (0..m.subtuneCount()) |sub| {
             var len: usize = 0;
             for (0..m.tracks()) |t| len = @max(len, swmod.seqLen(seqland.listOf(m, sub, t).?));
             for (0..len) |row| {
-                rows += 1;
+                seen.all += 1;
                 // the row, and one voice of it, another one each time
                 for ([_]?usize{ null, row % m.tracks() }) |only| {
                     var again = seqland.Row{};
                     seqland.planRow(m, sub, row, &again);
                     const d = try b.dup(sub, row, only);
                     if (d.no != null) continue;
-                    if (only == null) landed += 1 else voices += 1;
+                    if (only == null) seen.landed += 1 else seen.voices += 1;
                     // ALT+INS, but for the numbers, and each of those the same rows
                     for (0..m.tracks()) |t| {
                         if (d.row.trks & bit(t) == 0) continue;
@@ -977,9 +977,16 @@ test "XXXV.6: every row of SID-Wizard's 70 tunes as new, its phrases read back, 
             }
         }
     }
-    try t_.expectEqual(@as(usize, swtunes.COUNT), tunes);
-    try t_.expectEqual(@as(usize, 2583), rows);
-    try t_.expect(landed == 2309 and voices == 2301); // the rest are seq-FX and ends
+    return seen;
+}
+
+test "XXXV.6: every row of every tune as new, its phrases read back, and taken back: the old file" {
+    for ([_]testfiles.Set{ testfiles.NAMED_TUNES, testfiles.M64_TUNES }) |set| _ = try everyRowAsNew(set);
+}
+
+test "XXXV.6: the same over all 70 of SID-Wizard's example tunes" {
+    // 2583 rows; what does not land are seq-FX and ends
+    try t_.expectEqual(Rows{ .all = 2583, .landed = 2309, .voices = 2301 }, try everyRowAsNew(testfiles.ALL_TUNES));
 }
 
 test "XXXV.6: under a playing tune: as new is heard as a repeat is, and ^Z inside the copy plays on" {

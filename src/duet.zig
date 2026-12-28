@@ -62,6 +62,7 @@ pub const sid = struct {
     pub const swtables = @import("sid/swtables.zig");
     pub const swvoice = @import("sid/swvoice.zig");
     pub const swwriter = @import("sid/swwriter.zig");
+    pub const testfiles = @import("sid/testfiles.zig"); // for tests only
     pub const testplayer = @import("sid/testplayer.zig");
 };
 

@@ -1595,16 +1595,16 @@ test "s179: seq_request plays from the position, and a reset still wins" {
     for (0..3) |t| try std.testing.expectEqual(@as(u8, 0), p.tracks[t].seq_pos);
 }
 
-test "all vendored tunes run 10s without tripping safety checks" {
+const testfiles = @import("testfiles.zig");
+
+fn expectRuns(set: testfiles.Set) !void {
     const gpa = std.testing.allocator;
-    var dir = try std.fs.cwd().openDir("tests/corpus/swm", .{ .iterate = true });
-    defer dir.close();
-    var iter = dir.iterate();
-    while (try iter.next()) |e| {
-        if (e.kind != .file or !std.mem.endsWith(u8, e.name, ".swm")) continue;
-        const bytes = try dir.readFileAlloc(gpa, e.name, 1 << 20);
-        defer gpa.free(bytes);
-        const mod = try swmod.load(gpa, bytes);
+    var walk = try set.open(gpa);
+    defer walk.close();
+    while (try walk.next()) |f| {
+        defer gpa.free(f.bytes);
+        if (!std.mem.endsWith(u8, f.name, ".swm")) continue;
+        const mod = try swmod.load(gpa, f.bytes);
         defer mod.deinit();
         var p = SwPlayer.init(mod, 0);
         p.playing.store(true, .release);
@@ -1614,6 +1614,14 @@ test "all vendored tunes run 10s without tripping safety checks" {
         while (i < calls) : (i += 1) p.playerCall(&fe);
         try std.testing.expect(fe.writes > 1000);
     }
+}
+
+test "the named tunes and m64's run 10s without tripping safety checks" {
+    for ([_]testfiles.Set{ testfiles.NAMED_TUNES, testfiles.M64_TUNES }) |set| try expectRuns(set);
+}
+
+test "SID-Wizard's example tunes run 10s without tripping safety checks" {
+    try expectRuns(testfiles.ALL_TUNES_AND_ONE);
 }
 
 // ------------------------------------------- the .sid's own player (s180)

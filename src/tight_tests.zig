@@ -124,7 +124,7 @@ fn song(gpa: std.mem.Allocator, speed: u8, rows: u16, puts: []const Put, flows: 
     try doc.rig.setModel(0, .mos8580);
     for ([_][]const u8{ "bass-drum", "arp-major", "brass-synth", "brass-synth" }, 0..) |name, i| {
         var pb: [64]u8 = undefined;
-        doc.swi_pool.insts[i] = try loadInst(gpa, try std.fmt.bufPrint(&pb, "tests/corpus/swi/{s}.swi", .{name}));
+        doc.swi_pool.insts[i] = try loadInst(gpa, try std.fmt.bufPrint(&pb, "tests/corpus/sid-wizard/{s}.swi", .{name}));
         doc.swi_pool.insts[i].data[swinst.OFF_AD] = AD[i];
     }
     doc.swi_pool.insts[TONE - 1].data[swinst.OFF_FRAME1_WF] = 0x11;

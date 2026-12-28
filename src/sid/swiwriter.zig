@@ -58,27 +58,30 @@ pub fn write(gpa: std.mem.Allocator, inst: *const swinst.SwInstrument) Error![]u
 // ---------------------------------------------------------------- tests
 
 const t = std.testing;
+const testfiles = @import("testfiles.zig");
 
-test "corpus: write(load(f)) is byte-identical for all 324 example .swi" {
+fn expectIdentity(set: testfiles.Set) !void {
     const gpa = t.allocator;
-    var dir = try std.fs.cwd().openDir("tests/corpus/swi", .{ .iterate = true });
-    defer dir.close();
-    var count: usize = 0;
-    var iter = dir.iterate();
-    while (try iter.next()) |e| {
-        if (e.kind != .file or !std.mem.endsWith(u8, e.name, ".swi")) continue;
-        const orig = try dir.readFileAlloc(gpa, e.name, 4096);
-        defer gpa.free(orig);
-        const inst = try swinst.parseSwiFile(orig);
+    var walk = try set.open(gpa);
+    defer walk.close();
+    while (try walk.next()) |f| {
+        defer gpa.free(f.bytes);
+        const inst = try swinst.parseSwiFile(f.bytes);
         const back = try write(gpa, &inst);
         defer gpa.free(back);
-        t.expectEqualSlices(u8, orig, back) catch |err| {
-            std.debug.print("MISMATCH {s}\n", .{e.name});
+        t.expectEqualSlices(u8, f.bytes, back) catch |err| {
+            std.debug.print("MISMATCH {s}\n", .{f.name});
             return err;
         };
-        count += 1;
     }
-    try t.expectEqual(@as(usize, 324), count);
+}
+
+test "corpus: write(load(f)) is byte-identical for m64's instruments and the named ones" {
+    for ([_]testfiles.Set{ testfiles.M64_INS, testfiles.NAMED_INS }) |set| try expectIdentity(set);
+}
+
+test "corpus: write(load(f)) is byte-identical for all 324 example .swi" {
+    try expectIdentity(testfiles.ALL_INS);
 }
 
 // The two tests that fed the EDITOR's instruments through this writer

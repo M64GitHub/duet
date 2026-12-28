@@ -17,8 +17,8 @@
 #   1. every corpus song under tests/corpus/ and local/_corpus/ (.it/
 #      .swm/.sws/.swt/.swq/.zon), rendered at --seconds
 #      ${LIB_AB_SECONDS:-20}. local/_corpus/ is other people's modules
-#      (a tag up to 0.15.0 has them under tests/corpus/); without it the
-#      run ends NOT COMPLETE, never ALL IDENTICAL. A file
+#      (a tag up to 0.15.0 has them under tests/corpus/ or gallery/);
+#      without it the run ends NOT COMPLETE, never ALL IDENTICAL. A file
 #      both binaries refuse IDENTICALLY counts skipped-consistent;
 #      DIFFERING exit codes fail like differing bytes. A file the TAG's
 #      tree does not have is counted NEW and not compared: the tag
@@ -228,14 +228,20 @@ echo "lib-ab: HEAD${OPT:+ ($OPT)} vs $TAG ($TAG_SHA, $TAG_OPT), corpus renders a
 # ---- 1. every corpus song ----
 FOREIGN=local/_corpus
 missing=0
-for d in classics fx openmpt-tests; do
+for d in classics fx openmpt-tests sid-wizard; do
     [ -d "$FOREIGN/$d" ] || { echo "MISSING    $FOREIGN/$d: its songs are not compared"; missing=$((missing + 1)); }
 done
 FOREIGN_DIR=; [ -d "$FOREIGN" ] && FOREIGN_DIR=$FOREIGN
 find tests/corpus $FOREIGN_DIR -type f \( -name '*.it' -o -name '*.swm' -o -name '*.sws' \
     -o -name '*.swt' -o -name '*.swq' -o -name '*.zon' \) | sort > "$OUT/list"
+in_the_tag() { # <song>: there, or where that tree had it
+    for p in "$1" "tests/corpus/${1#"$FOREIGN"/}" "tests/corpus/swm/${1##*/}" "gallery/swm/${1##*/}" "gallery/duet/${1##*/}"; do
+        [ -f "$TREE/$p" ] && return 0
+    done
+    return 1
+}
 while IFS= read -r f; do
-    if [ ! -f "$TREE/$f" ] && [ ! -f "$TREE/tests/corpus/${f#"$FOREIGN"/}" ]; then
+    if ! in_the_tag "$f"; then
         newfiles=$((newfiles + 1)); printf '%s ' "$f" >> "$OUT/newlist"; continue
     fi
     ab "render:$f" "r/$(printf '%s' "$f" | tr '/' '_').wav" duet --render @OUT@ --seconds "$CAP" "$f"
@@ -288,7 +294,7 @@ DK=$FOREIGN/classics/dk-tune.it
 # drift a flag corner the sound rows do not reach.
 HZ2=$(find tests/corpus -name 'hybrid-demo.zon' | head -1)
 SW1=$(find tests/corpus -name 'arp-major.swi' | head -1)
-SW2=$(find tests/corpus -name 'agogo.swi' | head -1)
+SW2=$(find tests/corpus -name 'bass-drum.swi' | head -1)
 SENDS=$(find tests/corpus -name 'sends.zon' | head -1)
 if [ -n "$DK" ] && [ -n "$SW1" ] && [ -n "$SW2" ]; then
     ab flag:sidchans f/sidchans.wav duet --render @OUT@ --seconds 6 --sid-channels 5,6,7 "$DK" "$SW1" "$SW2"

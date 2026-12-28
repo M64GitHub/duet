@@ -65,7 +65,7 @@ CORPUS = os.path.join(ROOT, "tests", "corpus")
 # the tracked corpus — the .wav is generated, because no corpus .wav is
 # tracked and a battery may not depend on somebody's scratch files.
 PICKS = {
-    "agogo.swi": os.path.join(CORPUS, "swi", "agogo.swi"),
+    "bass-drum.swi": os.path.join(CORPUS, "sid-wizard", "bass-drum.swi"),
     "chord-demo.swm": os.path.join(CORPUS, "swm", "chord-demo.swm"),
     "clear-sky.swm": os.path.join(CORPUS, "swm", "clear-sky.swm"),
     "autovib.it": os.path.join(CORPUS, "inst", "autovib.it"),
@@ -175,7 +175,7 @@ LANDS = {
 # IMPORT ALL... are rows of the list's `^P` (XXXIV.2; the buttons under the
 # list are gone): the filter's first match is under the cursor, so typing
 # `import` stands on IMPORT... and `all` on IMPORT ALL....
-G_LOAD_SWI = ["cf4", "agogo", "enter"]
+G_LOAD_SWI = ["cf4", "bass-drum", "enter"]
 G_LOAD_WAV = ["cf4", "kick", "enter"]
 IMPORT = ["^p", "import", "enter"]
 G_IMP_SWM = IMPORT + ["chord", "enter", "enter"]
@@ -225,7 +225,7 @@ def cases():
         # ... and then the gestures that mode actually has a home for
         if LANDS["swi"][m]:
             add("load-swi", G_LOAD_SWI,
-                re.compile(r"OPENED agogo\.swi -> " + LANDS["swi"][m] + r"[0-9A-F]{2}"))
+                re.compile(r"OPENED bass-drum\.swi -> " + LANDS["swi"][m] + r"[0-9A-F]{2}"))
             # the NAME is the half that pins the second s69 defect: the
             # bare "W02 IMPORTED - this tune's own bank" is
             # swiAddInstrument's own receipt, which stands whether or

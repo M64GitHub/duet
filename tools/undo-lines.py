@@ -286,8 +286,8 @@ def moved_columns(home):
     for how in "IT CHANNELS", "MOVE SIDS HOME":
         box = Box(home, how[:2])
         nl.put(box.dir, "a", IT)
-        shutil.copyfile(os.path.join(pd.ROOT, nl.CORPUS, "swi", "agogo.swi"), box.path("agogo.swi"))
-        d = box.duet("--sid-channels", "9,10,11", "a.it", "agogo.swi")
+        shutil.copyfile(os.path.join(pd.ROOT, nl.CORPUS, "sid-wizard", "bass-drum.swi"), box.path("bass-drum.swi"))
+        d = box.duet("--sid-channels", "9,10,11", "a.it", "bass-drum.swi")
         d.keys("f2 x " + "cright " * 8 + "z " + (nl.TOP if how[0] == "M" else nl.TOP + "down down right right")).pump(0.1)
         for _ in range(12):  # one channel more, or one row further down the page
             said = d.rows()[0]

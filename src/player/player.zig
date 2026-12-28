@@ -6108,9 +6108,9 @@ test "M7 oracle: hybrid binding is call-exact vs the SWM transport (speed 6)" {
 
     var insts: [3]swinst.SwInstrument = undefined;
     for ([_][]const u8{
-        "tests/corpus/swi/bass-drum.swi", // HR drum (ctrl bit1)
-        "tests/corpus/swi/bass-funkfil.swi", // filter controller
-        "tests/corpus/swi/arp-major.swi", // WF-arp/chord path
+        "tests/corpus/sid-wizard/bass-drum.swi", // HR drum (ctrl bit1)
+        "tests/corpus/sid-wizard/bass-funkfil.swi", // filter controller
+        "tests/corpus/sid-wizard/arp-major.swi", // WF-arp/chord path
     }, 0..) |path, k| {
         const bytes = try std.fs.cwd().readFileAlloc(gpa, path, 4096);
         defer gpa.free(bytes);
@@ -6293,9 +6293,9 @@ fn loadSdfxInsts(gpa: std.mem.Allocator) ![3]@import("../sid/swinst.zig").SwInst
     const swinst = @import("../sid/swinst.zig");
     var insts: [3]swinst.SwInstrument = undefined;
     for ([_][]const u8{
-        "tests/corpus/swi/bass-drum.swi",
-        "tests/corpus/swi/bass-funkfil.swi",
-        "tests/corpus/swi/arp-major.swi",
+        "tests/corpus/sid-wizard/bass-drum.swi",
+        "tests/corpus/sid-wizard/bass-funkfil.swi",
+        "tests/corpus/sid-wizard/arp-major.swi",
     }, 0..) |path, k| {
         const bytes = try std.fs.cwd().readFileAlloc(gpa, path, 4096);
         defer gpa.free(bytes);
@@ -7666,9 +7666,9 @@ test "hybrid corpus demo drives all three SID voices (loop wrap included)" {
 
     var insts: [3]swinst.SwInstrument = undefined;
     for ([_][]const u8{
-        "tests/corpus/swi/bass-funkfil.swi",
-        "tests/corpus/swi/brass-synth.swi",
-        "tests/corpus/swi/bell-glassy.swi",
+        "tests/corpus/sid-wizard/bass-funkfil.swi",
+        "tests/corpus/sid-wizard/brass-synth.swi",
+        "tests/corpus/sid-wizard/bell-glassy.swi",
     }, 0..) |path, k| {
         const b = try std.fs.cwd().readFileAlloc(gpa, path, 4096);
         defer gpa.free(b);

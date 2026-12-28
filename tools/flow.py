@@ -203,7 +203,7 @@ WAV = "cf4 k i c k enter"
 DUET = [
     ("load .wav", lambda s: s.road(WAV, r"IMPORTED kick\.wav -> P04", "f4").hand(want="04")),
     ("load .wav, ^Z ^Y", lambda s: s.road("^z", "undo", "f4").road("^y", "redo").road("^z", "undo").hand()),
-    ("load .swi", lambda s: s.road("cf4 a g o g o enter", r"OPENED agogo\.swi -> S02", "f4").hand()),
+    ("load .swi", lambda s: s.road("cf4 b a s s - d r u m enter", r"OPENED bass-drum\.swi -> S02", "f4").hand()),
     ("load .swi, ^Z ^Y", lambda s: s.road("^z", "undo", "f4").road("^y", "redo").hand()),
     ("^D on P##", lambda s: s.rack("P", "^d", "COPY of").hand()),
     ("^D on S##", lambda s: s.rack("S", "^d", r"COPY|copied").hand()),
@@ -245,7 +245,7 @@ INS = [
     ("paste over I##", lambda s: (s.list_("I").d.keys("home alt+c").see("COPIED I01"), s.rack("I", "down alt+p", "I02 <-").hand())),
 ]
 SWM = [
-    ("load .swi, W##", lambda s: s.road("cf4 a g o g o enter", r"OPENED agogo\.swi -> W", "f4").road("^z", "undo").road("^y", "redo")),
+    ("load .swi, W##", lambda s: s.road("cf4 b a s s - d r u m enter", r"OPENED bass-drum\.swi -> W", "f4").road("^z", "undo").road("^y", "redo")),
     ("^D on W##", lambda s: s.rack("W", "^d", r"COPY|copied")),
     ("MOVE W##", lambda s: s.rack("W", "^p m o v e enter 0 9 space enter", "is W09 now")),
     ("clear W##", lambda s: s.rack("W", "bksp", "CLEARED")),

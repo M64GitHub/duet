@@ -209,15 +209,14 @@ fn emitRow(gpa: std.mem.Allocator, out: *std.ArrayList(u8), r: swmod.Row) Error!
 
 // ---------------------------------------------------------------- tests
 
-test "corpus: write(load(file)) is byte-identical for every module" {
+const testfiles = @import("testfiles.zig");
+
+fn expectIdentity(set: testfiles.Set) !void {
     const gpa = std.testing.allocator;
-    var dir = try std.fs.cwd().openDir("tests/corpus/swm", .{ .iterate = true });
-    defer dir.close();
-    var count: usize = 0;
-    var iter = dir.iterate();
-    while (try iter.next()) |e| {
-        if (e.kind != .file or !swmod.isModuleName(e.name)) continue;
-        const bytes = try dir.readFileAlloc(gpa, e.name, 1 << 20);
+    var walk = try set.open(gpa);
+    defer walk.close();
+    while (try walk.next()) |f| {
+        const bytes = f.bytes;
         defer gpa.free(bytes);
         const mod = try swmod.load(gpa, bytes);
         defer mod.deinit();
@@ -229,7 +228,7 @@ test "corpus: write(load(file)) is byte-identical for every module" {
             while (d < n and bytes[d] == written[d]) d += 1;
             std.debug.print(
                 "{s}: round trip diverges (orig {d} bytes, ours {d}) at offset {d}\n",
-                .{ e.name, bytes.len, written.len, d },
+                .{ f.name, bytes.len, written.len, d },
             );
             const lo = d -| 8;
             std.debug.print("  orig:", .{});
@@ -239,9 +238,15 @@ test "corpus: write(load(file)) is byte-identical for every module" {
             std.debug.print("\n", .{});
             return error.RoundTripDiverged;
         }
-        count += 1;
     }
-    try std.testing.expectEqual(@as(usize, 23), count);
+}
+
+test "corpus: write(load(file)) is byte-identical for the named tunes and m64's" {
+    for ([_]testfiles.Set{ testfiles.NAMED_TUNES, testfiles.M64_TUNES }) |set| try expectIdentity(set);
+}
+
+test "corpus: write(load(file)) is byte-identical for SID-Wizard's 70 example tunes" {
+    try expectIdentity(testfiles.ALL_TUNES_AND_ONE);
 }
 
 test "hand-built module: load(write(m)) reproduces every field" {
@@ -269,7 +274,7 @@ test "hand-built module: load(write(m)) reproduces every field" {
     var tempo_tbl = [_]u8{ 0x06, 0x85 };
     var tempos = [1][2]u8{.{ 0x86, 0x06 }};
 
-    const swi = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swi/bass-drum.swi", 4096);
+    const swi = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/sid-wizard/bass-drum.swi", 4096);
     defer gpa.free(swi);
     var insts = [1]swinst.SwInstrument{try swinst.parseSwiFile(swi)};
 

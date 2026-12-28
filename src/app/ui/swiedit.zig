@@ -47,7 +47,7 @@ const duet = @import("duet"); // THE LIBRARY (XXI.c) — every engine name comes
 const swinst = duet.sid.swinst;
 const swmod = duet.sid.swmod;
 const screens = @import("screens.zig");
-const swtunes = @import("../swtunes.zig"); // tests only
+const testfiles = duet.sid.testfiles; // tests only
 
 pub const Ins = swinst.SwInstrument;
 
@@ -1621,7 +1621,7 @@ test "table cells: typing on the append slot grows the table" {
 test "a $FE operand reads and writes as a ROW, not the offset it stores" {
     var ed = Editor{};
     var buf: [160]u8 = undefined;
-    var inst = try loadCorpus("tests/corpus/swi/arp-major.swi");
+    var inst = try loadCorpus("tests/corpus/sid-wizard/arp-major.swi");
     const off = rowOffset(&inst, .wf, 4);
     try t.expectEqual(JUMP, inst.data[off]);
     try t.expectEqual(@as(u8, 0x10), inst.data[off + 1]); // the raw byte
@@ -1661,17 +1661,15 @@ test "a $FE operand reads and writes as a ROW, not the offset it stores" {
     try t.expectEqual(@as(u8, 0), jumpRow(&inst, .wf, inst.data[r1 + 1]));
 }
 
-test "every corpus jump is row-aligned, so the row view is lossless" {
-    // 149 $FE rows across the 324 instruments; if the display could
-    // not reproduce the stored byte, typing near one would corrupt it
-    var dir = try std.fs.cwd().openDir("tests/corpus/swi", .{ .iterate = true });
-    defer dir.close();
-    var buf: [4096]u8 = undefined;
+/// How many jump rows a set has. If the display could not reproduce the stored
+/// byte of one, typing near it would corrupt it.
+fn jumpsReadBack(set: testfiles.Set) !usize {
+    var walk = try set.open(t.allocator);
+    defer walk.close();
     var jumps: usize = 0;
-    var iter = dir.iterate();
-    while (try iter.next()) |e| {
-        if (e.kind != .file or !std.mem.endsWith(u8, e.name, ".swi")) continue;
-        const inst = try swinst.parseSwiFile(try dir.readFile(e.name, &buf));
+    while (try walk.next()) |f| {
+        defer t.allocator.free(f.bytes);
+        const inst = try swinst.parseSwiFile(f.bytes);
         for (TABLES) |p| {
             for (0..rowCount(&inst, p)) |r| {
                 if (!isJumpRow(&inst, p, r)) continue;
@@ -1681,7 +1679,15 @@ test "every corpus jump is row-aligned, so the row view is lossless" {
             }
         }
     }
-    try t.expectEqual(@as(usize, 149), jumps);
+    return jumps;
+}
+
+test "every jump of m64's instruments and the named ones is row-aligned, so the row view is lossless" {
+    for ([_]testfiles.Set{ testfiles.M64_INS, testfiles.NAMED_INS }) |set| _ = try jumpsReadBack(set);
+}
+
+test "every jump of SID-Wizard's 324 instruments is row-aligned: 149 $FE rows" {
+    try t.expectEqual(@as(usize, 149), try jumpsReadBack(testfiles.ALL_INS));
 }
 
 test "'g' marks and unmarks the gate-off row of its own table" {
@@ -1760,30 +1766,27 @@ test "a gate-off on the END MARK is a value of its own, and every edit keeps it 
 }
 
 test "the gate-offs of SID-Wizard's 70 tunes: 86 are used, 21 of them stand on the end mark" {
-    var all = try swtunes.Tunes.open();
-    defer all.close();
+    var walk = try testfiles.ALL_TUNES.open(t.allocator);
+    defer walk.close();
     var used: usize = 0;
     var ends: usize = 0;
-    var tunes: usize = 0;
-    while (try all.next(t.allocator)) |f| {
+    while (try walk.next()) |f| {
         defer t.allocator.free(f.bytes);
         const tune = try swmod.load(t.allocator, f.bytes);
         defer tune.deinit();
-        tunes += 1;
         for (tune.instruments[0..tune.instrumentCount()]) |*i| for (TABLES) |p| {
             if (i.data[gateoffField(p)] == 0) continue;
             used += 1;
             ends += @intFromBool(gateoffRow(i, p).? == rowCount(i, p));
         };
     }
-    try t.expectEqual(@as(usize, swtunes.COUNT), tunes);
     try t.expectEqual(@as(usize, 86), used);
     try t.expectEqual(@as(usize, 21), ends);
 }
 
 test "describe(): the hint line reads the bytes back as sentences" {
     var buf: [160]u8 = undefined;
-    var inst = try loadCorpus("tests/corpus/swi/bass-drum.swi");
+    var inst = try loadCorpus("tests/corpus/sid-wizard/bass-drum.swi");
     // WF row 0 is $81 $D4: noise + gate, absolute pitch
     try t.expect(std.mem.indexOf(u8, describe(&inst, .{ .pane = .wf, .idx = 0, .col = 0 }, &buf), "NOISE") != null);
     const arp = describe(&inst, .{ .pane = .wf, .idx = 0, .col = 1 }, &buf);
@@ -1865,17 +1868,13 @@ test "an edit reaches the chip: the byte the reducer writes IS what plays" {
     try t.expectEqual(@as(u8, 0xF0), fe.regs[14 + 5]);
 }
 
-test "corpus: the walker and the hint line survive all 324 instruments" {
-    var dir = try std.fs.cwd().openDir("tests/corpus/swi", .{ .iterate = true });
-    defer dir.close();
-    var buf: [4096]u8 = undefined;
+fn everyRowHasAHint(set: testfiles.Set) !void {
+    var walk = try set.open(t.allocator);
+    defer walk.close();
     var hint: [160]u8 = undefined;
-    var count: usize = 0;
-    var iter = dir.iterate();
-    while (try iter.next()) |e| {
-        if (e.kind != .file or !std.mem.endsWith(u8, e.name, ".swi")) continue;
-        const bytes = try dir.readFile(e.name, &buf);
-        const inst = try swinst.parseSwiFile(bytes);
+    while (try walk.next()) |f| {
+        defer t.allocator.free(f.bytes);
+        const inst = try swinst.parseSwiFile(f.bytes);
         // the editor's row geometry must agree with the loader's walk
         try t.expectEqual(inst.wfTable().len, rowCount(&inst, .wf));
         try t.expectEqual(inst.pwTable().len, rowCount(&inst, .pw));
@@ -1887,9 +1886,15 @@ test "corpus: the walker and the hint line survive all 324 instruments" {
             }
         }
         for (0..HEADER.len) |i| _ = describe(&inst, .{ .pane = .header, .idx = i }, &hint);
-        count += 1;
     }
-    try t.expectEqual(@as(usize, 324), count);
+}
+
+test "corpus: the walker and the hint line survive m64's instruments and the named ones" {
+    for ([_]testfiles.Set{ testfiles.M64_INS, testfiles.NAMED_INS }) |set| try everyRowHasAHint(set);
+}
+
+test "corpus: the walker and the hint line survive all 324 instruments" {
+    try everyRowHasAHint(testfiles.ALL_INS);
 }
 
 test "s102: onTextField — the NAME yields to text, the header values and tables do not" {

@@ -29,7 +29,7 @@ const std = @import("std");
 const duet = @import("duet"); // THE LIBRARY (XXI.c) — every engine name comes through the module
 const swmod = duet.sid.swmod;
 const undo = @import("undo.zig");
-const swtunes = @import("swtunes.zig"); // tests only
+const testfiles = duet.sid.testfiles; // tests only
 const seqedit = @import("ui/seqedit.zig");
 
 const Mod = swmod.SwModule;
@@ -519,27 +519,28 @@ fn model(seq: []const u8, a: std.mem.Allocator) !std.ArrayList(swmod.SeqEntry) {
     return out;
 }
 
-test "XXXIV.2b: every row of SID-Wizard's 70 tunes, against a model of its own" {
+/// What a walk over tunes saw: its rows, and in how many of them a track had
+/// ended beside live ones.
+const Rows = struct { all: usize = 0, stopped: usize = 0 };
+
+fn everyRowAgainstTheModel(set: testfiles.Set) !Rows {
     const a = t_.allocator;
-    var all = try swtunes.Tunes.open();
-    defer all.close();
-    var tunes: usize = 0;
-    var rows: usize = 0;
-    var stopped: usize = 0;
-    while (try all.next(a)) |f| {
+    var walk = try set.open(a);
+    defer walk.close();
+    var seen = Rows{};
+    while (try walk.next()) |f| {
         const bytes = f.bytes;
         defer a.free(bytes);
         const sm = try swmod.load(a, bytes);
         defer sm.deinit();
-        tunes += 1;
         for (0..sm.subtuneCount()) |sub| {
             var len: usize = 0;
             for (0..sm.tracks()) |t| len = @max(len, swmod.seqLen(listOf(sm, sub, t).?));
             for (0..len) |row| {
                 var p = Row{};
                 planRow(sm, sub, row, &p);
-                rows += 1;
-                if (p.ended != 0 and p.trks != 0) stopped += 1;
+                seen.all += 1;
+                if (p.ended != 0 and p.trks != 0) seen.stopped += 1;
                 for (0..sm.tracks()) |t| {
                     const seq = listOf(sm, sub, t).?;
                     var m = try model(seq, a);
@@ -580,9 +581,15 @@ test "XXXIV.2b: every row of SID-Wizard's 70 tunes, against a model of its own" 
             }
         }
     }
-    try t_.expectEqual(@as(usize, swtunes.COUNT), tunes);
-    try t_.expectEqual(@as(usize, 2583), rows);
-    try t_.expectEqual(@as(usize, 61), stopped); // a track had ended there beside live ones
+    return seen;
+}
+
+test "XXXIV.2b: every row of every tune, against a model of its own" {
+    for ([_]testfiles.Set{ testfiles.NAMED_TUNES, testfiles.M64_TUNES }) |set| _ = try everyRowAgainstTheModel(set);
+}
+
+test "XXXIV.2b: the same over all 70 of SID-Wizard's example tunes" {
+    try t_.expectEqual(Rows{ .all = 2583, .stopped = 61 }, try everyRowAgainstTheModel(testfiles.ALL_TUNES));
 }
 
 test "XXXIV.2b: one full list and nothing changes, the plan names the track" {

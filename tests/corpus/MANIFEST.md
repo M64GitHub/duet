@@ -16,11 +16,13 @@ Without a folder the unit tests that walk it are skipped
 COMPLETE. The other tests and tools stand on `tests/corpus/` and
 `gallery/`.
 
-Two more folders are there: `sid-wizard/`, the 50 of SID-Wizard's 70
-example tunes that no test and no tool names (the others are in `swm/`
-below), and `old-demos/` with `test1`, a project of m64's with 58 channels
-and two chips. The three tests over all 70 tunes (`src/app/swtunes.zig`)
-are skipped without them, and `tools/move-to.py` says what it did not run.
+Two more folders are there: `sid-wizard/`, all of SID-Wizard's instruments
+(`swi/`, 324) and example tunes (`swm/`, 70, and beside the two folders
+`banditradio.swm` as DUET has saved it), and `old-demos/` with `test1`, a
+project of m64's with 58 channels and two chips. SID-Wizard's files may be
+passed on; here are the few of them that a test or a tool names. The tests
+over all of them are skipped without that folder (`src/sid/testfiles.zig`),
+and `tools/move-to.py` says what it did not run.
 
 ## local/_corpus/openmpt-tests/ (140 files, 8,921,690 bytes)
 
@@ -960,7 +962,7 @@ From s112:
   a song once a frame, and the "unused" counter has to follow all of
   it. A real tune cannot test any of that, because none of them is
   the last pattern. Otherwise an ordinary M7-shaped hybrid: 4 IT
-  channels, one 8580 on channels 5-7, four `.swi` off `../swi/`.
+  channels, one 8580 on channels 5-7, four `.swi` carried in the project.
   **Provenance:** one of m64's own hand saves, and it lived in
   `tests/save-files/` from s34 until that folder was cleared in s112 —
   at which point it turned out `BATTERY` had been naming it eight
@@ -1158,18 +1160,37 @@ correctly, which is the precondition for translating them. Not yet a
 **Provenance.** Came out of m64's own `tests/save-files/`, so the
 download source is not recorded. If a URL turns up, add it here.
 
+## swi/ — m64's SID instruments (98)
+
+(C) 2026 m64, WTFPL (`swi/LICENSE.txt`): chiptune, acid and trance, for
+DUET's SID columns and for SID-Wizard. The parser, the writer's round trip,
+the walks over the tables and the hint line go over every one of them. He
+goes on making them, so the tests count the files and pin nothing else.
+
+## sid-wizard/ — five of SID-Wizard's own instruments
+
+Out of SID-Wizard 1.97's `examples/instruments/`, byte for byte. The tests
+that measure an instrument need one that stays as it is, and one that
+SID-Wizard itself has saved.
+
+| File | Bytes | Name | Why chosen |
+|---|---:|---|---|
+| bass-drum.swi | 65 | DRUMBASS | Rows in all three tables, a hard restart and an octave shift: decoded byte by byte in `swinst.zig`, the note start in `swvoice.zig`, the jam lane's tests; and the plain instrument that the key tools load. |
+| arp-major.swi | 50 | PIANOAR2 | Its WF table ends in a jump to row 0: the editor's row view of a `$FE`, and the arpeggio in the hybrid-against-transport oracle. |
+| bass-funkfil.swi | 41 | BASSGUIT | A filter table: the oracle's filter controller, and voice 1 of `hybrid/hybrid-demo.it`. |
+| brass-synth.swi | 50 | SYNBRASS | Hard restart of one frame, where the others have two (`src/tight_tests.zig`); voice 2 of the hybrid demo. |
+| bell-glassy.swi | 44 | GLASBELL | A gate-off pointer in its WF table; voice 3 of the hybrid demo. |
+
 ## swm/ — SID-Wizard modules, all four formats
 
-The SWM corpus is vendored from `../SID-Wizard-1.97-sources-examples`
-(WTF-licensed, Hermit / Mihaly Horvath). Seven 1SID `.swm` files pin the
-loader, the packed-NOP RLE and the transport; the four multi-SID files
-below were added in session 18, when the loader/writer/player became
-generic over 1–4 chips. The eighth and ninth 1SID files are the
-DUET-authored members: `chord-demo.swm` (s38, the chord-table demo) and
-`phrase-lens.swm` (s48, the mixed-length grid) — both below. Eight more 1SID
-tunes stand here because a test or a tool opens them by name. Every file but
-those two is SID-Wizard's byte for byte, except `banditradio.swm`: DUET has
-saved that one, the original is in `local/_corpus/sid-wizard/`.
+Twelve of the example tunes that come with SID-Wizard 1.97 (WTF-licensed,
+Hermit / Mihaly Horvath), byte for byte: each stands here because a test or
+a tool opens it by name, and the table says why. Two more are DUET-authored:
+`chord-demo.swm` (s38, the chord-table demo) and `phrase-lens.swm` (s48, the
+mixed-length grid). What SID-Wizard itself saved is the better witness for
+the loader, the writer and the player, so these fixed files are named and
+measured; m64's own tunes are walked by the same tests where the web player
+has them, in `gallery/songs/`, and only counted.
 
 `.swm/.sws/.swt/.swq` are ONE container — the chip count is the magic's
 fourth byte (1/S/T/Q) and it moves the header's field offsets around a
@@ -1186,19 +1207,17 @@ internal_docs/RESEARCH-SIDWIZARD.md, verified field-by-field against all 143 SW
 | chord-demo.swm | 129 | 1SID, 3 tracks, 1 ptn, 1 ins | **The one DUET-authored member** (session 38, m64's ask): the smallest module that PLAYS THE CHORD TABLE. W01 is SW's own default saw-solo with ONE changed byte — WF row `21 7F 00`, the arp column's `$7F` chord-caller — chord 01 is `00 03 07 0C` + `$7F` LOOP, and the single pattern row is `C-5 W01 0701` (big-FX 07 SELECT CHORD). Authored entirely through the editor via ptydrive (NEW SWM → arp `7F` → chord face → FX picker → SAVE AS), so it also pins that road. The register trace cycles C5→D#5→G5→C6 exactly one step per call; without the `$7F` the same file plays a bare saw — the audible difference IS the chord-caller lesson (FX `07xx` only SELECTS; the instrument's arp column PLAYS). |
 
 | phrase-lens.swm | 447 | 1SID, 3 tracks, 3 ptn, 6 ins | **The second DUET-authored member** (session 48, M26): `demo-example.swm` with its three phrases resized to **16 / 64 / 32 rows** — the smallest file that makes THE PHRASE AXIS visible. A SID-Wizard pattern is a phrase bound to a channel, so the three columns are three different lengths on one shared row axis: the grid runs to the longest (64), SW01 wears its `───── 16 ─────` rule at row `10` and SW03 its `───── 32 ─────` at row `20`, and the headers read `↕16 ↕64 ↕32`. Authored through the editor via ptydrive (`l 16 ENTER` on SW01, `l 64 ENTER` on SW02, `^S`), so it pins that road too. Before M26 this file rendered as a 16-row grid with 48 rows of phrase 02 unreachable — which is why it exists. |
-| subjumper.swm | 1,764 | 1SID, 3 tracks, 19 ptn, 16 ins | Necropolo, "Subtune Jumper" — **the corpus had no multi-subtune tune at all** until s78, which is a gap the moment DUET can MAKE subtunes. Three subtunes chained by `U##` jumps (1→2, 2→3, 3→2), and the name is the point: every track's orderlist ends in a subtune jump, so the transport moves between whole arrangements. This is the file the order face's follow-the-jump rule is verified on. |
-| fallout-menu.swm | 1,952 | 1SID, 3 tracks, 30 ptn, 21 ins | Hermit, "Fallout 4 Main Theme Cover" — the same fact in its **fastest** form: subtune 1 is ONE row (`1C 1D 1E`) and then `U02`, so the jump fires ~15 s in instead of a minute. That is what makes it usable in a harness, where waiting for a transport event costs real frames. Subtune 2 is the tune proper (10 rows, ending in a plain loop). |
 | 60minuteman.swm | 3,933 | 1SID, 3 tracks, 50 ptn, 11 ins | Hermit, "Sixty Minute Man Cover": the tune the key tools work on (`clip-two`, `no-loss`, `rescue`, `ops-twin`, `move-to`, `undo-lines`). It has a tempo program, and free slots behind its eleven instruments. |
+| clear-sky.swm | 2,447 | 1SID, 3 tracks, 44 ptn, 17 ins | Hermit, "Stalker Clear Sky Base Radio": a 93-byte chord table, which an imported or pasted instrument has to bring along (`ins-matrix`, `clip-two`, `no-loss`). |
+| congabeat.swm | 4,098 | 1SID, 3 tracks, 54 ptn, 21 ins | Hermit, "Feel The Conga Beat Cover": the SID half of `coplay/co-demo.zon`, the transport's reference (a tempo program of nine steps), and over 50 rows a track for `first-evening`. |
+| demo-example.swm | 467 | 1SID, 3 tracks, 3 ptn, 6 ins | Hermit's smallest example, with TWO player calls a frame: the double-speed half of the co-play's clock tests. |
 | cloudlessr.swm | 5,291 | 1SID, 3 tracks, 81 ptn, 40 ins | Triton, "Cloudless Rain": 40 instruments, and W14 has a jump to `$00`, the instrument's own first byte, which a copied table has to keep (`src/app/ui/tabclip.zig`). It names the light driver. |
 | euphoria.swm | 3,212 | 1SID, 3 tracks, 69 ptn, 18 ins | Toggle, "Euphoria": W08 CUTE MEL has its gate-off on the end mark of its WF table, so the note rings on, and it calls a chord (`src/app/ui/swiedit.zig`, `clip-two`). |
-| futuco.swm | 5,461 | 1SID, 3 tracks, 88 ptn, 24 ins | Triton, "Future Comets": the pulse table of W04 has 29 rows, one byte too many for an instrument of `clear-sky` (`clip-two`). |
-| lenore.swm | 4,215 | 1SID, 3 tracks, 80 ptn, 16 ins | Hermit, "Chick Corea Lenore Cover": over 50 rows a track, the long order list of `first-evening`, at four calls a frame. |
+| futuco.swm | 5,461 | 1SID, 3 tracks, 88 ptn, 24 ins | Triton, "Future Comets": the pulse table of W04 has 29 rows, one byte too many for an instrument of `clear-sky`, and a block of it goes into `cloudlessr` (`clip-two`). |
 | samar20-out.swm | 2,716 | 1SID, 3 tracks, 54 ptn, 13 ins | Hermit, "Samar is 20 - Outro": W09 WIND has a filter table with a release row (`tabclip.zig`, `clip-two`). |
-| uraniumfever.swm | 7,972 | 1SID, 3 tracks, 65 ptn, 31 ins | Hermit, "Uranium Fever Cover": the tune a block is copied from (`clip-two`), into the next one. |
-| warissavage.swm | 3,850 | 1SID, 3 tracks, 64 ptn, 10 ins | Hermit, "War is Savage": the tune it lands in, with two subtunes and an 83-byte chord table. |
 
-Byte-identical `write(load(f))` is pinned for all 23 in
-`swwriter.zig`'s corpus test, and over all 143 files in the SW tree by
+Byte-identical `write(load(f))` is pinned in `swwriter.zig` for all of them, for
+m64's tunes and for SID-Wizard's 70, and over all 143 files in the SW tree by
 `--resave` (the one refusal is `sng-imports/sixpack.swm`, whose pattern
 stream is 252 bytes — over SWM-spec's own 249 cap, so real SID-Wizard
 could not hold it either).

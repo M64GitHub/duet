@@ -253,21 +253,16 @@ pub fn parseSwiFile(bytes: []const u8) ParseError!SwInstrument {
 
 // ---------------------------------------------------------------- tests
 
-test "corpus: every example .swi parses with valid structure" {
+const testfiles = @import("testfiles.zig");
+
+fn expectParses(set: testfiles.Set) !void {
     const gpa = std.testing.allocator;
-    var dir = std.fs.cwd().openDir("tests/corpus/swi", .{ .iterate = true }) catch |err| {
-        std.debug.print("swi corpus missing: {}\n", .{err});
-        return err;
-    };
-    defer dir.close();
-    var count: usize = 0;
-    var iter = dir.iterate();
-    while (try iter.next()) |e| {
-        if (e.kind != .file or !std.mem.endsWith(u8, e.name, ".swi")) continue;
-        const bytes = try dir.readFileAlloc(gpa, e.name, 4096);
-        defer gpa.free(bytes);
-        const inst = parseSwiFile(bytes) catch |err| {
-            std.debug.print("FAILED {s}: {}\n", .{ e.name, err });
+    var walk = try set.open(gpa);
+    defer walk.close();
+    while (try walk.next()) |f| {
+        defer gpa.free(f.bytes);
+        const inst = parseSwiFile(f.bytes) catch |err| {
+            std.debug.print("FAILED {s}: {}\n", .{ f.name, err });
             return err;
         };
         // every parsed instrument walks its three tables cleanly
@@ -275,16 +270,19 @@ test "corpus: every example .swi parses with valid structure" {
         _ = inst.pwTable();
         _ = inst.fltTable();
         try std.testing.expect(inst.wfTable().len >= 1); // all corpus files have WF rows
-        count += 1;
     }
-    try std.testing.expectEqual(@as(usize, 324), count);
+}
+
+test "corpus: m64's instruments and the named ones parse with valid structure" {
+    for ([_]testfiles.Set{ testfiles.M64_INS, testfiles.NAMED_INS }) |set| try expectParses(set);
+}
+
+test "corpus: all 324 of SID-Wizard's instruments parse with valid structure" {
+    try expectParses(testfiles.ALL_INS);
 }
 
 test "bass-drum.swi decodes to the researched values" {
-    const gpa = std.testing.allocator;
-    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swi/bass-drum.swi", 4096);
-    defer gpa.free(bytes);
-    const inst = try parseSwiFile(bytes);
+    const inst = try testfiles.instrument(std.testing.allocator, "bass-drum");
 
     try std.testing.expectEqualStrings("DRUMBASS", inst.nameTrim());
     try std.testing.expectEqual(@as(u8, 0x1A), inst.byte(OFF_CTRL));

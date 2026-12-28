@@ -70,7 +70,7 @@ class Desk:
         shutil.copyfile(os.path.join(COR, "hybrid/hybrid-demo.it"), os.path.join(b, "rack.it"))
         shutil.copyfile(os.path.join(COR, "inst/notemap-split.it"), os.path.join(b, "ins.it"))
         shutil.copyfile(os.path.join(pd.ROOT, nl.SWM, "clear-sky.swm"), os.path.join(b, "tune.swm"))
-        shutil.copyfile(os.path.join(COR, "swi/agogo.swi"), os.path.join(b, "agogo.swi"))
+        shutil.copyfile(os.path.join(COR, "sid-wizard/bass-drum.swi"), os.path.join(b, "bass-drum.swi"))
         for f in "patches.zon", "patches.it":
             shutil.copyfile(os.path.join(COR, "import", f), os.path.join(b, f))
         with wave.open(os.path.join(b, "kick.wav"), "wb") as w:
@@ -324,9 +324,9 @@ def pick_ends_with_the_song(home):
     s.box.same(was)
     # a .wav loaded beside it is no new song
     to_list(s, "D").keys("home down down f2 cf4")
-    os.write(s.d.fd, b"agogo")
+    os.write(s.d.fd, b"bass-drum")
     s.d.pump(0.2)
-    s.keys("enter", r"OPENED agogo").keys("f2").foot("D03")  # still in DUST 1's column (XXXV.4)
+    s.keys("enter", r"OPENED bass-drum").keys("f2").foot("D03")  # still in DUST 1's column (XXXV.4)
     return "an opened song starts with none, a loaded sound changes none"
 
 
@@ -360,7 +360,7 @@ def silent_note(home):
     # a nudge is no typed note
     s.keys("f4 down f2 home f8 sright").says(no="SILENT")
     s.d.quit()
-    s = Desk(home, "agogo.swi", name="y").keys("f2 z", r"SILENT: CH01 plays samples, and P01 is empty - your S01 plays in 1:1 \(ALT\+RIGHT\)")
+    s = Desk(home, "bass-drum.swi", name="y").keys("f2 z", r"SILENT: CH01 plays samples, and P01 is empty - your S01 plays in 1:1 \(ALT\+RIGHT\)")
     s.keys("aright f8 home z").says(no="SILENT").cell("1:1", 0, "C-4 01 ····")
     s.d.quit()
     # I##: one that plays, one that is empty, a key without a sample
@@ -658,7 +658,7 @@ def help_on_one_screen(home):
 # ------------------------------------------------------ ALT and an arrow jump
 
 LONG_IT = "gallery/it/breakingthrough.it"  # 43 orders, 14 I##, 21 P##
-LONG_SW = "tests/corpus/swm/lenore.swm"  # over 50 rows a track
+LONG_SW = "tests/corpus/swm/congabeat.swm"  # over 50 rows a track
 TO_WF = "home" + " down" * 5  # from an S##'s first field to its first table's first row
 
 # a list: the song, the way in, how to its first row (from anywhere in it) and

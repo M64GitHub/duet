@@ -57,9 +57,9 @@ fn song(instruments: bool) !*Song {
     doc.rig.dusk[0] = .{ .on = true, .patch = 0 };
     doc.rig.dusk[1] = .{ .on = true, .patch = 1 };
     // two of each that nobody takes for one another, tables running
-    for ([_][]const u8{ "arp-major", "bass-31filkt" }, doc.swi_pool.insts[0..2]) |name, *ins| {
+    for ([_][]const u8{ "arp-major", "bass-funkfil" }, doc.swi_pool.insts[0..2]) |name, *ins| {
         var pb: [64]u8 = undefined;
-        const bytes = try std.fs.cwd().readFileAlloc(t.allocator, try std.fmt.bufPrint(&pb, "tests/corpus/swi/{s}.swi", .{name}), 4096);
+        const bytes = try std.fs.cwd().readFileAlloc(t.allocator, try std.fmt.bufPrint(&pb, "tests/corpus/sid-wizard/{s}.swi", .{name}), 4096);
         defer t.allocator.free(bytes);
         ins.* = try swinst.parseSwiFile(bytes);
     }

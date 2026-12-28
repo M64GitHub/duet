@@ -389,9 +389,12 @@ test "jam: THE IMPORT lends the audition its own chord table" {
     // that table installed as the session's — and a DIFFERENT table
     // must diverge, or the lending is decorative.
     const gpa = std.testing.allocator;
-    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swi/chord-41-fat.swi", 4096);
+    // chord-demo.swm's only instrument: its arp column calls the chord
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swm/chord-demo.swm", 4096);
     defer gpa.free(bytes);
-    var pool = [_]ins.SwInstrument{try ins.parseSwiFile(bytes)};
+    const demo = try swmod.load(gpa, bytes);
+    defer demo.deinit();
+    var pool = [_]ins.SwInstrument{demo.instruments[0]};
 
     // "their" chord 1 (a major triad) and "ours" (something else)
     var theirs = [_]u8{ 0x00, 0x04, 0x07, 0x7F };
@@ -451,7 +454,7 @@ test "jam: the audition slot IS the pool path (empty pool, same stream)" {
     // slot, not a second code path. (The pool here is EMPTY: indexing it
     // at all would trap.)
     const gpa = std.testing.allocator;
-    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swi/bass-drum.swi", 4096);
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/sid-wizard/bass-drum.swi", 4096);
     defer gpa.free(bytes);
     var pool = [_]ins.SwInstrument{try ins.parseSwiFile(bytes)};
 
@@ -484,9 +487,9 @@ test "jam: the audition slot IS the pool path (empty pool, same stream)" {
 // only `count()` accepts is exactly the note m64 could not hear).
 test "jam: an index past the pool names the SWM's own bank (S## then W##)" {
     const gpa = std.testing.allocator;
-    const pb = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swi/bass-drum.swi", 4096);
+    const pb = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/sid-wizard/bass-drum.swi", 4096);
     defer gpa.free(pb);
-    const bb = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swi/agogo.swi", 4096);
+    const bb = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/sid-wizard/arp-major.swi", 4096);
     defer gpa.free(bb);
     var pool = [_]ins.SwInstrument{try ins.parseSwiFile(pb)};
     var bank = [_]ins.SwInstrument{ try ins.parseSwiFile(bb), try ins.parseSwiFile(pb) };
@@ -518,7 +521,7 @@ test "jam: an index past the pool names the SWM's own bank (S## then W##)" {
 // (swiedit.Patch.byte -> swiApply) is on the chip at the next note.
 test "jam: a W## edit is heard on the next note (the bank is not a snapshot)" {
     const gpa = std.testing.allocator;
-    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swi/agogo.swi", 4096);
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/sid-wizard/bass-drum.swi", 4096);
     defer gpa.free(bytes);
     var bank = [_]ins.SwInstrument{try ins.parseSwiFile(bytes)};
 
@@ -557,7 +560,7 @@ test "jam: a W## edit is heard on the next note (the bank is not a snapshot)" {
 // request (main.zig).
 test "jam: reset_request clears the voices' captured instrument pointers" {
     const gpa = std.testing.allocator;
-    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swi/bass-drum.swi", 4096);
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/sid-wizard/bass-drum.swi", 4096);
     defer gpa.free(bytes);
     var pool = [_]ins.SwInstrument{try ins.parseSwiFile(bytes)};
 
@@ -587,7 +590,7 @@ test "jam: reset_request clears the voices' captured instrument pointers" {
 // (In this Debug test the un-drained pop would panic on the OOB index.)
 test "jam: reset_request drops queued commands (a stale index never applies)" {
     const gpa = std.testing.allocator;
-    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swi/bass-drum.swi", 4096);
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/sid-wizard/bass-drum.swi", 4096);
     defer gpa.free(bytes);
     var pool = [_]ins.SwInstrument{ try ins.parseSwiFile(bytes), try ins.parseSwiFile(bytes) };
 
@@ -606,7 +609,7 @@ test "jam: reset_request drops queued commands (a stale index never applies)" {
 
 test "jam: first note starts immediately; retrigger runs the HR pipeline" {
     const gpa = std.testing.allocator;
-    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swi/bass-drum.swi", 4096);
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/sid-wizard/bass-drum.swi", 4096);
     defer gpa.free(bytes);
     var pool = [_]ins.SwInstrument{try ins.parseSwiFile(bytes)};
     const inst_ = &pool[0];

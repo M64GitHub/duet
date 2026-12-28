@@ -725,7 +725,7 @@ const CaptureSink = struct {
 };
 
 fn loadBassDrum(gpa: std.mem.Allocator) !swinst.SwInstrument {
-    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swi/bass-drum.swi", 4096);
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/sid-wizard/bass-drum.swi", 4096);
     defer gpa.free(bytes);
     return try swinst.parseSwiFile(bytes);
 }
@@ -955,7 +955,7 @@ test "SDx defer carries the FX: AD override lands at the delayed dispatch" {
 
 test "TIGHT's rule: which instruments make no tone in a note's first tick" {
     const gpa = std.testing.allocator;
-    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swi/arp-major.swi", 4096);
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/sid-wizard/arp-major.swi", 4096);
     defer gpa.free(bytes);
     var pool = [_]swinst.SwInstrument{try swinst.parseSwiFile(bytes)};
     const i = &pool[0]; // WF1 $09, no filter program

@@ -207,8 +207,8 @@ def chip_latency(home, open_):
 @case
 def pattern(home, open_):
     """A block from tune to tune keeps its numbers, and nothing warns."""
-    a = open_(SWM + "uraniumfever.swm")
-    b = open_(SWM + "warissavage.swm")
+    a = open_(SWM + "futuco.swm")
+    b = open_(SWM + "cloudlessr.swm")
     cells = lambda d: [r[4:15] for r in d.text().split("\n")[4:34]]  # noqa: E731
     own = cells(b)
     if cells(a) == own:
@@ -316,7 +316,7 @@ def translate(home, open_):
     """The chord an arpeggio names comes from the block's OWN tune: SD fx
     07xx, copied in a hybrid, onto the IT columns of another song."""
     song = arpeggios(os.path.join(home, "arps.it"))
-    a = open_(song, "--sid-channels", "5,6,7", "tests/corpus/swi/arp-major.swi")
+    a = open_(song, "--sid-channels", "5,6,7", "tests/corpus/sid-wizard/arp-major.swi")
     # IT arpeggios into SID column 1: this builds chords 01-05 in A's table
     a.keys("right " * 5 + "alt+b " + "right " * 4 + "down " * 7 + "alt+c cleft cright cright cright cright "
            + "up " * 7 + "alt+t").see(r"TRANSLATED 8 ROWS x 1 CH - 8 FX ACROSS, 0 DROPPED, 5 CHORDS")

@@ -37,8 +37,8 @@ Box, Duet, Fail = nl.Box, nl.Duet, nl.Fail
 BIN = os.environ.get("DUET_BIN") or os.path.join(pd.ROOT, "zig-out", "bin", "duet")
 
 SWM, COR = nl.SWM, nl.CORPUS
-OTHERS = "local/_corpus/sid-wizard/"  # SID-Wizard's tunes that no test names; a copy of the repository may stand without them
-FOREIGN = os.path.isdir(os.path.join(pd.ROOT, OTHERS))
+ALL_SWM = "local/_corpus/sid-wizard/swm/"  # all 70 of SID-Wizard's tunes; a copy of the repository may stand without them
+FOREIGN = os.path.isdir(os.path.join(pd.ROOT, ALL_SWM))
 # internal_docs/FAULTY-FILES.md § 2; egblues: W03 reads into W09, so only a move of W03 to W09 is heard
 READS_ON = {"cloudlessr", "sidhack", "egblues"}
 RANDOM = {"dust-cloud", "dusk-poly", "acid-demo2"}
@@ -456,11 +456,11 @@ def swap_all(home, files):
 def songs():
     out = {}
     root = lambda *p: sorted(os.listdir(os.path.join(pd.ROOT, *p)))  # noqa: E731
-    for folder in [SWM] + [OTHERS] * FOREIGN:  # banditradio is in both: the second is SID-Wizard's own
-        for f in root(folder):
-            stem, ext = os.path.splitext(f)
-            if ext in (".swm", ".sws", ".swt", ".swq") and stem not in READS_ON and stem not in ("chord-demo", "phrase-lens"):  # two small files of ours
-                out["swm-" + stem] = [(folder + f, ext)]
+    tunes = ALL_SWM if FOREIGN else SWM
+    for f in root(tunes):
+        stem, ext = os.path.splitext(f)
+        if ext in (".swm", ".sws", ".swt", ".swq") and stem not in READS_ON and stem not in ("chord-demo", "phrase-lens"):  # two small files of ours
+            out["swm-" + stem] = [(tunes + f, ext)]
     for f in root("gallery/it"):
         out["it-" + f[:-3]] = [("gallery/it/" + f, ".it")]
     out["it-hybrid-demo"] = [(COR + "hybrid/hybrid-demo.it", ".it")]
@@ -509,7 +509,7 @@ def main(argv):
                 print(f"{'ok  ' if ok else 'FAIL'} {name:40} {took:5.1f} s  {note}", flush=True)
     print(f"{len(names) - bad} of {len(names)} pass")
     if not FOREIGN:
-        print(f"NOT RUN: 47 of SID-Wizard's tunes and one project, {os.path.dirname(OTHERS[:-1])}/ is not here")
+        print("NOT RUN: 56 of SID-Wizard's tunes and one project, local/_corpus/ is not here")
     return bad != 0
 
 

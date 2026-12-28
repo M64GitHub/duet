@@ -354,7 +354,7 @@ def launch(home):
     put(x.dir, "old", OLD["it"])
     put(x.dir, "new", NEW["swm"])
     shutil.copyfile(os.path.join(pd.ROOT, CORPUS, "hybrid/bam1.it"), x.path("next.it"))
-    shutil.copyfile(os.path.join(pd.ROOT, CORPUS, "swi/agogo.swi"), x.path("a.swi"))
+    shutil.copyfile(os.path.join(pd.ROOT, CORPUS, "sid-wizard/bass-drum.swi"), x.path("a.swi"))
     a = x.duet("--sid-model", "6581", "--sid-channels", "5,6,7", "old.it", "a.swi")
     a.keys("f12").see(r"\[ 6581 \]", None)
     open_(a, "new.swm")
@@ -663,9 +663,9 @@ def both(home):
     x = Box(home)
     put(x.dir, "s", OLD["it"])
     put(x.dir, "a", OLD["swm"])
-    shutil.copyfile(os.path.join(pd.ROOT, CORPUS, "swi", "agogo.swi"), x.path("agogo.swi"))
+    shutil.copyfile(os.path.join(pd.ROOT, CORPUS, "sid-wizard", "bass-drum.swi"), x.path("bass-drum.swi"))
     was = tree(x.dir)
-    d = x.duet("s.it", "agogo.swi")
+    d = x.duet("s.it", "bass-drum.swi")
     d.keys(pair).see(r"CO-PLAY: a module brings its own instruments - clear the S## list first")
     d.keys("f4 f4 bksp").see(r"CLEARED S01")
     d.keys(pair).see(r"CO-PLAY: pick the SID module")
@@ -688,10 +688,10 @@ def texts(home):
     """A text output lands in a file as it does in a pipe, behind what stands there."""
     x = Box(home)
     put(x.dir, "a", OLD["it"] + OLD["swm"])
-    for name in "agogo", "arp-filtupd":
-        shutil.copyfile(os.path.join(pd.ROOT, CORPUS, "swi", name + ".swi"), x.path(name + ".swi"))
+    for name in "bass-drum", "arp-major":
+        shutil.copyfile(os.path.join(pd.ROOT, CORPUS, "sid-wizard", name + ".swi"), x.path(name + ".swi"))
     modes = ["--dump a.swm", "--dump a.it", "--dump-pat 1 a.swm", "--dump-pat 1 a.it", "--help all",
-             "--swi-dump agogo.swi arp-filtupd.swi", "--dump-screen a.it", "--dump-screen --page proj a.swm"]
+             "--swi-dump bass-drum.swi arp-major.swi", "--dump-screen a.it", "--dump-screen --page proj a.swm"]
     for mode in modes:
         run_ = lambda out: subprocess.run([pd.BIN, *mode.split()], cwd=x.dir, check=True, stdout=out, stderr=subprocess.DEVNULL)  # noqa: E731,B023
         want = run_(subprocess.PIPE).stdout

@@ -1,7 +1,7 @@
-//! SID-side test root: SWI loader over the 324-file corpus, the SW
-//! frequency/exponential tables, the voice runtime, and the jam pipeline.
-//! Pure Zig — no reSID/miniaudio compiled in. Run via `zig build test`
-//! (cwd = project root; corpus at tests/corpus/swi/).
+//! SID-side test root: SWI loader over m64's instruments and SID-Wizard's,
+//! the SW frequency/exponential tables, the voice runtime, and the jam
+//! pipeline. Pure Zig — no reSID/miniaudio compiled in. Run via `zig build
+//! test` (cwd = project root; the files are `testfiles.zig`'s).
 
 test {
     _ = @import("swinst.zig");

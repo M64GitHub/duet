@@ -252,8 +252,8 @@ def beside(home):
     x = Box(home)
     nl.put(x.dir, "s", nl.OLD["it"])
     nl.put(x.dir, "a", nl.OLD["swm"])
-    x.put("tests/corpus/swi/agogo.swi")
-    d = x.duet("s.it", "agogo.swi")
+    x.put("tests/corpus/sid-wizard/bass-drum.swi")
+    d = x.duet("s.it", "bass-drum.swi")
     d.keys("f4 f4 bksp").see(r"CLEARED S01")
     d.keys(TOP + "right " * 4 + "enter").see(r"CO-PLAY: pick the SID module")
     d.keys("a . s w m enter").see(r"CO-PLAY: a\.swm added")
@@ -343,7 +343,7 @@ def relative(home):
 def two(home):
     """Two dead ones and a living one: the living one's copy is nobody's business."""
     x = Box(home)
-    names = "60minuteman.swm", "banditradio.swm", "bronkosaurus.swm"
+    names = "60minuteman.swm", "clear-sky.swm", "euphoria.swm"
     all3 = []
     for n in names:
         d = x.duet(x.put(SWM + n))
@@ -375,7 +375,7 @@ def answers(home):
     d.keys(EDIT)
     x.has(1, "an edit")
     die(d)
-    quiet(x.duet(x.put(SWM + "banditradio.swm"))).quit()  # another song
+    quiet(x.duet(x.put(SWM + "clear-sky.swm"))).quit()  # another song
     d = x.duet()
     offered(d)
     away(d.keys("esc")).see("the copy stays - DUET asks again at the next start")
@@ -757,9 +757,9 @@ def window(home):
         return "not run: no duet-gui beside " + pd.BIN
     x = Box(home)
     path = x.put(SWM + "60minuteman.swm")
-    x.put("tests/corpus/swi/agogo.swi")
+    x.put("tests/corpus/sid-wizard/bass-drum.swi")
     env = dict(os.environ, HOME=x.home)
-    p = subprocess.Popen([GUI, path, "agogo.swi"], env=env, cwd=x.dir, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    p = subprocess.Popen([GUI, path, "bass-drum.swi"], env=env, cwd=x.dir, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     try:
         end = time.time() + 8
         while not x.copies():

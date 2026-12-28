@@ -234,27 +234,27 @@ test "XXXV.8: SWM SONG, the TEMPO pane and the chords stop below their line on t
     }
 }
 
-test "XXXV.8: every table of every SID instrument there is, from every row" {
+/// Did a set have an instrument with an empty table, and one with a long one?
+const Seen = struct { empty: bool = false, long: bool = false };
+
+fn everyTableFromEveryRow(set: duet.sid.testfiles.Set) !Seen {
     var d: hud.FullDuet = undefined;
     try d.init();
     defer d.deinit();
     const st = &d.st;
     d.list(.pool, 0);
     st.ins_focus = .editor;
-    var dir = try std.fs.cwd().openDir("tests/corpus/swi", .{ .iterate = true });
-    defer dir.close();
-    var buf: [4096]u8 = undefined;
-    var empty = false;
-    var long = false;
-    var iter = dir.iterate();
-    while (try iter.next()) |e| {
-        if (e.kind != .file or !std.mem.endsWith(u8, e.name, ".swi")) continue;
-        d.pool[0] = try swinst.parseSwiFile(try dir.readFile(e.name, &buf));
+    var walk = try set.open(t.allocator);
+    defer walk.close();
+    var seen = Seen{};
+    while (try walk.next()) |f| {
+        defer t.allocator.free(f.bytes);
+        d.pool[0] = try swinst.parseSwiFile(f.bytes);
         const inst = st.swiSel().?;
         for (swiedit.TABLES) |p| {
             const last = swiedit.rowCount(inst, p); // the row that grows it
-            empty = empty or last == 0;
-            long = long or last > 16;
+            seen.empty = seen.empty or last == 0;
+            seen.long = seen.long or last > 16;
             for (0..last + 1) |row| for ([_]bool{ true, false }) |up| {
                 st.swi_ed = .{ .cur = .{ .pane = p, .idx = row, .col = 2 } };
                 for (0..steps(st, false, up)) |_| swiedit.moveVert(&st.swi_ed, inst, if (up) -1 else 1);
@@ -265,11 +265,20 @@ test "XXXV.8: every table of every SID instrument there is, from every row" {
             };
         }
     }
-    try t.expect(empty and long);
     st.swi_ed.on_rare = true;
     try t.expectEqual(@as(usize, 1), steps(st, false, true));
     st.swi_ed = .{}; // the header is fields
     for ([_]bool{ true, false }) |up| try t.expectEqual(@as(usize, 1), steps(st, false, up));
+    return seen;
+}
+
+test "XXXV.8: every table of m64's SID instruments and the named ones, from every row" {
+    const sets = duet.sid.testfiles;
+    for ([_]sets.Set{ sets.M64_INS, sets.NAMED_INS }) |set| _ = try everyTableFromEveryRow(set);
+}
+
+test "XXXV.8: every table of all 324 of SID-Wizard's instruments, from every row" {
+    try t.expectEqual(Seen{ .empty = true, .long = true }, try everyTableFromEveryRow(duet.sid.testfiles.ALL_INS));
 }
 
 test "XXXV.8: the MAP and the envelopes of an I##; GENERAL and a P## keep the step" {

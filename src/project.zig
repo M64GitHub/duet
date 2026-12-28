@@ -2901,7 +2901,7 @@ fn hexOf(gpa: std.mem.Allocator, bytes: []const u8) ![]u8 {
 
 test "XVII: a v11 bank carries the instrument itself, positionally" {
     const gpa = std.testing.allocator;
-    const body = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swi/agogo.swi", 4096);
+    const body = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/sid-wizard/bass-drum.swi", 4096);
     defer gpa.free(body);
     const hex = try hexOf(gpa, body);
     defer gpa.free(hex);
@@ -2910,7 +2910,7 @@ test "XVII: a v11 bank carries the instrument itself, positionally" {
     // point: it must not close and renumber what sits above it
     const src = try std.fmt.allocPrint(gpa,
         \\.{{ .version = 11, .name = "bank", .it = "a.it", .swi_bank = .{{
-        \\    .{{ .data = "{s}", .from = "agogo.swi" }},
+        \\    .{{ .data = "{s}", .from = "bass-drum.swi" }},
         \\    .{{}},
         \\    .{{ .data = "{s}" }},
         \\}} }}
@@ -2921,10 +2921,10 @@ test "XVII: a v11 bank carries the instrument itself, positionally" {
     defer p.deinit();
     // ALWAYS the whole address space, however many slots the file spelled
     try std.testing.expectEqual(SWI_SLOTS, p.swi_bank.len);
-    try std.testing.expect(std.mem.startsWith(u8, p.swi_bank[0].inst.nameTrim(), "AGOGO"));
-    try std.testing.expectEqualStrings("agogo.swi", p.swi_bank[0].from);
+    try std.testing.expect(std.mem.startsWith(u8, p.swi_bank[0].inst.nameTrim(), "DRUMBASS"));
+    try std.testing.expectEqualStrings("bass-drum.swi", p.swi_bank[0].from);
     try std.testing.expect(p.swi_bank[1].inst.isBlank()); // the hole held
-    try std.testing.expect(std.mem.startsWith(u8, p.swi_bank[2].inst.nameTrim(), "AGOGO"));
+    try std.testing.expect(std.mem.startsWith(u8, p.swi_bank[2].inst.nameTrim(), "DRUMBASS"));
     try std.testing.expectEqualStrings("", p.swi_bank[2].from); // no label = fine
     try std.testing.expect(p.swi_bank[35].inst.isBlank());
 }
@@ -2945,7 +2945,7 @@ test "XVII: a body that will not read REFUSES, it does not empty the slot" {
 
 test "XVII: `.from` is a LABEL — a directory part cannot survive a save" {
     const gpa = std.testing.allocator;
-    const body = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swi/agogo.swi", 4096);
+    const body = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/sid-wizard/bass-drum.swi", 4096);
     defer gpa.free(body);
 
     var tmp = std.testing.tmpDir(.{});
@@ -2957,12 +2957,12 @@ test "XVII: `.from` is a LABEL — a directory part cannot survive a save" {
 
     var bank: [SWI_SLOTS]SwiOut = @splat(.{});
     // the caller hands over a PATH; what lands in the file is a basename
-    bank[1] = .{ .body = body, .from = "../elsewhere/agogo.swi" };
+    bank[1] = .{ .body = body, .from = "../elsewhere/bass-drum.swi" };
     try testSave(gpa, out, .{ .name = "b", .it = "a.it", .swi_bank = &bank });
 
     const text = try std.fs.cwd().readFileAlloc(gpa, out, 1 << 20);
     defer gpa.free(text);
-    try std.testing.expect(std.mem.indexOf(u8, text, "\"agogo.swi\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "\"bass-drum.swi\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "elsewhere") == null);
     try std.testing.expect(std.mem.indexOf(u8, text, "..") == null);
 
@@ -2971,13 +2971,13 @@ test "XVII: `.from` is a LABEL — a directory part cannot survive a save" {
     defer p.deinit();
     try std.testing.expectEqual(SWI_SLOTS, p.swi_bank.len);
     try std.testing.expect(p.swi_bank[0].inst.isBlank());
-    try std.testing.expect(std.mem.startsWith(u8, p.swi_bank[1].inst.nameTrim(), "AGOGO"));
-    try std.testing.expectEqualStrings("agogo.swi", p.swi_bank[1].from);
+    try std.testing.expect(std.mem.startsWith(u8, p.swi_bank[1].inst.nameTrim(), "DRUMBASS"));
+    try std.testing.expectEqualStrings("bass-drum.swi", p.swi_bank[1].from);
 }
 
 test "XVII: an empty bank writes NO .swi_bank, a used one writes all 36" {
     const gpa = std.testing.allocator;
-    const body = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swi/agogo.swi", 4096);
+    const body = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/sid-wizard/bass-drum.swi", 4096);
     defer gpa.free(body);
 
     var tmp = std.testing.tmpDir(.{});
@@ -2998,7 +2998,7 @@ test "XVII: an empty bank writes NO .swi_bank, a used one writes all 36" {
     }
 
     // one instrument in the LAST slot: all 36 entries, 35 of them holes
-    bank[SWI_SLOTS - 1] = .{ .body = body, .from = "agogo.swi" };
+    bank[SWI_SLOTS - 1] = .{ .body = body, .from = "bass-drum.swi" };
     try testSave(gpa, out, .{ .name = "b", .it = "a.it", .swi_bank = &bank });
     {
         const text = try std.fs.cwd().readFileAlloc(gpa, out, 1 << 20);
@@ -3008,7 +3008,7 @@ test "XVII: an empty bank writes NO .swi_bank, a used one writes all 36" {
     }
     var p = try testLoad(gpa, out);
     defer p.deinit();
-    try std.testing.expect(std.mem.startsWith(u8, p.swi_bank[SWI_SLOTS - 1].inst.nameTrim(), "AGOGO"));
+    try std.testing.expect(std.mem.startsWith(u8, p.swi_bank[SWI_SLOTS - 1].inst.nameTrim(), "DRUMBASS"));
 }
 
 test "XVII: a migrated corpus project holds its instruments, labels and all" {
@@ -3242,7 +3242,7 @@ test "project: save -> load round-trip (what we emit, we accept)" {
     var pbuf: [std.fs.max_path_bytes]u8 = undefined;
     const zon_path = try std.fmt.bufPrint(&pbuf, "{s}/jam.zon", .{dir});
 
-    const body = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swi/agogo.swi", 4096);
+    const body = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/sid-wizard/bass-drum.swi", 4096);
     defer gpa.free(body);
     var bank: [SWI_SLOTS]SwiOut = @splat(.{});
     bank[0] = .{ .body = body, .from = "bass.swi" };

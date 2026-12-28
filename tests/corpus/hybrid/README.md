@@ -15,8 +15,8 @@ brass stabs, glass-bell answers in the second half.
 
 ```sh
 ./zig-out/bin/duet --sid-channels 4,5,6 tests/corpus/hybrid/hybrid-demo.it \
-    tests/corpus/swi/bass-funkfil.swi tests/corpus/swi/brass-synth.swi \
-    tests/corpus/swi/bell-glassy.swi
+    tests/corpus/sid-wizard/bass-funkfil.swi tests/corpus/sid-wizard/brass-synth.swi \
+    tests/corpus/sid-wizard/bell-glassy.swi
 # headless: --render /tmp/hd.wav ... expect 7.77s, peak ~0.31
 ```
 

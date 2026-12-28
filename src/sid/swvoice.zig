@@ -837,17 +837,10 @@ const CaptureSink = struct {
     }
 };
 
-fn loadCorpusInst(gpa: std.mem.Allocator, name: []const u8) !ins.SwInstrument {
-    var buf: [128]u8 = undefined;
-    const path = try std.fmt.bufPrint(&buf, "tests/corpus/swi/{s}", .{name});
-    const bytes = try std.fs.cwd().readFileAlloc(gpa, path, 4096);
-    defer gpa.free(bytes);
-    return try ins.parseSwiFile(bytes);
-}
+const testfiles = @import("testfiles.zig");
 
 test "note start writes ADSR + frame-1 waveform, tables start next frame" {
-    const gpa = std.testing.allocator;
-    const inst_ = try loadCorpusInst(gpa, "bass-drum.swi");
+    const inst_ = try testfiles.instrument(std.testing.allocator, "bass-drum");
     var chip = SwChip{};
     var sink = CaptureSink{};
 
@@ -872,30 +865,40 @@ test "note start writes ADSR + frame-1 waveform, tables start next frame" {
     try std.testing.expect(sink.regs[R_FREQ_HI] != 0 or sink.regs[R_FREQ_LO] != 0);
 }
 
+fn expectGateOffRedirects(inst: *const ins.SwInstrument) !void {
+    var chip = SwChip{};
+    var sink = CaptureSink{};
+    chip.voices[0].noteStart(&chip, &sink, 0, 0x20, 0, inst, true);
+    chip.voices[0].tickFull(&chip, &sink, 0);
+    chip.voices[0].gateOff(&chip, 0);
+    try std.testing.expectEqual(inst.byte(ins.OFF_GATEOFF_WF), chip.voices[0].wft_pos);
+    try std.testing.expectEqual(@as(u8, 0xFF), chip.voices[0].ptn_gate); // gate NOT masked
+}
+
 test "gate off with gate-off pointers redirects tables, keeps gate (Q-2)" {
-    const gpa = std.testing.allocator;
-    // find a corpus instrument WITH a WF gate-off pointer
-    var dir = try std.fs.cwd().openDir("tests/corpus/swi", .{ .iterate = true });
-    defer dir.close();
-    var iter = dir.iterate();
-    var found = false;
-    while (try iter.next()) |e| {
-        if (e.kind != .file or !std.mem.endsWith(u8, e.name, ".swi")) continue;
-        const bytes = try dir.readFileAlloc(gpa, e.name, 4096);
-        defer gpa.free(bytes);
-        const inst_ = ins.parseSwiFile(bytes) catch continue;
-        if (inst_.byte(ins.OFF_GATEOFF_WF) == 0) continue;
-        found = true;
-        var chip = SwChip{};
-        var sink = CaptureSink{};
-        chip.voices[0].noteStart(&chip, &sink, 0, 0x20, 0, &inst_, true);
-        chip.voices[0].tickFull(&chip, &sink, 0);
-        chip.voices[0].gateOff(&chip, 0);
-        try std.testing.expectEqual(inst_.byte(ins.OFF_GATEOFF_WF), chip.voices[0].wft_pos);
-        try std.testing.expectEqual(@as(u8, 0xFF), chip.voices[0].ptn_gate); // gate NOT masked
-        break;
+    const bell = try testfiles.instrument(std.testing.allocator, "bell-glassy");
+    try std.testing.expect(bell.byte(ins.OFF_GATEOFF_WF) != 0); // SID-Wizard saved it so
+    try expectGateOffRedirects(&bell);
+    var inst = try testfiles.instrument(std.testing.allocator, "bass-drum");
+    for (1..inst.wfTable().len + 1) |row| { // the end mark is a target, too
+        inst.data[ins.OFF_GATEOFF_WF] = @intCast(ins.WF_TABLE + 3 * row);
+        try expectGateOffRedirects(&inst);
     }
-    try std.testing.expect(found);
+}
+
+test "gate off: every one of SID-Wizard's instruments with a WF gate-off pointer" {
+    const gpa = std.testing.allocator;
+    var walk = try testfiles.ALL_INS.open(gpa);
+    defer walk.close();
+    var found: usize = 0;
+    while (try walk.next()) |f| {
+        defer gpa.free(f.bytes);
+        const inst = try ins.parseSwiFile(f.bytes);
+        if (inst.byte(ins.OFF_GATEOFF_WF) == 0) continue;
+        found += 1;
+        try expectGateOffRedirects(&inst);
+    }
+    try std.testing.expect(found > 0);
 }
 
 // The vibrato rate nibble is a PERIOD, not a speed: SETVIBR loads
