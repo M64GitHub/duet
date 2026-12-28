@@ -2981,8 +2981,8 @@ def inst_corpus(dirpath):
     # midi-macros: THE EMBEDDED MIDI CONFIGURATION, a parse probe like
     # semantics.it (src/it/tests.zig asserts it, s164's test). OpenMPT's
     # ZxxSecrets.it asked first; that file is not ours to pass on, so
-    # this one carries the same kinds of slot: SF0 and SF1 with one of
-    # the two letters no document names (h = the host channel, o = the
+    # this one carries the same kinds of slot: SF0 and SF1 with a letter
+    # each that MIDI.TXT does not name (h = the host channel, o = the
     # last Oxx), SF2 EMPTY where IT's own table is empty too, Z80-Z8F as
     # IT ships them, and three fixed macros that are one MIDI status byte
     # each. Two entries of edit history stand in front of the block and
@@ -3170,11 +3170,10 @@ def patloop_corpus(dirpath):
     emit(s, "patloop-fullcount.it")
 
     # patloop-rowdelay: THE ROW THAT STANDS LONGER. SEx plays a row x+1
-    # times, S6x adds x ticks to each time round (ITTECH: "Pattern row
-    # delay", "Pattern delay for x ticks"), and what comes AFTER such a
-    # row is what this file is for: src/player/player.zig predicts the
-    # next row from the current one, and a delayed row asks that several
-    # times. Two SEx on one row do not add up (the first one counts),
+    # times, S6x adds x ticks to each time round (IT.TXT: "Pattern delay
+    # for x rows", "Pattern delay for x ticks"), and what comes AFTER
+    # such a row is what this file is for: src/player/player.zig predicts
+    # the next row from the current one. Two SEx on one row do not add up (the first one counts),
     # several S6x do; a break stands on a delayed row, and a loop has
     # one in its body. (SBx on the delayed row itself is left out: both
     # players count it once per time round and end the song there.)
