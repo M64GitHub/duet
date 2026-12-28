@@ -42,7 +42,7 @@ ct = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ct)
 Duet, Fail = ct.Duet, ct.Fail
 
-DUO, SWM, CORPUS = "gallery/duet/", "gallery/swm/", "tests/corpus/"
+SWM, CORPUS = "tests/corpus/swm/", "tests/corpus/"
 # what a project can hold and a song file cannot: all of it has to go
 LOUD = """    .mixer = .{
         .it_sum = .{ .fader = .{ .on = true, .db = -9 } },
@@ -63,13 +63,13 @@ def kind(table, name, *files):
 
 for table, stem in (OLD, "old"), (NEW, "new"):
     a = stem == "old"
-    kind(table, "it", (DUO + ("acid-demo.it" if a else "bam1.it"), ".it"))
+    kind(table, "it", (CORPUS + ("dusk/acid-demo.it" if a else "hybrid/bam1.it"), ".it"))
     kind(table, "swm", (SWM + ("60minuteman.swm" if a else "clear-sky.swm"), ".swm"))
     kind(table, "sws", (SWM + ("chb-stickman.sws" if a else "childhood.sws"), ".sws"))
-    kind(table, "zon", (DUO + "co3-demo.zon", ".zon"), (DUO + "co3-demo.it", ".it"))
+    kind(table, "zon", (CORPUS + "coplay/co3-demo.zon", ".zon"), (CORPUS + "coplay/co3-demo.it", ".it"))
     kind(table, "duo", (CORPUS + "coplay/co-demo.zon", ".zon"), (CORPUS + "coplay/co-demo.it", ".it"),
          (CORPUS + "swm/congabeat.swm", ".swm"))
-kind(OLD, "pair", (DUO + "acid-demo.it", ".it"), (SWM + "60minuteman.swm", ".swm"))
+kind(OLD, "pair", (CORPUS + "dusk/acid-demo.it", ".it"), (SWM + "60minuteman.swm", ".swm"))
 kind(OLD, "none")
 
 PAGES = ["f2", "f2 cdown", "f2 cdown tab", "f4", "f11", "f12"]
@@ -353,7 +353,7 @@ def launch(home):
     x = Box(home)
     put(x.dir, "old", OLD["it"])
     put(x.dir, "new", NEW["swm"])
-    shutil.copyfile(os.path.join(pd.ROOT, DUO, "bam1.it"), x.path("next.it"))
+    shutil.copyfile(os.path.join(pd.ROOT, CORPUS, "hybrid/bam1.it"), x.path("next.it"))
     shutil.copyfile(os.path.join(pd.ROOT, CORPUS, "swi/agogo.swi"), x.path("a.swi"))
     a = x.duet("--sid-model", "6581", "--sid-channels", "5,6,7", "old.it", "a.swi")
     a.keys("f12").see(r"\[ 6581 \]", None)
@@ -715,8 +715,8 @@ def texts(home):
 def killed(home):
     """The plug, pulled in the middle: the file is the old one or the new one."""
     x = Box(home)
-    for name, src in ("a.it", "acid-demo.it"), ("b.it", "bam1.it"):
-        subprocess.run([pd.BIN, "--resave", x.path(name), os.path.join(pd.ROOT, DUO, src)], check=True, capture_output=True)
+    for name, src in ("a.it", "dusk/acid-demo.it"), ("b.it", "hybrid/bam1.it"):
+        subprocess.run([pd.BIN, "--resave", x.path(name), os.path.join(pd.ROOT, CORPUS, src)], check=True, capture_output=True)
     whole = {n: open(x.path(n), "rb").read() for n in ("a.it", "b.it")}
     song, seen, left = x.path("song.it"), {"a.it": 0, "b.it": 0}, 0
     shutil.copyfile(x.path("a.it"), song)

@@ -161,8 +161,8 @@ def case(name, *args):
 
 # ------------------------------------------------------------------- back
 
-DUO, SWM = "gallery/duet/", "gallery/swm/"
-CO3 = [DUO + "co3-demo.zon"] + [DUO + f for f in sorted(os.listdir(os.path.join(pd.ROOT, DUO))) if f.startswith("co3-demo.") and not f.endswith(".zon")]
+CORPUS, SWM = "tests/corpus/", "tests/corpus/swm/"
+CO3 = [CORPUS + "coplay/co3-demo.zon", CORPUS + "coplay/co3-demo.it"]
 
 
 def there_and_back(home, files, sig, with_song, edit=EDIT, step=None):
@@ -216,14 +216,14 @@ def there_and_back(home, files, sig, with_song, edit=EDIT, step=None):
 CASES |= {
     "back .swm": (there_and_back, [SWM + "60minuteman.swm"], signal.SIGHUP, False),
     "back .swq": (there_and_back, [SWM + "4sid-example.swq"], signal.SIGTERM, True, EDIT.replace("2 left", "3 left")),
-    "back .it": (there_and_back, [DUO + "sends.it"], signal.SIGKILL, True),
-    "back .zon": (there_and_back, [DUO + "acid-demo.zon", DUO + "acid-demo.it"], signal.SIGSEGV, False),
+    "back .it": (there_and_back, [CORPUS + "sends.it"], signal.SIGKILL, True),
+    "back .zon": (there_and_back, [CORPUS + "dusk/acid-demo.zon", CORPUS + "dusk/acid-demo.it"], signal.SIGSEGV, False),
     "back co-play": (there_and_back, CO3, signal.SIGKILL, False),
-    "back S##": (there_and_back, [DUO + "bam1.zon", DUO + "bam1.it"], signal.SIGKILL, True, "f4 tab right down down 7 esc f2", "S01"),
-    "back D##": (there_and_back, [DUO + "dust-demo.zon", DUO + "dust-demo.it"], signal.SIGHUP, True, "f4 tab right down sup esc f2", "D01"),
-    "back K##": (there_and_back, [DUO + "dusk-first.zon", DUO + "dusk-first.it"], signal.SIGTERM, False, "f4 tab right down down sup esc f2", "K01"),
-    "back marker": (there_and_back, [DUO + "sends.zon", DUO + "sends.it"], signal.SIGKILL, False, "f2 down alt+g 7 enter up"),
-    "back mixer": (there_and_back, [DUO + "sends.zon", DUO + "sends.it"], signal.SIGKILL, False, "f2 cdown sdown sdown f2"),
+    "back S##": (there_and_back, [CORPUS + "hybrid/bam1.zon", CORPUS + "hybrid/bam1.it"], signal.SIGKILL, True, "f4 tab right down down 7 esc f2", "S01"),
+    "back D##": (there_and_back, [CORPUS + "dust/dust-demo.zon", CORPUS + "dust/dust-demo.it"], signal.SIGHUP, True, "f4 tab right down sup esc f2", "D01"),
+    "back K##": (there_and_back, [CORPUS + "dusk/dusk-first.zon", CORPUS + "dusk/dusk-first.it"], signal.SIGTERM, False, "f4 tab right down down sup esc f2", "K01"),
+    "back marker": (there_and_back, [CORPUS + "sends.zon", CORPUS + "sends.it"], signal.SIGKILL, False, "f2 down alt+g 7 enter up"),
+    "back mixer": (there_and_back, [CORPUS + "sends.zon", CORPUS + "sends.it"], signal.SIGKILL, False, "f2 cdown sdown sdown f2"),
 }
 
 
@@ -541,7 +541,7 @@ def own_work(home):
 def ways_out(home):
     x = Box(home)
     p = x.put(SWM + "60minuteman.swm")
-    x.put(DUO + "bam1.it")
+    x.put(CORPUS + "hybrid/bam1.it")
     for keys, after in ("^z", None), ("^s", "SAVED"), ("^n left enter", "NEW SONG"):
         d = x.duet(p)
         d.keys(EDIT)
@@ -718,7 +718,7 @@ def at_work(home):
 def scripted(home):
     x = Box(home)
     path = x.put(SWM + "60minuteman.swm")
-    x.put(*CO3, DUO + "acid-demo.it")
+    x.put(*CO3, CORPUS + "dusk/acid-demo.it")
     d = x.duet(path)
     d.keys(EDIT)
     x.has(1, "an edit")

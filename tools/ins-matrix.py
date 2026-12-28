@@ -187,7 +187,7 @@ G_IMP_IT = IMPORT + ["autovib", "enter", "enter"]
 # of its own, and that one is in hand (XXXV.3). The SOUNDS switch and its seed
 # put the I## in hand that plays the sample from before.
 INS_SONG = os.path.join(CORPUS, "inst", "notemap-split.it")
-SMP_SONG = os.path.join(ROOT, "gallery", "duet", "acid-demo.it")
+SMP_SONG = os.path.join(CORPUS, "dusk", "acid-demo.it")
 TYPE = ["f2", "end", "cright", "m"]
 HAND = [
     ("look", INS_SONG, ["f4", "f4", "down"], "01"),

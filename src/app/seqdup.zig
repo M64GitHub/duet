@@ -26,6 +26,7 @@ const Song = duet.song.Song;
 const undo = @import("undo.zig");
 const seqland = @import("seqland.zig");
 const stepland = @import("stepland.zig");
+const swtunes = @import("swtunes.zig"); // tests only
 const hud = @import("ui/hud.zig");
 const swmsongview = @import("ui/swmsongview.zig");
 
@@ -930,18 +931,16 @@ test "XXXV.6: every message fits 80 columns, and SID-Wizard's own number is said
     }
 }
 
-test "XXXV.6: every row of every tune in the gallery as new, its phrases read back, and taken back: the old file" {
+test "XXXV.6: every row of SID-Wizard's 70 tunes as new, its phrases read back, and taken back: the old file" {
     const a = t_.allocator;
-    var dir = try std.fs.cwd().openDir("gallery/swm", .{ .iterate = true });
-    defer dir.close();
+    var all = try swtunes.Tunes.open();
+    defer all.close();
     var tunes: usize = 0;
     var rows: usize = 0;
     var landed: usize = 0;
     var voices: usize = 0;
-    var it = dir.iterate();
-    while (try it.next()) |f| {
-        if (std.mem.indexOf(u8, f.name, ".sw") == null) continue;
-        const bytes = try dir.readFileAlloc(a, f.name, 1 << 20);
+    while (try all.next(a)) |f| {
+        const bytes = f.bytes;
         defer a.free(bytes);
         var b = Bench{ .s = try Song.open(a, bytes, .swm, null, null), .store = Store.init(a) };
         defer b.deinit();
@@ -978,7 +977,7 @@ test "XXXV.6: every row of every tune in the gallery as new, its phrases read ba
             }
         }
     }
-    try t_.expectEqual(@as(usize, 70), tunes);
+    try t_.expectEqual(@as(usize, swtunes.COUNT), tunes);
     try t_.expectEqual(@as(usize, 2583), rows);
     try t_.expect(landed == 2309 and voices == 2301); // the rest are seq-FX and ends
 }

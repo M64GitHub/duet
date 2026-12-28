@@ -658,7 +658,7 @@ def help_on_one_screen(home):
 # ------------------------------------------------------ ALT and an arrow jump
 
 LONG_IT = "gallery/it/breakingthrough.it"  # 43 orders, 14 I##, 21 P##
-LONG_SW = "gallery/swm/lenore.swm"  # over 50 rows a track
+LONG_SW = "tests/corpus/swm/lenore.swm"  # over 50 rows a track
 TO_WF = "home" + " down" * 5  # from an S##'s first field to its first table's first row
 
 # a list: the song, the way in, how to its first row (from anywhere in it) and

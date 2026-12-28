@@ -28,7 +28,7 @@ import mkit  # noqa: E402  the .it writer, for the one song a case makes itself
 import ptydrive as pd  # noqa: E402  the key names and the screen replay
 
 ROWS, COLS = 40, 150
-SWM = "gallery/swm/"
+SWM = "tests/corpus/swm/"
 INST = "tests/corpus/inst/"
 FOLDER = ".local/share/duet/clipboard"
 

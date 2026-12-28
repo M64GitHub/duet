@@ -1816,12 +1816,12 @@ test "corpus: every vendored module loads with sane structure" {
         for (mod.sequences) |s| try std.testing.expect(s.len > 0);
         count += 1;
     }
-    try std.testing.expectEqual(@as(usize, 15), count);
-    // all four formats are represented: 11 x 1SID (two are DUET-authored
+    try std.testing.expectEqual(@as(usize, 23), count);
+    // all four formats are represented: 19 x 1SID (two are DUET-authored
     // — chord-demo.swm, the s38 chord-table demo, and phrase-lens.swm,
     // M26's 16/64/32 mixed-length grid; two more are s78's multi-subtune
     // pair, subjumper.swm and fallout-menu.swm), 2 x 2SID, 3SID, 4SID
-    try std.testing.expectEqual([MAX_CHIPS]usize{ 11, 2, 1, 1 }, chips_seen);
+    try std.testing.expectEqual([MAX_CHIPS]usize{ 19, 2, 1, 1 }, chips_seen);
     // ... AND THE CORPUS CAN SEE A SECOND SUBTUNE AT ALL (s78): every
     // file was single-subtune until the two above, so nothing in the
     // loader's subtune arithmetic had a witness with more than one.

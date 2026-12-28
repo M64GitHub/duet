@@ -47,6 +47,7 @@ const duet = @import("duet"); // THE LIBRARY (XXI.c) — every engine name comes
 const swinst = duet.sid.swinst;
 const swmod = duet.sid.swmod;
 const screens = @import("screens.zig");
+const swtunes = @import("../swtunes.zig"); // tests only
 
 pub const Ins = swinst.SwInstrument;
 
@@ -1713,7 +1714,7 @@ test "'g' marks and unmarks the gate-off row of its own table" {
 }
 
 test "a gate-off on the END MARK is a value of its own, and every edit keeps it (XXXIV.3c)" {
-    const sm = try loadTune("gallery/swm/euphoria.swm");
+    const sm = try loadTune("tests/corpus/swm/euphoria.swm");
     defer sm.deinit();
     const inst = &sm.instruments[7]; // W08 CUTE MEL
     try t.expectEqualStrings("CUTE MEL", inst.nameTrim());
@@ -1756,24 +1757,26 @@ test "a gate-off on the END MARK is a value of its own, and every edit keeps it 
     try t.expectEqual(@as(?usize, 0), gateoffRow(&x, .flt)); // the row that followed
     x = try deleteRow(&x, .flt, 0);
     try t.expectEqual(@as(u8, 0), x.data[C.OFF_GATEOFF_FLT]);
+}
 
-    // the whole gallery: 86 are used, 21 of them stand on the end mark
-    var dir = try std.fs.cwd().openDir("gallery/swm", .{ .iterate = true });
-    defer dir.close();
+test "the gate-offs of SID-Wizard's 70 tunes: 86 are used, 21 of them stand on the end mark" {
+    var all = try swtunes.Tunes.open();
+    defer all.close();
     var used: usize = 0;
     var ends: usize = 0;
-    var iter = dir.iterate();
-    while (try iter.next()) |e| {
-        if (e.kind != .file) continue;
-        var pb: [128]u8 = undefined;
-        const tune = try loadTune(try std.fmt.bufPrint(&pb, "gallery/swm/{s}", .{e.name}));
+    var tunes: usize = 0;
+    while (try all.next(t.allocator)) |f| {
+        defer t.allocator.free(f.bytes);
+        const tune = try swmod.load(t.allocator, f.bytes);
         defer tune.deinit();
+        tunes += 1;
         for (tune.instruments[0..tune.instrumentCount()]) |*i| for (TABLES) |p| {
             if (i.data[gateoffField(p)] == 0) continue;
             used += 1;
             ends += @intFromBool(gateoffRow(i, p).? == rowCount(i, p));
         };
     }
+    try t.expectEqual(@as(usize, swtunes.COUNT), tunes);
     try t.expectEqual(@as(usize, 86), used);
     try t.expectEqual(@as(usize, 21), ends);
 }

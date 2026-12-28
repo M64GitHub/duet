@@ -235,7 +235,7 @@ test "XXXIV.3c: every table of three tunes onto every instrument of them, and ba
     // release rows and end marks, chords, a jump that leaves its table
     for ([_][]const u8{ "euphoria.swm", "cloudlessr.swm", "samar20-out.swm" }) |name| {
         var pb: [64]u8 = undefined;
-        const sm = try loadTune(try std.fmt.bufPrint(&pb, "gallery/swm/{s}", .{name}));
+        const sm = try loadTune(try std.fmt.bufPrint(&pb, "tests/corpus/swm/{s}", .{name}));
         defer sm.deinit();
         for (sm.instruments[0..sm.instrumentCount()]) |*i| {
             if (i.isBlank()) continue;
@@ -304,7 +304,7 @@ test "XXXIV.3c: a jump travels as a row, a halt and a target outside as they sta
     try t.expectEqualSlices(u8, &.{ 0x88, 0x00, 0x00, 0xFE, b + 6, 0x00, 0xFE, 0xD0, 0x00, 0xFE, b + 12, 0x07, 0xFF }, got.data[b..][0..13]);
 
     // cloudlessr.swm W14 jumps to $00, the instrument's own first byte
-    const sm = try loadTune("gallery/swm/cloudlessr.swm");
+    const sm = try loadTune("tests/corpus/swm/cloudlessr.swm");
     defer sm.deinit();
     const w14 = &sm.instruments[0x13];
     var found: usize = 0;
@@ -340,7 +340,7 @@ test "XXXIV.3c: the gate-off comes along: unused, a row, the end mark" {
     }
     // euphoria W08: the note rings on after its release. In the byte: the
     // end mark of THIS instrument, wherever that is
-    const sm = try loadTune("gallery/swm/euphoria.swm");
+    const sm = try loadTune("tests/corpus/swm/euphoria.swm");
     defer sm.deinit();
     const mel = try copyTable(a, &sm.instruments[7], .wf, sm.chords);
     try t.expectEqual(@as(?u8, 1), mel.gate);

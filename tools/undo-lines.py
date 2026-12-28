@@ -28,10 +28,10 @@ spec.loader.exec_module(nl)
 pd, Box, Duet, Fail = nl.pd, nl.Box, nl.Duet, nl.Fail
 
 SWM = [(nl.SWM + "60minuteman.swm", ".swm")]
-IT = [(nl.DUO + "acid-demo.it", ".it")]
-DUST = [(nl.DUO + "dust-demo.zon", ".zon"), (nl.DUO + "dust-demo.it", ".it")]
-DUSK = [(nl.DUO + "dusk-first.zon", ".zon"), (nl.DUO + "dusk-first.it", ".it")]
-SID = [(nl.DUO + "co3-demo.zon", ".zon"), (nl.DUO + "co3-demo.it", ".it")]
+IT = [(nl.CORPUS + "dusk/acid-demo.it", ".it")]
+DUST = [(nl.CORPUS + "dust/dust-demo.zon", ".zon"), (nl.CORPUS + "dust/dust-demo.it", ".it")]
+DUSK = [(nl.CORPUS + "dusk/dusk-first.zon", ".zon"), (nl.CORPUS + "dusk/dusk-first.it", ".it")]
+SID = [(nl.CORPUS + "coplay/co3-demo.zon", ".zon"), (nl.CORPUS + "coplay/co3-demo.it", ".it")]
 BLOCK = "alt+b down down down alt+q esc "  # four rows, a semitone up
 TWO = "alt+b down down down cright alt+q esc "  # ... of this track and the next
 NOTHING = r"(?i)nothing to undo"

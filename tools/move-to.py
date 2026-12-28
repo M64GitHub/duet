@@ -4,8 +4,8 @@ number, and what stands there takes its place. Two judges:
 
   keys    the popup, the receipts, ^Z and ^Y, on every list; the judge is the
           saved file: with one ^Z it has its old bytes.
-  sound   every song of the gallery and every .zon of the corpus, three moves in
-          each of its lists with UPDATE PATTERNS: the saved song renders the
+  sound   SID-Wizard's tunes, the gallery's IT modules and every .zon of the corpus,
+          three moves in each list with UPDATE PATTERNS: the saved song renders the
           same samples, and undone it is the old file.
 
   python3 tools/move-to.py              # all of it, a good minute; exit 0 = all pass
@@ -36,7 +36,9 @@ nl, ct, pd = ul.nl, ul.nl.ct, ul.pd
 Box, Duet, Fail = nl.Box, nl.Duet, nl.Fail
 BIN = os.environ.get("DUET_BIN") or os.path.join(pd.ROOT, "zig-out", "bin", "duet")
 
-SWM, DUO, COR = nl.SWM, nl.DUO, nl.CORPUS
+SWM, COR = nl.SWM, nl.CORPUS
+OTHERS = "local/_corpus/sid-wizard/"  # SID-Wizard's tunes that no test names; a copy of the repository may stand without them
+FOREIGN = os.path.isdir(os.path.join(pd.ROOT, OTHERS))
 # internal_docs/FAULTY-FILES.md § 2; egblues: W03 reads into W09, so only a move of W03 to W09 is heard
 READS_ON = {"cloudlessr", "sidhack", "egblues"}
 RANDOM = {"dust-cloud", "dusk-poly", "acid-demo2"}
@@ -157,10 +159,10 @@ def case(fn):
 
 LISTS = {
     "W": ([(SWM + "60minuteman.swm", ".swm")], 3, 5),
-    "S": (zon(DUO + "bam1.zon"), 1, 4),
-    "D": (zon(DUO + "dust-demo.zon"), 1, 9),
-    "K": (zon(DUO + "dusk-first.zon"), 1, 5),
-    "P": ([(DUO + "acid-demo.it", ".it")], 1, 3),
+    "S": (zon(COR + "hybrid/bam1.zon"), 1, 4),
+    "D": (zon(COR + "dust/dust-demo.zon"), 1, 9),
+    "K": (zon(COR + "dusk/dusk-first.zon"), 1, 5),
+    "P": ([(COR + "dusk/acid-demo.it", ".it")], 1, 3),
     "I": ([(COR + "inst/env-decay.it", ".it")], 1, 7),
 }
 
@@ -244,14 +246,14 @@ def list_end(files, letter, last):
 
 for _n, *_a in (
         ("w-1-sid", [(SWM + "60minuteman.swm", ".swm")], "W", "24"), ("w-2-sid", first_of(".sws"), "W", "1D"),
-        ("w-4-sid", first_of(".swq"), "W", "16"), ("s", zon(DUO + "bam1.zon"), "S", "24"), ("d", zon(DUO + "dust-demo.zon"), "D", "20"),
-        ("k", zon(DUO + "dusk-first.zon"), "K", "20"), ("p", [(DUO + "acid-demo.it", ".it")], "P", "FF")):
+        ("w-4-sid", first_of(".swq"), "W", "16"), ("s", zon(COR + "hybrid/bam1.zon"), "S", "24"), ("d", zon(COR + "dust/dust-demo.zon"), "D", "20"),
+        ("k", zon(COR + "dusk/dusk-first.zon"), "K", "20"), ("p", [(COR + "dusk/acid-demo.it", ".it")], "P", "FF")):
     CASES["keys-end-" + _n] = list_end(*_a)
 
 
 @case
 def co_play(home):
-    s = Song(home, zon(DUO + "co-demo.zon"))
+    s = Song(home, zon(COR + "coplay/co-demo.zon"))
     zn = s.sound()
     s.to_list("W").move(2, 9, True)
     s.save()
@@ -270,7 +272,7 @@ def co_play(home):
 
 @case
 def while_it_plays(home):
-    for files, letter, at, to in ([(SWM + "60minuteman.swm", ".swm")], "W", 3, 5), (zon(DUO + "dust-demo.zon"), "D", 1, 9), ([(DUO + "acid-demo.it", ".it")], "P", 1, 2):
+    for files, letter, at, to in ([(SWM + "60minuteman.swm", ".swm")], "W", 3, 5), (zon(COR + "dust/dust-demo.zon"), "D", 1, 9), ([(COR + "dusk/acid-demo.it", ".it")], "P", 1, 2):
         s = Song(home, files, letter)
         was = s.sound()
         s.keys("f5").to_list(letter).move(at, to, True).keys("f5").d.pump(0.5)
@@ -285,7 +287,7 @@ def while_it_plays(home):
 @case
 def in_hand(home):
     # the next note says the new number; after ^Z the old one
-    s = Song(home, [(DUO + "acid-demo.it", ".it")]).to_list("P").move(1, 4, False, NOW)
+    s = Song(home, [(COR + "dusk/acid-demo.it", ".it")]).to_list("P").move(1, 4, False, NOW)
     s.keys("f2 + + + + + + home z").says(r"C-\d 04 ")
     s.keys("^z").to_list("P").z(r"undo P04 \+ 1 other MOVE")
     if not re.search(r"P01", "\n".join(s.d.rows()[2:5])):
@@ -317,7 +319,7 @@ def in_an_editor(home):
 
 @case
 def slot_patch(home):
-    s = Song(home, zon(DUO + "dust-demo.zon")).keys("f12")
+    s = Song(home, zon(COR + "dust/dust-demo.zon")).keys("f12")
     row = lambda: next((r for r in s.d.rows() if re.search(r"DUST1: .*playing patch", r)), "")  # noqa: E731
     for _ in range(40):
         if row():
@@ -364,7 +366,7 @@ def small_window(home):
 @case
 def the_patterns_stay(home):
     """His own case: the pattern asks for 05, the instrument stands on 03."""
-    s = Song(home, [(DUO + "acid-demo.it", ".it")])
+    s = Song(home, [(COR + "dusk/acid-demo.it", ".it")])
     dump = lambda: [subprocess.run([BIN, "--dump-pat", f"{p:X}", s.box.path("a.it")], capture_output=True, text=True).stdout for p in range(8)]  # noqa: E731
     was = dump()
     if not any(re.search(r"[A-G][-#]\d 01", p) for p in was):
@@ -454,23 +456,21 @@ def swap_all(home, files):
 def songs():
     out = {}
     root = lambda *p: sorted(os.listdir(os.path.join(pd.ROOT, *p)))  # noqa: E731
-    for f in root(SWM):
-        stem, ext = os.path.splitext(f)
-        if ext in (".swm", ".sws", ".swt", ".swq") and stem not in READS_ON:
-            out["swm-" + stem] = [(SWM + f, ext)]
+    for folder in [SWM] + [OTHERS] * FOREIGN:  # banditradio is in both: the second is SID-Wizard's own
+        for f in root(folder):
+            stem, ext = os.path.splitext(f)
+            if ext in (".swm", ".sws", ".swt", ".swq") and stem not in READS_ON and stem not in ("chord-demo", "phrase-lens"):  # two small files of ours
+                out["swm-" + stem] = [(folder + f, ext)]
     for f in root("gallery/it"):
         out["it-" + f[:-3]] = [("gallery/it/" + f, ".it")]
+    out["it-hybrid-demo"] = [(COR + "hybrid/hybrid-demo.it", ".it")]
+    out["zon-sends"] = zon(COR + "sends.zon")
+    if FOREIGN:
+        out["zon-test1"] = zon("local/_corpus/old-demos/test1.zon")  # 58 channels, two chips
     only = ("dust-cloud.zon", "dusk-poly.zon")  # RANDOM, and no other list
-    for f in root(DUO):
-        if f in only:
-            continue
-        if f.endswith(".zon"):
-            out["zon-" + f[:-4]] = zon(DUO + f)
-        elif f.endswith(".it") and not os.path.exists(os.path.join(pd.ROOT, DUO, f[:-3] + ".zon")):
-            out["it-" + f[:-3]] = [(DUO + f, ".it")]
     for folder in "dust", "dusk", "hybrid", "coplay":
         for f in root(COR, folder):
-            if f.endswith(".zon") and "zon-" + f[:-4] not in out and f not in only:
+            if f.endswith(".zon") and f not in only:
                 out["zon-" + f[:-4]] = zon(f"{COR}{folder}/{f}")
     return out
 
@@ -508,6 +508,8 @@ def main(argv):
             if not ok or not name.startswith("sound") or "-v" in argv:
                 print(f"{'ok  ' if ok else 'FAIL'} {name:40} {took:5.1f} s  {note}", flush=True)
     print(f"{len(names) - bad} of {len(names)} pass")
+    if not FOREIGN:
+        print(f"NOT RUN: 47 of SID-Wizard's tunes and one project, {os.path.dirname(OTHERS[:-1])}/ is not here")
     return bad != 0
 
 

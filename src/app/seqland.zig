@@ -29,6 +29,7 @@ const std = @import("std");
 const duet = @import("duet"); // THE LIBRARY (XXI.c) — every engine name comes through the module
 const swmod = duet.sid.swmod;
 const undo = @import("undo.zig");
+const swtunes = @import("swtunes.zig"); // tests only
 const seqedit = @import("ui/seqedit.zig");
 
 const Mod = swmod.SwModule;
@@ -518,17 +519,15 @@ fn model(seq: []const u8, a: std.mem.Allocator) !std.ArrayList(swmod.SeqEntry) {
     return out;
 }
 
-test "XXXIV.2b: every row of every tune in the gallery, against a model of its own" {
+test "XXXIV.2b: every row of SID-Wizard's 70 tunes, against a model of its own" {
     const a = t_.allocator;
-    var dir = try std.fs.cwd().openDir("gallery/swm", .{ .iterate = true });
-    defer dir.close();
+    var all = try swtunes.Tunes.open();
+    defer all.close();
     var tunes: usize = 0;
     var rows: usize = 0;
     var stopped: usize = 0;
-    var it = dir.iterate();
-    while (try it.next()) |f| {
-        if (std.mem.indexOf(u8, f.name, ".sw") == null) continue;
-        const bytes = try dir.readFileAlloc(a, f.name, 1 << 20);
+    while (try all.next(a)) |f| {
+        const bytes = f.bytes;
         defer a.free(bytes);
         const sm = try swmod.load(a, bytes);
         defer sm.deinit();
@@ -581,7 +580,7 @@ test "XXXIV.2b: every row of every tune in the gallery, against a model of its o
             }
         }
     }
-    try t_.expectEqual(@as(usize, 70), tunes);
+    try t_.expectEqual(@as(usize, swtunes.COUNT), tunes);
     try t_.expectEqual(@as(usize, 2583), rows);
     try t_.expectEqual(@as(usize, 61), stopped); // a track had ended there beside live ones
 }

@@ -38,7 +38,7 @@ def once(_):
         # the size BEFORE the start: a parent that sets it can come late (s187, 0x0)
         fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
         os.chdir(pd.ROOT)
-        os.execv(pd.BIN, [pd.BIN, "--page", "ins", "gallery/swm/clear-sky.swm"])
+        os.execv(pd.BIN, [pd.BIN, "--page", "ins", "tests/corpus/swm/clear-sky.swm"])
     seen = ""
     dec, buf = codecs.getincrementaldecoder("utf-8")("replace"), []
 

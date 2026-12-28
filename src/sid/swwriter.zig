@@ -241,7 +241,7 @@ test "corpus: write(load(file)) is byte-identical for every module" {
         }
         count += 1;
     }
-    try std.testing.expectEqual(@as(usize, 15), count);
+    try std.testing.expectEqual(@as(usize, 23), count);
 }
 
 test "hand-built module: load(write(m)) reproduces every field" {
