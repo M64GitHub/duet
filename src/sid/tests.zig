@@ -19,5 +19,8 @@ test {
     _ = @import("swplayer.zig");
 }
 test {
+    _ = @import("swfiles.zig"); // what those four do with real files
+}
+test {
     _ = @import("swhybrid.zig");
 }

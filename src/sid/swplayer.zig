@@ -1595,35 +1595,6 @@ test "s179: seq_request plays from the position, and a reset still wins" {
     for (0..3) |t| try std.testing.expectEqual(@as(u8, 0), p.tracks[t].seq_pos);
 }
 
-const testfiles = @import("testfiles.zig");
-
-fn expectRuns(set: testfiles.Set) !void {
-    const gpa = std.testing.allocator;
-    var walk = try set.open(gpa);
-    defer walk.close();
-    while (try walk.next()) |f| {
-        defer gpa.free(f.bytes);
-        if (!std.mem.endsWith(u8, f.name, ".swm")) continue;
-        const mod = try swmod.load(gpa, f.bytes);
-        defer mod.deinit();
-        var p = SwPlayer.init(mod, 0);
-        p.playing.store(true, .release);
-        var fe = FakeEngine{};
-        var i: u32 = 0;
-        const calls = 500 * @as(u32, mod.header.fspeed);
-        while (i < calls) : (i += 1) p.playerCall(&fe);
-        try std.testing.expect(fe.writes > 1000);
-    }
-}
-
-test "the named tunes and m64's run 10s without tripping safety checks" {
-    for ([_]testfiles.Set{ testfiles.NAMED_TUNES, testfiles.M64_TUNES }) |set| try expectRuns(set);
-}
-
-test "SID-Wizard's example tunes run 10s without tripping safety checks" {
-    try expectRuns(testfiles.ALL_TUNES_AND_ONE);
-}
-
 // ------------------------------------------- the .sid's own player (s180)
 //
 // ultimon's request 10: tunes read back out of their .sid files, where the

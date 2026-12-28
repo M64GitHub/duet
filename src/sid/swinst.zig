@@ -253,63 +253,6 @@ pub fn parseSwiFile(bytes: []const u8) ParseError!SwInstrument {
 
 // ---------------------------------------------------------------- tests
 
-const testfiles = @import("testfiles.zig");
-
-fn expectParses(set: testfiles.Set) !void {
-    const gpa = std.testing.allocator;
-    var walk = try set.open(gpa);
-    defer walk.close();
-    while (try walk.next()) |f| {
-        defer gpa.free(f.bytes);
-        const inst = parseSwiFile(f.bytes) catch |err| {
-            std.debug.print("FAILED {s}: {}\n", .{ f.name, err });
-            return err;
-        };
-        // every parsed instrument walks its three tables cleanly
-        _ = inst.wfTable();
-        _ = inst.pwTable();
-        _ = inst.fltTable();
-        try std.testing.expect(inst.wfTable().len >= 1); // all corpus files have WF rows
-    }
-}
-
-test "corpus: m64's instruments and the named ones parse with valid structure" {
-    for ([_]testfiles.Set{ testfiles.M64_INS, testfiles.NAMED_INS }) |set| try expectParses(set);
-}
-
-test "corpus: all 324 of SID-Wizard's instruments parse with valid structure" {
-    try expectParses(testfiles.ALL_INS);
-}
-
-test "bass-drum.swi decodes to the researched values" {
-    const inst = try testfiles.instrument(std.testing.allocator, "bass-drum");
-
-    try std.testing.expectEqualStrings("DRUMBASS", inst.nameTrim());
-    try std.testing.expectEqual(@as(u8, 0x1A), inst.byte(OFF_CTRL));
-    const c = inst.ctrl();
-    try std.testing.expectEqual(@as(u2, 2), c.hr_timer);
-    try std.testing.expectEqual(@as(u1, 0), c.staccato);
-    try std.testing.expectEqual(@as(u1, 1), c.frame1_wf);
-    try std.testing.expectEqual(@as(u2, 1), c.vib_type);
-    try std.testing.expectEqual(@as(u8, 0x0F), inst.byte(OFF_HR_AD));
-    try std.testing.expectEqual(@as(u8, 0xF0), inst.byte(OFF_HR_SR));
-    try std.testing.expectEqual(@as(u8, 0x0D), inst.byte(OFF_AD));
-    try std.testing.expectEqual(@as(u8, 0x83), inst.byte(OFF_SR));
-    try std.testing.expectEqual(@as(i8, -36), inst.octaveShift());
-    try std.testing.expectEqual(@as(usize, 4), inst.wfTable().len);
-    try std.testing.expectEqual(@as(usize, 3), inst.pwTable().len);
-    try std.testing.expectEqual(@as(usize, 5), inst.fltTable().len);
-    // first WF row: waveform $81 (noise+gate), absolute-ish arp $D4, no detune
-    const wf0 = inst.wfTable()[0];
-    try std.testing.expectEqual(@as(u8, 0x81), wf0[0]);
-    try std.testing.expectEqual(@as(u8, 0xD4), wf0[1]);
-    // pulse row 0: set PW $800
-    const pw0 = inst.pwTable()[0];
-    try std.testing.expectEqual(@as(u8, 0x88), pw0[0]);
-    // terminator restored at [size]
-    try std.testing.expectEqual(@as(u8, 0xFF), inst.byte(inst.size));
-}
-
 // ------------------------------------------------- THE SLOT LAW (M27)
 
 test "slot law: the blank SW slot is SW's default body under no name" {

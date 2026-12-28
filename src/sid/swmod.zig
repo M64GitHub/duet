@@ -639,7 +639,6 @@ pub const SwModule = struct {
         return n;
     }
 
-
     /// Publish an edited sequence under a (possibly running) transport.
     /// Grow writes the payload first and the length last; shrink does
     /// the reverse — the audio thread bounds-checks every read, so the
@@ -1661,7 +1660,6 @@ pub fn displayEntry(seq: []const u8, e: SeqEntry) SeqEntry {
     };
 }
 
-
 /// SW note text: note 1 = C-1 ... note $60 = B-8; FX values get symbols.
 pub fn noteText(note: u8, buf: *[3]u8) []const u8 {
     if (note == 0) return "";
@@ -1774,68 +1772,6 @@ pub fn isModuleName(name: []const u8) bool {
         if (std.ascii.endsWithIgnoreCase(name, l.ext)) return true;
     }
     return false;
-}
-
-const testfiles = @import("testfiles.zig");
-
-/// How many tunes a set has for one, two, three and four chips, and how many
-/// with more than one subtune.
-const Census = struct { chips: [MAX_CHIPS]usize = @splat(0), multi_subtune: usize = 0 };
-
-fn expectLoads(set: testfiles.Set, seen: *Census) !void {
-    const gpa = std.testing.allocator;
-    var walk = try set.open(gpa);
-    defer walk.close();
-    while (try walk.next()) |f| {
-        defer gpa.free(f.bytes);
-        const mod = load(gpa, f.bytes) catch |err| {
-            std.debug.print("FAILED to load {s}: {}\n", .{ f.name, err });
-            return err;
-        };
-        defer mod.deinit();
-        try std.testing.expect(isModuleName(f.name));
-        // the extension and the magic's fourth byte agree
-        try std.testing.expect(std.mem.endsWith(u8, f.name, mod.layout.ext));
-        seen.chips[mod.chips() - 1] += 1;
-        try std.testing.expect(mod.header.fspeed >= 1 and mod.header.fspeed <= 8);
-        try std.testing.expect(mod.patternCount() > 0);
-        try std.testing.expect(mod.sequences.len % mod.tracks() == 0);
-        // one orderlist per track per subtune, and at least one subtune
-        try std.testing.expectEqual(
-            mod.sequences.len,
-            mod.subtuneCount() * mod.tracks(),
-        );
-        try std.testing.expect(mod.subtuneCount() >= 1);
-        if (mod.subtuneCount() > 1) seen.multi_subtune += 1;
-        for (mod.patterns[0..mod.patternCount()]) |p| {
-            // the decoded stream and the file's row-count byte agree —
-            // the invariant that makes rows_data the transport's truth
-            // (the byte-walk ended at the $FF exactly where the row
-            // count says; a mismatch would mean padded/cut playback)
-            try std.testing.expectEqual(@as(usize, p.rows), p.rows_data.len);
-        }
-        for (mod.sequences) |q| try std.testing.expect(q.len > 0);
-    }
-}
-
-test "corpus: the named tunes and m64's load with sane structure" {
-    var named = Census{};
-    try expectLoads(testfiles.NAMED_TUNES, &named);
-    // all four formats are represented; two of the 1SID tunes are
-    // DUET-authored (chord-demo.swm, the chord-table demo, and
-    // phrase-lens.swm, M26's 16/64/32 mixed-length grid)
-    try std.testing.expectEqual([MAX_CHIPS]usize{ 10, 2, 1, 1 }, named.chips);
-    var m64 = Census{};
-    try expectLoads(testfiles.M64_TUNES, &m64);
-}
-
-test "corpus: every one of SID-Wizard's 70 example tunes loads with sane structure" {
-    var seen = Census{};
-    try expectLoads(testfiles.ALL_TUNES_AND_ONE, &seen);
-    try std.testing.expectEqual([MAX_CHIPS]usize{ 63, 3, 4, 1 }, seen.chips);
-    // ... AND THE CORPUS CAN SEE A SECOND SUBTUNE AT ALL (s78): nothing in
-    // the loader's subtune arithmetic has another witness out of a file.
-    try std.testing.expectEqual(@as(usize, 9), seen.multi_subtune);
 }
 
 test "the four layouts: geometry the format guarantees" {
@@ -2353,7 +2289,6 @@ test "THE SLOT LAW, the bank: clearing W02 never moves W03, and the add goes bac
     try std.testing.expectEqual(@as(?usize, null), mod.firstBlankInstrument());
     try std.testing.expectEqual(@as(?usize, null), mod.addInstrument(d));
 }
-
 
 test "patternStreamLen mirrors the writer's per-row arithmetic" {
     // empty row 1 · bare note 1 · note+ins 2 · small-FX 3 · big-FX 4
