@@ -1576,8 +1576,7 @@ fn testModule(gpa: std.mem.Allocator) !*itf.Module {
     return m;
 }
 
-/// A test's own document: a Song owning the module (XXI.b — the
-/// pinned pieces XXI.a's test doc carried are the Song's fields now).
+/// The same as a song.
 fn testSong(gpa: std.mem.Allocator) !*song_mod.Song {
     const m = try testModule(gpa);
     errdefer m.deinit();
@@ -1586,10 +1585,8 @@ fn testSong(gpa: std.mem.Allocator) !*song_mod.Song {
     return doc;
 }
 
-test "XXIX.B2: the Engine built in place is its own default literal, field by field" {
-    // THE PIN (src/inplace.zig): `create`'s own first step against the
-    // literal it replaced (and the SID engine's literal inside it),
-    // different garbage under each, `undefined` skipped.
+test "the Engine built in place is its own default literal, field by field" {
+    // Other garbage under each of the two, so that a field nobody writes cannot match by luck.
     const gpa = t.allocator;
     const doc = try testSong(gpa);
     defer doc.destroy();
@@ -1607,7 +1604,7 @@ test "XXIX.B2: the Engine built in place is its own default literal, field by fi
     try inplace.expectSame(Engine, a, b);
 }
 
-test "graph: two Engines in one process do not share a tap (DESIGN-LIBDUET § 7.4)" {
+test "graph: two Engines in one process do not share a tap" {
     const gpa = t.allocator;
     const doc = try testSong(gpa);
     defer doc.destroy();
@@ -1621,19 +1618,17 @@ test "graph: two Engines in one process do not share a tap (DESIGN-LIBDUET § 7.
     var peak: f32 = 0;
     for (buf) |v| peak = @max(peak, @abs(v));
     try t.expect(peak > 0.05); // the beep sounds
-    // a's ring holds the render, b's holds nothing at all
+    // a's ring has the render, b's has nothing
     try t.expectEqual(@as(u64, 1024), a.tap.master.wpos.load(.acquire));
     try t.expectEqual(@as(u64, 0), b.tap.master.wpos.load(.acquire));
-    // ... and a probe armed on one is not armed on the other
+    // the same for the source somebody listens to
     _ = a.tap.probe.arm(.it_chan, 0);
     try t.expect(a.tap.probe.armed() != 0);
     try t.expectEqual(@as(u32, 0), b.tap.probe.armed());
 }
 
 test "graph: render is the same bytes whether the host asks in one span or many" {
-    // the chunk-independence pin's first half (XXI.d makes it a law
-    // for every road): a pure-PCM song rendered in 4096-frame spans and
-    // in 64-frame spans lands the same samples
+    // samples only, 4096 frames a call and 64
     const gpa = t.allocator;
     const doc = try testSong(gpa);
     defer doc.destroy();
@@ -1657,17 +1652,15 @@ test "graph: the mute law composes the four masks in one place" {
     const gpa = t.allocator;
     const doc = try testSong(gpa);
     defer doc.destroy();
-    doc.rig.chips[0].model = .mos8580; // chip 0 at its home, 52..54
+    doc.rig.chips[0].model = .mos8580; // on CH53 to CH55
     const eng = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000 });
     defer eng.destroy();
     try t.expect(eng.hybridOn());
-    // nothing soloed, nothing muted: every mask clear
+    // nothing muted, nothing solo
     try t.expectEqual(@as(u64, 0), eng.player.?.glance_mute.load(.monotonic));
     try t.expectEqual(@as(u16, 0), eng.sid.gate_mask.load(.acquire));
-    // solo channel 1: every other PCM channel glanced, every chip voice
-    // gated (the mask speaks all twelve voices, parked chips included —
-    // a write to a parked slot is a no-op in the engine) — and the SD
-    // channels keep glance 0 (their silence is the gate's)
+    // Solo for channel 1: the other columns of samples are muted, and all twelve SID voices, also
+    // those of chips that are off. The SID's columns are not in the first mask.
     var g = Glances{ .solo_chans = 1 << 1 };
     eng.setGlances(g);
     const glance = eng.player.?.glance_mute.load(.monotonic);
@@ -1675,18 +1668,17 @@ test "graph: the mute law composes the four masks in one place" {
     try t.expect(glance & (1 << 0) != 0);
     try t.expect(glance & doc.rig.sdMask() == 0);
     try t.expectEqual(@as(u16, 0xFFF), eng.sid.gate_mask.load(.acquire));
-    // the saved per-voice bit rides the composition with no solo at all
+    // what the project has muted counts without any solo
     g = .{ .sid_mute = 0b010 };
     eng.setGlances(g);
     try t.expectEqual(@as(u16, 0b010), eng.sid.gate_mask.load(.acquire));
     try t.expectEqual(@as(u64, 0), eng.player.?.glance_mute.load(.monotonic));
-    // a chip strip solo keeps its own three voices, gates the other
-    // nine and drops every PCM channel
+    // solo for a chip: its three voices stay, the other nine and all samples go
     g = .{ .chip_solo = .{ true, false, false, false } };
     eng.setGlances(g);
     try t.expectEqual(@as(u16, 0xFF8), eng.sid.gate_mask.load(.acquire));
     try t.expect(eng.player.?.glance_mute.load(.monotonic) & 1 != 0);
-    // ... and a rebuild re-arms the newborn player with the same words
+    // a rebuild tells the new player the same
     try eng.rebuild();
     try t.expect(eng.player.?.glance_mute.load(.monotonic) & 1 != 0);
 }
@@ -1704,8 +1696,7 @@ test "graph: the keyboard's chip is permanent under opts.jam and absent without"
     defer keys.destroy();
     try t.expect(keys.sid.sids[0] != null);
     try t.expect(keys.sid.lanes[swrig.LANE_JAM].active);
-    // the address space is 36 slots wide from the first frame, so a
-    // chipless song sits in jam mode — the loose-pool session's warm lane
+    // all 36 instruments are there from the start, so the chip is awake without a song that needs it
     doc.swi_pool.insts[0] = swinst.defaultInstrument();
     doc.swi_pool.insts[1] = swinst.defaultInstrument();
     keys.teardown();
@@ -1714,10 +1705,9 @@ test "graph: the keyboard's chip is permanent under opts.jam and absent without"
     try t.expect(keys.sid.sids[0] != null); // survived the cycle
 }
 
-// ------------------------------------------- XXI.d THE HOST SURFACE's pins
+// ------------------------------------------- play, stop, seek, mute
 
-/// The test song's row length at its 6/125 clock (frames), and one
-/// pass of its 64-row pattern.
+/// Frames in one row of the test song (speed 6, tempo 125), and in its one pattern of 64 rows.
 const ROW_FRAMES: u64 = 6 * 960;
 const PASS_FRAMES: u64 = 64 * ROW_FRAMES;
 
@@ -1728,7 +1718,7 @@ fn renderUntilEnded(eng: *Engine, cap: u64) u64 {
     return eng.framesMixed();
 }
 
-test "host: playFrom(order, row) lands on the row; seek parks there and position says so (§ 7.4)" {
+test "host: playFrom(order, row) lands on the row; seek parks there and position says so" {
     const gpa = t.allocator;
     const doc = try testSong(gpa);
     defer doc.destroy();
@@ -1742,12 +1732,11 @@ test "host: playFrom(order, row) lands on the row; seek parks there and position
     try t.expectEqual(@as(u16, 8), pos.row);
     try t.expectEqual(@as(u16, 0), pos.order);
     try t.expectEqual(@as(u64, 64), pos.frames);
-    // a row past the pattern's end is 0 (incrementOrder's own clamp)
+    // a row that the pattern does not have is row 0
     eng.playFrom(0, 200);
     eng.render(&buf);
     try t.expectEqual(@as(u16, 0), eng.position().row);
-    // seek while STOPPED: the transport parks, the word says where,
-    // nothing plays — and playOn starts exactly there
+    // seek while it stands: it goes there and stays silent, and playOn begins there
     eng.stop();
     eng.seek(0, 16);
     eng.render(&buf);
@@ -1760,7 +1749,7 @@ test "host: playFrom(order, row) lands on the row; seek parks there and position
     pos = eng.position();
     try t.expect(pos.playing);
     try t.expectEqual(@as(u16, 16), pos.row);
-    // ... and a pattern loop from a row
+    // one pattern over and over, from a row
     eng.playPattern(0, 4);
     eng.render(&buf);
     try t.expectEqual(@as(u16, 4), eng.position().row);
@@ -1793,10 +1782,10 @@ test "host: pause is silence that advances nothing, and the continuation is the 
     const pos1 = b.position();
     try t.expect(pos1.paused);
     try t.expectEqual(pos0.row, pos1.row);
-    try t.expectEqual(pos0.frames + N / 2, pos1.frames); // the output clock alone moved
+    try t.expectEqual(pos0.frames + N / 2, pos1.frames); // only the clock went on
     b.unpause();
     b.render(after);
-    try t.expectEqualSlices(f32, straight[N..], after); // mid-flight, byte for byte
+    try t.expectEqualSlices(f32, straight[N..], after); // from the middle, to the bit
 }
 
 test "host: the loop law — once ends on the pass, times(1) on the second, a live switch on the next repeat" {
@@ -1812,15 +1801,13 @@ test "host: the loop law — once ends on the pass, times(1) on the second, a li
     defer twice.destroy();
     twice.start();
     try t.expectEqual(2 * PASS_FRAMES, renderUntilEnded(twice, 10 * PASS_FRAMES));
-    // forever: no end inside three passes, then the switch — the map
-    // starts counting at the switch, so the song ends when the row it
-    // switched on comes round again
+    // Forever: no end in three passes. Then the switch: rows count from there on, so the song ends
+    // when this one comes again.
     const live = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000, .loop = .forever });
     defer live.destroy();
     live.start();
-    // 1440 divides a row (5760) and a pass, so the switch below lands
-    // EXACTLY on row 2's boundary — the tick that belongs to the next
-    // render call, which takes the loop word first
+    // 1440 frames go into a row (5760) without a rest. So the switch falls exactly between two rows,
+    // and the next `render` takes it before row 2 begins.
     var buf: [1440 * 2]f32 = undefined;
     var done: u64 = 0;
     while (done < 3 * PASS_FRAMES) : (done += 1440) live.render(&buf);
@@ -1828,17 +1815,16 @@ test "host: the loop law — once ends on the pass, times(1) on the second, a li
     while (done < 3 * PASS_FRAMES + 2 * ROW_FRAMES) : (done += 1440) live.render(&buf);
     live.setLoop(.once);
     try t.expectEqual(4 * PASS_FRAMES + 2 * ROW_FRAMES, renderUntilEnded(live, 10 * PASS_FRAMES));
-    // ... and a restart re-arms the granted passes
+    // from the top there are two passes again
     twice.play();
     try t.expectEqual(2 * PASS_FRAMES, renderUntilEnded(twice, 10 * PASS_FRAMES));
 }
 
-test "host: XXIII.c — a stop empties the mixer, and the next span is dead silence" {
+test "host: a stop empties the mixer, and the next span is dead silence" {
     const gpa = t.allocator;
     const doc = try testSong(gpa);
     defer doc.destroy();
-    // a delay at 95 % feedback on the two beeping channels: the tail
-    // this letter is about, in a song with nothing else that rings
+    // two channels into a delay with 95 % feedback, and nothing else that rings
     doc.room.fx.delay.on = true;
     doc.room.fx.delay.fdbk = 95;
     doc.room.chan_send[0] = @splat(0);
@@ -1853,15 +1839,14 @@ test "host: XXIII.c — a stop empties the mixer, and the next span is dead sile
     var peak: f32 = 0;
     for (buf) |v| peak = @max(peak, @abs(v));
     try t.expect(peak > 0.01); // it is sounding
-    // ... and the delay line is holding a second of echo
+    // the delay holds a second of echo
     const line = &eng.fx.?.delay.buf;
     var held: f32 = 0;
     for (line) |*side| for (side) |v| {
         held = @max(held, @abs(v));
     };
     try t.expect(held > 0.01);
-    // THE STOP: the transport goes, and so does everything the mixer
-    // was holding — one span, no tail
+    // stop: everything is silent at once
     eng.stop();
     eng.render(&buf);
     for (buf) |v| try t.expectEqual(@as(f32, 0), v);
@@ -1870,14 +1855,14 @@ test "host: XXIII.c — a stop empties the mixer, and the next span is dead sile
         held = @max(held, @abs(v));
     };
     try t.expectEqual(@as(f32, 0), held);
-    // the room is not forgotten with the tail: the same play sounds again
+    // the mixer's settings are still there
     eng.play();
     i = 0;
     while (i < 12) : (i += 1) eng.render(&buf);
     peak = 0;
     for (buf) |v| peak = @max(peak, @abs(v));
     try t.expect(peak > 0.01);
-    // ... and `rewind` flushes it too
+    // `rewind` does the same
     eng.rewind();
     eng.render(&buf);
     for (buf) |v| try t.expectEqual(@as(f32, 0), v);
@@ -1899,27 +1884,25 @@ test "host: setMute/setSolo by target recompose the four masks" {
     eng.setMute(.{ .voice = 1 }, true); // chip 0, voice 2
     try t.expectEqual(@as(u16, 0b010), eng.sid.gate_mask.load(.acquire));
     eng.setMute(.{ .voice = 1 }, false);
-    eng.setMute(.{ .dust = 2 }, true); // no rack: nothing to store into, no crash
+    eng.setMute(.{ .dust = 2 }, true); // there is no DUST here: nothing happens
     eng.setSolo(.{ .chip = 0 }, true);
     try t.expectEqual(@as(u16, 0xFF8), eng.sid.gate_mask.load(.acquire));
     try t.expect(p.glance_mute.load(.monotonic) & 1 != 0);
     eng.setSolo(.{ .chip = 0 }, false);
     try t.expectEqual(@as(u16, 0), eng.sid.gate_mask.load(.acquire));
     try t.expectEqual(@as(u64, 0), p.glance_mute.load(.monotonic));
-    // an out-of-range target is ignored, never a panic
+    // a target that does not exist is ignored
     eng.setMute(.{ .chip = 9 }, true);
     eng.setSolo(.{ .fx = 7 }, true);
     try t.expectEqual(@as(u4, 0), eng.glances.fx_solo);
 }
 
-/// Which family sounds in the chunk-law song below.
+/// What plays in the song below.
 const ChunkFamily = enum { sw, sw_tight, dust, dust_notes, dusk, pcm };
 
-/// A one-family song — SW: the default instrument on chip 0's first
-/// column with the beeps beside it; DUST: D01 on SYN1 (a reSID of its
-/// own); DUSK: K01 on DUSK1 (software, the built-in morph table) —
-/// rendered in one 16384-frame call and in `chunk`-frame calls: the
-/// diff/signal RMS ratio (0 = identical).
+/// A song with one kind of sound, rendered in one call of 16384 frames and in calls of `chunk`: the
+/// difference against the signal, RMS (0 = the same). For the SID: an instrument on chip 1, with
+/// samples beside it. DUST: D01. DUSK: K01 with the built-in wavetable.
 fn chunkRatio(gpa: std.mem.Allocator, family: ChunkFamily, chunk: usize) !f64 {
     const doc = try familySong(gpa, family);
     defer doc.destroy();
@@ -1947,8 +1930,7 @@ fn chunkRatio(gpa: std.mem.Allocator, family: ChunkFamily, chunk: usize) !f64 {
     return @sqrt(e2 / s2);
 }
 
-/// The chunk-law song for one family (the test's own document, built
-/// over `testSong`'s two beeps).
+/// That song, on top of `testSong`.
 fn familySong(gpa: std.mem.Allocator, family: ChunkFamily) !*song_mod.Song {
     const doc = try testSong(gpa);
     errdefer doc.destroy();
@@ -1961,7 +1943,7 @@ fn familySong(gpa: std.mem.Allocator, family: ChunkFamily) !*song_mod.Song {
             m.patterns[0].cells[8 * itf.MAX_CHANNELS + 53] = .{ .note = 61, .ins = 1 };
         },
         .sw_tight => {
-            // XXXV.3b: a start a tick before its row and one inside it
+            // a start in the tick before its row, and one inside it
             m.speed = 3;
             doc.rig.chips[0].model = .mos8580;
             doc.rig.timing = .tight;
@@ -1975,9 +1957,9 @@ fn familySong(gpa: std.mem.Allocator, family: ChunkFamily) !*song_mod.Song {
             m.patterns[0].cells[8 * itf.MAX_CHANNELS + sidrig.DUST_BASE] = .{ .note = 61, .ins = 1 };
         },
         .dust_notes => {
-            // XXXV.1: eight notes, two rows a tick pair apart, over a wrap
-            // (D01, sustain and release F, its restart peeked) and over
-            // SRC ENV A (D02, FM on RETRIG NOTE, strummed), both ways round
+            // Eight notes, one every two ticks, from one patch to the other and back. D01 has full
+            // sustain and the longest release. D02 takes its level from an envelope, has FM, and
+            // starts its voices one after the other.
             m.speed = 2;
             doc.rig.dust[0] = .{ .on = true, .patch = 0 };
             doc.dust_bank[0].adsr = @splat(0x00FF);
@@ -1995,11 +1977,8 @@ fn familySong(gpa: std.mem.Allocator, family: ChunkFamily) !*song_mod.Song {
             m.patterns[0].cells[8 * itf.MAX_CHANNELS + sidrig.DUSK_BASE] = .{ .note = 61, .ins = 1 };
         },
         .pcm => {
-            // THE DECLICK (s160): every ramp shape inside 16384 frames
-            // (rows 0-2 at speed 6) — the notes' rise, a `D04` slide's
-            // tick-long ramps, a `Q02` retrigger's crossfade, a `^^^`
-            // tail, a note-on-note crossfade at v32 — so a ramp in
-            // flight crosses the host's buffer edges at every size
+            // Every kind of ramp in the level of a sample: a note's beginning, a slide with `D04`, a
+            // retrigger with `Q02`, a cut with `^^^`, and a note over another one.
             m.patterns[0].cells[1 * itf.MAX_CHANNELS + 0] = .{ .fx = 4, .fxparam = 0x04 }; // D04
             m.patterns[0].cells[1 * itf.MAX_CHANNELS + 1] = .{ .fx = 17, .fxparam = 0x02 }; // Q02
             m.patterns[0].cells[2 * itf.MAX_CHANNELS + 0] = .{ .note = itf.NOTE_CUT };
@@ -2009,76 +1988,56 @@ fn familySong(gpa: std.mem.Allocator, family: ChunkFamily) !*song_mod.Song {
     return doc;
 }
 
-/// The six buffer sizes every family is pinned at: the tick at 6/125,
-/// two ticks, three host sizes that never fall on a tick, and
-/// --render's own 4096 — each against one 16384-frame call.
+/// One tick, two ticks, three sizes that never end on a tick, and that of `duet --render`.
 const CHUNK_SIZES = [_]usize{ 960, 1920, 100, 480, 64, 4096 };
 
-test "host: THE CHUNK LAW at a chip — exact at ANY buffer size (s135, THE CHIP CLOCK SLACK taken)" {
-    // The bare chip and its rack were chunk-invariant already
-    // (src/tests.zig's two pins — no write between the calls, nothing
-    // to be late). Through the PLAYER the register writes land at the
-    // span boundaries, and since s135 the chip STANDS on that boundary
-    // at every call's end: `Sid.render` hands reSID a margin it never
-    // consumes, so the "budget exhausted" road that clocked the chip
-    // ahead by 8 and 16 cycles at the first two calls after a reset
-    // (s131's measurement: RMS 0.061 at 100/480/64 frames, exact only
-    // at a tick's 960/1920) is never taken. Identical to the bit.
+test "host: THE CHUNK LAW at a chip — exact at ANY buffer size" {
+    // The register writes come between two calls, and there the chip has to stand on the very
+    // sample. For that `Sid.render` gives reSID more cycles than it needs: when they run out, it
+    // goes a little past the last one.
     const gpa = t.allocator;
     for (CHUNK_SIZES) |chunk| try t.expectEqual(@as(f64, 0), try chunkRatio(gpa, .sw, chunk));
 }
 
-test "XXXV.3b: THE CHUNK LAW at a chip with TIGHT on" {
+test "THE CHUNK LAW at a chip with TIGHT on" {
     const gpa = t.allocator;
     for (CHUNK_SIZES) |chunk| try t.expectEqual(@as(f64, 0), try chunkRatio(gpa, .sw_tight, chunk));
 }
 
-test "host: THE CHUNK LAW at a DUST slot — the same chip, the same law (s135)" {
-    // DUST's reSID renders through the same `Sid.render` (dustrack.zig),
-    // and its spans are cut by its 1 kHz tables, not by the tick — so the
-    // late boundaries used to be the first two table steps (dust-ab's
-    // three moved pins, first diff at frame 96). Exact now.
+test "host: THE CHUNK LAW at a DUST slot — the same chip, the same law" {
+    // the same `Sid.render`, but DUST cuts its spans at every millisecond, not at the ticks
     const gpa = t.allocator;
     for (CHUNK_SIZES) |chunk| try t.expectEqual(@as(f64, 0), try chunkRatio(gpa, .dust, chunk));
 }
 
-test "XXXV.1: THE CHUNK LAW at a DUST slot whose notes are guarded and struck" {
+test "THE CHUNK LAW at a DUST slot whose notes are guarded and struck" {
     const gpa = t.allocator;
     for (CHUNK_SIZES) |chunk| try t.expectEqual(@as(f64, 0), try chunkRatio(gpa, .dust_notes, chunk));
 }
 
-test "host: THE CHUNK LAW at the IT side's own mixer — the declick's ramps and tails (s160)" {
-    // The PCM voices' gain ramps (s160, THE DECLICK: 17 samples up, 46
-    // down, a slide's ramp across the whole tick) and the tails a cut
-    // or a retrigger leaves are STATE IN THE VOICE, armed once at the
-    // tick head and walked a sample at a time — so a ramp that a buffer
-    // edge cuts in two resumes exactly where it stopped. Before s160
-    // the step was recomputed from the running gain at every mix call,
-    // which a ramp crossing an edge could feel.
+test "host: THE CHUNK LAW at the IT side's own mixer — the declick's ramps and tails" {
+    // A ramp belongs to the voice and is set up once, at the beginning of a tick. So one that a
+    // buffer's end cuts in two goes on where it was.
     const gpa = t.allocator;
     for (CHUNK_SIZES) |chunk| try t.expectEqual(@as(f64, 0), try chunkRatio(gpa, .pcm, chunk));
 }
 
 test "host: THE CHUNK LAW at a DUSK slot — software, and pinned so the claim covers every family" {
-    // No chip under DUSK; its note engine, 1 kHz matrix and frame memory
-    // are per-sample state. This pin is what lets docs/dev/libduet.md
-    // say "every family" instead of inferring it.
+    // there is no chip in DUSK, but the documentation says that it holds for everything
     const gpa = t.allocator;
     for (CHUNK_SIZES) |chunk| try t.expectEqual(@as(f64, 0), try chunkRatio(gpa, .dusk, chunk));
 }
 
-// ------------------------------------------- XXIX.B4 THE RACK IS OPTIONAL
+// ------------------------------------------- an Engine without send effects
 
-/// The allocator an Engine is created over in the B4 pins: every
-/// request's size in order, and one size it can REFUSE — the old
-/// out-of-memory road on demand. Frees, resizes and remaps go straight
-/// to the parent (the leak gate stays the parent's).
+/// Notes the size of everything it is asked for, in order, and can refuse one size, as if there
+/// were no memory for it.
 const CountingAlloc = struct {
     parent: std.mem.Allocator,
     sizes: [64]usize = undefined,
     n: usize = 0,
     bytes: usize = 0,
-    /// Refuse every request of exactly this many bytes.
+    /// Refuses everything of exactly this size.
     refuse_len: ?usize = null,
     refused: usize = 0,
 
@@ -2119,11 +2078,8 @@ const CountingAlloc = struct {
     }
 };
 
-/// A resolver over one corpus folder — the test reads the disk, the
-/// library never does. Holds what it handed out until `deinit`: up to
-/// EIGHT files, a safe over-provision (the library asks a resolver for a
-/// `.zon`'s `.it` and maybe its `.swm`, nothing else; its `.swi`
-/// instruments are embedded), and a ninth fetch fails like a missing file.
+/// The files of one folder, for projects. It keeps what it has handed out until `deinit`, up to
+/// eight files; a project asks for two at most.
 const CorpusResolver = struct {
     gpa: std.mem.Allocator,
     dir: []const u8,
@@ -2145,7 +2101,7 @@ const CorpusResolver = struct {
     }
 };
 
-/// A corpus `.zon` opened as the host does (`Song.open` + a resolver).
+/// Opens a project of that folder.
 fn openCorpusZon(gpa: std.mem.Allocator, dir: []const u8, file: []const u8) !*song_mod.Song {
     var pbuf: [512]u8 = undefined;
     const path = try std.fmt.bufPrint(&pbuf, "{s}/{s}", .{ dir, file });
@@ -2156,7 +2112,7 @@ fn openCorpusZon(gpa: std.mem.Allocator, dir: []const u8, file: []const u8) !*so
     return song_mod.Song.open(gpa, zon, .zon, .{ .ctx = &r, .fetch = CorpusResolver.fetch }, null);
 }
 
-/// `frames` of a started Engine, asked for in `chunk`-frame calls.
+/// The first `frames` of an Engine, `chunk` a call.
 fn renderFrames(gpa: std.mem.Allocator, eng: *Engine, frames: usize, chunk: usize) ![]f32 {
     const out = try gpa.alloc(f32, frames * 2);
     errdefer gpa.free(out);
@@ -2166,7 +2122,7 @@ fn renderFrames(gpa: std.mem.Allocator, eng: *Engine, frames: usize, chunk: usiz
     return out;
 }
 
-/// diff / signal, RMS (0 = the same samples).
+/// The difference against the signal, RMS (0 = the same).
 fn rmsRatio(a: []const f32, b: []const f32) f64 {
     var e2: f64 = 0;
     var s2: f64 = 0;
@@ -2177,8 +2133,7 @@ fn rmsRatio(a: []const f32, b: []const f32) f64 {
     return if (s2 == 0) 0 else @sqrt(e2 / s2);
 }
 
-/// `want` with the first entry equal to `size` taken out — the sequence
-/// a request list has without that one request.
+/// `want` without the first `size` in it.
 fn without(buf: []usize, want: []const usize, size: usize) []const usize {
     var n: usize = 0;
     var taken = false;
@@ -2193,11 +2148,11 @@ fn without(buf: []usize, want: []const usize, size: usize) []const usize {
     return buf[0..n];
 }
 
-test "XXIX.B4: send_fx off makes exactly today's requests minus the rack, on every family; a rebuild reads the switch both ways" {
+test "send_fx off makes exactly today's requests minus the rack, on every family; a rebuild reads the switch both ways" {
     const gpa = t.allocator;
     const RACK = @sizeOf(fxm.FxRack);
-    // the IT song by type: the Engine, the song-end map, the player —
-    // and the rack, with the switch on only
+    // for an .it: the Engine, the map that finds the end, the player, and the send effects only when
+    // they are on
     {
         const doc = try testSong(gpa);
         defer doc.destroy();
@@ -2208,21 +2163,17 @@ test "XXIX.B4: send_fx off makes exactly today's requests minus the rack, on eve
         const off = try Engine.create(off_a.allocator(), doc, .{}, .{ .sample_rate = 48000, .send_fx = false });
         defer off.destroy();
         try t.expect(on.fx != null and off.fx == null);
-        try t.expect(off.player.?.fx == null); // the player was never wired to one
+        try t.expect(off.player.?.fx == null);
         try t.expectEqualSlices(usize, &.{ @sizeOf(Engine), @sizeOf(pl.VisitedMap), @sizeOf(pl.Player), RACK }, on_a.recorded());
         try t.expectEqualSlices(usize, &.{ @sizeOf(Engine), @sizeOf(pl.VisitedMap), @sizeOf(pl.Player) }, off_a.recorded());
         try t.expectEqual(on_a.bytes - RACK, off_a.bytes);
-        // a REBUILD (the structural verbs' road) asks for the new player
-        // and nothing else — the switch is read at every build
+        // a rebuild makes a new player and nothing else
         try off.rebuild();
         try t.expect(off.fx == null);
         try t.expectEqualSlices(usize, &.{ @sizeOf(Engine), @sizeOf(pl.VisitedMap), @sizeOf(pl.Player), @sizeOf(pl.Player) }, off_a.recorded());
     }
-    // THE SWITCH IS HONEST BOTH WAYS: `opts` is a public field and
-    // `rebuild` a public verb, so a host can flip it on a live Engine.
-    // Off: the rack is FREED (the leak gate would see a rack the Engine
-    // forgot) and the render is the rack-less Engine's to the sample.
-    // On again: a rack, and the sends sound.
+    // The switch on an Engine that has played already. Off: the effects are freed, and it sounds as
+    // one that never had them. On: they are there again.
     {
         const doc = try openCorpusZon(gpa, "tests/corpus", "sends.zon");
         defer doc.destroy();
@@ -2252,8 +2203,7 @@ test "XXIX.B4: send_fx off makes exactly today's requests minus the rack, on eve
         defer gpa.free(flipped_on);
         try t.expect(rmsRatio(flipped_on, dry) > 0.01); // the sends sound again
     }
-    // every family (a chip, a DUST slot, a DUSK slot, the PCM side): the
-    // same requests in the same order, the rack's one taken out
+    // with a chip, DUST, DUSK and samples: the same without the one
     inline for (.{ ChunkFamily.sw, ChunkFamily.dust, ChunkFamily.dusk, ChunkFamily.pcm }) |family| {
         const doc = try familySong(gpa, family);
         defer doc.destroy();
@@ -2271,11 +2221,9 @@ test "XXIX.B4: send_fx off makes exactly today's requests minus the rack, on eve
     }
 }
 
-test "XXIX.B4: a room with no send renders the same bytes with the rack and without — every family, any buffer size" {
-    // The M32 TRANSPARENCY PIN, made a law of the switch: over a room
-    // that arms no unit the rack is byte-transparent, so taking it away
-    // moves nothing. Each family against today's Engine in one call,
-    // at the chunk law's six sizes (and POCKET's 128-frame block).
+test "a room with no send renders the same bytes with the rack and without — every family, any buffer size" {
+    // Effects that nobody sends to change nothing, not a bit of it. So it makes no difference to
+    // leave them out, however long the calls are.
     const gpa = t.allocator;
     const sizes = CHUNK_SIZES ++ [_]usize{128};
     inline for (.{ ChunkFamily.sw, ChunkFamily.dust, ChunkFamily.dusk, ChunkFamily.pcm }) |family| {
@@ -2299,21 +2247,14 @@ test "XXIX.B4: a room with no send renders the same bytes with the rack and with
     }
 }
 
-test "XXIX.B4: a song WITH sends plays its dry mix with the switch off — the old out-of-memory road, to the sample" {
-    // Three corpus projects that SEND: sends.zon (the grid's `b64` into
-    // an armed reverb, M33 — the PCM road), hybrid/sending-demo.zon
-    // (chip 1 poured into a reverb — the SID engine's sending path) and
-    // dusk/dusk-strips.zon (DUSK2 sent 30 into the delay — the synth
-    // racks' road, its only send). No corpus project dials a DUST send;
-    // DUST's strip taps the same way DUSK's does (`tap_on = taps.any
-    // and …`, dustrack.zig).
-    // Three Engines each, and the two references are established
-    // without the switch: (1) today's Engine whose allocator REFUSES a
-    // request of the rack's size — the out-of-memory road the build has
-    // always tolerated; (2) today's Engine, rack and all, over the same
-    // project with its four units switched off. The switch-off Engine
-    // must equal both, at --render's 4096 and at POCKET's 128 — and must
-    // NOT equal today's sending Engine, or the files sent nothing.
+test "a song WITH sends plays its dry mix with the switch off — the old out-of-memory road, to the sample" {
+    // Three projects that send: samples into a reverb (sends.zon), a chip into a reverb
+    // (sending-demo.zon), and DUSK into a delay (dusk-strips.zon). None of tests/corpus/ sends from
+    // DUST, which does it as DUSK does.
+    //
+    // Without the effects they have to sound as in two other Engines: one that found no memory for
+    // them, and one that has them all switched off. And not as the one that sends, or this would
+    // prove nothing.
     const gpa = t.allocator;
     const FRAMES = 48000; // one second: the sends are open from row 0
     const projects = [_][2][]const u8{
@@ -2330,7 +2271,7 @@ test "XXIX.B4: a song WITH sends plays its dry mix with the switch off — the o
         const wet = try renderFrames(gpa, on, FRAMES, 4096);
         defer gpa.free(wet);
 
-        // (1) the out-of-memory road: the rack's one request refused
+        // no memory for the effects
         var oom_a = CountingAlloc{ .parent = gpa, .refuse_len = @sizeOf(fxm.FxRack) };
         const oom = try Engine.create(oom_a.allocator(), doc, .{ .sid_mute = doc.sid_mute }, .{ .sample_rate = 48000 });
         defer oom.destroy();
@@ -2339,7 +2280,7 @@ test "XXIX.B4: a song WITH sends plays its dry mix with the switch off — the o
         const oom_out = try renderFrames(gpa, oom, FRAMES, 4096);
         defer gpa.free(oom_out);
 
-        // (2) the rack over the same project with every unit off
+        // the effects are there, and all are off
         const dry_doc = try openCorpusZon(gpa, pj[0], pj[1]);
         defer dry_doc.destroy();
         dry_doc.room.fx.delay.on = false;
@@ -2351,9 +2292,9 @@ test "XXIX.B4: a song WITH sends plays its dry mix with the switch off — the o
         try t.expect(unarmed.fx != null);
         const unarmed_out = try renderFrames(gpa, unarmed, FRAMES, 4096);
         defer gpa.free(unarmed_out);
-        try t.expectEqualSlices(f32, oom_out, unarmed_out); // the two references agree
+        try t.expectEqualSlices(f32, oom_out, unarmed_out); // these two are the same
 
-        // the switch, at two host block sizes
+        // the switch, with two lengths of calls
         for ([_]usize{ 4096, 128 }) |chunk| {
             var off_a = CountingAlloc{ .parent = gpa, .refuse_len = @sizeOf(fxm.FxRack) };
             const off = try Engine.create(off_a.allocator(), doc, .{ .sid_mute = doc.sid_mute }, .{ .sample_rate = 48000, .send_fx = false });
@@ -2363,12 +2304,12 @@ test "XXIX.B4: a song WITH sends plays its dry mix with the switch off — the o
             defer gpa.free(dry);
             try t.expectEqualSlices(f32, oom_out, dry);
         }
-        // ... and the sends were real: today's Engine is not the dry mix
+        // and it does send
         try t.expect(rmsRatio(wet, oom_out) > 0.01);
     }
 }
 
-test "XXIX.B4: the verbs on an Engine with no rack — mute, solo, stop, rewind, duration" {
+test "the verbs on an Engine with no rack — mute, solo, stop, rewind, duration" {
     const gpa = t.allocator;
     const doc = try openCorpusZon(gpa, "tests/corpus", "sends.zon");
     defer doc.destroy();
@@ -2382,12 +2323,8 @@ test "XXIX.B4: the verbs on an Engine with no rack — mute, solo, stop, rewind,
     for (plain) |v| peak = @max(peak, @abs(v));
     try t.expect(peak > 0.01);
 
-    // A RETURN STRIP THAT DOES NOT EXIST: its mute and its solo land in
-    // the glances (a host reads back what it set) and nothing hears
-    // them — the dry mix plays on, exactly as it does on today's
-    // Engine over a room that arms no unit (the rack's solo drops the
-    // dry only while a unit is live). Every unit, both verbs, and an
-    // out-of-range unit ignored as ever.
+    // Mute and solo for effects that are not there: remembered, and nothing is heard of it. The song
+    // plays on, as with effects that are all off.
     const off = try Engine.create(gpa, doc, .{}, opts);
     defer off.destroy();
     for (0..fxm.N_UNITS) |u| {
@@ -2414,8 +2351,7 @@ test "XXIX.B4: the verbs on an Engine with no rack — mute, solo, stop, rewind,
     }
     off.setGlances(.{});
 
-    // THE MIXER FLUSH with no rack to flush: stop and rewind are dead
-    // silence at the next span, play sounds again, pause holds
+    // stop and rewind are silent at once, play sounds again, pause holds
     var buf: [4096 * 2]f32 = undefined;
     off.stop();
     off.render(&buf);
@@ -2438,9 +2374,7 @@ test "XXIX.B4: the verbs on an Engine with no rack — mute, solo, stop, rewind,
     for (buf) |v| peak = @max(peak, @abs(v));
     try t.expect(peak > 0.01);
 
-    // THE LENGTH: the dry run asks for no rack (since XXIX.B5 it never
-    // does, whatever the host's switch), and the answer is today's (a
-    // length never depends on the sends)
+    // The length is the same without the effects, and measuring it never asks for them.
     {
         const song = try testSong(gpa);
         defer song.destroy();
@@ -2458,12 +2392,10 @@ test "XXIX.B4: the verbs on an Engine with no rack — mute, solo, stop, rewind,
     }
 }
 
-// ------------------------------------------- XXIX.B5 THE SMALL ENGINE
+// ------------------------------------------- the sizes of the buffers
 
-test "XXIX.B5: every span buffer and every ring is the size its compile-time knob says, and a long block is sliced at the FX bus" {
-    // src/options.zig's four sizes reach every buffer they govern — so a
-    // build that chooses them (DUET POCKET's) gets them everywhere, and
-    // the default build is today's (options.zig's own test pins those).
+test "every span buffer and every ring is the size its compile-time knob says, and a long block is sliced at the FX bus" {
+    // the sizes of src/options.zig have to get to every buffer they are for
     const o = @import("options.zig");
     const span = o.span_frames;
     const len = struct {
@@ -2472,12 +2404,12 @@ test "XXIX.B5: every span buffer and every ring is the size its compile-time kno
         }
     }.of;
     try t.expectEqual(span, dsp.SPAN_FRAMES);
-    // the FX bus, and the Engine's slice: twice the span (today's 8,192)
+    // the send effects' buses, and with them the pieces that `render` cuts: two spans
     try t.expectEqual(2 * span, fxm.FX_SPAN);
     // the IT player's scratch
     try t.expectEqual(span * 2, len(pl.Player, "sum_buf"));
     try t.expectEqual(span * 2, len(pl.Player, "eq_scratch"));
-    // the chips (inside the Engine, by value), DUST's and DUSK's racks
+    // the chips, DUST, DUSK
     try t.expectEqual(span, len(sid_eng.SidEngine, "tmp"));
     try t.expectEqual(span, len(sid_eng.SidEngine, "ftmp"));
     try t.expectEqual(span * 2, len(sid_eng.SidEngine, "stmp"));
@@ -2487,19 +2419,16 @@ test "XXIX.B5: every span buffer and every ring is the size its compile-time kno
     try t.expectEqual(span * 2, len(duskrack.DuskRack, "stmp"));
     try t.expectEqual(span, len(duskrack.DuskRack, "scratch"));
     try t.expectEqual(span, len(duskrack.DuskRack, "scratch_r"));
-    // the FX rack's buses and its ducker's scratch
+    // the send effects
     try t.expectEqual(fxm.FX_SPAN * 2, @typeInfo(@typeInfo(@FieldType(fxm.FxRack, "bus")).array.child).array.len);
     try t.expectEqual(fxm.FX_SPAN, len(fxm.FxRack, "duck_scratch"));
-    // the three capacities
+    // the two rings and the table
     try t.expectEqual(o.tap_ring_frames * 2, len(tapm.Tap, "buf"));
     try t.expectEqual(o.event_ring_cap, len(events.Ring, "buf"));
     try t.expectEqual(o.song_end_table_len, len(pl.VisitedMap, "table"));
 
-    // A HOST BLOCK BIGGER THAN THE FX BUS IS SLICED AT IT: the armed
-    // rack holds the frames of the last span it began, so a block of
-    // three buses and 17 frames leaves it at 17 — and the samples are the
-    // ones the same frames rendered in 17-frame calls make (THE CHUNK
-    // LAW's pin, on a project it holds for)
+    // A call with more than one bus has room for: it is cut into pieces, the last one here has 17
+    // frames, and the samples are those of calls with 17 frames each.
     const gpa = t.allocator;
     const doc = try openCorpusZon(gpa, "tests/corpus", "sends.zon");
     defer doc.destroy();
@@ -2517,8 +2446,7 @@ test "XXIX.B5: every span buffer and every ring is the size its compile-time kno
     try t.expectEqualSlices(f32, one, many);
 }
 
-/// `duration`'s dry run as it stood before XXIX.B5, over an Engine with
-/// the send-FX rack (the reference the new one must equal).
+/// The length as `duration` finds it, but with the send effects.
 fn dryRunWithRack(gpa: std.mem.Allocator, song: *const song_mod.Song, sid_mute: u16, rate: u32, cap_frames: u64) !u64 {
     const dry = try Engine.create(gpa, song, .{ .sid_mute = sid_mute }, .{ .sample_rate = rate, .loop = .once, .jam = false, .send_fx = true });
     defer dry.destroy();
@@ -2532,18 +2460,10 @@ fn dryRunWithRack(gpa: std.mem.Allocator, song: *const song_mod.Song, sid_mute: 
     return dry.frames.load(.monotonic);
 }
 
-test "XXIX.B5: duration()'s dry run never builds the rack, and measures what a dry run with the rack measures" {
-    // m64's word: the rack shapes the sound, never the length. So the
-    // private dry run is rack-less WHATEVER the host's `send_fx` — B4
-    // made it inherit the switch, which still built 1.2 MB for every
-    // `duration` a desktop host asked. The pin, per song: a host Engine
-    // WITH a rack makes the rack-less requests for its dry run, and the
-    // answer is the old dry run's (with a rack, armed where the song
-    // arms one) and the rack-less host's, to the frame. The songs: the
-    // two-beep IT song that ends after one pass (the B4 test's), the
-    // three corpus projects that SEND (PCM, chip, DUSK: a rack that is
-    // live in the old dry run), and a standalone SID-Wizard module (no
-    // map: its own end).
+test "duration()'s dry run never builds the rack, and measures what a dry run with the rack measures" {
+    // The send effects change the sound, never the length. So `duration` leaves them out, also for
+    // an Engine that has them, and finds the same frame as with them. Songs: one that ends after a
+    // pass, three projects that send, and a SID-Wizard module alone.
     const gpa = t.allocator;
     const CAP: u64 = 20 * 48000;
     const Case = struct { doc: *song_mod.Song, cap: u64, ends: bool };
@@ -2568,32 +2488,30 @@ test "XXIX.B5: duration()'s dry run never builds the rack, and measures what a d
         var on_a = CountingAlloc{ .parent = gpa };
         const on = try Engine.create(on_a.allocator(), doc, .{ .sid_mute = doc.sid_mute }, .{ .sample_rate = 48000 });
         defer on.destroy();
-        try t.expect(on.fx != null); // the host keeps its rack ...
+        try t.expect(on.fx != null); // this Engine has them
         var off_a = CountingAlloc{ .parent = gpa };
         const off = try Engine.create(off_a.allocator(), doc, .{ .sid_mute = doc.sid_mute }, .{ .sample_rate = 48000, .send_fx = false });
         defer off.destroy();
 
         const on_before = on_a.n;
         const len = try on.duration(cs.cap);
-        // ... and its dry run asked for exactly what a rack-less Engine
-        // asks for — the same requests in the same order, no rack
+        // measuring asked for the same as an Engine without them does
         try t.expect(on_a.n <= on_a.sizes.len);
         try t.expectEqualSlices(usize, off_a.recorded(), on_a.recorded()[on_before..]);
         for (on_a.recorded()[on_before..]) |n| try t.expect(n != @sizeOf(fxm.FxRack));
-        // the length is the old dry run's, rack and all, and the
-        // rack-less host's
+        // and the length is the same three times
         try t.expectEqual(try dryRunWithRack(gpa, doc, doc.sid_mute, 48000, cs.cap), len);
         try t.expectEqual(try off.duration(cs.cap), len);
-        if (cs.ends) try t.expect(len < cs.cap); // a real end, not the cap
+        if (cs.ends) try t.expect(len < cs.cap); // it ended by itself
         if (doc.room.fx.delay.on or doc.room.fx.reverb.on or doc.room.fx.chorus.on or doc.room.fx.drive.on)
             rack_live_somewhere = true;
     }
-    try t.expect(rack_live_somewhere); // the old dry run's rack was armed, so it could have mattered
+    try t.expect(rack_live_somewhere); // at least one song used them, or this would prove nothing
 }
 
-// ------------------------------------------------- XXI.d THE EVENT RING's pins
+// ------------------------------------------------- the event ring
 
-/// Drain an Engine's ring into a list (the host's own loop).
+/// Everything that is in the ring.
 fn drainEvents(gpa: std.mem.Allocator, eng: *Engine) ![]events.Event {
     var list: std.ArrayList(events.Event) = .{};
     errdefer list.deinit(gpa);
@@ -2674,8 +2592,8 @@ test "ring: rows land on the tick grid, notes/effects/volcol/markers carry their
             saw_marker = true;
         },
         .song_loop => {
-            // .times(1): the list wraps at PASS (the granted pass) and
-            // again at 2*PASS, a tick before the map ends the song
+            // `.times(1)`: the list begins again after the first pass, and once more a tick before
+            // the song ends
             try t.expectEqual(@as(u64, 0), ev.frame % PASS_FRAMES);
             try t.expect(ev.frame == PASS_FRAMES or ev.frame == 2 * PASS_FRAMES);
             saw_loop = true;
@@ -2689,13 +2607,13 @@ test "ring: rows land on the tick grid, notes/effects/volcol/markers carry their
     };
     try t.expectEqual(@as(usize, 128), rows); // two passes: .times(1)
     try t.expect(saw_order and saw_note0 and saw_note1 and saw_fx and saw_vol and saw_off and saw_marker and saw_loop and saw_end);
-    // a stopped Engine (ended) emits nothing more
+    // it has ended, and tells nothing more
     var buf: [256 * 2]f32 = undefined;
     eng.render(&buf);
     try t.expect(eng.events.pop() == null);
 }
 
-test "XXXV.4: the first events after a play, a jump and a loop are stamped where they sound" {
+test "the first events after a play, a jump and a loop are stamped where they sound" {
     const gpa = std.testing.allocator;
     const doc = try testSong(gpa);
     defer doc.destroy();
@@ -2721,7 +2639,7 @@ test "XXXV.4: the first events after a play, a jump and a loop are stamped where
     }
 }
 
-test "ring: the stream is the same whatever the host's buffer size (§ 7.4)" {
+test "ring: the stream is the same whatever the host's buffer size" {
     const gpa = t.allocator;
     const doc = try testSong(gpa);
     defer doc.destroy();
@@ -2759,7 +2677,7 @@ const DuskTraceCatch = struct {
     }
 };
 
-test "ring: a DUSK note_on's frame is the trace road's own stamp (§ 7.4 — the two clocks agree)" {
+test "ring: a DUSK note_on's frame is the trace road's own stamp (the two clocks agree)" {
     const gpa = t.allocator;
     const doc = try testSong(gpa);
     defer doc.destroy();
@@ -2796,33 +2714,32 @@ test "ring: a DUSK note_on's frame is the trace road's own stamp (§ 7.4 — the
     try t.expectEqual(@as(u64, 0), ring_frames[0]);
     try t.expectEqual(6 * ROW_FRAMES, ring_frames[1]);
     try t.expectEqual(9 * ROW_FRAMES + 2 * 960, ring_frames[2]); // the delayed cell's own tick
-    // ... and the delayed cell's event says which tick it dispatched on
+    // it also says which tick that is
     for (evs) |ev| if (ev.kind == .note_on and ev.dialect == .dusk and ev.row == 9)
         try t.expectEqual(@as(u8, 2), ev.tick);
 }
 
-test "host: duration() is the frame the transport ends on, whatever Engine asks (§ 7.4)" {
+test "host: duration() is the frame the transport ends on, whatever Engine asks" {
     const gpa = t.allocator;
     const doc = try testSong(gpa);
     defer doc.destroy();
     const live = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000, .loop = .forever, .jam = true });
     defer live.destroy();
     try t.expectEqual(PASS_FRAMES, try live.duration(100 * PASS_FRAMES));
-    // the cap when the song does not end inside it
+    // a song that is longer than the cap has its length
     try t.expectEqual(@as(u64, 10 * ROW_FRAMES), try live.duration(10 * ROW_FRAMES));
-    // the dry run left the live Engine where it was: nothing rendered
+    // measuring has not moved the Engine that was asked
     try t.expectEqual(@as(u64, 0), live.frames.load(.monotonic));
     try t.expect(live.events.pop() == null);
 }
 
-test "stop: a SID-Wizard module's chips go silent on a player with NO jam lane (s136e, the web player's road)" {
+test "stop: a SID-Wizard module's chips go silent on a player with NO jam lane (the web player's road)" {
     const gpa = t.allocator;
     const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swm/congabeat.swm", 1 << 20);
     defer gpa.free(bytes);
     const doc = try song_mod.Song.open(gpa, bytes, .swm, null, null);
     defer doc.destroy();
-    // a PLAYER's engine: the keyboard never armed, so the 50 Hz jam lane
-    // does not exist — the frame the stop's silence used to ride
+    // no keyboard, so the chip is not called 50 times a second for it
     const eng = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000, .jam = false });
     defer eng.destroy();
     try t.expect(!eng.sid.lanes[swrig.LANE_JAM].active);
@@ -2836,8 +2753,7 @@ test "stop: a SID-Wizard module's chips go silent on a player with NO jam lane (
     }
     try t.expect(loud > 0.01);
     eng.stop();
-    // the silence lands at the next render's head; the chip's filter
-    // rings for a span at most — by the fourth chunk, nothing
+    // silent from the next `render` on, but for the chip's filter, which rings for a moment
     var quiet: f32 = 0;
     for (0..4) |_| {
         eng.render(buf);
@@ -2862,8 +2778,8 @@ test "ring: a standalone SWM's rows ride the rack's lane clock, chunk-independen
     small.start();
     const a = try gpa.alloc(f32, 4096 * 2);
     defer gpa.free(a);
-    // the same TOTAL for both roads (an extra chunk is an extra lane
-    // frame's rows); 128 does not divide the 480-frame lane
+    // The same number of frames in both, or one would have some rows more. The module is called
+    // every 480 frames, and 128 do not go into that without a rest.
     const total: u64 = 4096 * 47;
     var done: u64 = 0;
     while (done < total) : (done += 4096) big.render(a);
@@ -2874,8 +2790,7 @@ test "ring: a standalone SWM's rows ride the rack's lane clock, chunk-independen
     defer gpa.free(ea);
     const eb = try drainEvents(gpa, small);
     defer gpa.free(eb);
-    // the song lane runs at 50 Hz x fspeed (a multispeed tune calls the
-    // player fspeed times a frame; the full tick is the LAST call)
+    // the module is called 50 times a second, or `fspeed` times as often
     const call_frames: u64 = 48000 / (50 * @as(u64, doc.sw_module.?.header.fspeed));
     var rows: usize = 0;
     var last: u64 = 0;
@@ -2894,7 +2809,7 @@ test "ring: a standalone SWM's rows ride the rack's lane clock, chunk-independen
     for (ea, eb) |x, y| try t.expect(std.meta.eql(x, y));
 }
 
-// ---- XXXI THE WAV SHEET, through the real Engine ---------------------
+// ------------------------------------------- an instrument as one WAV
 
 const sheet_mod = @import("sheet.zig");
 
@@ -2925,7 +2840,7 @@ fn sheetRun(gpa: std.mem.Allocator, doc: *const song_mod.Song, target: Jam, firs
     return job.runToEnd();
 }
 
-test "XXXI: a wav sheet's slice is the note played alone, equal slices, the tail rings and fades" {
+test "a wav sheet's slice is the note played alone, equal slices, the tail rings and fades" {
     const gpa = t.allocator;
     const doc = try familySong(gpa, .dust);
     defer doc.destroy();
@@ -2938,25 +2853,24 @@ test "XXXI: a wav sheet's slice is the note played alone, equal slices, the tail
     try t.expectEqual(@as(u64, slice), st.slice_frames);
     try t.expectEqual(slice * 2 * 3, all.data.items.len);
     try t.expect(st.peak > 0.01);
-    // EVERY SLICE IS THE NOTE ALONE: slice k == a one-note sheet at key k
+    // each part is the same as that note alone
     for (0..3) |k| {
         var one = SheetCollect{ .gpa = gpa };
         defer one.data.deinit(gpa);
         _ = try sheetRun(gpa, doc, target, @intCast(37 + k), 1, &one);
         try t.expectEqualSlices(f32, one.data.items, all.data.items[k * slice * 2 .. (k + 1) * slice * 2]);
     }
-    // the TAIL rings past the note-off (the default patch's release) and
-    // the fade lands the slice on silence
+    // the tail rings on after the note, and fades to nothing
     const s0 = all.data.items[0 .. slice * 2];
     var after: f32 = 0;
     for (s0[4410 * 2 .. 6000 * 2]) |x| after = @max(after, @abs(x));
     try t.expect(after > 1e-4);
     try t.expect(@abs(s0[s0.len - 1]) < 1e-6 and @abs(s0[s0.len - 2]) < 1e-6);
-    // ... and the notes differ: a semitone apart, not one note three times
+    // and they are not one note three times
     try t.expect(!std.mem.eql(f32, all.data.items[0..slice * 2], all.data.items[slice * 2 .. slice * 4]));
 }
 
-test "XXXI: every family sounds through the sheet's keyboard road" {
+test "every family sounds through the sheet's keyboard road" {
     const gpa = t.allocator;
     const cases = [_]struct { fam: ChunkFamily, target: Jam }{
         .{ .fam = .pcm, .target = .{ .pcm = .{ .note = 0, .ins = 1 } } },

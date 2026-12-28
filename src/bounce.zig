@@ -299,19 +299,17 @@ fn testModule(gpa: std.mem.Allocator) !*itf.Module {
     for (&sq, 0..) |*s, i| s.* = if ((i / 40) % 2 == 0) 20000 else -20000;
     _ = try m.appendSample("beep", "beep.wav", 8363, 1, &sq);
     var saw: [2000]i16 = undefined;
-    // in i32: the usize form underflowed for the ramp's first half and
-    // was right only by two's-complement wrap in ReleaseFast (s128b —
-    // a checked overflow in Debug); the same samples either way
+    // in i32, because the first half of the ramp is below zero
     for (&saw, 0..) |*s, i| s.* = @intCast(@as(i32, @intCast(i % 200)) * 250 - 25000);
     _ = try m.appendSample("saw", "saw.wav", 8363, 1, &saw);
-    // ch0 plays the beep, ch1 the saw — distinct stems by construction
+    // the beep in channel 0, the saw in channel 1
     m.patterns[0].cells[0 * itf.MAX_CHANNELS + 0] = .{ .note = 61, .ins = 1 };
     m.patterns[0].cells[0 * itf.MAX_CHANNELS + 1] = .{ .note = 57, .ins = 2 };
     m.patterns[0].cells[16 * itf.MAX_CHANNELS + 0] = .{ .note = 63, .ins = 1 };
     return m;
 }
 
-/// The test's document: a Song owning `testModule`.
+/// A song with that module.
 fn testSong(gpa: std.mem.Allocator) !*song_mod.Song {
     const m = try testModule(gpa);
     errdefer m.deinit();
@@ -320,8 +318,7 @@ fn testSong(gpa: std.mem.Allocator) !*song_mod.Song {
     return doc;
 }
 
-/// A MemSink in miniature (the app has the real one, wavfile.zig): the
-/// library's tests own their own conduit now the Job does no I/O.
+/// Keeps what the Job hands over.
 const Collect = struct {
     data: std.ArrayList(f32) = .{},
     gpa: std.mem.Allocator,
@@ -355,8 +352,8 @@ test "render job: deterministic, and the cap cuts at the exact frame" {
     const b = try runMem(gpa, spec);
     defer gpa.free(b.data);
     try t.expectEqual(@as(u64, 5000), a.stats.frames);
-    try t.expectEqual(@as(usize, 10000), a.data.len); // frames * 2, not span-rounded
-    try t.expectEqualSlices(f32, a.data, b.data); // fixed-seed xorshift + zeroed DSP
+    try t.expectEqual(@as(usize, 10000), a.data.len); // 5000 frames, not the next whole piece
+    try t.expectEqualSlices(f32, a.data, b.data);
     try t.expect(a.stats.peak > 0.05);
 }
 
@@ -366,8 +363,8 @@ test "render job: the VisitedMap ends a song that ends" {
     defer doc.destroy();
     const r = try runMem(gpa, .{ .sample_rate = 48000, .max_frames = 600 * 48000, .song = doc });
     defer gpa.free(r.data);
-    // one pass of pattern 0 at 6/125 (0.12 s/row); the map ends it, not
-    // the cap — allow span rounding for the span the end fires inside
+    // One pass of the pattern, 0.12 s a row. The song ends there and not at the cap; the last piece
+    // is kept whole.
     const expected: u64 = @as(u64, doc.module.?.patterns[0].rows) * 5760; // rows * 0.12 s * 48 k
     try t.expect(r.stats.frames >= expected -| CHUNK);
     try t.expect(r.stats.frames <= expected + 2 * CHUNK);
@@ -389,9 +386,9 @@ test "render job: fade is the same render times the ramp, tail ~zero" {
     defer gpa.free(wet.data);
     try t.expectEqual(dry.data.len, wet.data.len);
     const fade_start: usize = (48000 - 24000) * 2;
-    // before the ring: byte-identical
+    // before the fade: the same samples
     try t.expectEqualSlices(f32, dry.data[0..fade_start], wet.data[0..fade_start]);
-    // inside: exactly dry * cos^2 (same floats, same multiply)
+    // in the fade: the same, multiplied
     var i: usize = fade_start;
     var frame: usize = 0;
     while (i < wet.data.len) : ({
@@ -404,7 +401,7 @@ test "render job: fade is the same render times the ramp, tail ~zero" {
         try t.expectEqual(dry.data[i] * g, wet.data[i]);
         try t.expectEqual(dry.data[i + 1] * g, wet.data[i + 1]);
     }
-    // and the last frame is inaudible
+    // and the last frame is silent
     try t.expect(@abs(wet.data[wet.data.len - 2]) < 1e-3);
     try t.expect(@abs(wet.data[wet.data.len - 1]) < 1e-3);
 }
@@ -432,7 +429,7 @@ test "render job: stems sum to the mix (virgin room, the linear law)" {
         if (d > worst) worst = d;
     }
     try t.expect(worst < 1e-5);
-    // and each stem really is PART of the mix, not the whole of it
+    // and each one is only a part of it
     var pa: f32 = 0;
     var pb: f32 = 0;
     for (a.data) |v| pa = @max(pa, @abs(v));
@@ -440,11 +437,11 @@ test "render job: stems sum to the mix (virgin room, the linear law)" {
     try t.expect(pa > 0.01 and pb > 0.01);
 }
 
-test "M39 scoped job: CUT is sample-exact row math, deterministic" {
+test "scoped job: CUT is sample-exact row math, deterministic" {
     const gpa = t.allocator;
     const doc = try testSong(gpa);
     defer doc.destroy();
-    // 16 rows at speed 6 / tempo 125 / 48k: 16 * 6 * 960 frames, exact
+    // 16 rows at speed 6, tempo 125 and 48 kHz
     var spec = Spec{ .sample_rate = 48000, .max_frames = 500_000, .song = doc };
     spec.scope = .{ .pattern = 0, .row0 = 0, .row1 = 15 };
     const a = try runMem(gpa, spec);
@@ -456,7 +453,7 @@ test "M39 scoped job: CUT is sample-exact row math, deterministic" {
     try t.expect(std.mem.eql(f32, a.data, b.data));
 }
 
-test "M39 scoped job: the channel masks are the stem law (linear sum)" {
+test "scoped job: the channel masks are the stem law (linear sum)" {
     const gpa = t.allocator;
     const doc = try testSong(gpa);
     defer doc.destroy();
@@ -486,7 +483,7 @@ test "M39 scoped job: the channel masks are the stem law (linear sum)" {
     try t.expect(pa > 0.01 and pb > 0.01);
 }
 
-test "M39 scoped job: RING adds exactly tail_frames after the sweep" {
+test "scoped job: RING adds exactly tail_frames after the sweep" {
     const gpa = t.allocator;
     const doc = try testSong(gpa);
     defer doc.destroy();
@@ -497,12 +494,11 @@ test "M39 scoped job: RING adds exactly tail_frames after the sweep" {
     try t.expectEqual(@as(u64, 16 * 6 * 960 + 1234), a.stats.frames);
 }
 
-test "M39 scoped job: a Cxx departure ends the strip at the jump tick" {
+test "scoped job: a Cxx departure ends the strip at the jump tick" {
     const gpa = t.allocator;
     const doc = try testSong(gpa);
     defer doc.destroy();
-    // C00 on row 8: row 8 still plays whole, then the wrap to row 0 is
-    // a departure — 9 rows, not 16
+    // C00 on row 8: that row still plays, and the jump after it ends the block, so 9 rows and not 16
     doc.module.?.patterns[0].cells[8 * itf.MAX_CHANNELS + 0] = .{ .fx = 3, .fxparam = 0 };
     var spec = Spec{ .sample_rate = 48000, .max_frames = 500_000, .song = doc };
     spec.scope = .{ .pattern = 0, .row0 = 0, .row1 = 15 };
@@ -511,42 +507,39 @@ test "M39 scoped job: a Cxx departure ends the strip at the jump tick" {
     try t.expectEqual(@as(u64, 9 * 6 * 960), a.stats.frames);
 }
 
-test "M39 bounceMasks: each family's silence lives in its own space" {
+test "bounceMasks: each family's silence lives in its own space" {
     var r = sidrig.Rig.init();
     r.chips[0].model = .mos8580;
-    // an SD selection: chip 0's home channels 52..54
+    // the columns of chip 1, CH53 to CH55
     var sc = bounceMasks(r, 52, 54);
-    try t.expectEqual(@as(u16, 0xFF8), sc.gate); // voices 0..2 kept
+    try t.expectEqual(@as(u16, 0xFF8), sc.gate); // its three voices are heard
     try t.expectEqual(@as(u8, 0xF), sc.dust);
     try t.expectEqual(@as(u8, 0xFF), sc.dusk);
-    // SID-bound channels keep glance 0 (their silence is the gate's)
+    // a SID column is never in the mask of the samples
     try t.expect(sc.glance & r.sdMask() == 0);
-    // every plain PCM channel is glanced off
+    // and all samples are muted
     try t.expect(sc.glance & 1 == 1);
-    // a DUST slot-1 selection (channel 49): slot bit 1 kept, chip gated
+    // DUST's second column, CH50: that one is heard, and no chip
     sc = bounceMasks(r, 49, 49);
     try t.expectEqual(@as(u8, 0xD), sc.dust);
     try t.expectEqual(@as(u16, 0xFFF), sc.gate);
-    // no rig (co-play): every chip is gated
+    // no rig, beside a SID-Wizard module: no chip is heard
     sc = bounceMasks(null, 0, 3);
     try t.expectEqual(@as(u16, 0xFFF), sc.gate);
     try t.expect(sc.glance & 0xF == 0);
 }
 
-test "M39 scoped job: a masked SD voice is BORN gated (the s104 leak)" {
-    // m64's ear, mid hand-pass: a one-voice mark still carried the
-    // OTHER voices. The masks were stored before the first render
-    // span, but the first TICK's gate-ons landed before the first
-    // span-head latch — every masked voice sang a whole chunk plus
-    // its release. wireUp primes the latch now; this is the pin.
-    // The chip plays SW's own default patch (the std patch) so the
-    // test needs no fixture file and no pool road.
+test "scoped job: a masked SD voice is BORN gated" {
+    // The first notes come before the Engine first looks at what is muted. If it did not look once
+    // more before that, every muted voice would sing for one piece and its release.
+    //
+    // The chip plays SID-Wizard's default instrument, so this needs no file.
     const gpa = t.allocator;
     const doc = try song_mod.Song.create(gpa);
     defer doc.destroy();
     const m = try itf.Module.createSeeded(gpa, "bounce-sd");
     doc.module = m;
-    // chip 0's home columns: voice 1 low, voice 2 high, voice 3 EMPTY
+    // on chip 1: a low note, a high note, and nothing in the third voice
     m.patterns[0].cells[0 * itf.MAX_CHANNELS + 52] = .{ .note = 49, .ins = 1 };
     m.patterns[0].cells[0 * itf.MAX_CHANNELS + 53] = .{ .note = 85, .ins = 1 };
     doc.rig.chips[0].model = .mos8580;
@@ -569,16 +562,15 @@ test "M39 scoped job: a masked SD voice is BORN gated (the s104 leak)" {
         for (r.data) |x| acc += @as(f64, x) * x;
         rms[v] = @sqrt(acc / @as(f64, @floatFromInt(@max(r.data.len, 1))));
     }
-    // the two sounding voices sound alone...
+    // the two that play are heard alone
     try t.expect(rms[0] > 0.005);
     try t.expect(rms[1] > 0.005);
-    // ... and the EMPTY voice's solo is SILENCE. Before the prime it
-    // held both neighbours for a chunk + tails (rms near the mix's).
+    // the empty one is silent: it must not hold the other two for a moment
     try t.expect(rms[2] < 0.0005);
     try t.expect(rms[2] * 50.0 < rms[0]);
 }
 
-test "XXI.d: duration() is what --render ends on — the job's mixed frames, its file span-rounded" {
+test "duration() is what --render ends on — the job's mixed frames, its file span-rounded" {
     const gpa = t.allocator;
     const doc = try testSong(gpa);
     defer doc.destroy();
@@ -594,14 +586,12 @@ test "XXI.d: duration() is what --render ends on — the job's mixed frames, its
     defer host.destroy();
     const dur = try host.duration(600 * 48000);
     try t.expectEqual(mixed, dur);
-    // the file is the render span-rounded — and a song whose end lands
-    // EXACTLY on a chunk edge (this one: 90 x 4096) is only seen ended
-    // by the next chunk's first tick, so that chunk (silence) is pushed
-    // too: `dur + CHUNK`, never less than `dur`
+    // The last piece of the file is kept whole. This song ends exactly where a piece does (90 x
+    // 4096), and that is only seen in the next one: so there is one more, silent.
     try t.expect(st.frames >= dur and st.frames <= dur + CHUNK);
 }
 
-// ---------------------------------------------- XXXV.5b THE EXPORT'S TAIL
+// ---------------------------------------------- the tail
 
 const TAIL = 96000; // 2 s
 
@@ -612,9 +602,9 @@ fn rmsOf(data: []const f32, a: u64, b: u64) f64 {
     return @sqrt(acc / @as(f64, @floatFromInt((b - a) * 2)));
 }
 
-/// TAIL OFF against 2 s over one song that ends in frame `end`: the same
-/// samples up to there, then exactly the tail, silent on its last frame.
-/// Returns the tail's level from 0.1 to 0.6 s and from 1.0 to 1.6 s.
+/// Renders a song that ends in frame `end` without a tail and with one of 2 s: the samples have to
+/// be the same up to there, and then comes exactly the tail, with nothing in its last frame.
+/// Returns how loud the tail is from 0.1 to 0.6 s and from 1.0 to 1.6 s.
 fn expectTail(gpa: std.mem.Allocator, doc: *const song_mod.Song, end: u64) ![2]f64 {
     const spec = Spec{ .sample_rate = 48000, .max_frames = 600 * 48000, .song = doc };
     const off = try runMem(gpa, spec);
@@ -626,7 +616,7 @@ fn expectTail(gpa: std.mem.Allocator, doc: *const song_mod.Song, end: u64) ![2]f
     try t.expectEqual(end + TAIL, on.stats.frames);
     try t.expectEqual((end + TAIL) * 2, on.data.len);
     try t.expectEqualSlices(f32, off.data[0..@intCast(end * 2)], on.data[0..@intCast(end * 2)]);
-    // CUT, for a loop: the same samples, and not one frame after the song
+    // an exact end, for a loop: the same samples, and not a frame more
     var exact = spec;
     exact.exact_end = true;
     const cut = try runMem(gpa, exact);
@@ -635,7 +625,7 @@ fn expectTail(gpa: std.mem.Allocator, doc: *const song_mod.Song, end: u64) ![2]f
     try t.expectEqualSlices(f32, off.data[0..@intCast(end * 2)], cut.data);
     try t.expectEqual(@as(f32, 0), on.data[on.data.len - 1]);
     try t.expectEqual(@as(f32, 0), on.data[on.data.len - 2]);
-    // FADE on top is the file's end, as ever: the same length, quieter there
+    // a fade as well: it is as long, and quieter at the end
     with.fade_frames = 48000;
     const faded = try runMem(gpa, with);
     defer gpa.free(faded.data);
@@ -648,7 +638,7 @@ fn expectTail(gpa: std.mem.Allocator, doc: *const song_mod.Song, end: u64) ![2]f
     };
 }
 
-test "XXXV.5b TAIL: a held loop that never fades ends in nothing, a plain one fades by itself" {
+test "TAIL: a held loop that never fades ends in nothing, a plain one fades by itself" {
     const gpa = t.allocator;
     const doc = try testSong(gpa);
     defer doc.destroy();
@@ -660,10 +650,10 @@ test "XXXV.5b TAIL: a held loop that never fades ends in nothing, a plain one fa
         smp.loop_end = 2000;
     }
     m.patterns[0].cells[0 * itf.MAX_CHANNELS + 1] = .{};
-    // no instrument: gone within half a second
+    // a sample without an instrument is gone after half a second
     const plain = try expectTail(gpa, doc, 16 * 5760);
     try t.expect(plain[0] > 0.001 and plain[1] < plain[0] / 100);
-    // an I## of fadeout 0 holds its level to the last quarter second
+    // an instrument that never fades keeps its level up to the last quarter second
     m.flags.instruments = true;
     const ins = try m.appendInstrument("held", 1);
     m.instruments[ins - 1].fadeout = 0;
@@ -678,7 +668,7 @@ test "XXXV.5b TAIL: a held loop that never fades ends in nothing, a plain one fa
     try t.expect(held[0] > 0.01 and held[1] > held[0] * 0.9);
 }
 
-test "XXXV.5b TAIL: a SID note, DUST, DUSK and a reverb ring over the end" {
+test "TAIL: a SID note, DUST, DUSK and a reverb ring over the end" {
     const gpa = t.allocator;
     const Kind = enum { sid, dust, dusk, reverb };
     for ([_]Kind{ .sid, .dust, .dusk, .reverb }) |kind| {
@@ -716,15 +706,15 @@ test "XXXV.5b TAIL: a SID note, DUST, DUSK and a reverb ring over the end" {
     }
 }
 
-test "XXXV.5b TAIL: a jump into itself, one row, every stem, and the cap" {
+test "TAIL: a jump into itself, one row, every stem, and the cap" {
     const gpa = t.allocator;
     const doc = try testSong(gpa);
     defer doc.destroy();
     const m = doc.module.?;
-    // B00 on row 8: the song comes back to where it was, and that ends it
+    // B00 in row 8: the song comes back to a row it has played, and has ended
     m.patterns[0].cells[8 * itf.MAX_CHANNELS + 2] = .{ .fx = 2, .fxparam = 0 };
     _ = try expectTail(gpa, doc, 9 * 5760);
-    // MIX and every stem have one length
+    // every stem is as long as the mix
     var spec = Spec{ .sample_rate = 48000, .max_frames = 600 * 48000, .song = doc, .tail_frames = TAIL };
     for ([_]?Solo{ .{ .chan = 0 }, .{ .chan = 1 }, .{ .chan = 7 } }) |so| {
         spec.solo = so;
@@ -733,7 +723,7 @@ test "XXXV.5b TAIL: a jump into itself, one row, every stem, and the cap" {
         try t.expectEqual(@as(u64, 9 * 5760 + TAIL), r.stats.frames);
     }
     spec.solo = null;
-    // the cap in front of the song's end ends the file, and there is no tail
+    // a cap before the song's end ends the file, and there is no tail
     spec.max_frames = 9 * 5760 - 100;
     const cut = try runMem(gpa, spec);
     defer gpa.free(cut.data);
@@ -743,7 +733,7 @@ test "XXXV.5b TAIL: a jump into itself, one row, every stem, and the cap" {
     defer gpa.free(today.data);
     try t.expectEqual(spec.max_frames, cut.stats.frames);
     try t.expectEqualSlices(f32, today.data, cut.data);
-    // ... and a cap inside the tail does not cut it
+    // a cap in the middle of the tail does not cut it
     spec.max_frames = 9 * 5760 + 100;
     const over = try runMem(gpa, spec);
     defer gpa.free(over.data);
@@ -754,7 +744,7 @@ test "XXXV.5b TAIL: a jump into itself, one row, every stem, and the cap" {
     _ = try expectTail(gpa, doc, 5760);
 }
 
-test "XXXV.5b TAIL: a co-play's tune lets go with the song, and plays no row after it" {
+test "TAIL: a co-play's tune lets go with the song, and plays no row after it" {
     const gpa = t.allocator;
     const doc = try testSong(gpa);
     defer doc.destroy();
@@ -763,7 +753,7 @@ test "XXXV.5b TAIL: a co-play's tune lets go with the song, and plays no row aft
     for (m.patterns[0].cells) |*c| c.* = .{};
     const sm = try swmod.createTemplate(gpa, 1);
     doc.sw_module = sm;
-    // a note on every second row of a phrase that loops for ever
+    // a note in every second row, for ever
     try t.expect(sm.setSeq(0, &[_]u8{ 1, 0xFF, 0x00 }));
     const rows = [_]swmod.Row{ .{ .note = 0x30, .ins = 1 }, .{} };
     try t.expect(sm.setPatternRows(0, &rows));

@@ -821,8 +821,7 @@ comptime {
 }
 
 // --------------------------------------------------------------- tests
-// THE ABI TESTS ITSELF: `zig build test` runs this root through the
-// REAL exports (the Debug allocator above is the leak gate).
+// Through the exported functions, and nothing may be left in the allocator afterwards.
 
 const t = std.testing;
 
@@ -830,7 +829,7 @@ fn noLeaks() !void {
     if (builtin.mode == .Debug) try t.expect(!debug_gpa.detectLeaks());
 }
 
-/// A song of the tree's own: one that is not there FAILS its test.
+/// A song of tests/corpus/. One that is not there fails the test.
 fn readCorpus(gpa: std.mem.Allocator, path: []const u8) ![]u8 {
     return std.fs.cwd().readFileAlloc(gpa, path, 16 << 20) catch |err| {
         std.debug.print("{s}: {}\n", .{ path, err });
@@ -854,20 +853,19 @@ test "open refuses NULL, an unknown name and garbage — with a code and words" 
     try t.expect(duet_song_open(junk.ptr, junk.len, "song.it", null, null, &err) == null);
     try t.expectEqual(@intFromEnum(Err.bad_file), err.code);
     try t.expect(std.mem.sliceTo(&err.message, 0).len > 0);
-    // a project whose song file nobody provides: MISSING, naming it
+    // a project whose song nobody has: the reason names it
     const zon = ".{ .version = 12, .it = \"gone.it\" }";
     try t.expect(duet_song_open(zon.ptr, zon.len, "p.zon", null, null, &err) == null);
     try t.expectEqual(@intFromEnum(Err.missing_file), err.code);
     try t.expect(std.mem.indexOf(u8, std.mem.sliceTo(&err.message, 0), "gone.it") != null);
-    // the metadata getters are null-safe
+    // NULL is no song, and no crash
     try t.expectEqual(@as(c_int, 0), duet_song_num_channels(null));
     try t.expectEqualStrings("", std.mem.span(duet_song_title(null)));
     duet_song_free(null);
     try noLeaks();
 }
 
-/// A MemSink in miniature (the app has the real one): the C ABI's own
-/// tests capture the library's render through the Job's Sink callback.
+/// Keeps what a render hands over.
 const Collect = struct {
     data: std.ArrayList(f32) = .{},
     gpa: std.mem.Allocator,
@@ -880,15 +878,13 @@ const Collect = struct {
     }
 };
 
-/// The C road against the bounce's: the same bytes in, `--render`'s
-/// 4096-frame chunks, the s16 law — what tools/capi-ab.sh proves from
-/// the shell with the real binaries, pinned here in-process.
+/// Renders a file with the library and with a `Bounce`, 4096 frames a call, and compares the 16-bit
+/// samples. True = the song ended before the 20 s were over.
 fn expectRenderParity(path: []const u8, name: [*:0]const u8, kind: song_mod.Kind) !bool {
     const gpa = t.allocator;
     const bytes = try readCorpus(gpa, path);
     defer gpa.free(bytes);
-    // the library's own render: a bounce Job to a collect sink (XXI.e —
-    // the Job does no I/O; the samples come back through the callback)
+    // as an export does it
     const doc = try duet.Song.open(gpa, bytes, kind, null, null);
     defer doc.destroy();
     var col = Collect{ .gpa = gpa };
@@ -902,7 +898,7 @@ fn expectRenderParity(path: []const u8, name: [*:0]const u8, kind: song_mod.Kind
     defer job.destroy();
     const st = try job.runToEnd();
     try t.expect(st.frames > 0);
-    // the C road
+    // as a C program does it
     var err: OpenError = undefined;
     const s = duet_song_open(bytes.ptr, bytes.len, name, null, null, &err).?;
     defer duet_song_free(s);
@@ -928,14 +924,14 @@ fn expectRenderParity(path: []const u8, name: [*:0]const u8, kind: song_mod.Kind
     for (col.data.items, out.items) |a, b| try t.expectEqual(wav.pcm16(a), b);
     var pos: Position = undefined;
     duet_engine_position(e, &pos);
-    // ended exactly when the render road said 0 before the cap
+    // it says that it has ended when the render has said 0, and only then
     try t.expectEqual(total < cap, pos.ended == 1);
     try t.expect(pos.frames >= total);
     return total < cap;
 }
 
 test "an .it through the C ABI renders what the bounce renders (the cap cuts it)" {
-    // instrument mode, 83 s, and four tempos whose tick is no whole sample
+    // 83 s, and four tempos at which a tick is no whole number of samples
     try t.expect(!try expectRenderParity("tests/corpus/inst/tick-residue.it", "tick-residue.it", .it));
     try noLeaks();
 }
@@ -978,8 +974,7 @@ test "a song that ENDED comes back: play, resume, rewind + resume, play_from ren
         var pos: Position = undefined;
         duet_engine_position(e, &pos);
         try t.expectEqual(@as(u8, 1), pos.ended);
-        // every transport verb after the end brings it back — the same
-        // length again, not a dead engine returning 0 forever
+        // whatever plays it again after the end gives the same length again
         duet_engine_resume(e);
         try t.expectEqual(first, runToEnd(e, &buf));
         duet_engine_play(e);
@@ -989,8 +984,7 @@ test "a song that ENDED comes back: play, resume, rewind + resume, play_from ren
         try t.expectEqual(first, runToEnd(e, &buf));
         try t.expectEqual(@as(c_int, 0), duet_engine_play_from(e, 0, 0));
         try t.expectEqual(first, runToEnd(e, &buf));
-        // a seek after the end parks the transport: the render is
-        // silence that still counts, and the position says parked
+        // seek after the end: silence that counts as frames, and it stands at that place
         try t.expectEqual(@as(c_int, 0), duet_engine_seek(e, 0, 0));
         try t.expectEqual(@as(usize, 4096), duet_engine_render_f32(e, &buf, 4096));
         duet_engine_position(e, &pos);
@@ -1061,8 +1055,7 @@ test "the song's metadata reads off the handle" {
     try noLeaks();
 }
 
-/// The hybrid folder's own resolver — `hybrid-demo.zon` names its song
-/// file by bare name and it lives beside it, not at the corpus root.
+/// hybrid-demo.zon names its song without a folder, and it lies beside it.
 const HybridResolver = struct {
     var buf: ?[]u8 = null;
 
@@ -1082,7 +1075,7 @@ const HybridResolver = struct {
     }
 };
 
-test "XXIII.d the pattern data: known cells out of an .it, and the two faces over one byte" {
+test "the pattern data: known cells out of an .it, and the two faces over one byte" {
     {
         const gpa = t.allocator;
         const bytes = try readCorpus(gpa, "tests/corpus/coplay/co3-demo.it");
@@ -1090,13 +1083,14 @@ test "XXIII.d the pattern data: known cells out of an .it, and the two faces ove
         var err: OpenError = undefined;
         const s = duet_song_open(bytes.ptr, bytes.len, "co3-demo.it", null, null, &err).?;
         defer duet_song_free(s);
-        // the order list: list 0 is the .it's, and it starts on pattern 0
+        // list 0 is the .it's, and begins with pattern 0
         try t.expectEqual(@as(c_int, 0), duet_song_order_pattern(s, 0, 0));
         try t.expectEqual(@as(c_int, -1), duet_song_order_pattern(s, 0, 9999));
         try t.expectEqual(@as(c_int, -1), duet_song_order_pattern(s, 1, 0)); // no SW module
         try t.expectEqual(@as(c_int, 64), duet_song_pattern_rows(s, 0));
         try t.expectEqual(@as(c_int, -1), duet_song_pattern_rows(s, 9999));
-        // `--dump-pat 0`: "C-6 03 v28 ..." on row 00 channel 2, "H64" on row 0A channel 5
+        // what `--dump-pat 0` shows: "C-6 03 v28 ..." in row 00, channel 2, and "H64" in row 0A,
+        // channel 5
         var cell: CellOut = .{};
         try t.expectEqual(@as(c_int, 0), duet_song_cell(s, 0, 0, 2, &cell));
         try t.expectEqual(@intFromEnum(duet.grid.Dialect.it), cell.dialect);
@@ -1104,14 +1098,14 @@ test "XXIII.d the pattern data: known cells out of an .it, and the two faces ove
         try t.expectEqual(@as(u8, 3), cell.ins);
         try t.expectEqual(@as(u8, 28), cell.vol);
         var buf: [duet.grid.FORMAT_MAX]u8 = undefined;
-        // 14 CHARACTERS, 17 bytes — the three dots are two bytes each
+        // 14 characters in 17 bytes: each of the three dots has two
         const wrote = duet_song_format_cell(s, 0, 0, 2, &buf, buf.len);
         try t.expectEqual(@as(c_int, 17), wrote);
         try t.expectEqualStrings("C-6 03  28 ···", buf[0..@intCast(wrote)]);
-        try t.expectEqual(@as(u8, 0), buf[@intCast(wrote)]); // ... and it is NUL-terminated
+        try t.expectEqual(@as(u8, 0), buf[@intCast(wrote)]); // and the NUL
         const n = duet_song_format_cell(s, 0, 0x0A, 5, &buf, buf.len);
         try t.expectEqualStrings("··· ·· ··· H64", buf[0..@intCast(n)]);
-        // an empty cell is dots all the way across, and off the pattern is -1
+        // an empty cell is all dots, and one outside the pattern is -1
         try t.expectEqual(@as(c_int, -1), duet_song_cell(s, 0, 64, 0, &cell));
         try t.expectEqual(@as(c_int, -1), duet_song_cell(s, 0, 0, 64, &cell));
         try t.expectEqual(@as(c_int, -1), duet_song_format_cell(s, 0, 0, 2, &buf, 4));
@@ -1119,12 +1113,8 @@ test "XXIII.d the pattern data: known cells out of an .it, and the two faces ove
         try t.expectEqual(@as(c_int, -1), duet_song_cell(s, 0, 0, 0, null));
     }
     {
-        // THE SAME BYTE, TWO FACES: hybrid-demo's channel 4 is a SID
-        // column (its rig says so), so its cells wear the SID-Wizard
-        // face — the note through `sw = it - 12` and SW's own octave
-        // base, which is one higher, so the PITCH reads the same and
-        // the vocabulary around it does not (no volume column, a
-        // two-byte effect).
+        // Channel 4 of hybrid-demo belongs to a SID chip, so its cells look as in SID-Wizard: the
+        // same pitch, no volume, and an effect of four characters.
         const gpa = t.allocator;
         const zon = try readCorpus(gpa, "tests/corpus/hybrid/hybrid-demo.zon");
         defer gpa.free(zon);
@@ -1138,14 +1128,13 @@ test "XXIII.d the pattern data: known cells out of an .it, and the two faces ove
         try t.expectEqual(@intFromEnum(duet.grid.Dialect.sd), cell.dialect);
         try t.expectEqual(@as(u8, 63), cell.note); // D-5, as the .it stores it
         const n = duet_song_format_cell(s, 0, 4, 4, &buf, buf.len);
-        try t.expectEqualStrings("D-5 02 ····", buf[0..@intCast(n)]); // ... and the SD face
-        // channel 0 is a plain IT column of the same pattern
+        try t.expectEqualStrings("D-5 02 ····", buf[0..@intCast(n)]);
+        // channel 0 of the same pattern has samples
         try t.expectEqual(@as(c_int, 0), duet_song_cell(s, 0, 0, 0, &cell));
         try t.expectEqual(@intFromEnum(duet.grid.Dialect.it), cell.dialect);
     }
     {
-        // A SID-WIZARD MODULE: its TRACKS are the order lists, and its
-        // patterns live above DUET_SW_PATTERN.
+        // A SID-Wizard module: a list for each track, and pattern numbers from DUET_SW_PATTERN on.
         const gpa = t.allocator;
         const bytes = try readCorpus(gpa, "tests/corpus/swm/congabeat.swm");
         defer gpa.free(bytes);
@@ -1153,8 +1142,7 @@ test "XXIII.d the pattern data: known cells out of an .it, and the two faces ove
         const s = duet_song_open(bytes.ptr, bytes.len, "congabeat.swm", null, null, &err).?;
         defer duet_song_free(s);
         try t.expectEqual(@as(c_int, -1), duet_song_order_pattern(s, 0, 0)); // no .it side
-        // track 0's sequence opens with a TEMPO entry (B6) — a skip —
-        // and then pattern $01
+        // track 0 begins with a tempo, where nothing plays, and then comes its pattern 1
         try t.expectEqual(@as(c_int, 254), duet_song_order_pattern(s, 1, 0));
         try t.expectEqual(@as(c_int, SW_PATTERN_BASE + 1), duet_song_order_pattern(s, 1, 1));
         try t.expectEqual(@as(c_int, -1), duet_song_order_pattern(s, 99, 0)); // no such track
@@ -1163,7 +1151,7 @@ test "XXIII.d the pattern data: known cells out of an .it, and the two faces ove
         try t.expectEqual(@as(c_int, 0), duet_song_cell(s, SW_PATTERN_BASE + 1, 0, 0, &cell));
         try t.expectEqual(@intFromEnum(duet.grid.Dialect.sw), cell.dialect);
         try t.expectEqual(@as(u8, 1), cell.ins);
-        // an SW pattern is ONE track's phrase: channel 0 is all it has
+        // such a pattern has one channel
         try t.expectEqual(@as(c_int, -1), duet_song_cell(s, SW_PATTERN_BASE + 1, 0, 1, &cell));
         var buf: [duet.grid.FORMAT_MAX]u8 = undefined;
         const n = duet_song_format_cell(s, SW_PATTERN_BASE + 1, 0, 0, &buf, buf.len);
@@ -1172,8 +1160,7 @@ test "XXIII.d the pattern data: known cells out of an .it, and the two faces ove
     try noLeaks();
 }
 
-/// A resolver a C host would write: the project's song files out of
-/// tests/corpus/, by the spelling the container carries.
+/// The files a project names, from tests/corpus/.
 const TableResolver = struct {
     var buf: ?[]u8 = null;
 
@@ -1206,13 +1193,13 @@ test "a .zon through the resolver callback: the transport moves and the ring spe
         const zon = try readCorpus(gpa, "tests/corpus/sends.zon");
         defer gpa.free(zon);
         var err: OpenError = undefined;
-        // the host that cannot provide the sibling is told which one
+        // without the song's file: the reason names it
         try t.expect(duet_song_open(zon.ptr, zon.len, "sends.zon", TableResolver.none, null, &err) == null);
         try t.expectEqual(@intFromEnum(Err.missing_file), err.code);
         try t.expect(std.mem.indexOf(u8, std.mem.sliceTo(&err.message, 0), "sends.it") != null);
-        // ... and the one that can gets a project
+        // with it
         const s = duet_song_open(zon.ptr, zon.len, "sends.zon", TableResolver.fetch, null, &err).?;
-        TableResolver.release(); // the bytes were the host's until open returned
+        TableResolver.release(); // ours again
         defer duet_song_free(s);
         try t.expectEqual(@as(c_int, 2), duet_song_kind(s));
         const opts = Opts{ .loop = -1, .jam = 0 };
@@ -1231,7 +1218,7 @@ test "a .zon through the resolver callback: the transport moves and the ring spe
         try t.expectEqual(@as(u64, 200 * 1024), pos.frames);
         try t.expect(pos.row > 0 or pos.order > 0);
         try t.expect(pos.speed > 0 and pos.tempo > 0);
-        // the ring: rows in output-clock order, the first at frame 0
+        // events, in the order of their frames, and the first row at frame 0
         try t.expect(duet_engine_events_pending(e) > 0);
         var ev: events.Event = undefined;
         var rows: u32 = 0;
@@ -1248,12 +1235,12 @@ test "a .zon through the resolver callback: the transport moves and the ring spe
         }
         try t.expect(rows > 8);
         try t.expectEqual(@as(u32, 0), duet_engine_events_dropped(e));
-        // the glances take a target and refuse a bad one
+        // mute and solo, and what does not exist
         try t.expectEqual(@as(c_int, 0), duet_engine_set_mute(e, 0, 1, 1));
         try t.expectEqual(@as(c_int, -1), duet_engine_set_mute(e, 2, 9, 1));
         try t.expectEqual(@as(c_int, -1), duet_engine_set_solo(e, 99, 0, 1));
         try t.expectEqual(@as(c_int, 0), duet_engine_set_solo(e, 1, 0, 0));
-        // pause: the clock moves, the row does not
+        // pause: the frames go on, the row does not
         duet_engine_pause(e);
         duet_engine_position(e, &pos);
         const row_before = pos.row;
@@ -1266,7 +1253,7 @@ test "a .zon through the resolver callback: the transport moves and the ring spe
         try t.expectEqual(ord_before, pos.order);
         try t.expectEqual(@as(u64, 250 * 1024), pos.frames);
         duet_engine_unpause(e);
-        // the seek family validates its words
+        // places that are there, and one that is not
         try t.expectEqual(@as(c_int, -1), duet_engine_play_from(e, 999, 0));
         try t.expectEqual(@as(c_int, 0), duet_engine_seek(e, 0, 4));
         try t.expectEqual(@as(c_int, 0), duet_engine_play_pattern(e, 0, 0));
@@ -1275,9 +1262,9 @@ test "a .zon through the resolver callback: the transport moves and the ring spe
         duet_engine_rewind(e);
         duet_engine_events_clear(e);
         try t.expectEqual(@as(u32, 0), duet_engine_events_pending(e));
-        // the length: a dry run, capped
+        // the length, up to a cap
         const frames = duet_engine_duration_frames(e, 3 * 48000);
-        try t.expectEqual(@as(u64, 3 * 48000), frames); // sends.zon loops longer than the cap
+        try t.expectEqual(@as(u64, 3 * 48000), frames); // sends.zon is longer than that
         try t.expect(@abs(duet_engine_duration_seconds(e, 3.0) - 3.0) < 1e-9);
     }
     try noLeaks();
@@ -1295,17 +1282,17 @@ test "the keyboard: a note through every family answers, or says the family is a
         const e = duet_engine_new(s, 48000, &opts).?;
         defer duet_engine_free(e);
         duet_engine_set_jam_armed(e, 1);
-        try t.expectEqual(@as(c_int, 1), duet_engine_note_on(e, 0, 0, 60, 1)); // pcm: I01 C-5
-        try t.expectEqual(@as(c_int, 1), duet_engine_note_on(e, 1, 0, 49, 0)); // sw: the lane
-        try t.expectEqual(@as(c_int, 0), duet_engine_note_on(e, 2, 0, 60, 0)); // no DUST rack here
-        try t.expectEqual(@as(c_int, 0), duet_engine_note_on(e, 3, 0, 60, 0)); // no DUSK rack
-        try t.expectEqual(@as(c_int, 0), duet_engine_note_on(e, 9, 0, 60, 0)); // no such family
+        try t.expectEqual(@as(c_int, 1), duet_engine_note_on(e, 0, 0, 60, 1)); // samples: B-4 with I01
+        try t.expectEqual(@as(c_int, 1), duet_engine_note_on(e, 1, 0, 49, 0)); // the SID
+        try t.expectEqual(@as(c_int, 0), duet_engine_note_on(e, 2, 0, 60, 0)); // no DUST in this song
+        try t.expectEqual(@as(c_int, 0), duet_engine_note_on(e, 3, 0, 60, 0)); // no DUSK
+        try t.expectEqual(@as(c_int, 0), duet_engine_note_on(e, 9, 0, 60, 0)); // nothing at all
         var fbuf: [1024 * 2]f32 = undefined;
         var i: usize = 0;
         while (i < 20) : (i += 1) _ = duet_engine_render_f32(e, &fbuf, 1024);
         var peak: f32 = 0;
         for (fbuf) |v| peak = @max(peak, @abs(v));
-        try t.expect(peak > 0.001); // the note sounds through a stopped transport
+        try t.expect(peak > 0.001); // it is heard, though the song stands still
         duet_engine_note_off(e, 0, 0, 60);
         duet_engine_note_off(e, 1, 0, 49);
         duet_engine_all_notes_off(e);
