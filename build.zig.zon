@@ -1,6 +1,6 @@
 .{
     .name = .duet,
-    .version = "0.16.2",
+    .version = "1.0.0-beta.1",
     .fingerprint = 0x88d83f3424bda375,
     .minimum_zig_version = "0.15.2",
     .dependencies = .{

@@ -3,10 +3,14 @@
 What changed for somebody who uses DUET, the newest version first. The versions
 before 1.0 were steps of the development.
 
-## Unreleased
+## 1.0.0-beta.1 (2027-01-01)
+
+The first public version. It is still beta: does all it should, thoroughly tested, needs user
+testing.
 
 - The source code is public.
 - The web player plays m64's songs, and its strip names every note right.
+- `page-engine/` builds the programs of the product page.
 
 ## 0.16.2 (2026-12-28)
 
