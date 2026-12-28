@@ -1,0 +1,23 @@
+DUET @VERSION@ for Linux
+
+DUET is a music tracker, and two trackers in one: it plays and edits Impulse
+Tracker songs (.it) and SID-Wizard tunes (.swm), alone or both together, with
+two synths and a mixer of its own.
+
+START     In this folder, for a terminal and for a window of its own:
+          ./duet songs/clockwork-lullaby.zon
+          ./duet-gui songs/clockwork-lullaby.zon
+KEYS      Ctrl+O opens a song, F5 plays it, F8 stops, ? shows all the keys,
+          Ctrl+C leaves.
+TERMINAL  duet likes kitty, Ghostty, WezTerm and foot. WezTerm wants a line in
+          its settings, the manual has it. Alacritty speaks the same keyboard
+          protocol, nobody has tried it with DUET.
+MANUAL    https://docs.duet.m64.io
+NEEDS     A 64-bit PC (x86), glibc @GLIBC@ or newer ("ldd --version" says yours),
+          ALSA or PulseAudio for the sound. duet has run on Ubuntu 24.04.
+          Nobody has tried the sound and the window by hand yet.
+SETTINGS  ~/.config/duet and ~/.local/share/duet
+REMOVE    Delete this folder and those two.
+LICENCE   Free software, GPL 2 or later; licences/ has the texts, songs/ its
+          own.
+          The source: https://github.com/M64GitHub/duet, tag v@VERSION@

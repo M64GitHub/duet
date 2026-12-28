@@ -6,6 +6,13 @@ before 1.0 were steps of the development.
 ## Unreleased
 
 - The source code is public.
+- Packages to download: `DUET.app` and `duet` for the Mac, `duet-gui.exe` for Windows,
+  `duet` and `duet-gui` for Linux, each with five songs.
+- DUET has an icon.
+- A dialog whose last folder is gone opens where DUET was started, or in your home
+  folder. Before, it said "cannot read this directory" each time.
+- Started from the Finder, DUET opens its dialogs in your home folder, and a song without
+  a file writes its `.wav` there.
 - The web player plays m64's songs, and its strip names every note right.
 
 ## 0.16.0 (2026-12-28)
