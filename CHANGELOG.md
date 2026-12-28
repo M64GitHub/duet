@@ -6,6 +6,7 @@ before 1.0 were steps of the development.
 ## Unreleased
 
 - The source code is public. The program itself has not changed since 0.15.0.
+- The web player plays m64's songs, and its strip names every note right.
 
 ## 0.15.0 (2026-12-28)
 

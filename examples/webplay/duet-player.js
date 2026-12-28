@@ -59,7 +59,7 @@ window.duet = S; // the page's state, for the browser console and tools/webplay-
 
 // ------------------------------------------------------------- words
 const hex2 = (n) => n.toString(16).toUpperCase().padStart(2, '0');
-function itNote(n) { return n < 120 ? NOTE_NAMES[n % 12] + Math.floor(n / 12) : '???'; }           // C-5 = 60
+function itNote(n) { return n >= 1 && n <= 120 ? NOTE_NAMES[(n - 1) % 12] + Math.floor((n - 1) / 12) : '???'; } // the event has the cell's own number: C-5 = 61
 function swNote(n) { return n >= 1 && n <= 120 ? NOTE_NAMES[(n - 1) % 12] + (Math.floor((n - 1) / 12) + 1) : '???'; } // C-1 = 1
 function noteOff(a) { return a === 255 ? '===' : a === 254 ? '^^^' : '~~~'; }
 function fxText(dialect, a, b) {
