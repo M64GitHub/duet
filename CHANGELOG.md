@@ -1,0 +1,80 @@
+# Changelog
+
+What changed for somebody who uses DUET, the newest version first. The versions
+before 1.0 were steps of the development.
+
+## Unreleased
+
+- The source code is public. The program itself has not changed since 0.15.0.
+
+## 0.15.0 (2026-12-28)
+
+- `ALT+UP` and `ALT+DOWN` jump: 8 rows in the pattern, 8 entries in every list and
+  every table.
+- They used to change the number of IT channels. That number has no key any more, it
+  is set on the PROJECT page.
+
+## 0.14.0 (2026-12-28)
+
+- In the order list of a SID-Wizard tune, `Ctrl+D` puts the whole row below once
+  more, as new: every phrase in it is a copy with its own number, ready to change.
+- `ALT+D` does the same for the one voice under the cursor.
+- One `Ctrl+Z` takes the row and its copies back.
+- The window version has run on Windows 11 for the first time.
+
+## 0.13.0 (2026-12-28)
+
+- A SID, a DUST or a DUSK that is switched off is silent. Before, the notes in its
+  hidden columns could play as samples, and their effects could make a song shorter.
+- You can change the number of IT channels while the song plays.
+- An `.it` with 64 channels opens with all of them. Before, it was cut at 52.
+
+## 0.12.0 (2026-12-27)
+
+- EXPORT AUDIO has a TAIL: how long the song may ring on after its last row, up to 5
+  seconds. `CUT` ends on the song's last frame, for a loop.
+- The export window says when a mute or a solo does not count in the file.
+- In another tracker, a project's `.it` no longer plays the notes of DUST and DUSK
+  with samples.
+
+## 0.11.0 (2026-12-27)
+
+- The effect list says what each effect does in the column you are in. What does
+  nothing there is grey, and its line says why.
+- `SHIFT+F3` opens the VISUALIZER, `SHIFT+F12` switches SID TIMING. An instrument's
+  MAP is typed in hex.
+- `duet --help` fits on one screen, `duet --help all` lists every option, and
+  `duet --version` prints the version.
+
+## 0.10.0 (2026-12-27)
+
+- The song plays on while you work on it: loading a sound, importing, pasting,
+  clearing, undo. Before, these stopped it.
+- A sound you replace while it rings ends without a click.
+- With an `.it` and an `.swm` side by side, a phrase opens in its own column and the
+  pattern beside it stays.
+
+## 0.9.0 (2026-12-27)
+
+The first version number since the alpha, with four months of work in it.
+
+- SID TIMING: on `TIGHT`, samples and SID hit together. `EXACT` keeps SID-Wizard's
+  own timing.
+- Two synths: DUST, a SID synth with tables, grains, modulation and FM, and DUSK, a
+  wavetable synth that plays the samples of your song.
+- One clipboard for all running DUETs, with a history: pattern blocks, instruments,
+  single tables. `Ctrl+P` lists what you can do with the thing under the cursor.
+- DUET asks before unsaved work goes away, and after a crash it offers a rescue copy.
+- An oscilloscope, colour schemes, a list of recent songs, and a marked block as a
+  WAV or as a new sample.
+- The engine as a library for C and Zig, `libduet`, and a player for the browser.
+- Impulse Tracker and SID-Wizard files play closer to the originals, measured with
+  OpenMPT's test files and with SID-Wizard's own player.
+
+## 0.1.0-alpha (2026-08-13)
+
+- The first version with a number: an Impulse Tracker engine and a SID-Wizard player
+  for one to four SIDs, on one grid and one clock, each saving its own files.
+- Undo for every edit.
+- A mixer with four send effects and a mastering chain.
+- The same program in a terminal and in a window.
