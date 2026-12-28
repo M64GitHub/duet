@@ -1,29 +1,29 @@
 .{
-    .name = .duetracker,
-    .version = "0.16.0", // src/version.zig is the truth: tools/version.py
-    // renamed from sid_movy: same random id (low half), new name checksum
-    .fingerprint = 0x28b611e824bda375,
+    .name = .duet,
+    .version = "0.16.0",
+    .fingerprint = 0x88d83f3424bda375,
     .minimum_zig_version = "0.15.2",
     .dependencies = .{
-        // movy, the terminal render engine (M64GitHub/movy, MIT), pinned by
-        // release tag — fetched like SDL3, no sibling checkout needed (it was
-        // `.path = "../movy"` until v0.3.1 shipped, s140). To co-develop
-        // movy live again, point this back at a path for the session.
+        // draws the terminal: https://github.com/M64GitHub/movy
         .movy = .{
             .url = "https://github.com/M64GitHub/movy/archive/refs/tags/v0.4.2.tar.gz",
             .hash = "movy-0.4.2-UtRV682IFgDA5tnSOo0TouT4ZYpauO9EukMsQ-zTKIGU",
         },
-        // SDL3, built from source (cross-compiles, including windows).
-        // v0.4.2+3.4.4 is the newest castholm release supporting zig
-        // 0.15.2; bump to v0.5.x when DUET moves to zig 0.16.
+        // SDL3 for the window, built from source. This is the newest version for Zig 0.15.
         .sdl = .{
             .url = "git+https://github.com/castholm/SDL.git?ref=v0.4.2+3.4.4#76ee7f13177b5dfad124e7066dec29c90f7db275",
             .hash = "sdl-0.4.2+3.4.4-SDL--nF2pQHiRAibwjhZ6jBJu0Omc3x4EoxPn6gxfnAi",
         },
     },
     .paths = .{
+        "LICENSE",
+        "README.md",
+        "THIRD-PARTY.md",
+        "assets",
         "build.zig",
         "build.zig.zon",
+        "examples",
+        "include",
         "src",
         "vendor",
     },
