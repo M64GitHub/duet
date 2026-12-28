@@ -1247,6 +1247,15 @@ fn extBadge(c: *TextCanvas, x: usize, y: usize, shown: []const u8, bg: theme.Rgb
 /// `positions` (len >= q.len) receives the matched byte indices.
 pub fn fuzzyScore(name: []const u8, q: []const u8, positions: ?*[QUERY_MAX]u8) ?i32 {
     if (q.len == 0 or q.len > QUERY_MAX) return 0;
+    // what stands there in one piece comes before letters picked out of a
+    // name: `dust` is dust-bass.zon, and not dusk-trance.zon
+    if (std.ascii.indexOfIgnoreCase(name, q)) |at| {
+        if (positions) |p| for (0..q.len) |i| {
+            p[i] = @intCast(@min(at + i, 254));
+        };
+        const at_word = at == 0 or std.mem.indexOfScalar(u8, "._- /", name[at - 1]) != null;
+        return 1000 + @as(i32, if (at_word) 100 else 0) - @as(i32, @intCast(@min(at, 99)));
+    }
     var score: i32 = 0;
     var ni: usize = 0;
     var last_hit: isize = -2;
@@ -1409,6 +1418,25 @@ test "the project's row says `+ .it` where it has room, and the line under the b
     d.draw(&c, &st);
     try std.testing.expect(try says(&c, tight ++ ".it"));
     try std.testing.expect(!try says(&c, "+ .it") and !try says(&c, "type .it") and try says(&c, "shift+up/dn"));
+}
+
+test "fuzzy: letters in one piece come before letters picked out of a name" {
+    var pos: [QUERY_MAX]u8 = undefined;
+    const Score = struct {
+        fn of(name: []const u8, q: []const u8) i32 {
+            return fuzzyScore(name, q, null).?;
+        }
+    };
+    try std.testing.expect(Score.of("dust-bass.zon", "dust") > Score.of("dusk-trance.zon", "dust"));
+    try std.testing.expect(Score.of("my-dust.zon", "dust") > Score.of("dusk-trance.zon", "dust"));
+    // at the front, then at the start of a word, then inside one
+    try std.testing.expect(Score.of("dust.zon", "DUST") > Score.of("my-dust.zon", "DUST"));
+    try std.testing.expect(Score.of("my-dust.zon", "dust") > Score.of("adust.zon", "dust"));
+    // and the letters that are lit are those
+    _ = fuzzyScore("d-dust.zon", "dust", &pos);
+    try std.testing.expectEqualSlices(u8, &.{ 2, 3, 4, 5 }, pos[0..4]);
+    // a name longer than the highlight can count is still found
+    try std.testing.expect(fuzzyScore("x" ** 300 ++ "dust", "dust", &pos) != null);
 }
 
 test "fuzzy: subsequence + ranking basics" {

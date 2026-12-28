@@ -5,8 +5,17 @@ before 1.0 were steps of the development.
 
 ## Unreleased
 
-- The source code is public. The program itself has not changed since 0.15.0.
+- The source code is public.
 - The web player plays m64's songs, and its strip names every note right.
+
+## 0.16.0 (2026-12-28)
+
+- OPEN shows one line for each song: `song.zon + .it`. Type `.it` to see those files, too.
+- In every file list, each letter you type puts the light on the best hit.
+- Without a sound card the header says `AUDIO OFF`, and `F5` says why nothing plays.
+- On Windows no black window opens beside DUET any more.
+- The help of `duet-gui` names the keys for the size of the text and for full screen.
+- IMPORT says when the patches in a file are for a synth that is switched off.
 
 ## 0.15.0 (2026-12-28)
 
