@@ -250,6 +250,11 @@ pub fn build(b: *std.Build) void {
         .file = b.path("vendor/stb/stb_impl.c"),
         .flags = &.{"-std=c99"},
     });
+    // the console window beside a double-clicked duet-gui.exe
+    if (target.result.os.tag == .windows) gui_mod.addCSourceFile(.{
+        .file = b.path("src/app/win_console.c"),
+        .flags = &.{"-std=c99"},
+    });
 
     const gui_exe = b.addExecutable(.{
         .name = "duet-gui",

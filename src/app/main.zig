@@ -220,6 +220,7 @@ const insedit = @import("ui/insedit.zig");
 const envedit = @import("ui/envedit.zig");
 const fe_event = @import("frontend/event.zig");
 const term_fe = @import("frontend/term.zig");
+const winconsole = @import("winconsole.zig");
 const gui_fe = @import("frontend/sdl.zig");
 
 // the cell-grid bounds live in the frontend contract now (both
@@ -466,6 +467,12 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     // flag), so it takes the whole line when it comes first
     if (args.len >= 2 and std.mem.eql(u8, args[1], "--fm-render"))
         return fmrender.main(allocator, args[0], args[2..]);
+
+    // Windows: a double click opens a console beside the window, and names files
+    // but no option ...
+    if (frontend == .gui) for (args[1..]) |a| {
+        if (a.len > 0 and a[0] == '-') break;
+    } else winconsole.find();
 
     var mode: Mode = .run;
     // XXXI: --wav-sheet's shape (the instrument is required)
@@ -1345,6 +1352,9 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             module_path = a;
         }
     }
+    // ... where a shortcut may name some. A scripted window is a tool's.
+    const live = mode == .run and (frontend != .gui or (gui_opts.shot_frames == 0 and !gui_opts.log_keys));
+    if (frontend == .gui and live) winconsole.find();
     // XVIII.i: --osc-size large alone means the band, over the keyboard;
     // XVIII.j: --osc-scale hold alone means the LARGE band, held
     if (start_osc_hold) start_osc_large = true;
@@ -2080,6 +2090,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                     std.process.exit(1);
                 };
                 defer fe.deinit(allocator);
+                if (live) winconsole.close();
                 try runSession(gui_fe.GuiFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, start_fxreport, start_history, export_state, start_bounce, bounce_state, start_fx, start_swi, start_smp, start_pcm, pcm_edited, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face);
             } else {
                 var fe = term_fe.TermFrontend.init(allocator) catch |err| switch (err) {
