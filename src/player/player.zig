@@ -6074,21 +6074,23 @@ test "peekNextPosition predicts every row transition (jump/loop/delay corpus)" {
     }
 }
 
-test "peekNextPosition over other people's modules (skips without local/_corpus)" {
-    const foreign = @import("../it/foreign.zig");
+fn checkPeekForeign(comptime folder: []const u8, name: []const u8, want: usize) !void {
     const gpa = std.testing.allocator;
-    inline for (.{
-        .{ "openmpt-tests", "LoopBreak.it", 33333 },
-        .{ "openmpt-tests", "sbx-priority.it", 10 },
-        .{ "openmpt-tests", "PatternDelays.it", 13 },
-        .{ "openmpt-tests", "PatternDelay-NoteDelay.it", 3 },
-        .{ "classics", "dk-tune.it", 603 },
-    }) |f| {
-        const bytes = try foreign.read(gpa, f[0], f[1]);
-        defer gpa.free(bytes);
-        errdefer std.debug.print("{s}\n", .{f[1]});
-        try std.testing.expectEqual(@as(usize, f[2]), try checkPeek(gpa, bytes));
-    }
+    const bytes = try @import("../it/foreign.zig").read(gpa, folder, name);
+    defer gpa.free(bytes);
+    errdefer std.debug.print("{s}\n", .{name});
+    try std.testing.expectEqual(want, try checkPeek(gpa, bytes));
+}
+
+test "peekNextPosition over OpenMPT's player tests (skips without local/_corpus/openmpt-tests)" {
+    try checkPeekForeign("openmpt-tests", "LoopBreak.it", 33333);
+    try checkPeekForeign("openmpt-tests", "sbx-priority.it", 10);
+    try checkPeekForeign("openmpt-tests", "PatternDelays.it", 13);
+    try checkPeekForeign("openmpt-tests", "PatternDelay-NoteDelay.it", 3);
+}
+
+test "peekNextPosition over a scene module (skips without local/_corpus/classics)" {
+    try checkPeekForeign("classics", "dk-tune.it", 603);
 }
 
 test "M7 oracle: hybrid binding is call-exact vs the SWM transport (speed 6)" {
