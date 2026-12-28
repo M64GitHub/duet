@@ -4,10 +4,10 @@
 One Pearson number (swm_compare.py) says two renders breathe alike; it
 cannot say WHERE ours is 3 dB hot or WHEN a voice dropped out that the
 reference kept. This prints the per-window RMS level in dBFS, and in
-`ab` mode the per-window DIFFERENCE after removing the engines' global
-gain offset (absolute RMS differs ~2x by convention — it-ab.sh's own
-note), so what remains is BALANCE and ENVELOPE divergence, localized
-on the timeline. The row<->time map comes from omptrace or the tick
+`ab` mode the per-window DIFFERENCE after removing how much louder one
+of the two is all the way through (on most songs less than 0.2 dB, on
+dk-tune.it 3.5), so what remains is BALANCE and ENVELOPE divergence,
+localized on the timeline. The row<->time map comes from omptrace or the tick
 math; this tool speaks seconds.
 
   wav_level.py track file.wav [opts]        # per-window dBFS

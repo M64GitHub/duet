@@ -16,20 +16,19 @@
 # (LIB_AB_CACHE), as a git worktree. This one is built the usual way, with the safety checks; for a
 # faster run: LIB_AB_OPT=-Doptimize=ReleaseFast. The bytes are the same.
 set -u
-export DUET_SILENT=1 # a driven DUET plays into nothing (tools/ptydrive.py)
+export DUET_SILENT=1 # nobody hears what DUET plays in here
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CACHE=${LIB_AB_CACHE:-$HOME/.cache/duet-lib-ab}
 TAG=${LIB_AB_TAG:-next-level-ui}
 CAP=${LIB_AB_SECONDS:-20}
-OPT=${LIB_AB_OPT:-}                                # HEAD's mode: the default (Debug) unless told — one flag
-TAG_OPT=${LIB_AB_TAG_OPT:--Doptimize=ReleaseFast}  # the tag's: built once, so the fast one
+OPT=${LIB_AB_OPT:-}                                # how this one is built
+TAG_OPT=${LIB_AB_TAG_OPT:--Doptimize=ReleaseFast}  # and the older one: only once, so the fast way
 cd "$ROOT" || exit 2
-command -v xcrun >/dev/null 2>&1 || { echo "lib-ab: xcrun shim not on PATH (~/m64/bin/zig-sdk-shim)"; exit 2; }
+command -v xcrun >/dev/null 2>&1 || { echo "lib-ab: no xcrun on PATH; try PATH=\"\$PWD/tools/zig-sdk:\$PATH\" (README.md)"; exit 2; }
 TAG_SHA=$(git rev-parse --short "$TAG") || exit 2
 
 mkdir -p "$CACHE"
-# a tag older than s140 (its zon: `.movy = .{ .path = "../movy" }`) needs
-# the sibling through this symlink; HEAD does not (movy is fetched by tag).
+# A DUET from before 28 August 2026 expects the source of movy beside it. Later ones fetch it.
 if [ -d "$ROOT/../movy" ]; then ln -sfn "$ROOT/../movy" "$CACHE/movy"; else echo "lib-ab: no ../movy sibling — a baseline tag older than s140 cannot build"; fi
 TREE="$CACHE/tree-$TAG_SHA"
 git worktree prune >/dev/null 2>&1
@@ -40,8 +39,7 @@ if [ ! -f "$STAMP" ]; then
     (cd "$TREE" && zig build $TAG_OPT) || { echo "lib-ab: tag build FAILED"; exit 2; }
     touch "$STAMP"
 fi
-# LIB_AB_PREFIX builds HEAD somewhere else (s176): zig-out/ is m64's while
-# he runs or serves it (memory: never swap the served artifact)
+# LIB_AB_PREFIX=<folder> builds this one there, so that a DUET that runs from zig-out/ keeps its file
 PREFIX=${LIB_AB_PREFIX:-}
 echo "lib-ab: building HEAD ${OPT:-in the default mode}${PREFIX:+ into $PREFIX} ..."
 zig build $OPT ${PREFIX:+--prefix "$PREFIX"} || { echo "lib-ab: HEAD build FAILED"; exit 2; }
@@ -54,71 +52,17 @@ mkdir -p "$OUT/tag" "$OUT/head"
 n=0; fail=0; skipped=0; known=0; newfiles=0
 : > "$OUT/skiplist"
 : > "$OUT/knownlist"
-# KNOWN DIFFS: rows the record has EXPLAINED as moved on purpose since
-# the tag — reported, listed, never counted as a failure, and a row in
-# this list that happens to be identical costs nothing. Every entry
-# cites the session that moved it; an entry nobody can explain is a
-# regression wearing a label.
+# What may differ. After a change that is meant to be heard or seen, put the names of the files it
+# moves in here, as the script prints them, with a space before and after each one, and the reason
+# in a comment. They are then printed as KNOWN-DIFF and do not fail the run.
 #
-# EMPTY AGAIN, AND THAT IS THE POINT. The tag is `porta-cluster` (s163,
-# XXVII.c: eight glide laws, 25 rows — drmgreen toward both players and 24
-# conformance renders — THE SIXTH BATCHED MOVE, m64's ruling); before it
-# `declick` (s160, THE
-# DECLICK: the mixer's ramp law, 208 PCM renders, every classic and demo,
-# THE FIFTH BATCHED MOVE, m64's ruling); before it `nna-cluster` (s159,
-# XXVII.b: eight NNA / duplicate-check laws, eleven conformance rows, THE
-# FOURTH BATCHED MOVE, m64's ruling); before it `second-witness` (s158,
-# XXVII: the S78 law + XXVII.d's seven tick-machine laws, THE THIRD BATCHED
-# MOVE, both rulings m64's); before it `env-cluster` (s149,
-# XXVI.a THE ENVELOPE CLUSTER — the second BATCHED BASELINE MOVE under
-# m64's ruling: seven fixes, seven commits against the old tag with
-# every moved row attributed to the fix that moved it, one tag step,
-# and this retarget, which changes no render). The 44 entries that had
-# accumulated under `dc-blocked` went INSIDE the tag with the move, the
-# way XXV.k's `VibratoDouble.it` did and s141/s142's three `page:osc`
-# dumps and s143's two `page:chords` dumps did before that. **A
-# baseline with standing exceptions cannot tell anyone anything.** This
-# one means ALL IDENTICAL or a real regression, and nothing else. It was
-# empty from s135 to s140 under `chunk-exact` (THE CHIP CLOCK SLACK),
-# from s147's T4 to XXV.j under `tick-truncate` (THE TICK TRUNCATES),
-# and from XXV.k to XXVI.b under `dc-blocked` (THE CHIPS' DC).
-#
-# WHAT `env-cluster` CONTAINS, so a moved row can be read against it —
-# everything `dc-blocked` had, plus XXVI.b and XXVI.a:
-#   XXVI.b   an empty map slot eats the whole cell -- 8 rows, every one
-#            an openmpt player test
-#   XXVI.a/1 the note fade is not a key-off -- 4 rows, all openmpt tests
-#   XXVI.a/2 `SCx` is `^^^` (it ENDS the voice) -- 9 rows: 8 openmpt
-#            tests and `fx/class05.it`, which moved TOWARDS the oracle
-#            (worst window +0.991 -> +0.994, level p90 0.27 -> 0.22 dB,
-#            discontinuity histogram unchanged to the count)
-#   XXVI.a/3 the bare instrument number -- 7 rows, all openmpt tests
-#   XXVI.a/4 the key-off law -- 7 rows: 3 openmpt tests and DUET's own
-#            four demos AS RAW .it FILES, where a `===` now lets the
-#            sample ring out (the two acid demos corr 0.947/0.935 at
-#            +0.3 dB median; co3-demo and hybrid-demo level-unchanged to
-#            0.1 dB). THEIR PROJECTS DID NOT MOVE, and the reason is
-#            worth knowing: every one of those `===` cells sits on a
-#            SYNTH channel -- 40-42 for the two acid demos (DUSK) and
-#            3-5 for the other two (the SID rig) -- which the .zon never
-#            hands to the IT engine at all. lib-ab renders both forms of
-#            every corpus song, which is why it saw this and dusk-ab
-#            (9/9) and dust-ab (9/9) did not.
-#   XXVI.a/5 the OLD EFFECTS note-off -- 5 rows, all openmpt tests
-#   XXVI.a/6 the carry is the instrument's own -- 3 rows: 2 openmpt
-#            tests and `classics/1_channel_moog.it`, which got BETTER
-#            (worst window +0.992 -> +0.995, level p90 0.85 -> 0.80 dB)
-#   XXVI.a/7 the two tremolo defects -- 1 row, `tremolo.it` itself
-# Not one third-party module outside `fx/class05.it` and
-# `classics/1_channel_moog.it` moved, and both of those were measured
-# against openmpt before their commits went in.
-#
-# The shape of an entry, if one is ever needed again:
-#   sid-test  s129: the self-test's noise hat asked for 9 kHz ... clamped
+# It is empty, and that is how it should be: with a list of exceptions nobody can tell what ALL
+# IDENTICAL means. So when a change is accepted, compare with a DUET that has it (LIB_AB_TAG), and
+# empty the list again.
 KNOWN_DIFF=" "
 is_known() { case "$KNOWN_DIFF" in *" $1 "*) return 0 ;; esac; return 1; }
 
-# run_sub BINDIR EXE OUTFILE ARGS...  — every @OUT@ in ARGS becomes OUTFILE
+# run_sub <folder> <program> <file> <arguments>: runs it, with <file> wherever they say @OUT@
 run_sub() {
     rs_bin=$1; rs_exe=$2; rs_out=$3; shift 3
     rs_i=0; rs_n=$#
@@ -133,7 +77,7 @@ run_sub() {
     "$rs_bin/$rs_exe" "$@" >/dev/null 2>&1
 }
 
-# ab LABEL RELOUT EXE ARGS...   (file artifacts; @OUT@ = the side's file)
+# ab <name> <file> <program> <arguments>: both write a file, and the two have to be the same
 ab() {
     ab_label=$1; ab_rel=$2; ab_exe=$3; shift 3
     t="$OUT/tag/$ab_rel"; h="$OUT/head/$ab_rel"
@@ -155,8 +99,7 @@ ab() {
     fi
 }
 
-# THE VERSION IS NO DIFFERENCE (s189): it moves with every step, and every page dump's title bar prints it
-# (`DUET 0.9  ::`), the picture too (row 0, the columns 6-9 of --gui-shot's 120x40 grid, both files masked).
+# The version is no difference. It is in the title of every page, and in the picture's first row.
 same_text() {
     sed -E 's/^( ?DUET) [0-9]+\.[0-9]+ */\1 /' "$1" > "$OUT/m1"; sed -E 's/^( ?DUET) [0-9]+\.[0-9]+ */\1 /' "$2" > "$OUT/m2"
     cmp -s "$OUT/m1" "$OUT/m2"
@@ -177,7 +120,7 @@ sys.exit(masked(sys.argv[1]) != masked(sys.argv[2]))
 PY
 }
 
-# abtxt LABEL RELOUT EXE ARGS...  (stdout+stderr captured; cmp when exit 0)
+# abtxt <name> <file> <program> <arguments>: the same for what they print
 abtxt() {
     ax_label=$1; ax_rel=$2; ax_exe=$3; shift 3
     t="$OUT/tag/$ax_rel"; h="$OUT/head/$ax_rel"
@@ -199,7 +142,7 @@ abtxt() {
 
 echo "lib-ab: HEAD${OPT:+ ($OPT)} vs $TAG ($TAG_SHA, $TAG_OPT), corpus renders at --seconds $CAP"
 
-# ---- 1. every corpus song ----
+# ---- every song ----
 FOREIGN=local/_corpus
 missing=0
 for d in classics fx openmpt-tests sid-wizard; do
@@ -208,7 +151,7 @@ done
 FOREIGN_DIR=; [ -d "$FOREIGN" ] && FOREIGN_DIR=$FOREIGN
 find tests/corpus $FOREIGN_DIR -type f \( -name '*.it' -o -name '*.swm' -o -name '*.sws' \
     -o -name '*.swt' -o -name '*.swq' -o -name '*.zon' \) | sort > "$OUT/list"
-in_the_tag() { # <song>: there, or where that tree had it
+in_the_tag() { # <song>: does the older one have it, there or where it used to be?
     for p in "$1" "tests/corpus/${1#"$FOREIGN"/}" "tests/corpus/swm/${1##*/}" "gallery/swm/${1##*/}" "gallery/duet/${1##*/}"; do
         [ -f "$TREE/$p" ] && return 0
     done
@@ -221,7 +164,7 @@ while IFS= read -r f; do
     ab "render:$f" "r/$(printf '%s' "$f" | tr '/' '_').wav" duet --render @OUT@ --seconds "$CAP" "$f"
 done < "$OUT/list"
 
-# ---- 2. self-tests + traces ----
+# ---- the self-tests, and the traces of the chips and synths ----
 ab sid-test  s/sid.wav  duet --sid-test  @OUT@
 ab dust-test s/dust.wav duet --dust-test @OUT@
 ab dusk-test s/dusk.wav duet --dusk-test @OUT@
@@ -234,7 +177,7 @@ DUSTZ=$(ls tests/corpus/dust/*.zon 2>/dev/null | sort | head -1)
 DUSKZ=$(ls tests/corpus/dusk/*.zon 2>/dev/null | sort | head -1)
 [ -n "$DUSKZ" ] && ab dusk-trace t/dusk.trace duet --dusk-trace @OUT@ "$DUSKZ"
 
-# ---- 3. bounce / stems / fade ----
+# ---- a block, stems, a fade ----
 BV=$(find tests/corpus -name 'bounce-voices.zon' | head -1)
 [ -n "$BV" ] && ab bounce-block b/bounce.wav duet --render @OUT@ --bounce-block 0:0-F "$BV"
 DS=$(find tests/corpus -name 'dust-strips.zon' | head -1)
@@ -258,14 +201,9 @@ DK=$FOREIGN/classics/dk-tune.it
 [ -f "$DK" ] || { echo "MISSING    $DK: the fade, flag, page and picture rows that use it"; missing=$((missing + 1)); DK=; }
 [ -n "$DK" ] && ab fade b/fade.wav duet --render @OUT@ --fade 2 "$DK"
 
-# ---- 3b. the flag roads (XXI.b: one boot road for every mode) ----
-# The CLI shapes the corpus walk above never spells: a typed
-# --sid-channels / --sid-model / --sid-quality / --subtune, --bare, a
-# CLI co-play (.it beside .swm), loose .swi beside an .it or an .swm,
-# the SWM export off a rig, the two small resaves, --swi-dump, --dump
-# of a .zon — and the page dumps of the same shapes. Byte-pinned here
-# so a letter that moves the boot road again (XXI.c, XXI.d) cannot
-# drift a flag corner the sound rows do not reach.
+# ---- options ----
+# What the songs above do not need: which chip, which columns, how it is sampled, files put
+# together on the command line, exports, and saving a file again.
 HZ2=$(find tests/corpus -name 'hybrid-demo.zon' | head -1)
 SW1=$(find tests/corpus -name 'arp-major.swi' | head -1)
 SW2=$(find tests/corpus -name 'bass-drum.swi' | head -1)
@@ -294,7 +232,7 @@ if [ -n "$HZ2" ]; then
     done
 fi
 [ -n "$SENDS" ] && ab flag:bare f/bare.wav duet --render @OUT@ --seconds 6 --bare "$SENDS"
-# (no --subtune row: no corpus module carries a second subtune — s129)
+# (nothing for --subtune: no module in tests/corpus/ has a second tune)
 [ -n "$DK" ] && ab flag:resave-it f/resave.it duet --resave @OUT@ "$DK"
 [ -n "$SW2" ] && ab flag:resave-swi f/resave.swi duet --resave @OUT@ "$SW2"
 [ -n "$SW1" ] && [ -n "$SW2" ] && abtxt flag:swi-dump f/swi-dump.txt duet --swi-dump "$SW2" "$SW1"
@@ -304,7 +242,7 @@ for p in proj pattern ins swi mixer; do
     abtxt "flag:bare-launch:$p" "f/bare-launch.$p.txt" duet --dump-screen --page "$p"
 done
 
-# ---- 4. the text layer ----
+# ---- every page as text ----
 PAGES="pattern ins swi smp chords seed proj song swmsong mixer mixfx mixfx2 viz help open ptnlen undo fxreport osc pcm bounce sheet tempo newsw export savereport fx"
 HZ=$(find tests/corpus -name 'hybrid-demo.zon' | head -1)
 for f in "$DK" "$HZ" "$SWM"; do
@@ -317,7 +255,7 @@ for f in "$DK" "$HZ" "$SWM"; do
     done
 done
 
-# ---- 5. the pixel layer ----
+# ---- a picture of the window ----
 [ -n "$DK" ] && ab gui-shot g/shot.bmp duet-gui --gui-shot 60 @OUT@ --gui-keys "down cdown tab" "$DK"
 
 echo "lib-ab: rows $n  skipped-consistent $skipped  new-since-tag $newfiles  known-diff $known  FAILURES $fail"

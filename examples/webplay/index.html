@@ -6,7 +6,7 @@
 <title>DUET — web player</title>
 <link rel="icon" href="data:,">
 <style>
-  /* the palette is src/app/ui/theme.zig's, knob for knob */
+  /* DUET's own colours, from src/app/ui/theme.zig */
   :root {
     --bg: #000; --header: #030a1a; --text: #a8d0f8; --dim: #587eb4; --bright: #ecf6ff; --off: #4e525c;
     --accent: #56a8ff; --hot: #96e0ff; --pink: #e080ff; --pinkdim: #9e62c0; --sep: #2e5a94;
@@ -15,8 +15,8 @@
   }
   @font-face { font-family: 'JetBrains Mono'; src: url('JetBrainsMono-Regular.ttf') format('truetype'); font-display: swap; }
   * { box-sizing: border-box; }
-  /* THE FIT: html's font-size is the page's scale (duet-player.js sets it to 13px x min(width/1280, height/720)),
-     and every size below is in em — a bigger window shows the SAME rows and the SAME effects, larger */
+  /* The font size of html is the scale of the whole page: duet-player.js sets it to 13px x min(width/1280, height/720).
+     Every size below is in em, so a larger window shows the same rows and the same effects, only larger. */
   html { font-size: 13px; }
   html, body { margin: 0; background: var(--bg); color: var(--text); font: 1em/1.45 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace; }
   body { display: flex; flex-direction: column; min-height: 100vh; }
@@ -25,8 +25,7 @@
   header .mark { color: var(--pink); font-weight: bold; letter-spacing: 0.15em; }
   header .ver { color: var(--dim); }
   header .badge { color: var(--sidhdr); }
-  /* the VIEW switch rides the top row beside the song's type, so the
-     transport line stays ONE line however wide the window is (m64, s138) */
+  /* up here beside the kind of the song, so that the line with the buttons stays one line */
   header #b-view { margin-left: auto; padding: 0; }
   header .title { color: var(--bright); }
   header .author { color: var(--dim); }
@@ -43,9 +42,8 @@
   #strip { display: block; width: 100%; height: 23em; }
   #grid { display: none; width: 100%; height: 23em; }
   body.grid #strip { display: none; } body.grid #grid { display: block; }
-  /* THE FILES PANEL (XXIII.a): the folder is the unit — one list over the gallery and
-     the folder you picked. It stands where the strip does; picking a song hands the
-     space back to the strip, and [FILES] brings it out again. */
+  /* The list of files: the gallery and the folder you picked. It takes the place of the notes, and gives it back when
+     a song is picked. */
   #panel { display: none; flex-direction: column; height: 23em; }
   body.panel #panel { display: flex; } body.panel #strip, body.panel #grid { display: none; }
   #panel-head { display: flex; gap: 1em; align-items: baseline; padding: 0.25em 0.75em; border-bottom: 1px solid var(--sep); color: var(--dim); }
@@ -66,10 +64,9 @@
   #panel-list .meta { width: 11em; color: var(--dim); text-align: right; overflow: hidden; }
   #panel-list .meta.bad { color: var(--mute); }
   #panel-list .note { padding: 0.5em 0.75em; color: var(--dim); }
-  /* THE HELP (XXIII.j): the tracker's own help box, in a page — a rounded frame with
-     its title sitting ON the top border, a topic strip you page through with ←/→,
-     a scrolling body, and the closing hint on the bottom border. */
-  body.help::after { /* the page dims behind the box, the way a popup covers the grid in the tracker */
+  /* The help, as a box like DUET's own: its title on the upper border, the topics below it, then the text, and how to
+     close it on the lower border. */
+  body.help::after { /* the page is darker behind it */
     content: ''; position: fixed; inset: 0; background: rgba(0,0,0,0.8); z-index: 9; }
   #help { position: fixed; inset: 2.2em 2.5em 1.8em; z-index: 10; display: none; flex-direction: column;
           background: var(--bg); border: 1px solid var(--sep); border-radius: 0.5em; box-shadow: 0 0 4em 1em rgba(0,0,0,0.9); }
@@ -94,7 +91,7 @@
   #help .note { color: var(--dim); }
   #vizbox { position: relative; border-top: 1px solid var(--sep); }
   #viz { display: block; width: 100%; height: 18.5em; image-rendering: pixelated; background: #000; }
-  #vizbox::after { /* the scanlines the terminal build draws with half-blocks */
+  #vizbox::after { /* dark lines, as on an old screen */
     content: ''; position: absolute; inset: 0; pointer-events: none;
     background: repeating-linear-gradient(to bottom, rgba(0,0,0,0) 0 2px, rgba(0,0,0,0.28) 2px 4px);
   }
@@ -421,19 +418,13 @@
   <span><a href="https://github.com/M64GitHub/duet" title="DUET's source — the tracker, the library, this page">source</a> · <a href="embed.html" title="the engine in a page of your own: duet-web.js">embed it</a> · <a href="LICENSES/README.txt">licences</a> · <span class="build" title="the build stamp: a hash of the engine's files">build __DUET_STAMP__</span></span>
   <span id="selftest"></span>
 </footer>
-<!-- THE STAMP (XXIII.e): `zig build wasm` writes this page out with the placeholder
-     below replaced by a hash of the engine's files (tools/webstamp.zig), and the same
-     stamp rides every script and the module — so a browser can never pair a new
-     page with an old duet-player.js (it did once: GOTCHAS, s136d/s137), and a file
-     that did not change stays cached on a public host. Served straight from the
-     source tree the placeholder is still here, and the page falls back to a fresh
-     stamp per load. -->
+<!-- `zig build wasm` puts a hash of the engine's files in the place of the word below (tools/webstamp.zig), and every
+     script and duet.wasm is loaded with it. So a browser never runs an old script in this page, and keeps what has
+     not changed. Straight from the source folder the word is still there, and every file is loaded anew. -->
 <script type="module">
   const STAMP = '__DUET_STAMP__'.startsWith('__DUET_') ? String(Date.now()) : '__DUET_STAMP__';
   const status = document.getElementById('status');
-  // A file:// page has no origin: a browser refuses its module imports, the audio
-  // worklet's script and the module's fetch alike — so say so, in place of the
-  // import error a browser would print (m64 opened zig-out/web/index.html in Firefox).
+  // From a file:// address a browser loads none of what is needed: the scripts, the audio thread, duet.wasm.
   if (location.protocol === 'file:') {
     status.textContent = 'this page cannot run from a file:// address — a browser will not load its scripts, the audio worklet or duet.wasm without a web server. Serve the directory and open it over http: `zig build serve` (http://localhost:8000/), or `python3 -m http.server -b 127.0.0.1 8000` in this folder.';
     status.classList.add('bad');

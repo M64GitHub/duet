@@ -25,16 +25,16 @@ const NOTE_NAMES = ['C-', 'C#', 'D-', 'D#', 'E-', 'F-', 'F#', 'G-', 'G#', 'A-', 
 const VIZ_MODES = ['vu', 'spectrum', 'scope', 'plasma', 'copper'];
 const BAR_STYLES = ['normal', 'scanlines', 'gap'];
 const MAX_CELLS = 64, SONG_EXT = /\.(it|swm|sws|swt|swq|zon)$/i;
-const FACE = [                                            // the character layout per dialect face, XXIII.d
+const FACE = [                                            // where the parts of a cell stand, in characters
   { w: 14, note: [0, 3], ins: [4, 6], vol: [7, 10], fx: [11, 14] },   // IT
   { w: 11, note: [0, 3], ins: [4, 6], vol: null, fx: [7, 11] },       // SD
   { w: 11, note: [0, 3], ins: [4, 6], vol: null, fx: [7, 11] },       // SW
 ];
-const LOADABLE = /\.(it|swm|sws|swt|swq|zon|swi)$/i;      // what a folder listing keeps (a v10 project may still name a .swi)
-const FOLDER_MAX = 4096, FOLDER_DEPTH = 6, PEEK_MAX = 512; // a folder can be enormous: the walk and the header peek are bounded
-const DESIGN_W = 1280, DESIGN_H = 720; // THE FIT: the page's design size; the window scales it uniformly
+const LOADABLE = /\.(it|swm|sws|swt|swq|zon|swi)$/i;      // what is kept of a folder; an old project may name a .swi
+const FOLDER_MAX = 4096, FOLDER_DEPTH = 6, PEEK_MAX = 512; // a folder can be huge: how much of it is looked at
+const DESIGN_W = 1280, DESIGN_H = 720; // the page is made for this size, and scaled to the window
 const params = new URLSearchParams(location.search);
-const duet = new DuetEngine({ sampleRate: 48000 });   // the tracker's rate: the render is --render's
+const duet = new DuetEngine({ sampleRate: 48000 });   // as in DUET itself
 const S = {
   analyser: null, anL: null, anR: null,
   columns: new Map(), viz: 'scope', bars: 'normal', rowsSeen: 0,
@@ -65,9 +65,8 @@ function setStatus(text, bad) { const el = $('#status'); el.textContent = text; 
 function kindBadge(info) { return info.kind === 0 ? '[IT]' : info.kind === 1 ? '[SWM]' : S.badgeCo ? '[CO]' : '[DUET]'; }
 function mmss(frames, rate) { const s = Math.floor(frames / rate); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
 // ---------------------------------------------------------- columns
-// A column per (group, channel): the IT grid's columns share the IT
-// clock (IT, SD, DUST 48..51 and DUSK 40..47 all sit in the one pattern);
-// a SID-Wizard track has its own row count, so SW columns are their own group.
+// One for each column of the .it, SID voices and synths too: they all share its rows. A SID-Wizard
+// track has rows of its own, so those are a group of their own.
 function columnFor(dialect, channel, create) {
   const group = dialect === 4 ? 'sw' : 'it';
   const key = group + ':' + channel;
@@ -101,8 +100,7 @@ function pushCell(col, ev) {
 }
 function lastCell(col, ev) { if (!col.cells.length) pushCell(col, ev); return col.cells[col.cells.length - 1]; }
 // ------------------------------------------------------------ events
-// The engine fires each ring event the moment it is HEARD (duet-web.js re-stamps
-// the engine's output clock into the context's); this only draws what it says.
+// `DuetEngine` calls this at the moment an event is heard. Here it is only drawn.
 function apply(ev) {
   switch (ev.kind) {
     case 'row':
@@ -174,16 +172,12 @@ strip.addEventListener('click', (e) => {
 });
 
 // ------------------------------------------------------------ the grid
-// XXIII.d THE GRID VIEW — the tracker's pattern view as a SECOND view
-// over the same columns the strip draws (m64's ruling: the strip stays
-// the default). Nothing is spelled here: the library formats every cell
-// (`duet_song_format_cell`, through the worklet), and this file slices
-// the fixed character layout back into fields to colour them.
+// The pattern as DUET shows it, instead of the strip of notes, for the same columns. The engine
+// writes each cell as text (`duet_song_format_cell`), and here the text is cut into its parts and
+// coloured.
 //
-// WHERE THE PLAYHEAD IS comes from the same due-event clock the strip
-// reads — each column's last cell carries its pattern and row — so the
-// two views are audio-synced to the same frame, and a SID-Wizard track
-// stands where ITS transport stands, not where the IT one does.
+// Which row is lit comes from the events, as in the strip: the last cell of each column knows its
+// pattern and row. So a SID-Wizard track shows where it is itself.
 const grid = $('#grid'), gctx = grid.getContext('2d');
 
 function patternId(col) {
@@ -191,8 +185,8 @@ function patternId(col) {
   if (!c) return -1;
   return col.group === 'sw' ? SW_PATTERN + c.pattern : c.pattern;
 }
-/// The pattern as the library spells it, if it has arrived — the engine keeps
-/// the cache and asks the worklet once per pattern; until then, nothing to draw.
+/// A pattern's cells, or nothing until the worklet has sent them. The engine asks for each pattern
+/// once and keeps it.
 function patFor(id) {
   if (id < 0) return null;
   const p = duet.patternNow(id);
@@ -200,8 +194,7 @@ function patFor(id) {
   return p;
 }
 
-/// A field's colour: dots stay dots, a note that is a stop glyph goes
-/// dim, and the rest wear the column's own hues.
+/// Dots stay dots and the end of a note is dim. The rest has the colour of its column.
 function fieldColor(text, kind) {
   if (!text || text[0] === '·' || text[0] === ' ') return T.dots;
   if (kind === 'note') return '=^~'.includes(text[0]) ? T.pinkdim : T.note;
@@ -212,7 +205,7 @@ function fieldColor(text, kind) {
 
 function drawGrid() {
   const dpr = window.devicePixelRatio || 1, W = grid.clientWidth, H = grid.clientHeight;
-  if (!W || !H) return; // hidden behind the FILES panel (s146: a 0-wide canvas fit no column, the window slid past the end, and the throw ended the frame loop)
+  if (!W || !H) return; // hidden behind the list of files: no column fits into nothing
   if (grid.width !== Math.floor(W * dpr) || grid.height !== Math.floor(H * dpr)) { grid.width = Math.floor(W * dpr); grid.height = Math.floor(H * dpr); }
   gctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   gctx.fillStyle = T.bg; gctx.fillRect(0, 0, W, H);
@@ -231,11 +224,10 @@ function drawGrid() {
   const font = Math.round(charW / 0.6), rowH = Math.round(font * 1.25);
   gctx.font = font + 'px "JetBrains Mono", monospace'; gctx.textBaseline = 'top';
   const head = rowH, rows = Math.max(Math.floor((H - head) / rowH), 1);
-  // A CHANNEL WINDOW when they do not fit (58 of them is a real song):
-  // it follows the column that sounded last, and never scrolls past an end.
+  // not all of them fit: show some, and follow the one that sounded last
   let fit = 0, used = GUT;
   while (fit < cols.length && used + want[fit] <= (W - 8 * k) / charW) { used += want[fit]; fit++; }
-  fit = Math.max(fit, 1);                          // one column always shows, clipped if it must: `shown` is never empty
+  fit = Math.max(fit, 1);                          // there is always one, even if it is cut off
   if (fit < cols.length) {
     const live = cols.reduce((best, c, i) => (c.level > cols[best].level ? i : best), 0);
     if (live < S.gridFrom) S.gridFrom = live;
@@ -243,15 +235,12 @@ function drawGrid() {
     S.gridFrom = Math.max(0, Math.min(S.gridFrom, cols.length - fit));
   } else S.gridFrom = 0;
   const shown = cols.slice(S.gridFrom, S.gridFrom + fit);
-  // the row numbers ride the IT block's playhead (a pure SWM has none:
-  // track 0's own row stands in, which is what its transport counts)
+  // the row numbers are the .it's, or track 0's of a SID-Wizard module
   const anchor = shown.find((c) => c.group === 'it') || shown[0];
   const anchorRow = anchor.cells.length ? anchor.cells[anchor.cells.length - 1].row : 0;
   const anchorPat = patFor(patternId(anchor));
-  // WHERE THE PLAYING ROW SITS: a pattern taller than the view scrolls
-  // under a fixed playhead just above the middle; a pattern that FITS
-  // is drawn whole from its first row and the playhead moves through it
-  // — anything else would park a short pattern under eight empty rows.
+  // A long pattern moves under a fixed row, a bit above the middle. One that fits stands still, and
+  // the lit row moves through it.
   const whole = anchorPat && anchorPat.rows <= rows;
   const mid = whole ? anchorRow : Math.floor((rows - 1) * 0.45);
   gctx.fillStyle = T.dim;
@@ -292,7 +281,7 @@ function drawGrid() {
   grid.dataset.charW = charW; grid.dataset.gut = GUT;
   grid.dataset.cols = shown.map((c) => faceOf(c).w + 1).join(',');
 }
-/// The grid's headers mute like the strip's.
+/// A click on a column's name mutes it, as in the strip.
 grid.addEventListener('click', (e) => {
   const charW = Number(grid.dataset.charW || 8), GUT = Number(grid.dataset.gut || 3);
   const widths = String(grid.dataset.cols || '').split(',').filter(Boolean).map(Number);
@@ -321,8 +310,8 @@ function setView(v) {
 function toggleView() { setView(S.view === 'grid' ? 'strip' : 'grid'); }
 
 // ------------------------------------------------------ the visualiser
-// vizmath.zig's ballistics: fast attack, exponential release; a peak cap
-// that rides up, holds ~0.7 s, then falls accelerating.
+// The bars move as in DUET (src/app/ui/vizmath.zig): up fast, down slowly. The mark on top stays
+// for a moment and then falls faster and faster.
 function follow(cur, target) { return target >= cur ? cur + (target - cur) * 0.55 : (cur * 0.86 < 0.004 ? 0 : cur * 0.86); }
 function peakCap(st, i, cur) {
   let peak = st.peak[i], vel = st.vel[i], hold = st.hold[i];
@@ -411,7 +400,7 @@ function drawViz() {
     }
   }
   if (st.markerFlash > 0.05) { tctx.fillStyle = T.sidhdr; tctx.globalAlpha = st.markerFlash * 0.6; tctx.fillRect(0, 0, VW, 3); tctx.globalAlpha = 1; }
-  // the glow: the trail blurred under itself (movy's persistent glow buffer)
+  // the glow: the picture so far, blurred, under itself
   vctx.globalCompositeOperation = 'source-over'; vctx.fillStyle = '#000'; vctx.fillRect(0, 0, VW, VH);
   vctx.globalCompositeOperation = 'lighter'; vctx.filter = 'blur(3px)'; vctx.drawImage(trail, 0, 0); vctx.drawImage(trail, 0, 0);
   vctx.filter = 'none'; vctx.drawImage(trail, 0, 0);
@@ -426,12 +415,9 @@ function drawHud() {
   $('#b-pause').classList.toggle('on', !!p.paused);
   $('#b-play').classList.toggle('on', !!p.playing && !p.paused);
 }
-// THE FRAME LOOP NEVER DIES (s146, m64: *"SOMETIMES the animated parts
-// freeze"*): a throw anywhere in a draw ended the requestAnimationFrame
-// chain for good — the grid, the strip, the visualiser and the HUD all
-// stood still while the worklet played on, and no button could bring
-// them back. A draw error is said ONCE, on the status line and the
-// console, counted for the self-test, and the next frame runs.
+// An error while drawing must not end this: `requestAnimationFrame` asks for one picture only, and
+// without the next call everything on the page would stand still while the song plays on. So the
+// error is shown once, counted for the self-test, and the next picture is drawn.
 function frame() {
   try {
     duet.drain(); // the events due this frame, before anything is drawn
@@ -444,9 +430,8 @@ function frame() {
 }
 
 // ------------------------------------------------------------- audio
-// THE ENGINE IS duet-web.js's: it made the context, added the worklet and posted
-// the module; `ready` settles when the module is instantiated. The page hangs its
-// analysers off the engine's gain and reports what the module says it is.
+// `DuetEngine` has loaded the engine, and `ready` says when. What the page draws is measured behind
+// its gain.
 if (params.get('autotest')) { duet.context.resume(); setTimeout(selfTest, Number(params.get('autotest')) > 1 ? Number(params.get('autotest')) : 4000); }
 duet.ready.then((m) => {
   const ctx = duet.context, gain = duet.gain;
@@ -475,12 +460,10 @@ duet.on('opened', (info) => {   // a fresh song, or the same one rebuilt for a s
 });
 
 // ----------------------------------------------------------- the listing
-// THE FOLDER IS THE UNIT (XXIII.a). A browser never shows a picked file's
-// siblings, so no page can do what DUET's open dialog does from one project
-// pick: the unit is the FOLDER, and the page keeps a LISTING of it — entries,
-// never bytes. A song's bytes are read when you pick it; a project's song
-// files are read with it, resolved by the project's OWN spelling against its
-// folder, then by name anywhere in the listing (the file table's own law).
+// A page cannot see what lies beside a file that was picked, and a project needs the songs it names.
+// So the page works with whole folders, and keeps a list of what is in one, not the files. A song
+// is read when it is picked, and a project's songs with it: first where the project says they are,
+// then anywhere in the list by their name.
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const extOf = (name) => { const m = /\.([a-z0-9]+)$/i.exec(name); return m ? m[1].toLowerCase() : ''; };
 const dirOf = (path) => { const i = path.lastIndexOf('/'); return i < 0 ? '' : path.slice(0, i + 1); };
@@ -497,7 +480,7 @@ async function entryBytes(e) {
   return await r.arrayBuffer();
 }
 function pickMainEntry(entries) { return entries.find((e) => e.ext === 'zon') || entries.find((e) => SONG_EXT.test(e.name)) || null; }
-// a project names its song files; each is looked for where the project came from
+// the songs that a project names, first from where the project is
 function resolveSongFiles(entry, text) {
   const rels = [...text.matchAll(/\.(it|swm)\s*=\s*"([^"]+)"/g)].map((m) => m[2]);
   const dir = dirOf(entry.path);
@@ -525,7 +508,7 @@ function openEntry(e, thenPlay) {
       }
     } catch (err) { return setStatus('cannot read ' + e.name + ': ' + err.message, true); }
     S.playing = e.src + ':' + e.path;
-    // the engine takes the set under the project's own spellings; a newer pick resolves this one null
+    // under the names the project uses. When another song was picked meanwhile, this gives null
     duet.open({ files, main: e.name }, { play: thenPlay }).catch((err) => setStatus(err.message, true));
   })();
 }
@@ -536,13 +519,11 @@ function setFolder(entries, title) {
   peekFolder(entries);
   renderPanel();
 }
-// WHAT EACH ROW SAYS, before you pick it. A song's title sits in the first
-// bytes of its header, so a 70-byte slice is all it takes: an .it spells its
-// title at 4, a SID-Wizard module its "AUTHOR:TITLE" at the offset its magic
-// picks (src/sid/swmod.zig's layout table). A project is read whole — a few
-// KB — for its name and to look its song files up in the listing. Bounded:
-// a folder may hold thousands.
-const SW_LOAD = 2, SW_AUTHOR = { SWM1: 24, SWMS: 24, SWMT: 25, SWMQ: 29 }; // the 40-char field, per magic; a module opens with its C64 load address
+// The names in the list, from the files themselves. A title is in the first 70 bytes: of an .it at
+// 4, of a SID-Wizard module as "AUTHOR:TITLE" at a place that depends on the kind of module
+// (src/sid/swmod.zig). Of a project all is read, a few KB, to find its songs in the list as well.
+// Not more than `PEEK_MAX` files.
+const SW_LOAD = 2, SW_AUTHOR = { SWM1: 24, SWMS: 24, SWMT: 25, SWMQ: 29 }; // 40 characters, after the two bytes of a C64 load address
 const latin1 = (b) => { let s = ''; for (const c of b) s += String.fromCharCode(c); return s.replace(/[\0-\x1f]/g, ' ').trim(); };
 async function headOf(e, n) {
   if (e.file) return new Uint8Array(await e.file.slice(0, n).arrayBuffer());
@@ -571,7 +552,7 @@ async function peekFolder(entries) {
           e.by = i < 0 ? '' : field.slice(0, i).trim();
         }
       }
-    } catch { /* unreadable: the row still opens, and says why then */ }
+    } catch { /* it cannot be read: it stays in the list, and says why when it is picked */ }
     if (entries === S.folder && n % 16 === 0) renderPanel();
   }
   if (entries === S.folder) renderPanel();
@@ -589,7 +570,7 @@ async function walkEntry(entry, out, depth) {
 function fromFileList(list, title) {
   const files = [...list].filter((f) => LOADABLE.test(f.name));
   if (!files.length) { setStatus('nothing to open there — a song (.it .swm .sws .swt .swq) or a project (.zon) with its song files', true); return null; }
-  // a folder pick spells every name under the folder itself; drop that first part
+  // the browser puts the folder's own name in front of every path
   const root = files[0].webkitRelativePath ? files[0].webkitRelativePath.split('/')[0] + '/' : '';
   const entries = files.map((f) => {
     const p = f.webkitRelativePath || f.name;
@@ -598,7 +579,7 @@ function fromFileList(list, title) {
   setFolder(entries, title || (root ? 'YOUR FOLDER — ' + root.slice(0, -1) : 'THE FILES YOU PICKED'));
   return entries;
 }
-// a folder that holds ONE song is the song you meant; a folder of many is a list
+// one song in a folder is the one you meant, many are a list
 function afterFolder(entries) {
   const songs = entries.filter((e) => SONG_EXT.test(e.name) && (e.ext !== 'it' || !entries.some((z) => z.ext === 'zon')));
   if (songs.length === 1) return openEntry(songs[0], true);
@@ -606,11 +587,9 @@ function afterFolder(entries) {
   setStatus(entries.length + (entries.length === 1 ? ' file' : ' files') + ' — pick one and press Enter');
 }
 
-// THE FOLDER THE BROWSER REMEMBERS (Chrome/Edge): showDirectoryPicker hands
-// back a HANDLE, which survives in IndexedDB. On the next visit the folder is
-// one click away instead of one dialog — the permission is re-asked once, and
-// only on a gesture. Firefox/Safari have no handle: their folder is the
-// one-shot snapshot the <input webkitdirectory> makes.
+// Chrome and Edge can remember the folder: `showDirectoryPicker` gives a handle that can be stored.
+// On the next visit one click opens it again, and the browser asks once. Firefox and Safari cannot,
+// there the folder is read anew each time (`<input webkitdirectory>`).
 const IDB_DB = 'duet-web', IDB_STORE = 'folders';
 function idb(mode, fn) {
   return new Promise((res, rej) => {
@@ -641,14 +620,13 @@ async function walkHandle(dir, prefix, out, depth) {
   }
 }
 async function pickFolder() {
-  if (!window.showDirectoryPicker) return $('#folder').click(); // Firefox, Safari: the input's snapshot
+  if (!window.showDirectoryPicker) return $('#folder').click(); // Firefox and Safari
   let dir;
   try { dir = await window.showDirectoryPicker({ id: 'duet-songs', mode: 'read' }); } catch { return; } // closed the dialog
   try { await idb('readwrite', (st) => st.put(dir, 'last')); } catch { /* private window: it just is not remembered */ }
   await listHandle(dir);
 }
-// a handle's permission verbs are Chrome's own: if they are missing, try the
-// folder and let the walk say no
+// only Chrome and Edge can ask; elsewhere try the folder and see
 const askPerm = async (dir, verb) => (dir[verb] ? await dir[verb]({ mode: 'read' }).catch(() => 'denied') : 'granted');
 async function restoreFolder() {
   if (!window.showDirectoryPicker) return;
@@ -675,8 +653,7 @@ function panelGroups() {
   for (const e of gal) if (!seen.includes(e.group)) seen.push(e.group);
   for (const g of seen) {
     const items = gal.filter((e) => e.group === g);
-    // a licence every song in the group shares is the GROUP's, said once; where
-    // it differs song by song (the IT modules) each row carries its own
+    // one licence for the whole group is named once, at its title
     const one = items.every((e) => e.license === items[0].license) ? items[0].license : '';
     for (const e of items) e.meta = one ? '' : e.license;
     groups.push({ label: g, note: one, items });
@@ -725,10 +702,8 @@ $('#panel-list').addEventListener('click', (e) => {
 $('#panel-filter').addEventListener('input', (e) => { S.filter = e.target.value; S.sel = 0; renderPanel(); });
 
 // ------------------------------------------------------------- the help
-// THE HELP (XXIII.j) — the tracker's own help box, in a page: a framed panel
-// whose title sits on the top border, a topic strip you page with ←/→, one
-// scrolling section at a time, `? or Esc closes` on the bottom border. The
-// prose lives in index.html, where prose belongs; this only pages it.
+// The help is in index.html, a section for each topic. This only shows one of them and moves
+// through it, as DUET's own help does.
 const helpSections = [...document.querySelectorAll('#help section')];
 function showHelp(on, page) {
   S.helpOpen = on;
@@ -746,8 +721,7 @@ function helpPage(i) {
 }
 $('#help-tabs').addEventListener('click', (e) => { const t = e.target.closest('[data-i]'); if (t) helpPage(Number(t.dataset.i)); });
 $('#b-help').addEventListener('click', () => showHelp(!S.helpOpen));
-// the keys the help box takes while it is up; everything else is refused so a
-// stray Space cannot pause the song you are reading about
+// While the help is open it gets every key, so that SPACE does not stop the song you read about.
 function helpKey(e) {
   const body = $('#help-body'), step = body.clientHeight * 0.85;
   switch (e.key) {
@@ -773,7 +747,7 @@ document.addEventListener('drop', async (e) => {
   if (items.length && items[0].webkitGetAsEntry) { for (const it of items) { const en = it.webkitGetAsEntry(); if (en) await walkEntry(en, out, 0); } }
   else for (const f of e.dataTransfer.files) if (LOADABLE.test(f.name)) out.push(entryOf(f.name, 'folder', { file: f }));
   if (!out.length) return setStatus('nothing to open there — a song (.it .swm .sws .swt .swq), a project (.zon) with its song files, or a folder', true);
-  // a dropped folder: the names go relative to the folder the song sits in, so a project's spellings resolve
+  // paths from the folder the song is in, as a project spells them
   const main = pickMainEntry(out), dir = main ? dirOf(main.path) : '';
   if (dir) for (const en of out) if (en.path.startsWith(dir)) en.path = en.path.slice(dir.length);
   setFolder(out, dir ? 'YOUR FOLDER — ' + dir.replace(/\/$/, '').split('/').pop() : 'THE FILES YOU DROPPED');
@@ -785,8 +759,7 @@ $('#b-folder').addEventListener('click', pickFolder);
 $('#folder').addEventListener('change', (e) => { const en = fromFileList(e.target.files, null); if (en) afterFolder(en); });
 $('#b-files').addEventListener('click', () => showPanel(!S.panelOpen));
 
-// the gallery: songs.json names every song it ships, with who made it and
-// under what licence; the files sit under songs/ in the gallery's own layout
+// the songs that come with the page: songs.json has their names, authors and licences
 async function loadGallery() {
   let list = [];
   try { list = await (await fetch('songs.json')).json(); } catch { list = []; }
@@ -802,7 +775,7 @@ async function loadGallery() {
 function loopToggle() { duet.loop = duet.loop !== -1; $('#b-loop').textContent = duet.loop === -1 ? 'LOOP ∞' : 'LOOP once'; $('#b-loop').classList.toggle('on', duet.loop === -1); }
 $('#b-play').addEventListener('click', () => duet.play());            // from the top: the clock starts again
 $('#b-pause').addEventListener('click', () => duet.togglePause());
-$('#b-stop').addEventListener('click', () => duet.stop());            // m64's ruling: STOP puts the time back to 0:00
+$('#b-stop').addEventListener('click', () => duet.stop());            // the time goes back to 0:00
 $('#b-rewind').addEventListener('click', () => duet.rewind());
 $('#b-loop').addEventListener('click', loopToggle);
 $('#b-view').addEventListener('click', toggleView);
@@ -860,10 +833,9 @@ function selfTest() {
   $('#selftest').textContent = line; console.log(line);
 }
 
-// THE FIT (m64, s136e): a bigger window scales the whole page — the same rows, the same
-// effects, larger — instead of showing more rows or blowing the effects up alone. The
-// design is 1280x720 CSS px at 13px; html's font-size carries the scale and every size
-// in the stylesheet is in em. ?scale=1 pins it (screenshots, a debug look).
+// The page is made for 1280 x 720 and grows with the window: the same rows and the same effects,
+// only larger. All sizes in the stylesheet are in em, so the font size of `html` is enough.
+// `?scale=1` keeps it as it is, for a screenshot.
 function fit() {
   const pinned = Number(params.get('scale'));
   const s = pinned > 0 ? pinned : Math.max(0.6, Math.min(3, Math.min(window.innerWidth / DESIGN_W, window.innerHeight / DESIGN_H)));

@@ -9,14 +9,10 @@
 const KIND = ['row', 'order', 'pattern_loop', 'song_loop', 'song_end', 'note_on', 'note_off', 'effect', 'volcol', 'marker'];
 const ENOSYS = 52, EBADF = 8, ENOENT = 44;
 
-// An AudioWorkletGlobalScope is a small world: no text codec is promised
-// there, so the page sends names as UTF-8 bytes and this decodes the
-// library's C strings by hand.
-// XXIII.d: the C ABI's own two numbers for the pattern data — a SW
-// module's patterns live above the offset, and a formatted cell never
-// needs more bytes than this (include/duet.h).
+// from include/duet.h: where a SID-Wizard module's patterns begin, and the longest text of a cell
 const SW_PATTERN = 256, CELL_TEXT_MAX = 40;
 
+// There may be no TextDecoder in here, so names come as UTF-8 bytes and C strings are read by hand.
 function utf8(bytes) {
   let out = '', i = 0;
   while (i < bytes.length) {
@@ -52,7 +48,7 @@ class DuetProcessor extends AudioWorkletProcessor {
     const m = this.mem(); let e = p; while (m[e]) e++;
     return utf8(m.subarray(p, e));
   }
-  // `name` is the spelling as UTF-8 bytes (the page encodes it)
+  // `name` is UTF-8 already
   put(name, bytes) {
     const E = this.E, u8 = new Uint8Array(bytes), nb = new Uint8Array(name);
     const p = E.duet_wasm_alloc(u8.length); this.mem().set(u8, p);
@@ -63,28 +59,24 @@ class DuetProcessor extends AudioWorkletProcessor {
   }
 
   // ----------------------------------------------------- the module
-  // SYNCHRONOUS on purpose: an AudioWorkletGlobalScope's promise-based
-  // WebAssembly.instantiate never settled in headless Chrome (s136), while
-  // the constructor forms work everywhere — one ~50 ms compile at load,
-  // before any song plays.
+  // The constructors that wait, on purpose: in here the promise of `WebAssembly.instantiate` was
+  // never kept in a headless Chrome. It takes about 50 ms, once, before anything plays.
   instantiate(bytes) {
     try { this.instantiateOrThrow(bytes); }
     catch (e) {
-      this.E = null; // a module that did not finish starting is no module: every verb is refused from here
+      this.E = null; // it did not start: from here on every call is refused
       console.error('[duet-worklet]', e);
       this.port.postMessage({ type: 'error', message: 'the wasm module could not start: ' + (e && e.message ? e.message : e) });
     }
   }
   instantiateOrThrow(bytes) {
     const self = this;
-    // THE WASI STUB. Nothing on the render road calls any of these; libc's
-    // start-up does: `_initialize` walks the preopened directories with
-    // fd_prestat_get until EBADF — answer anything else (ENOSYS!) and
-    // wasi-libc _Exit(71)s (s136b: a Debug module imports twelve of
-    // these, a ReleaseSmall one four). A write goes to the page's console.
+    // What the C library in duet.wasm wants from a system. Rendering needs none of it, and what it
+    // writes goes to the browser's console. A Debug build wants more than a fast one: at its start it
+    // asks for open folders until the answer is EBADF, and any other answer ends it.
     const zero32 = (ptr) => { self.view().setUint32(ptr, 0, true); return 0; };
     const wasi = {
-      fd_prestat_get: () => EBADF, fd_prestat_dir_name: () => EBADF,   // no preopens: the walk ends
+      fd_prestat_get: () => EBADF, fd_prestat_dir_name: () => EBADF,   // no folders
       fd_fdstat_get: () => EBADF, fd_filestat_get: () => EBADF, fd_close: () => EBADF, fd_seek: () => EBADF,
       fd_read: () => EBADF, fd_pwrite: () => EBADF, fd_pread: () => EBADF, fd_sync: () => EBADF,
       path_open: () => ENOENT, path_filestat_get: () => ENOENT, path_unlink_file: () => ENOENT,
@@ -170,11 +162,8 @@ class DuetProcessor extends AudioWorkletProcessor {
       model: E.duet_song_sid_model(s), quality: E.duet_song_sid_quality(s), markers, loop: this.loop,
     };
   }
-  /// XXIII.d THE GRID VIEW: one pattern's cells, as the LIBRARY spells
-  /// them (`duet_song_format_cell`), so the page's grid and the
-  /// tracker's own read the same characters. A fixed byte stride and
-  /// one transferred buffer — this scope has no TextDecoder and the
-  /// page does, so the bytes are decoded there, once per pattern.
+  /// The cells of one pattern as text, written by the engine (`duet_song_format_cell`), each with
+  /// the same number of bytes. The page makes strings of them.
   pattern(id) {
     const E = this.E, s = this.song;
     const rows = s ? E.duet_song_pattern_rows(s, id) : -1;
@@ -209,8 +198,7 @@ class DuetProcessor extends AudioWorkletProcessor {
     if (!E) { if (m.type === 'open') this.fail('the wasm module did not start — reload the page; the console has the reason'); return; }
     if (m.type === 'open') { this.open(m.files, m.main); return; }
     if (m.type === 'close') { this.close(); return; }
-    // XXIII.d: a pattern read needs the SONG, not the engine — and it
-    // always answers, so a page waiting on one never waits forever
+    // This one needs only the song. It always gets an answer, because the page waits for it.
     if (m.type === 'pattern') { this.pattern(m.id); return; }
     if (!this.eng) return;
     switch (m.type) {
@@ -229,7 +217,7 @@ class DuetProcessor extends AudioWorkletProcessor {
       case 'note_on': E.duet_engine_note_on(this.eng, m.family, m.slot | 0, m.note, m.ins | 0); break;
       case 'note_off': E.duet_engine_note_off(this.eng, m.family, m.slot | 0, m.note); break;
       case 'all_notes_off': E.duet_engine_all_notes_off(this.eng); break;
-      // STRUCTURAL: between two renders is exactly when no render runs
+      // these need the engine alone, and in here nothing renders meanwhile
       case 'subtune': if (E.duet_song_select_subtune(this.song, m.subtune) === 0) this.rebuild(); break;
       case 'model': E.duet_song_set_sid_model(this.song, m.model); this.rebuild(); break;
       case 'quality': E.duet_song_set_sid_quality(this.song, m.quality); this.rebuild(); break;
@@ -257,14 +245,14 @@ class DuetProcessor extends AudioWorkletProcessor {
     if (!E || !this.eng || !out || out.length < 2) return true;
     const L = out[0], R = out[1], n = L.length;
     const t0 = (typeof performance !== 'undefined') ? performance.now() : Date.now();
-    // the engine's clock before this block: the frame `currentFrame` will play
+    // the engine's frame that will be heard at `currentFrame`
     E.duet_engine_position(this.eng, this.pos);
     const engFrame0 = Number(this.view().getBigUint64(this.pos, true));
     const got = E.duet_engine_render_f32(this.eng, this.buf, n);
     const f = new Float32Array(E.memory.buffer, this.buf, n * 2);
     for (let i = 0; i < got; i++) { L[i] = f[2 * i]; R[i] = f[2 * i + 1]; }
     for (let i = got; i < n; i++) { L[i] = 0; R[i] = 0; }
-    // drain the ring, re-stamped into the context's clock
+    // the events, with the time on the page's audio clock
     while (E.duet_engine_next_event(this.eng, this.ev)) {
       const v = this.view(), p = this.ev;
       const frame = Number(v.getBigUint64(p, true));

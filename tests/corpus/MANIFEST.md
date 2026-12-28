@@ -24,16 +24,11 @@ and two chips, for `tools/move-to.py`, which says so when it is not there.
 
 ## local/_corpus/openmpt-tests/ (140 files, 8,921,690 bytes)
 
-**THE WHOLE PUBLISHED SET** since s147 (XXV.j THE CONFORMANCE SUITE;
-it was 15 files from 2026-08-01 until then). Per-feature IT compatibility
-test modules from the OpenMPT wiki
-([Development: Test Cases/IT](https://wiki.openmpt.org/Development:_Test_Cases/IT)),
-fetched whole from `https://resources.openmpt.org/player_tests/it/` on
-2026-09-20 — every `.it` the directory lists, byte-identical to upstream
-(the 15 we already held were re-fetched and `cmp`'d to prove it). Each
-description below is the expected-behaviour paragraph from the wiki, or
-*(not on the wiki)* for the sixteen files the server publishes and the
-page does not document.
+OpenMPT's own tests for playing Impulse Tracker songs, all that were on
+<https://resources.openmpt.org/player_tests/it/> on 2026-09-20.
+[Development: Test Cases/IT](https://wiki.openmpt.org/Development:_Test_Cases/IT)
+in OpenMPT's wiki says what each one is for. That text is in the last column
+below, or *(not on the wiki)* for sixteen files that the page does not have.
 
 **The descriptions are quoted from that wiki page**, by the OpenMPT
 project's contributors, under
@@ -43,43 +38,23 @@ themselves, so those are not passed on: `tools/fetch-openmpt-tests.sh`
 downloads them, each against its SHA-256 sum in
 `tools/openmpt-tests.sha256`.
 
-**These are not fixtures, they are an ORACLE SUITE.** Each module is
-built so that a wrong engine is AUDIBLE, and most of them carry their own
-pass criterion: channel 1 is panned hard LEFT and plays the effect under
-test, channel 2 is panned hard RIGHT and plays a RECORDING of what the
-left should sound like, baked into the module as a sample — so "the left
-and right channel should sound identical" is an assertion the FILE makes,
-needing no second player. A dozen more are built to CANCEL: the same
-music twice through different spellings, one phase-inverted, and the song
-name says "Should remain silent".
+Each song is built so that a wrong player can be heard, and about half of them
+say themselves what is right. Many play the effect on the left, and on the right
+a recording of how it should sound, which is part of the file: "the left and
+right channel should sound identical". Others play the same thing twice, so that
+it cancels out, and are called "Should remain silent".
 
-`sh tools/it-conform.sh` scores every one of them, with the judge each
-file's construction calls for (`tools/it-conform.py`'s TABLE says which,
-and why). The board: **124 PASS, 10 GAP, 6 not scored** — 123/11 at s164b, 118/16 at s164, 112/22 at s162, 101/33 at s160, 99/35 at s159, 90/44 at s158, 83/51 at s155, 61/73 at s147's
-pinning, 65/69 after s148's XXVI.b, 83/51 after s149's XXVI.a. A GAP is a
-known, named, measured defect — that count is the honest statement of
-DUET's IT conformance, and nothing in this tree could state it before.
-The `judge` and `verdict` columns below are the board's, copied here so
-the corpus explains itself; the tool is the authority and the place a
-moved number gets re-pinned, and `python3 tools/battery-check.py` fails
-when this paragraph and the board disagree (s150, D4).
+`sh tools/it-conform.sh` plays them all: **124 PASS, 10 GAP, 6 not scored**. A
+GAP is something DUET is known to play differently. The columns `judge` and
+`verdict` are from there; what each judge listens to stands at the top of
+`tools/it-conform.py`. When a number changes, it changes there first and then
+here.
 
-Five of these files also have `corr` rows in `tools/it-ab.sh` (`EnvLoops`,
-`s77`, `dct_smp_note_test`, `LoopBreak`, `sbx-priority`) from M4 and I.3d+.
-Those rows STAY: they are the M4 board's own history and are cited across
-`internal_docs/`. Three of them now have a second, sharper row in the
-conformance suite — and in two cases the sharper row says something the
-correlation could not: `dct_smp_note_test` was 35 dB louder than a correct
-render behind a pinned +0.883 for twelve sessions; s159's XXVII.b paid it
-off (−45.3 dBFS here, +0.999 on it-ab).
-`EnvLoops` was the other one, failing its own L/R assertion at +0.723
-behind a pinned +0.825; s149's XXVI.a paid it off and both rows agree
-now (+0.988 here, +0.994 on it-ab).
+Six of them have a row in `tools/it-ab.sh` as well: `EnvLoops`, `s77`,
+`dct_smp_note_test`, `vibrato`, `LoopBreak` and `sbx-priority`.
 
-All 140 load (`src/it/tests.zig`, "entire corpus loads") and all 140
-survive `write(load(f))` byte-identically (`src/it/writer.zig`) — 140
-modules written by other people's trackers, which makes this the loader
-and writer's widest third-party gate.
+`zig build test` loads all 140, writes each one, and reads and writes it once
+more: the two files have to be the same.
 
 | File | Bytes | Embedded song name | judge | verdict | Expected behavior (from wiki) |
 |---|---:|---|---|---|---|

@@ -35,11 +35,9 @@ SEMIS = {"C-": 0, "C#": 1, "D-": 2, "D#": 3, "E-": 4, "F-": 5,
          "F#": 6, "G-": 7, "G#": 8, "A-": 9, "A#": 10, "B-": 11}
 
 
-# M33 — DUET's four SEND commands, as `it/format.zig` declares them:
-# a DELAY · b REVERB · c CHORUS · d DRIVE. THREE bytes past Z are free
-# ($1C is OpenMPT's smooth MIDI macro and $1D a live command there —
-# measured, see the format), so a byte carries a PAIR and the
-# parameter's bit 7 picks the half. $1F is held in reserve.
+# DUET's own effects: what a channel sends to the delay (a), the reverb (b), the chorus (c) and
+# the drive (d). Impulse Tracker has few numbers left, so two of them share one, and the highest
+# bit of the parameter says which (src/audio/fx.zig).
 DUET_SEND_FX = {"a": (0x1B, 0x00), "b": (0x1B, 0x80),
                 "c": (0x1E, 0x00), "d": (0x1E, 0x80)}
 

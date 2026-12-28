@@ -18,19 +18,10 @@ set -e
 T="${IT_CONFORM_DIR:-/tmp/it-conform}"
 CORPUS=local/_corpus/openmpt-tests
 BIN=./zig-out/bin/duet
-# --dither 0 IS LOAD-BEARING (s147, T3 — the same reason it-ab.sh says
-# so): openmpt123 defaults to auto-dither, which puts a fresh random
-# sequence into every 16-bit render and makes no reference reproducible.
-#
-# --subsong 0 IS LOAD-BEARING TOO (s148, XXVI.b). openmpt123 defaults to
-# `--subsong -1`, "play all subsongs consecutively", and DUET — like
-# Impulse Tracker itself — plays subsong 0 (GOTCHAS § openmpt123's
-# duration and render CONCATENATE HIDDEN SUBSONGS). ONE of the 140
-# files has more than one subsong, `test-notes1c` with five, and its
-# oracle was 60 s of five songs against our 8 s of one: a LEN-DIFF the
-# board reported as if our transport had failed. With the flag the two
-# agree to 0.08 s. For the other 139 the flag changes nothing — proven,
-# not assumed: six of them re-rendered BYTE-IDENTICAL with it.
+# Both of these have to stay. Without `--dither 0` openmpt123 adds a little noise to each 16-bit
+# render, another one each time, and two renders of the same song are never the same file.
+# Without `--subsong 0` it plays all songs in a file one after the other. DUET plays the first, as
+# Impulse Tracker does. test-notes1c.it has five, and would be far too long.
 OMP="openmpt123 --render --no-float --dither 0 --samplerate 48000 --channels 2 --force --subsong 0"
 CAP="${IT_CONFORM_SECONDS:-60}"
 
@@ -38,21 +29,13 @@ mkdir -p "$T"
 command -v openmpt123 >/dev/null 2>&1 || {
     echo "it-conform: openmpt123 not on PATH (brew install openmpt123)"; exit 2; }
 [ -x "$BIN" ] || { echo "it-conform: $BIN not built — run zig build"; exit 2; }
-# The modules are OpenMPT's, not ours to pass on: a copy of the repository
-# may stand without them. Then there is no board, not a green one.
+# The songs are OpenMPT's, and a clone comes without them.
 ls "$CORPUS"/*.it >/dev/null 2>&1 || {
     echo "it-conform: NOT RUN - $CORPUS is not here. tools/fetch-openmpt-tests.sh gets the 140 modules"; exit 2; }
 
-# THE ORACLE CACHE KNOWS WHAT MADE IT (s148). Our renders are re-made
-# whenever the binary is newer; the oracle's were kept forever, so a
-# change to the command above — a flag, a rate, the cap — would have
-# been scored against references the old command made, silently and for
-# as long as the directory survived. The stamp is the command itself.
-# ... AND WHO MADE IT (s158): brew upgrades libopenmpt silently, and a
-# board judged against a NEWER oracle than the one that pinned it would
-# blame the oracle's move on our engine. The version string is part of
-# the stamp, so an upgrade re-renders the references and says so, and
-# the header line below names both players every run.
+# OpenMPT's renders are kept for the next run, so note down what made them: the command and the
+# version of openmpt123. When either is another one, they are all made again. A new openmpt123
+# would else look like a change in DUET.
 OMP_VER=$(openmpt123 --version 2>/dev/null | head -1 | sed 's/,.*//')
 STAMP="$OMP --end-time $CAP  [$OMP_VER]"
 if [ "$(cat "$T/.oracle-stamp" 2>/dev/null)" != "$STAMP" ]; then
@@ -64,17 +47,9 @@ if [ "$(cat "$T/.oracle-stamp" 2>/dev/null)" != "$STAMP" ]; then
     printf '%s' "$STAMP" > "$T/.oracle-stamp"
 fi
 
-# THE SECOND WITNESS (s158). Every file is rendered a THIRD time, by
-# Schism Tracker through tools/schism-render.sh (headless, 48 kHz, never
-# resampled — that script carries the rate law), and it-conform.py judges
-# that render with the SAME judge the row gives ours. The column answers
-# one question per GAP: does a second Impulse-Tracker-law player get this
-# file right? 36 of our 51 GAPs it does (both players agree there is a
-# right answer we miss — the chaseable pool); 15 it fails too (contested
-# corners); and 16 files WE pass it fails, which is why it is a witness
-# and not an authority. IT_CONFORM_SCHISM=0 skips it; without a Schism
-# binary the column reads `-`. The cache is keyed on the Schism binary
-# AND the wrapper, the way ours is keyed on $BIN.
+# Schism Tracker, the second opinion, if it is there. IT_CONFORM_SCHISM=0 goes without it, and
+# SCHISM=<path> names another one. Its renders are kept until it or tools/schism-render.sh
+# changes, DUET's until DUET does.
 SCHISM_BIN="${SCHISM:-/Applications/Schism Tracker.app/Contents/MacOS/schismtracker}"
 [ -x "$SCHISM_BIN" ] || SCHISM_BIN="$(command -v schismtracker 2>/dev/null || true)"
 [ "${IT_CONFORM_SCHISM:-1}" = "0" ] && SCHISM_BIN=""

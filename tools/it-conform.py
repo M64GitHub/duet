@@ -56,17 +56,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import swm_compare as sc    # noqa: E402  (the tree's ONE envelope correlator)
 import wav_pitch as wp      # noqa: E402  (and its ONE pitch tracker)
 
-# THE TABLE — name, judge, pin, bar.
-#
-# `pin` is what HEAD measured when the row was written (a correlation
-# for sides/corr, dBFS for silent, dB of residual for level); `bar` is
-# what PASSING the file means. Both were measured, neither is a target.
-# A row's judge was chosen from how the module is built — see the
-# module docstring — and the note after the '#' says what the file
-# tests and, for a GAP, what we get wrong. The whole board was pinned
-# 2026-09-20 (s147, XXV.j) against openmpt123 v0.8.9 / libopenmpt
-# 0.8.9+r25652; ten rows were re-pinned at s148 (XXVI.b), every one of
-# them named in its own note.
+# A line for each file: its name, the judge, the pin, the bar, and what it tests. For a GAP also
+# what DUET gets wrong, and for some how their numbers came to be. All four words are explained at
+# the top.
 TABLE = """
 Autovibrato-Reset                 pitch     +2.1   10.0  the autovibrato sweep is not reset by a portamento. JUDGE CHANGED s149 (XXVI.a): both channels are FLAT to 0.01 dB, so the `sides` ENVELOPE correlation on this file was pure noise (FINDINGS F51's trap, and it read +0.499 either way). The effect under test is a PITCH effect over a steady tone, so it gets VibratoDouble's judge
 Bidi-Loops                        corr    +1.000   0.95  IT's software mixer shortens a ping-pong loop by one sample
@@ -214,13 +206,9 @@ SILENCE_BAR_MARGIN = 6.0     # dB over the oracle's own RMS
 LEN_TOL_S = 0.15             # the oracle's tail alone is ~0.05 s
 LEN_TOL_FRAC = 0.03
 
-# THE ONE RULED LENGTH DIFFERENCE (s148, XXVI.b).
-#
-# A LEN-DIFF is the most severe thing this board can say: not "slightly
-# wrong" but NOT PLAYING THE FILE. It is never waived by a tolerance.
-# This one is waived by a RULING, on a file whose own purpose is to
-# hold values no legal module contains, and the ruling is written out
-# here so nobody has to re-derive it from a render.
+# A render of the wrong length does not play what is in the file, and no tolerance excuses it.
+# This file is the one exception. It holds values that Impulse Tracker does not know, and players
+# read them differently without one of them being wrong. `--gaps` prints the reason.
 LEN_RULED = {
     "allvalues": (
         "the effect byte is out of range, and we mask it the way IT does. "

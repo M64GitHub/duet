@@ -33,18 +33,12 @@ set -e
 T="${IT_AB_DIR:-/tmp/it-ab}"
 mkdir -p "$T"
 BIN=./zig-out/bin/duet
-# --dither 0 IS LOAD-BEARING (s147, T3 — F14, archived in HISTORY):
-# openmpt123 defaults to --dither 1 (auto), so a 16-bit --render is
-# dithered with a FRESH random sequence every run and two renders of the
-# same file cmp differently. That put ~0.01 dB of run-to-run noise into
-# every REF cell below (seen twice at s147) and makes no reference render
-# cmp-able. Off, the oracle is bit-reproducible. DO NOT REMOVE IT.
+# `--dither 0` has to stay. Without it openmpt123 adds a little noise to a 16-bit render, another
+# one each time, and two renders of the same song are never the same file.
 OMP="openmpt123 --render --no-float --dither 0 --samplerate 48000 --channels 2 --force"
 
-# OTHER PEOPLE'S MODULES are in local/_corpus/, and a copy of the
-# repository may stand without them. Their rows then say NOT RUN and how
-# to get the file, and the last line counts them: such a board is green
-# for the rows above it, never for these.
+# Other people's songs are in local/_corpus/, and a clone comes without them. Their rows say NOT
+# RUN and how to get the file, and the last line counts them.
 notrun=0
 here() { # here <name> <file>
   [ -f "$2" ] && return 0
@@ -58,17 +52,8 @@ here() { # here <name> <file>
 }
 
 corr() { # corr <name> <file> <expect> [seconds-cap]
-  # THE LENGTH COLUMN IS PART OF THE ROW (s155, XXV C6/PART 0 — F119).
-  # Pearson runs over the OVERLAP, so a render that simply STOPS is
-  # very nearly invisible to it: s154's fixture is 42 % short and still
-  # scores +0.992 against a right render's +0.998, a fifth of this
-  # script's own DRIFT bar. `dur` was built as a separate judge for the
-  # one fixture that needed it; every `corr` row already renders BOTH
-  # sides, so the same check costs nothing here and no row can hide a
-  # transport that ends in the wrong place again. Same bar as `dur` and
-  # as tools/it-conform.py: max(0.15 s, 3 % of the oracle), and no
-  # pinned number to go stale. A CAPPED row caps both sides, so it
-  # measures only the two engines' end-time rounding (~0.016 s).
+  # The correlation only sees the part that both renders have, so a song that stops too early can
+  # still score 0.99. That is why the length stands beside it.
   name=$1 file=$2 expect=$3 secs=${4:-0}
   here "$name" "$file" || return 0
   if [ "$secs" -gt 0 ]; then
@@ -93,16 +78,8 @@ PYEOF
   printf "%-16s %s  expect %s  %-6s %s\n" "$name" "$c" "$expect" "$flag" "$len"
 }
 
-dur() { # dur <name> <file> — THE LENGTH JUDGE (s154, XXV C5b).
-  # Correlation CANNOT see a render that simply STOPS. Pearson runs
-  # over the overlap, so a render 42 % short of the oracle still scores
-  # **+0.992** where a right one scores +0.998 — 0.006 apart, a fifth of
-  # this script's own DRIFT bar, which is a row that can never fail. The
-  # tree has called a LEN-DIFF the severest thing a board can say since
-  # s148 and it-ab had no road to it; this is that road. No pinned
-  # number to go stale: the oracle is rendered beside us and the two
-  # WAVS are measured. The bar is it-conform.py's own,
-  # max(0.15 s, 3 % of the oracle) — the oracle's tail alone is ~0.05 s.
+dur() { # dur <name> <file>: the length alone
+  # Off by more than 0.15 s and more than 3 % is LEN-DIFF, here and in `corr`.
   name=$1 file=$2
   here "$name" "$file" || return 0
   $BIN --render "$T/$name-ours.wav" "$file" >/dev/null 2>&1
@@ -120,15 +97,10 @@ print("%-16s ours %7.2fs  ref %7.2fs  diff %+6.2fs  %s"
 PYEOF
 }
 
-swing() { # swing <name> <file> — the RANDOM-VOLUME judge (I.2e).
-  # Correlation CANNOT judge randomness: a no-swing build correlates
-  # with openmpt BETTER than a differently-swung one (0.90 vs 0.85,
-  # measured s28), because the on/off structure dominates Pearson. The
-  # judge is the per-note level SPREAD (tools/wav_swing.py): RV 50 on
-  # a half gv term -> CV ~0.22-0.26 on BOTH engines, 0.000 with the
-  # swing missing. Both must land in [0.15, 0.35]; the ref re-rolls
-  # its RNG every render, ours is fixed-seed — only the STATISTIC has
-  # to agree, never the sequence.
+swing() { # swing <name> <file>: random volume
+  # Two renders with other random numbers look more different to a correlation than one without
+  # any. So this measures how much the notes differ in level (tools/wav_swing.py): between 0.15
+  # and 0.35 in both players for this file, and 0 when there is nothing random.
   name=$1 file=$2
   here "$name" "$file" || return 0
   $BIN --render "$T/$name-ours.wav" "$file" >/dev/null 2>&1
@@ -142,15 +114,9 @@ swing() { # swing <name> <file> — the RANDOM-VOLUME judge (I.2e).
   printf "%-16s ours %s   ref %s  %s\n" "$name" "$o" "$r" "$flag"
 }
 
-pitch() { # pitch <name> <file> <bar-cents> — THE PITCH JUDGE (I.3d++).
-  # RMS correlation is NEARLY BLIND to pitch: the halved-unit-scale bug
-  # (every melodic interval at half height) scored +0.98 on env-pitch
-  # and hid inside moog's 0.771 for five sessions until m64's EAR named
-  # it. tools/wav_pitch.py measures per-window f0 by autocorrelation
-  # (rough pass with an octave guard, long-lag refinement, parabolic
-  # interpolation — plateaus resolve to 1-3 cents) and diffs the two
-  # renders in CENTS; the median must sit under the bar or the verdict
-  # line prints PITCH-DIFF.
+pitch() { # pitch <name> <file> <cents>: how far off the notes are
+  # tools/wav_pitch.py measures the pitch of both renders in short windows. The median difference
+  # has to be below <cents>.
   name=$1 file=$2 bar=$3
   here "$name" "$file" || return 0
   $BIN --render "$T/$name-ours.wav" "$file" >/dev/null 2>&1
@@ -160,11 +126,8 @@ pitch() { # pitch <name> <file> <bar-cents> — THE PITCH JUDGE (I.3d++).
   printf "%-16s %s\n" "$name" "$v"
 }
 
-pitch90() { # pitch90 <name> <file> <bar-cents> — THE PITCH JUDGE AT THE 90TH PERCENTILE (s165).
-  # `pitch`'s MEDIAN cannot fail a defect that lives in a minority of
-  # the windows (GOTCHAS, s162's F37): glissando-snap.it's unsnapped
-  # render reads a median of 0.5 c and a p90 of 61.3 c. The same p90
-  # it-conform's `pitch90`/`pitchvs` judges read, bar 20.
+pitch90() { # pitch90 <name> <file> <cents>: the same at the 90th percentile
+  # For a mistake that is only in a small part of the song: the median does not move for it.
   name=$1 file=$2 bar=$3
   here "$name" "$file" || return 0
   $BIN --render "$T/$name-ours.wav" "$file" >/dev/null 2>&1
@@ -176,16 +139,9 @@ pitch90() { # pitch90 <name> <file> <bar-cents> — THE PITCH JUDGE AT THE 90TH 
   printf "%-16s p90 %sc  bar %sc  %s\n" "$name" "$p" "$bar" "$flag"
 }
 
-level() { # level <name> <file> <bar-db> [secs] — THE LOUDNESS JUDGE (s32).
-  # Pearson is scale-invariant per window, so a voice playing at the
-  # WRONG LEVEL barely moves a correlation row: the nna-keepvol bug
-  # played the moog's lead +12.04 dB hot (an outgoing NNA voice
-  # snapped to the sample default) while every row sat on its pin —
-  # m64's ear caught it. tools/wav_level.py removes the engines'
-  # global gain convention (~ -6 dB, itself pinned by these rows'
-  # offsets) and flags residual per-window balance/envelope
-  # divergence; the median must sit under the bar or LEVEL-DIFF
-  # prints.
+level() { # level <name> <file> <db> [seconds]: how loud, moment by moment
+  # tools/wav_level.py first takes away how much louder one of the two is all the way through.
+  # Then the median difference has to be below <db>.
   name=$1 file=$2 bar=$3 secs=${4:-0}
   here "$name" "$file" || return 0
   if [ "$secs" -gt 0 ]; then
@@ -199,10 +155,9 @@ level() { # level <name> <file> <bar-db> [secs] — THE LOUDNESS JUDGE (s32).
   printf "%-16s %s\n" "$name" "$v"
 }
 
-pan() { # pan <name> <file> [sections=3]  — stereo sections; PAN-DIFF
-        # if the side signature (the L/R/= letters) disagrees between
-        # the renders. `sections` is 3 for the thirds rows and one per
-        # BLOCK for a file built in blocks (panbrello.it: 7).
+pan() { # pan <name> <file> [parts=3]: left (L), right (R) or the middle (=), for each part
+        # The letters of the two renders have to be the same. A song made of blocks has one part
+        # for each block.
   name=$1 file=$2 secn=${3:-3}
   here "$name" "$file" || return 0
   $BIN --render "$T/$name-ours.wav" "$file" >/dev/null 2>&1
@@ -218,19 +173,9 @@ pan() { # pan <name> <file> [sections=3]  — stereo sections; PAN-DIFF
   printf "%-16s ref   %s  %s\n" "" "$r" "$flag"
 }
 
-panruled() { # panruled <name> <file> <sections> <signature>
-        # THE ROW WHOSE ORACLE DOES NOT IMPLEMENT THE LAW (s153, C7).
-        # Every other row here is judged against openmpt123. A
-        # mono-flagged song cannot be: openmpt ignores the header's
-        # stereo flag entirely (measured over eleven tracker stamps —
-        # its render of tests/corpus/inst/mono-flag.it is BYTE-
-        # IDENTICAL to its render of the twin with the bit set), so a
-        # comparison against it would measure the oracle's omission and
-        # nothing of ours. The pin is therefore the WRITTEN signature,
-        # the way tools/it-conform.py's `sides` judge lets a file be
-        # its own assertion, and the reference is printed beside it for
-        # information only. SETTLED.md, DUET PLAYS IMPULSE TRACKER'S
-        # LAW, is the ruling this row stands on.
+panruled() { # panruled <name> <file> <parts> <letters>: the same, but the letters are given
+        # For mono-flag.it, a song that is marked as mono. Impulse Tracker plays such a song in
+        # the middle, OpenMPT ignores the mark. So its render is only printed, for comparison.
   name=$1 file=$2 secn=$3 want=$4
   here "$name" "$file" || return 0
   $BIN --render "$T/$name-ours.wav" "$file" >/dev/null 2>&1
