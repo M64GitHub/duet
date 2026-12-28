@@ -737,9 +737,6 @@ pub const Player = struct {
     /// What goes with an `order_request` (written before it): the speed, tempo and global volume
     /// the song has there, `Place.pack`. 0 = as the module begins.
     place_state: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
-    /// The render thread's: this start came with a `place_state`. The co-play's tune takes its
-    /// own half over at the first call after it, and clears this.
-    placed: bool = false,
     /// THE LOOP LAW, LIVE (XXI.d `Engine.setLoop`): `LOOP_NONE` =
     /// nothing pending, else `mode | times << 8` — mode 0 = forever
     /// (the list end wraps, the map is bypassed: the tracker's law),
@@ -1065,6 +1062,9 @@ pub const Player = struct {
     // offsets inside the span loop, never slammed at one boundary —
     // hard-restart envelopes need real time between calls (M6c lesson).
     swm_call_fn: ?*const fn (ctx: *anyopaque) void = null,
+    /// A start with a `place_state`, before its first tick: a co-play's tune takes its own half
+    /// over, and gives the channels what the rows before the place have left (same ctx).
+    place_fn: ?*const fn (ctx: *anyopaque, p: *Player) void = null,
     swm_call_ctx: *anyopaque = undefined,
     swm_fspeed: u32 = 1, // player calls per tracker tick
     swm_tick_len: u32 = 0, // samples in the current tick
@@ -1285,6 +1285,7 @@ pub const Player = struct {
         const dusk_render_fn = self.dusk_render_fn;
         const dusk_render_ctx = self.dusk_render_ctx;
         const swm_call_fn = self.swm_call_fn;
+        const place_fn = self.place_fn;
         const swm_call_ctx = self.swm_call_ctx;
         const swm_fspeed = self.swm_fspeed;
         const room = self.room;
@@ -1367,6 +1368,7 @@ pub const Player = struct {
         self.auto = auto;
         if (auto) |a| a.clear();
         self.swm_call_fn = swm_call_fn;
+        self.place_fn = place_fn;
         self.swm_call_ctx = swm_call_ctx;
         self.swm_fspeed = swm_fspeed;
         for (sids) |maybe| {
@@ -1777,7 +1779,7 @@ pub const Player = struct {
                 self.speed = ps & 0xFF;
                 self.tempo = ps >> 8 & 0xFF;
                 self.global_vol = @intCast(ps >> 16 & 0xFF);
-                self.placed = true;
+                if (self.place_fn) |f| f(self.swm_call_ctx, self);
             }
         }
         // XXI.d: the loop law, live (the host's `setLoop`)
@@ -1953,6 +1955,37 @@ pub const Player = struct {
         }
     };
 
+    /// What the rows before a place have left on a channel, beside its notes.
+    pub const Left = struct {
+        loop_row: @FieldType(Channel, "patloop_row") = 0,
+        loop_count: @FieldType(Channel, "patloop_count") = 0,
+        vol: i32 = 64,
+        pan: i32 = 32,
+        surround: bool = false,
+    };
+    pub const Lefts = [itf.MAX_CHANNELS]Left;
+
+    fn leave(self: *const Player, out: *Lefts) void {
+        for (out, &self.channels) |*l, *c| l.* = .{
+            .loop_row = c.patloop_row,
+            .loop_count = c.patloop_count,
+            .vol = c.chan_vol,
+            .pan = c.pan,
+            .surround = c.surround,
+        };
+    }
+
+    /// The other way, on a player that starts there.
+    pub fn takeLeft(self: *Player, from: *const Lefts) void {
+        for (from, &self.channels) |*l, *c| {
+            c.patloop_row = l.loop_row;
+            c.patloop_count = l.loop_count;
+            c.chan_vol = l.vol;
+            c.pan = l.pan;
+            c.surround = l.surround;
+        }
+    }
+
     fn placeNow(self: *const Player, tick: u32) Place {
         return .{
             .order = 0,
@@ -1964,16 +1997,18 @@ pub const Player = struct {
         };
     }
 
-    /// The first time the song gets to a row, or null when it never does. It walks the rows from
-    /// the top and makes no sound, so it is for a new player of one's own, with a `visited` map and
+    /// The first time the song gets to a row, or null when it never does. Row 0 is wherever the
+    /// song enters the order: a `Cxx` before it may name another row. It walks the rows from the
+    /// top and makes no sound, so it is for a new player of one's own, with a `visited` map and
     /// `loop_song` off.
-    pub fn walkTo(self: *Player, order: u32, row: u32) ?Place {
+    pub fn walkTo(self: *Player, order: u32, row: u32, left: *Lefts) ?Place {
         var tick: u32 = 0;
         while (true) : (tick += 1) {
             var was = self.placeNow(tick);
+            if (self.tick_count == 1) self.leave(left); // the next tick may begin a row
             self.processTick();
             if (self.ended) return null;
-            if (self.tick_was_new_row and self.cur_order == order and self.row == row) {
+            if (self.tick_was_new_row and self.cur_order == order and (row == 0 or self.row == row)) {
                 was.order = @intCast(self.cur_order);
                 was.row = @intCast(self.row);
                 return was;
@@ -1982,13 +2017,16 @@ pub const Player = struct {
     }
 
     /// The row that plays in this tick, on a player like `walkTo`'s, or with `loop_song` on.
-    pub fn walkFor(self: *Player, ticks: u32) ?Place {
+    pub fn walkFor(self: *Player, ticks: u32, left: *Lefts) ?Place {
         var at: ?Place = null;
+        var now: Lefts = undefined;
         for (0..ticks + 1) |t| {
             var was = self.placeNow(@intCast(t));
+            if (self.tick_count == 1) self.leave(&now);
             self.processTick();
             if (self.ended) return null;
             if (self.tick_was_new_row) {
+                left.* = now;
                 was.order = @intCast(self.cur_order);
                 was.row = @intCast(self.row);
                 at = was;

@@ -504,7 +504,10 @@ def coplay(home):
         raise Fail(f"F7 on POS 02 plays the first phrases: {top[1]}")
     s.keys("f8")
     song("SWM SONG")
-    s.d.keys("end f7").see(r"F7: track \d never gets to POS \w+ - nothing to play")
+    s.d.keys("end f7").see(r"F7: ORDER \w+ ROW \w+ - TUNE POS 01 ROW 00")  # the jump leads to the top
+    s.keys("f8")
+    song(":: SONG")
+    s.d.keys("end f7").see(r"F7: ORDER 00 ROW 00 - TUNE POS 01 ROW 00")  # ... and so does the end mark
     return "both halves go on; the phrase in its own column; F7 starts both from either list"
 
 

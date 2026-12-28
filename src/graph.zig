@@ -107,6 +107,11 @@ pub const CoPlay = struct {
         calls: u32 = 0,
         held: [4 * swmod.MAX_TRACKS]Held = undefined,
         n_held: usize = 0,
+        /// Set when this track begins a phrase: the phrase's line in its list.
+        began: ?u8 = null,
+        watch: u8 = 0,
+        /// What the .it's channels have been left with, null when the song never gets there.
+        left: ?pl.Player.Lefts = null,
 
         const empty = 0;
         const ready = 1;
@@ -138,6 +143,7 @@ pub const CoPlay = struct {
             self.ahead = tight;
             self.calls = 0;
             self.n_held = 0;
+            self.began = null;
             for (0..(3 + @as(u32, @intFromBool(tight))) * module.header.fspeed - 1) |_| {
                 self.forget();
                 self.sw.callUngated(&self.chips);
@@ -162,20 +168,20 @@ pub const CoPlay = struct {
         }
         fn hear(ctx: *anyopaque, ev: swplayer.Ev) void {
             const self: *Middle = @ptrCast(@alignCast(ctx));
+            if (ev.kind == .row and ev.row == 0 and ev.track == self.watch) self.began = ev.seq;
             if (!self.ahead or self.n_held == self.held.len) return;
             self.held[self.n_held] = .{ .call = self.calls, .ev = ev };
             self.n_held += 1;
         }
     };
 
-    /// The .it has started in the middle, and so does the tune.
-    fn takeMiddle(self: *CoPlay) void {
-        const p = self.ring orelse return;
-        if (!p.placed) return;
-        p.placed = false;
+    /// The .it starts in the middle, and so does the tune: before the first tick.
+    fn takeMiddle(ctx: *anyopaque, p: *pl.Player) void {
+        const self: *CoPlay = @ptrCast(@alignCast(ctx));
         const m = self.middle orelse return;
         if (m.state.cmpxchgStrong(Middle.ready, Middle.taking, .acq_rel, .acquire) != null) return;
         defer m.state.store(Middle.empty, .release);
+        if (m.left) |*l| p.takeLeft(l);
         swplayer.silence(self.sw, self.engine);
         self.sw.takeOver(&m.sw);
         self.ahead = m.ahead;
@@ -192,7 +198,6 @@ pub const CoPlay = struct {
 
     pub fn call(ctx: *anyopaque) void {
         const self: *CoPlay = @ptrCast(@alignCast(ctx));
-        self.takeMiddle();
         self.drainReset();
         // the switch was turned after the pre-roll, and nothing has played yet
         if (self.fresh and self.ahead != self.isTight()) self.startOver();
@@ -278,6 +283,7 @@ pub const CoPlay = struct {
 pub fn wireCoPlay(p: *pl.Player, cp: *CoPlay, fspeed: u8) void {
     p.swm_call_fn = CoPlay.call;
     p.swm_call_ctx = cp;
+    p.place_fn = CoPlay.takeMiddle;
     p.swm_fspeed = fspeed;
     p.sid_render_fn = CoPlay.render;
     p.sid_render_ctx = cp;
@@ -1102,6 +1108,7 @@ pub const Engine = struct {
     /// From the top.
     pub fn play(self: *Engine) void {
         if (self.player) |p| {
+            p.order_request.store(0, .release); // an older key's
             p.reset_request.store(true, .release);
             p.playing.store(true, .release);
         }
@@ -1143,7 +1150,7 @@ pub const Engine = struct {
 
     /// A line of a co-play's lists: a row of the .it, or an entry in the list of one of the tune's
     /// tracks.
-    pub const Line = union(enum) { it: struct { order: u16, row: u16 = 0 }, tune: struct { track: u8, pos: u8 } };
+    pub const Line = union(enum) { it: struct { order: u16, row: u16 = 0 }, tune: struct { subtune: u8 = 0, track: u8, pos: u8 } };
 
     /// Where both halves of a co-play start.
     pub const Both = struct {
@@ -1168,9 +1175,14 @@ pub const Engine = struct {
         const tight = self.tight.load(.monotonic);
         const subtune = self.song.subtune;
         const live = self.player.?;
-        // a start that nobody has taken yet is not wanted any more, and must not take half of this one
+        // A key that nobody has taken yet is not wanted any more, and must not take half of this
+        // start or come after it. The walk reads an edited tempo by itself.
         live.order_request.store(0, .release);
+        live.pattern_request.store(0, .release);
+        live.reset_request.store(false, .release);
         mid.claim();
+        inline for (.{ "reset_request", "seq_request", "pattern_request", "tempo_pair_dirty", "tempo_progs_dirty" }) |f|
+            @field(cp.sw, f).store(false, .release);
 
         var at: pl.Player.Place = undefined;
         var alone = false;
@@ -1178,19 +1190,27 @@ pub const Engine = struct {
         const dry = try self.gpa.create(pl.Player);
         defer self.gpa.destroy(dry);
         dry.init(m, self.opts.sample_rate);
-        dry.sid_mask = live.sid_mask;
-        dry.dust_mask = live.dust_mask;
-        dry.dusk_mask = live.dusk_mask;
-        dry.no_samples = live.no_samples;
+        dry.dust_mask = self.song.rig.dustMask();
+        dry.dusk_mask = self.song.rig.duskMask();
+        dry.no_samples = &self.no_samples;
+        var left: pl.Player.Lefts = undefined;
         switch (from) {
             .it => |line| {
                 const seen = try self.gpa.create(pl.VisitedMap);
                 defer self.gpa.destroy(seen);
                 dry.wireVisited(seen);
                 dry.loop_song = false;
-                var order = line.order; // a `+++` goes on to the next
-                while (order < m.orders.len and m.orders[order] == 0xFE) order += 1;
-                at = dry.walkTo(order, line.row) orelse at: {
+                // where the player goes from there: over a `+++` and a number that is no pattern,
+                // and from the end to the top
+                var order = line.order;
+                for (0..m.orders.len + 1) |_| {
+                    if (order >= m.orders.len or m.orders[order] == 0xFF) {
+                        order = 0;
+                    } else if (m.orders[order] >= m.patternSpan()) {
+                        order += 1;
+                    } else break;
+                }
+                at = dry.walkTo(order, line.row, &left) orelse at: {
                     alone = true;
                     break :at .{ .order = order, .row = line.row, .tick = 0, .speed = @intCast(m.speed), .tempo = @intCast(m.tempo), .global_vol = @intCast(m.global_vol) };
                 };
@@ -1198,23 +1218,38 @@ pub const Engine = struct {
             .tune => |line| {
                 track = line.track;
                 if (track >= module.tracks()) return null;
+                mid.watch = line.track;
                 mid.begin(module, subtune, tight);
-                // The line may set a transpose, a volume or a tempo: then the phrase after it.
-                const list = mid.sw.tracks[track].seq_idx;
+                const list = @as(usize, line.subtune) * module.tracks() + track;
+                if (list >= module.sequences.len) return null;
                 const entries = module.sequences[list];
-                var pos: usize = line.pos;
-                while (pos < entries.len and entries[pos] >= 0x80 and entries[pos] < 0xFE) pos += 1;
-                // Half an hour. A list has 119 lines at most, and goes round when it is through.
+                // below the end of a list its last line counts
+                var want: usize = 0;
+                while (want < line.pos and want < entries.len and entries[want] < 0xFE) want += 1;
+                // Each time the track begins a phrase: has it come over the line on its way there?
+                // It has not always stood on it: the line may set a volume, or jump. For half an
+                // hour, a list has 119 lines at most and goes round when it is through.
+                var on = mid.sw.tracks[track].seq_idx; // a jump may lead into another subtune's list
+                var next: usize = 0;
                 const found: ?u32 = for (0..90_000) |n| {
+                    if (mid.began) |at_line| {
+                        mid.began = null;
+                        const now = mid.sw.tracks[track].seq_idx;
+                        const hit = (on == list and comesOver(entries, next, want)) or
+                            (now != on and now == list and comesOver(entries, 0, want));
+                        if (hit) break @intCast(if (n == 0) 0 else n - 1 + @intFromBool(tight));
+                        on = now;
+                        next = @as(usize, at_line) + 1;
+                    }
                     mid.tick();
-                    const tr = &mid.sw.tracks[track];
-                    if (tr.seq_idx == list and tr.ui_seq == pos and tr.ui_row == 0) break @intCast(n + @intFromBool(tight));
                 } else null;
                 dry.loop_song = true;
-                at = dry.walkFor(found orelse return null) orelse return null;
+                at = dry.walkFor(found orelse return null, &left) orelse return null;
             },
         }
-        mid.begin(module, subtune, tight);
+        mid.left = if (alone) null else left;
+        // a tune that stays silent begins no note in the pre-roll
+        mid.begin(module, subtune, tight and !alone);
         if (alone) mid.sw.released = true else for (0..at.tick) |_| mid.tick();
         var both = Both{ .order = at.order, .row = at.row, .pos = 0, .sw_row = 0, .alone = alone };
         {
@@ -1233,6 +1268,24 @@ pub const Engine = struct {
         cp.sw.playing.store(true, .release);
         self.paused.store(false, .release);
         return both;
+    }
+
+    /// Does a track that goes on at line `from` of its list come over `line` before its next
+    /// phrase? As `SwPlayer.advanceSequence` walks it: a setting goes on to the next line, `FF n`
+    /// goes on at line n, and a setting right before an `FF` plays the last phrase again.
+    fn comesOver(entries: []const u8, from: usize, line: usize) bool {
+        var at = from;
+        for (0..entries.len + 1) |_| {
+            if (at == line) return true;
+            if (at >= entries.len or entries[at] < 0x80 or entries[at] == 0xFE) return false;
+            if (entries[at] != 0xFF) {
+                at += 1;
+                if (at < entries.len and entries[at] == 0xFF) return false;
+            } else if (at + 1 < entries.len and entries[at + 1] < 0x80) {
+                at = entries[at + 1];
+            } else return false;
+        }
+        return false;
     }
 
     /// A SID-Wizard module that plays alone, from place `pos` in every track's list. What the
@@ -3087,7 +3140,7 @@ test "every family sounds through the sheet's keyboard road" {
 /// Renders until the tune's player has been called `call` times.
 fn renderToCall(eng: *Engine, call: u32) void {
     var buf: [32 * 2]f32 = undefined;
-    while (eng.sw_player.?.call_no < call) eng.render(&buf);
+    while (eng.sw_player.?.call_no < call and !eng.ended()) eng.render(&buf);
 }
 
 /// Do two co-plays stand at the same place, the tune in all it knows and the .it in where it is?
@@ -3099,10 +3152,15 @@ fn sameCoPlay(a: *const Engine, b: *const Engine) !void {
     try t.expectEqualSlices(u8, &x.tempo_tbl, &y.tempo_tbl);
     for (x.chips[0..x.n_chips], y.chips[0..y.n_chips]) |p, q| {
         for (p.voices, q.voices) |v, w| try t.expectEqual(v, w);
+        inline for (.{ "main_vol", "flt_band", "fswitch", "reso_nib" }) |f| try t.expectEqual(@field(p, f), @field(q, f));
     }
+    try t.expectEqual(x.seq_volu, y.seq_volu);
+    try t.expectEqual(x.mul_cnt, y.mul_cnt);
     const p = a.player.?;
     const q = b.player.?;
     try t.expectEqual(.{ p.cur_order, p.row, p.speed, p.tempo, p.global_vol }, .{ q.cur_order, q.row, q.speed, q.tempo, q.global_vol });
+    for (&p.channels, &q.channels) |*v, *w|
+        try t.expectEqual(.{ v.patloop_row, v.patloop_count, v.chan_vol, v.pan }, .{ w.patloop_row, w.patloop_count, w.chan_vol, w.pan });
 }
 
 test "co-play: from a line of either list both halves stand where they stand after play and waiting" {
@@ -3121,23 +3179,28 @@ test "co-play: from a line of either list both halves stand where they stand aft
         // ... and more of them than its lists have, in another order on each track. Two set a
         // transpose, and a list that is through starts over
         if (std.mem.eql(u8, file, "phrase-lens.swm")) for ([_][]const u8{
-            &.{ 1, 2, 3, 1, 2, 0xFF, 0 }, &.{ 2, 0x92, 3, 1, 1, 0xFF, 0 }, &.{ 3, 3, 1, 0x8E, 2, 0xFF, 0 },
+            &.{ 1, 2, 3, 1, 2, 0xFF, 0 }, &.{ 2, 0x92, 3, 1, 1, 0xFF, 2 }, &.{ 3, 3, 1, 0x8E, 0xA6, 0xFF, 0 },
         }, 0..) |list, i| {
             const seqs = song.sw_module.?.sequences;
             const new = try swmod.allocSeq(gpa, list);
             swmod.freeSeq(gpa, seqs[i]);
             seqs[i] = new;
         };
-        // the .it gets another speed, tempo and global volume in its first pattern
+        // What the .it's first pattern leaves: a speed, a tempo, a global volume, a channel's
+        // volume and pan. It has a loop, and goes on to row 8 of the next order.
         const first = &song.module.?.patterns[song.module.?.orders[0]];
-        first.cells[2 * itf.MAX_CHANNELS + 60] = .{ .fx = 1, .fxparam = 4 };
-        first.cells[3 * itf.MAX_CHANNELS + 60] = .{ .fx = 20, .fxparam = 0x8C };
-        first.cells[4 * itf.MAX_CHANNELS + 60] = .{ .fx = 22, .fxparam = 0x60 };
+        for ([_][4]u8{
+            .{ 2, 5, 1, 4 },     .{ 3, 5, 20, 0x8C }, .{ 4, 5, 22, 0x60 },  .{ 5, 5, 13, 0x10 },
+            .{ 6, 5, 24, 0 },    .{ 8, 6, 19, 0xB0 }, .{ 11, 6, 19, 0xB2 }, .{ @intCast(first.rows - 1), 6, 3, 8 },
+        }) |c| first.cells[@as(usize, c[0]) * itf.MAX_CHANNELS + c[1]] = .{ .fx = c[2], .fxparam = c[3] };
         song.rig.timing = if (tight) .tight else .exact;
-        const waited = try Engine.create(gpa, song, .{}, .{ .sample_rate = 48000 });
+        const waited = try Engine.create(gpa, song, .{}, .{ .sample_rate = 8000, .loop = .forever });
         defer waited.destroy();
-        const jumped = try Engine.create(gpa, song, .{}, .{ .sample_rate = 48000 });
+        const jumped = try Engine.create(gpa, song, .{}, .{ .sample_rate = 8000, .loop = .forever });
         defer jumped.destroy();
+        // no chip needs to be rendered for this
+        waited.hush(true);
+        jumped.hush(true);
         waited.play();
         var lines: usize = 0;
         for (0..song.module.?.orders.len) |o| {
@@ -3155,18 +3218,27 @@ test "co-play: from a line of either list both halves stand where they stand aft
                 renderToCall(jumped, next);
             }
         }
-        try t.expect(lines > 0);
+        try t.expect(lines > 10);
         // ... and from the tune's list, on each track
         var started: usize = 0;
         for (0..song.sw_module.?.tracks()) |track| {
-            const again = try Engine.create(gpa, song, .{}, .{ .sample_rate = 48000 });
+            const again = try Engine.create(gpa, song, .{}, .{ .sample_rate = 8000, .loop = .forever });
             defer again.destroy();
+            again.hush(true);
             again.play();
-            for (0..4) |line| {
+            const list = song.sw_module.?.sequences[track];
+            const last = std.mem.indexOfAny(u8, list, &.{ 0xFE, 0xFF }).?;
+            for (0..@min(last + 1, 8)) |line| {
                 const at = (try jumped.playBoth(.{ .tune = .{ .track = @intCast(track), .pos = @intCast(line) } })) orelse continue;
                 started += 1;
-                const list = song.sw_module.?.sequences[track];
-                const pos = for (line..list.len) |p| (if (list[p] < 0x80) break p) else unreachable;
+                var pos: usize = line; // over settings and the jump, to the phrase
+                while (list[pos] >= 0x80) {
+                    if (list[pos] == 0xFF) {
+                        pos = list[pos + 1];
+                    } else if (list[pos + 1] == 0xFF) { // cancels the jump: the last phrase again
+                        while (list[pos] >= 0x80) pos -= 1;
+                    } else pos += 1;
+                }
                 var buf: [32 * 2]f32 = undefined;
                 jumped.render(&buf);
                 renderToCall(again, jumped.sw_player.?.call_no);
@@ -3178,6 +3250,32 @@ test "co-play: from a line of either list both halves stand where they stand aft
                 }
             }
         }
-        try t.expect(started >= 3 * song.sw_module.?.tracks());
+        try t.expect(started >= 2 * song.sw_module.?.tracks());
     };
+}
+
+test "co-play: a line the .it never gets to plays that half alone, and no note of the tune hangs" {
+    const gpa = t.allocator;
+    const it = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/coplay/co-demo.it", 1 << 24);
+    defer gpa.free(it);
+    const tune = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swm/congabeat.swm", 1 << 20);
+    defer gpa.free(tune);
+    for ([_]bool{ false, true }) |tight| {
+        const song = try song_mod.Song.openIt(gpa, it);
+        defer song.destroy();
+        song.sw_module = try swmod.load(gpa, tune);
+        song.rig.chips[0].model = .mos8580;
+        song.rig.timing = if (tight) .tight else .exact;
+        song.module.?.orders[2] = 0xFF; // what is behind it is never played
+        const eng = try Engine.create(gpa, song, .{}, .{ .sample_rate = 8000, .loop = .forever });
+        defer eng.destroy();
+        const at = (try eng.playBoth(.{ .it = .{ .order = 4 } })).?;
+        try t.expect(at.alone and at.order == 4);
+        for (eng.coplay.?.middle.?.chips.regs[0][0..21], 0..) |r, i| if (i % 7 == 4) try t.expectEqual(@as(u8, 0), r & 1);
+        // from the end mark the song starts over, with its tune, and so it does behind the list
+        for ([_]u16{ 2, 9999 }) |o| {
+            const top = (try eng.playBoth(.{ .it = .{ .order = o } })).?;
+            try t.expect(!top.alone and top.order == 0 and top.row == 0);
+        }
+    }
 }

@@ -9105,7 +9105,7 @@ fn playHere(sess: *Session, st: *hud.State) bool {
         return true;
     }
     if (st.page() == .song_swm and sess.eng.coplay != null)
-        return playBoth(sess, st, .{ .tune = .{ .track = @intCast(st.seq_track), .pos = @intCast(@min(st.seq_pos, 0xFF)) } });
+        return playBoth(sess, st, .{ .tune = .{ .subtune = @intCast(st.swm_subtune), .track = @intCast(st.seq_track), .pos = @intCast(@min(st.seq_pos, 0xFF)) } });
     if (st.page() == .song_swm and sess.eng.playSwFrom(@intCast(@min(st.seq_pos, 0xFF)))) {
         var fb: [48]u8 = undefined;
         st.setStatus(std.fmt.bufPrint(&fb, "F7: playing from POS {X:0>2}", .{

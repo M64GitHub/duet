@@ -449,9 +449,6 @@ pub const SwPlayer = struct {
         inline for (.{ "chips", "tracks", "subtune", "n_chips", "n_tracks", "tempo_tbl", "seq_volu", "call_no", "mul_cnt", "zp", "released" }) |f|
             @field(self, f) = @field(from, f);
         self.pattern_mode = false;
-        self.reset_request.store(false, .monotonic);
-        self.seq_request.store(false, .monotonic);
-        self.pattern_request.store(false, .monotonic);
     }
 
     fn tempoAt(self: *const SwPlayer, idx: u8) u8 {
