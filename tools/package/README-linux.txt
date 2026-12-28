@@ -8,7 +8,7 @@ START     In this folder, for a terminal and for a window of its own:
           ./duet songs/clockwork-lullaby.zon
           ./duet-gui songs/clockwork-lullaby.zon
 KEYS      Ctrl+O opens a song, F5 plays it, F8 stops, ? shows all the keys,
-          Ctrl+C leaves.
+          Ctrl+C leaves. keymaps/ has SID-Wizard's keys for F1 to F4.
 TERMINAL  duet likes kitty, Ghostty, WezTerm and foot. WezTerm wants a line in
           its settings, the manual has it. Alacritty speaks the same keyboard
           protocol, nobody has tried it with DUET.
@@ -18,6 +18,6 @@ NEEDS     A 64-bit PC (x86), glibc @GLIBC@ or newer ("ldd --version" says yours)
           Nobody has tried the sound and the window by hand yet.
 SETTINGS  ~/.config/duet and ~/.local/share/duet
 REMOVE    Delete this folder and those two.
-LICENCE   Free software, GPL 2 or later; licences/ has the texts, songs/ its
-          own.
-          The source: https://github.com/M64GitHub/duet, tag v@VERSION@
+LICENCE   Free software, GPL 2 or later (licences/); the songs have their own
+          (songs/LICENSE.txt). The source of this version:
+          https://github.com/M64GitHub/duet, tag v@VERSION@

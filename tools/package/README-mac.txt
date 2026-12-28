@@ -10,6 +10,7 @@ START     Drag DUET.app into Applications, copy songs/ to a folder of yours, and
           ./duet songs/clockwork-lullaby.zon
 KEYS      Ctrl+O opens a song, F5 plays it (many Macs want fn with it), F8
           stops, ? shows all the keys, Ctrl+C leaves. It is Ctrl, not Cmd.
+          keymaps/ has SID-Wizard's keys for F1 to F4.
 TERMINAL  duet likes kitty, Ghostty and WezTerm. Some keys want a line in their
           settings, the manual has it. Alacritty speaks the same keyboard
           protocol, nobody has tried it with DUET. Apple's Terminal swallows
@@ -19,6 +20,6 @@ NEEDS     macOS @MACOS@ or later, an Apple or an Intel chip. Tried on macOS 26 w
           an Apple chip; nobody has tried an older macOS or an Intel Mac yet.
 SETTINGS  .config/duet and .local/share/duet in your home folder.
 REMOVE    Delete DUET.app, duet and those two folders.
-LICENCE   Free software, GPL 2 or later; licences/ has the texts, songs/ its
-          own.
-          The source: https://github.com/M64GitHub/duet, tag v@VERSION@
+LICENCE   Free software, GPL 2 or later (licences/); the songs have their own
+          (songs/LICENSE.txt). The source of this version:
+          https://github.com/M64GitHub/duet, tag v@VERSION@
