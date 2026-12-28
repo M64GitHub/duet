@@ -1,3 +1,7 @@
+![License](https://img.shields.io/badge/License-GPL--2.0--or--later-d678ff?style=flat)
+![Version](https://img.shields.io/badge/Version-1.0.0--beta.1-d678ff?style=flat)
+![Zig](https://img.shields.io/badge/Zig-0.15.2-orange?style=flat)
+
 # DUET
 
 DUET is a music tracker, and two trackers in one: open an `.it` and it is an
