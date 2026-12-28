@@ -12274,14 +12274,15 @@ fn itiApply(sess: *Session, st: *hud.State, patch: insedit.Patch) void {
             );
             ins.note_map = mm;
         },
-        .env => |e| {
+        .env, .env_of => {
+            const e = if (patch == .env) patch.env else patch.env_of.env;
             // THE ENVELOPE (I.2c): the whole value both ways — a node
             // edit moves a point, an insert moves the tail and the
             // band indices, so the blob IS the patch. Published
             // through storeSafe, the ONE ordered store path a racing
             // envTick is safe under (undo restores through the same
             // one — writeCell's rule).
-            const which: u8 = switch (st.iti_ed.sub) {
+            const which: u8 = switch (if (patch == .env) st.iti_ed.sub else patch.env_of.page) {
                 .vol => 0,
                 .pan => 1,
                 .pitch => 2,
@@ -12316,6 +12317,7 @@ fn itiAct(sess: *Session, st: *hud.State, act: insedit.Action) bool {
             return true;
         },
         .slot => return true, // itiEditNav ran it before this router
+        .moved => return true,
         .refuse => |why| {
             st.setStatusImportant(why);
             return true;
@@ -24259,7 +24261,7 @@ fn runSession(
                     // a cursor).
                     const cursor_repeat = switch (k.type) {
                         .Up, .Down, .Left, .Right => switch (st.page()) {
-                            .pattern, .song, .song_swm, .instruments => true,
+                            .pattern, .song, .song_swm, .instruments, .project => true,
                             // BOTH console faces, by the one predicate:
                             // naming `.mixer` here left the FX pages
                             // press-only the day they existed (s65)

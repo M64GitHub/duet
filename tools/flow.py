@@ -483,25 +483,28 @@ def coplay(home):
     # both from a place: what the top line promises is what the grid shows, and it goes on from there
     def places():
         rows = s.d.rows()
-        return re.search(r"PAT (\w+)", rows[1]).group(1), re.findall(r"SW\d\d:(\w+)", rows[2])
-    s.d.keys("home f7").see(r"F7: ORDER 00 ROW 00 - TUNE POS 00 ROW 00")
+        return re.search(r"ORD (\w+)", rows[1]).group(1), re.findall(r"SW\d\d:(\w+)", rows[2])
+    s.d.keys("home f7").see(r"F7: ORDER 00 ROW 00 - TUNE POS 01 ROW 00")  # POS 00 sets a volume
     s.keys("f2")
     top = places()
     s.keys("f8")
     song(":: SONG")
     s.d.keys("home down f7").see(r"F7: ORDER 01 ROW 00 - TUNE POS (\w+) ROW (\w+)")
     s.keys("f2")
-    if places()[0] == top[0]:
-        raise Fail(f"F7 on order 01 plays pattern {top[0]}, as order 00")
+    if (top[0], places()[0]) != ("00", "01"):
+        raise Fail(f"F7 on the orders 00 and 01 plays {top[0]} and {places()[0]}")
     s.keys("f8")
     song("SWM SONG")
-    at = s.d.keys("home down f7").see(r"F7: ORDER (\w+) ROW (\w+) - TUNE POS (\w+) ROW (\w+)")
+    s.d.keys("home f7").see(r"F7: ORDER 00 ROW 00 - TUNE POS 01 ROW 00")  # from the line that sets, the phrase after it
+    s.keys("f8")
+    song("SWM SONG")
+    s.d.keys("home down down f7").see(r"F7: ORDER (\w+) ROW (\w+) - TUNE POS (\w+) ROW (\w+)")
     s.keys("f2").d.pump(0.4)
     if places()[1] == top[1]:
-        raise Fail(f"F7 on POS 01 plays the phrases of POS 00: {top[1]}")
+        raise Fail(f"F7 on POS 02 plays the first phrases: {top[1]}")
     s.keys("f8")
     song("SWM SONG")
-    s.d.keys("end f7").see(r"F7: (ORDER|track 1 never gets to POS)")
+    s.d.keys("end f7").see(r"F7: track \d never gets to POS \w+ - nothing to play")
     return "both halves go on; the phrase in its own column; F7 starts both from either list"
 
 

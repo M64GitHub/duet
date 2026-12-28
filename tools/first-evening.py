@@ -924,6 +924,48 @@ def jump_while_it_plays(home):
     return "8 + 8 - 8, and 8 more after six up"
 
 
+@case
+def envelope_lines(home):
+    """From the instrument's first page into its envelopes: DOWN onto the line, ENTER, a node typed."""
+    s = Desk(home, "ins.it").keys("f4", "I## IT INSTRUMENTS")
+    s.keys("right " + "down " * 6)
+    s.d.see(r"ENTER opens the nodes +e on/off", None)
+    s.d.see(r"VOLUME ENVELOPE: (on|off), \d+ nodes - ENTER opens them", None)
+    was = re.search(r"VOL-ENV +(ON|--)", "\n".join(s.d.rows())).group(1)
+    s.keys("e")
+    now = re.search(r"VOL-ENV +(ON|--)", "\n".join(s.d.rows())).group(1)
+    if now == was:
+        raise Fail(f"e on VOL-ENV: it stays {was}")
+    s.keys("down down").d.see(r"PITCH ENVELOPE: ", None)
+    s.keys("enter").d.see(r"SH\+arrows drag +ENTER \+node", None)
+    s.keys("right 7").d.see(r" 00[^0-9A-F]+0[^0-9A-F]+7\b", None)
+    s.keys("^z ^z")
+    return "e, ENTER, a value typed"
+
+
+@case
+def held_arrows(home):
+    """A held arrow goes on moving the cursor, on every page that has one."""
+    pages = {"PROJECT": "f12", "SONG": "f11 n n n n n n", "MIXER": "sf4", "MIXER FX": "sf4 tab", "INSTRUMENTS": "f4", "PATTERN": "f2"}
+
+    def at(s):
+        """Where the cursor is: the cells as bright as it is, a button's are darker."""
+        picture(s.d)
+        return [(y, x) for y, r in enumerate(s.d.ink[2:]) for x, (_, bg) in enumerate(r) if bg and max(map(int, bg.split(";"))) >= 100]
+    stuck = []
+    for name, go in pages.items():
+        s = Desk(home, "rack.zon", name=name.replace(" ", "-")).keys(go)
+        for held, back in ("down", "up"), ("up", "down"):
+            s.keys((back + " ") * 9)
+            seen = [at(s.keys(k)) for k in (held, "rep" + held, "rep" + held)]
+            if seen[0] == seen[1] or seen[1] == seen[2]:
+                stuck.append(f"{name} {held.upper()}")
+        s.d.quit()
+    if stuck:
+        raise Fail("held, and it stands: " + ", ".join(stuck))
+    return f"{len(pages)} pages, DOWN and UP"
+
+
 # ... and where there is no list, ALT+DOWN is DOWN and ALT+UP is UP
 FORMS = {
     "project": "f12", "mixer": "sf4", "mixer-fx": "sf4 tab", "export": "^e", "length": "f2 l", "subtune-line": "sf2 home up",

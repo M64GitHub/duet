@@ -121,12 +121,27 @@ pub const Field = enum {
     /// XXXI THE BOTTOM ROW: the rarer verbs under GENERAL's grid (m64's
     /// ruling 7) — [SHEET] first. Order matches `screens.RARE_BTNS`.
     b_sheet,
+
+    /// The three envelopes at a glance: ENTER opens a line's page, `e` is its switch.
+    env_vol,
+    env_pan,
+    env_pitch,
 };
+
+/// The page behind an envelope's line on GENERAL, null for every other field.
+pub fn pageOf(f: Field) ?SubPage {
+    return switch (f) {
+        .env_vol => .vol,
+        .env_pan => .pan,
+        .env_pitch => .pitch,
+        else => null,
+    };
+}
 
 /// How a field takes input. `.note` displays as a note name and nudges
 /// in semitones; `.signed` allows a '-' sign (pitch-pan separation is
 /// the format's one signed byte).
-pub const Kind = enum { name, num, cycle, flag, note, signed, button };
+pub const Kind = enum { name, num, cycle, flag, note, signed, button, page };
 
 pub const Slot = struct {
     f: Field,
@@ -165,10 +180,14 @@ pub const FIELDS = [_]Slot{
     .{ .f = .ifr_on, .row = 5, .col = 2, .kind = .flag },
     .{ .f = .ifr, .row = 5, .col = 3, .kind = .num, .max = 127 },
 
-    .{ .f = .b_sheet, .row = 6, .col = 0, .kind = .button },
+    .{ .f = .env_vol, .row = 6, .col = 0, .kind = .page },
+    .{ .f = .env_pan, .row = 7, .col = 0, .kind = .page },
+    .{ .f = .env_pitch, .row = 8, .col = 0, .kind = .page },
+
+    .{ .f = .b_sheet, .row = 9, .col = 0, .kind = .button },
 };
 
-pub const ROWS: u8 = 7;
+pub const ROWS: u8 = 10;
 
 pub fn slotOf(idx: usize) Slot {
     return FIELDS[@min(idx, FIELDS.len - 1)];
@@ -268,6 +287,7 @@ pub fn refocus(ed: *Editor, ins: *const Ins) void {
 pub fn value(ins: *const Ins, f: Field) i32 {
     return switch (f) {
         .name, .b_clear, .b_clear_notes, .b_osc, .b_sheet => 0,
+        .env_vol, .env_pan, .env_pitch => @intFromBool(pageOf(f).?.env(ins).?.on),
         .nna => ins.nna,
         .dct => ins.dct,
         .dca => ins.dca,
@@ -296,6 +316,7 @@ pub fn store(ins: *Ins, f: Field, v: i32) void {
     const u: u32 = @intCast(@max(v, 0));
     switch (f) {
         .name, .b_clear, .b_clear_notes, .b_osc, .b_sheet => {},
+        .env_vol, .env_pan, .env_pitch => {}, // `Patch.env_of`: an envelope is stored whole
         .nna => ins.nna = @intCast(@min(u, 3)),
         .dct => ins.dct = @intCast(@min(u, 3)),
         .dca => ins.dca = @intCast(@min(u, 2)),
@@ -321,7 +342,7 @@ pub fn store(ins: *Ins, f: Field, v: i32) void {
 
 pub fn maxOf(s: Slot) i32 {
     return switch (s.kind) {
-        .name, .button => 0,
+        .name, .button, .page => 0,
         .num, .note, .signed => s.max,
         .cycle => if (s.states > 0) @as(i32, s.states) - 1 else 1,
         .flag => 1,
@@ -455,6 +476,8 @@ pub const Patch = union(enum) {
     /// The sub-page's WHOLE envelope (envedit publishes values; the
     /// apply site records packed blobs and stores through storeSafe).
     env: itf.Envelope,
+    /// ... and one from its line on GENERAL.
+    env_of: struct { page: SubPage, env: itf.Envelope },
 };
 
 pub const Action = union(enum) {
@@ -464,6 +487,8 @@ pub const Action = union(enum) {
     /// ENTER on one of the title row's SLOT BUTTONS: the CALLER runs
     /// the verb on the instrument this editor stands in.
     slot: screens.SlotBtn,
+    /// The key was for the cursor, and it has moved.
+    moved,
 };
 
 /// Which slot verb a BUTTON field is (the swiedit/smpedit twin).
@@ -514,6 +539,14 @@ pub fn key(ed: *Editor, ins: *const Ins, ctx: Ctx, ch: u8) Action {
     // a BUTTON holds no value: every typing road declines it, or a
     // digit would push a before==after undo record (VIII.3b)
     if (s.kind == .button) return .pass;
+    if (pageOf(s.f)) |page| {
+        if (ch != 'e') return .pass;
+        var nowhere = envedit.Cursor{};
+        return switch (envedit.key(&nowhere, page.env(ins).?, page.kind().?, ch)) {
+            .write => |env| .{ .write = .{ .env_of = .{ .page = page, .env = env } } },
+            else => |a| envAct(a),
+        };
+    }
     if (s.kind == .name) {
         // text: every printable key belongs to the name, SPACE included
         if (ch < 0x20 or ch > 0x7E) return .pass;
@@ -653,6 +686,12 @@ pub fn command(ed: *Editor, ins: *const Ins, cmd: Cmd) Action {
         .activate => {
             switch (s.kind) {
                 .button => return .{ .slot = slotVerbOf(s.f) },
+                .page => { // onto its first node
+                    ed.sub = pageOf(s.f).?;
+                    ed.env = .{};
+                    refocus(ed, ins);
+                    return .moved;
+                },
                 .flag => return one(s.f, value(ins, s.f) ^ 1),
                 .cycle => {
                     const n: i32 = if (s.states > 0) s.states else 2;
@@ -674,7 +713,7 @@ pub fn command(ed: *Editor, ins: *const Ins, cmd: Cmd) Action {
                 p.name.len = ed.name_len;
                 return .{ .write = p };
             }
-            if (s.kind == .cycle or s.kind == .flag) return .pass;
+            if (s.kind == .cycle or s.kind == .flag or s.kind == .button or s.kind == .page) return .pass;
             if (ed.typing and ed.digits == 0 and ed.sign.minus) {
                 ed.typing = false; // only the minus was there
                 ed.sign = .{};
@@ -724,7 +763,7 @@ pub fn nudge(ed: *Editor, ins: *const Ins, ctx: Ctx, delta: i16) Action {
     }
     if (ed.sub != .general) return .pass;
     const s = slotOf(ed.cur.idx);
-    if (s.kind == .name or s.kind == .button) return .pass;
+    if (s.kind == .name or s.kind == .button or s.kind == .page) return .pass;
     ed.typing = false;
     ed.digits = 0;
     const cur = value(ins, s.f);
@@ -764,6 +803,9 @@ pub fn describe(ins: *const Ins, ed: *const Editor, buf: []u8) []const u8 {
         .b_clear_notes => "CLEAR+NOTES: blank the slot AND wipe every cell that used it - note, volume and effect",
         .b_osc => "OSC: the scope band - normal, large, held scale, off - it draws what the keyboard plays (ALT+O does the same)",
         .b_sheet => screens.SHEET_HINT,
+        .env_vol, .env_pan, .env_pitch => fmt(buf, "{s}: {s}, {d} nodes - ENTER opens them, e switches it {s}", .{
+            fieldLabel(s.f), @as([]const u8, if (v == 1) "on" else "off"), pageOf(s.f).?.env(ins).?.nodes, @as([]const u8, if (v == 1) "off" else "on"),
+        }),
         .nna => switch (v) {
             0 => "NNA CUT: a new note on the channel stops this one dead",
             1 => "NNA CONTINUE: a new note moves this one to a background voice, still ringing",
@@ -915,6 +957,9 @@ pub fn fieldLabel(f: Field) []const u8 {
         .b_clear_notes => "CLEAR+NOTES",
         .b_osc => "OSC",
         .b_sheet => "SHEET",
+        .env_vol => "VOLUME ENVELOPE",
+        .env_pan => "PAN ENVELOPE",
+        .env_pitch => "PITCH ENVELOPE",
         .nna => "NEW NOTE ACTION",
         .dct => "DUPLICATE CHECK",
         .dca => "DUPLICATE ACTION",
@@ -975,13 +1020,36 @@ fn applyPatch(ins: *Ins, p: Patch) void {
         .map_all => |m| ins.note_map = m,
         // the envelope rides the one live store path (main does too)
         .env => |e| envedit.storeSafe(&ins.vol_env, e),
+        .env_of => |o| envedit.storeSafe(@constCast(o.page.env(ins).?), o.env),
     }
 }
 
-test "THE BOTTOM ROW: DOWN off CUTOFF lands on [SHEET], UP walks back" {
+test "the envelopes' lines: DOWN off CUTOFF walks them, ENTER opens the page, e is the switch" {
+    var ins = testIns();
+    for ([_]Field{ .env_vol, .env_pan, .env_pitch }, [_]SubPage{ .vol, .pan, .pitch }) |f, page| {
+        var ed = Editor{};
+        ed.cur.idx = indexOf(.ifr);
+        while (slotOf(ed.cur.idx).f != f) moveVert(&ed, &ins, 1);
+        try t.expect(atLeftEdge(&ed));
+        const was = page.env(&ins).?.on;
+        try expectWrite(&ins, key(&ed, &ins, .{}, 'e'));
+        try t.expectEqual(!was, page.env(&ins).?.on);
+        try t.expect(page.env(&ins).?.nodes >= envedit.NODES_MIN);
+        // nothing else it could type, and no number to nudge
+        for ("05s.l") |ch| try t.expectEqual(Action.pass, key(&ed, &ins, .{}, ch));
+        try t.expectEqual(Action.pass, nudge(&ed, &ins, .{}, 1));
+        try t.expectEqual(Action.pass, command(&ed, &ins, .backspace));
+        try t.expectEqual(SubPage.general, ed.sub);
+        try t.expectEqual(Action.moved, command(&ed, &ins, .activate));
+        try t.expectEqual(page, ed.sub);
+        try t.expect(!ed.on_strip and ed.env.node == 0);
+    }
+}
+
+test "THE BOTTOM ROW: DOWN off the envelopes lands on [SHEET], UP walks back" {
     const ins = testIns();
     var ed = Editor{};
-    ed.cur.idx = indexOf(.ifr);
+    ed.cur.idx = indexOf(.env_pitch);
     moveVert(&ed, &ins, 1);
     try t.expectEqual(Field.b_sheet, slotOf(ed.cur.idx).f);
     moveVert(&ed, &ins, 1); // the floor holds
@@ -990,7 +1058,7 @@ test "THE BOTTOM ROW: DOWN off CUTOFF lands on [SHEET], UP walks back" {
     try t.expectEqual(Action.pass, key(&ed, &ins, .{}, '5'));
     try t.expectEqual(Action.pass, nudge(&ed, &ins, .{}, 1));
     moveVert(&ed, &ins, -1);
-    try t.expectEqual(Field.ifc_on, slotOf(ed.cur.idx).f);
+    try t.expectEqual(Field.env_pitch, slotOf(ed.cur.idx).f);
 }
 
 fn expectWrite(ins: *Ins, a: Action) !void {

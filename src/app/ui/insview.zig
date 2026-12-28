@@ -809,6 +809,8 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             "arrows  0-F sample  SH+arrows transpose  SHIFT+A spread  ESC back"
         else if (st.iti_ed.sub.kind() != null)
             "arrows  digits type  SH+arrows drag  ENTER +node  BKSP -node"
+        else if (insedit.pageOf(insedit.slotOf(st.iti_ed.cur.idx).f) != null)
+            "ENTER opens the nodes  e on/off  arrows move  SPACE jam  ESC back"
         else
             "arrows move  digits type  ENTER switch  SPACE jam  ESC back")
     else if (st.ins_focus == .editor)
@@ -1205,7 +1207,7 @@ fn itiRectOf(f: insedit.Field) Rect {
     return switch (f) {
         .name => .{ .dx = LABEL_DX, .row = 0, .w = 25 },
         .b_clear, .b_clear_notes, .b_osc => .{ .dx = 0, .row = 0, .w = 0 }, // drawn by drawSlotBtn
-        .b_sheet => .{ .dx = 0, .row = 0, .w = 0 }, // drawn by drawRareRow
+        .b_sheet, .env_vol, .env_pan, .env_pitch => .{ .dx = 0, .row = 0, .w = 0 }, // drawn by drawRareRow, drawEnvLine
 
         .nna => .{ .dx = 11, .row = 1, .w = 8 },
         .dct => .{ .dx = 34, .row = 1, .w = 5 },
@@ -1251,7 +1253,7 @@ fn drawItGeneral(c: *TextCanvas, st: *const hud.State, inst: *const itf.Instrume
     c.putStr(x, itiRowY(5), "CUTOFF", theme.chan_hdr, theme.bg);
     c.putStr(x + 22, itiRowY(5), "RESONANCE", theme.chan_hdr, theme.bg);
     inline for (comptime std.enums.values(insedit.Field)) |f| {
-        if (f != .name and btnIdx(insedit.RARE_BTN_FIELDS[0..], f) == null) ifield(c, st, f, inst, buf);
+        if (f != .name and btnIdx(insedit.RARE_BTN_FIELDS[0..], f) == null and insedit.pageOf(f) == null) ifield(c, st, f, inst, buf);
     }
 
     // the divider the sample pane wears: the fields above, the
@@ -1260,9 +1262,10 @@ fn drawItGeneral(c: *TextCanvas, st: *const hud.State, inst: *const itf.Instrume
 
     // the three envelopes, at a glance (their pages sit on the strip)
     var b2: [96]u8 = undefined;
-    drawEnvLine(c, x, ITI_TOP + 6, &b2, "VOL-ENV", &inst.vol_env, false);
-    drawEnvLine(c, x, ITI_TOP + 7, &b2, "PAN-ENV", &inst.pan_env, true);
-    drawEnvLine(c, x, ITI_TOP + 8, &b2, "PITCH-ENV", &inst.pitch_env, true);
+    const on: ?insedit.Field = if (st.ins_focus == .editor and !st.iti_ed.on_strip) insedit.slotOf(st.iti_ed.cur.idx).f else null;
+    drawEnvLine(c, x, ITI_TOP + 6, &b2, "VOL-ENV", &inst.vol_env, false, on == .env_vol);
+    drawEnvLine(c, x, ITI_TOP + 7, &b2, "PAN-ENV", &inst.pan_env, true, on == .env_pan);
+    drawEnvLine(c, x, ITI_TOP + 8, &b2, "PITCH-ENV", &inst.pitch_env, true, on == .env_pitch);
     // XXXI THE BOTTOM ROW, one blank line under the envelope glance
     drawRareRow(c, ITI_TOP + 10, if (st.ins_focus == .editor and !st.iti_ed.on_strip)
         btnIdx(insedit.RARE_BTN_FIELDS[0..], insedit.slotOf(st.iti_ed.cur.idx).f)
@@ -1624,10 +1627,16 @@ fn drawEnvLine(
     label: []const u8,
     env: *const itf.Envelope,
     signed: bool,
+    cursor: bool,
 ) void {
     const on = env.on;
     c.putStr(x, y, label, if (on) theme.chan_hdr else theme.text_dim, theme.bg);
     c.putStr(x + 11, y, if (on) "ON" else "--", if (on) theme.note_col else theme.text_dim, theme.bg);
+    if (cursor) { // the label and its switch, one block
+        c.putRepeat(x, y, 13, ' ', theme.bg, theme.accent_pink);
+        c.putStr(x, y, label, theme.bg, theme.accent_pink);
+        c.putStr(x + 11, y, if (on) "ON" else "--", theme.bg, theme.accent_pink);
+    }
     drawEnvSpark(c, x + 15, y, env, signed, if (on) theme.env_spark else theme.env_spark_ghost);
     const s = std.fmt.bufPrint(buf, "{d} nodes{s}{s}{s}", .{
         env.nodes,

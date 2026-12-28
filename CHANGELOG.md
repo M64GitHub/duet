@@ -8,6 +8,9 @@ before 1.0 were steps of the development.
 - `F7` in a co-play plays both halves from the line under the cursor, on SONG and on SWM
   SONG: the other half comes in where it would be if the song had played from the start.
   Before, the SID-Wizard module always started at its top.
+- On an instrument's first page the cursor stands on `VOL-ENV`, `PAN-ENV` and `PITCH-ENV`:
+  `ENTER` opens the envelope, `e` switches it on or off.
+- A held arrow key goes on moving the cursor on the PROJECT page, as everywhere else.
 
 ## 1.0.0-beta.1 (2027-01-01)
 

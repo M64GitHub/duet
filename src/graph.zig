@@ -1199,11 +1199,16 @@ pub const Engine = struct {
                 track = line.track;
                 if (track >= module.tracks()) return null;
                 mid.begin(module, subtune, tight);
+                // The line may set a transpose, a volume or a tempo: then the phrase after it.
+                const list = mid.sw.tracks[track].seq_idx;
+                const entries = module.sequences[list];
+                var pos: usize = line.pos;
+                while (pos < entries.len and entries[pos] >= 0x80 and entries[pos] < 0xFE) pos += 1;
                 // Half an hour. A list has 119 lines at most, and goes round when it is through.
                 const found: ?u32 = for (0..90_000) |n| {
                     mid.tick();
                     const tr = &mid.sw.tracks[track];
-                    if (tr.ui_seq == line.pos and tr.ui_row == 0) break @intCast(n + @intFromBool(tight));
+                    if (tr.seq_idx == list and tr.ui_seq == pos and tr.ui_row == 0) break @intCast(n + @intFromBool(tight));
                 } else null;
                 dry.loop_song = true;
                 at = dry.walkFor(found orelse return null) orelse return null;
@@ -3113,6 +3118,16 @@ test "co-play: from a line of either list both halves stand where they stand aft
         defer gpa.free(tune);
         song.sw_module = try swmod.load(gpa, tune);
         song.rig.chips[0].model = .mos8580;
+        // ... and more of them than its lists have, in another order on each track. Two set a
+        // transpose, and a list that is through starts over
+        if (std.mem.eql(u8, file, "phrase-lens.swm")) for ([_][]const u8{
+            &.{ 1, 2, 3, 1, 2, 0xFF, 0 }, &.{ 2, 0x92, 3, 1, 1, 0xFF, 0 }, &.{ 3, 3, 1, 0x8E, 2, 0xFF, 0 },
+        }, 0..) |list, i| {
+            const seqs = song.sw_module.?.sequences;
+            const new = try swmod.allocSeq(gpa, list);
+            swmod.freeSeq(gpa, seqs[i]);
+            seqs[i] = new;
+        };
         // the .it gets another speed, tempo and global volume in its first pattern
         const first = &song.module.?.patterns[song.module.?.orders[0]];
         first.cells[2 * itf.MAX_CHANNELS + 60] = .{ .fx = 1, .fxparam = 4 };
@@ -3142,12 +3157,16 @@ test "co-play: from a line of either list both halves stand where they stand aft
         }
         try t.expect(lines > 0);
         // ... and from the tune's list, on each track
+        var started: usize = 0;
         for (0..song.sw_module.?.tracks()) |track| {
             const again = try Engine.create(gpa, song, .{}, .{ .sample_rate = 48000 });
             defer again.destroy();
             again.play();
-            for (0..3) |pos| {
-                const at = (try jumped.playBoth(.{ .tune = .{ .track = @intCast(track), .pos = @intCast(pos) } })) orelse continue;
+            for (0..4) |line| {
+                const at = (try jumped.playBoth(.{ .tune = .{ .track = @intCast(track), .pos = @intCast(line) } })) orelse continue;
+                started += 1;
+                const list = song.sw_module.?.sequences[track];
+                const pos = for (line..list.len) |p| (if (list[p] < 0x80) break p) else unreachable;
                 var buf: [32 * 2]f32 = undefined;
                 jumped.render(&buf);
                 renderToCall(again, jumped.sw_player.?.call_no);
@@ -3159,5 +3178,6 @@ test "co-play: from a line of either list both halves stand where they stand aft
                 }
             }
         }
+        try t.expect(started >= 3 * song.sw_module.?.tracks());
     };
 }
