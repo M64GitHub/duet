@@ -102,9 +102,16 @@ fn wireMiniaudio(b: *std.Build, mod: *std.Build.Module) void {
     });
 }
 
-fn linkOsAudio(exe: *std.Build.Step.Compile, os_tag: std.Target.Os.Tag) void {
+fn linkOsAudio(b: *std.Build, exe: *std.Build.Step.Compile, os_tag: std.Target.Os.Tag) void {
     switch (os_tag) {
         .macos => {
+            // `-Dtarget=x86_64-macos.13.0`: Zig looks for Apple's files by itself
+            // only when it builds for the Mac it runs on. For another chip or an
+            // older system they are where `--sysroot` says (tools/package.sh).
+            if (b.sysroot) |root| {
+                exe.root_module.addSystemFrameworkPath(.{ .cwd_relative = b.pathJoin(&.{ root, "System/Library/Frameworks" }) });
+                exe.root_module.addSystemIncludePath(.{ .cwd_relative = b.pathJoin(&.{ root, "usr/include" }) });
+            }
             // MA_NO_RUNTIME_LINKING in the shim -> link Apple frameworks directly.
             exe.linkFramework("CoreFoundation");
             exe.linkFramework("CoreAudio");
@@ -178,6 +185,11 @@ pub fn build(b: *std.Build) void {
         .small => .ReleaseSmall,
     };
 
+    // For a package: duet and duet-gui without debug info, which holds the names
+    // of this machine's folders (Windows: the .pdb's path). Not given, they are
+    // built as always.
+    const strip = b.option(bool, "strip", "Build duet and duet-gui without debug info");
+
     // movy follows DUET's mode (it takes the standard options since its
     // s129 commit): a Debug duet gets a Debug movy, a fast one a fast one.
     // movy stays OUT of the library: it is the presenters' dependency.
@@ -197,6 +209,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/app/main.zig"),
             .target = target,
             .optimize = optimize,
+            .strip = strip,
         });
         exe_mod.addImport("duet", mod_duet);
         exe_mod.addImport("movy", mod_movy);
@@ -213,7 +226,7 @@ pub fn build(b: *std.Build) void {
         // movy compiles its own lodepng (C) into the module; miniaudio needs libc too.
         exe.linkLibC();
         exe.linkLibCpp(); // reSID, through the module
-        linkOsAudio(exe, target.result.os.tag);
+        linkOsAudio(b, exe, target.result.os.tag);
 
         b.installArtifact(exe);
 
@@ -237,6 +250,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/app/gui_main.zig"),
         .target = target,
         .optimize = optimize,
+        .strip = strip,
     });
     gui_mod.addImport("duet", mod_duet);
     gui_mod.addImport("movy", mod_movy);
@@ -263,7 +277,7 @@ pub fn build(b: *std.Build) void {
     gui_exe.linkLibC();
     gui_exe.linkLibCpp(); // reSID, through the module
     gui_exe.linkLibrary(sdl_dep.artifact("SDL3"));
-    linkOsAudio(gui_exe, target.result.os.tag);
+    linkOsAudio(b, gui_exe, target.result.os.tag);
 
     b.installArtifact(gui_exe);
 
@@ -340,7 +354,7 @@ pub fn build(b: *std.Build) void {
         });
         cplay_mod.linkLibrary(lib_static);
         const cplay = b.addExecutable(.{ .name = "cplay", .root_module = cplay_mod });
-        linkOsAudio(cplay, target.result.os.tag);
+        linkOsAudio(b, cplay, target.result.os.tag);
         b.installArtifact(cplay);
         examples_step.dependOn(&b.addInstallArtifact(cplay, .{}).step);
     }
@@ -355,7 +369,7 @@ pub fn build(b: *std.Build) void {
         const zigplay = b.addExecutable(.{ .name = "zigplay", .root_module = zigplay_mod });
         zigplay.linkLibC();
         zigplay.linkLibCpp();
-        linkOsAudio(zigplay, target.result.os.tag);
+        linkOsAudio(b, zigplay, target.result.os.tag);
         b.installArtifact(zigplay);
         examples_step.dependOn(&b.addInstallArtifact(zigplay, .{}).step);
     }
