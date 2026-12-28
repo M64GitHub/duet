@@ -1,0 +1,598 @@
+diff --git a/include/duet.h b/include/duet.h
+index 7d86fb3..050ce40 100644
+--- a/include/duet.h
++++ b/include/duet.h
+@@ -363,6 +363,37 @@ void duet_engine_all_notes_off(duet_engine *eng);
+ /** Arm the keyboard (the SW lane warm; a chipless song's chip enabled). */
+ void duet_engine_set_jam_armed(duet_engine *eng, int on);
+ 
++/* ------------------------------------------------------ the console */
++
++/** THE MIXER'S KNOBS, by duet_target; the master is DUET_TARGET_MASTER here
++ *  (mute and solo do not take it). LEVEL is 0..64 on a channel and dB on every
++ *  other strip; PAN is 0..64 on a channel, -100..100 elsewhere. The UNIT knobs
++ *  belong to DUET_TARGET_FX: A..D are, in the order of the tracker's page,
++ *  DELAY rows/2 feedback tone width - REVERB decay damping pre-delay low-cut -
++ *  CHORUS rate depth feedback tone - DRIVE amount tone bits rate; MODE is
++ *  mono/wide/ping - room/plate/hall - 2/3/4 voices - soft/hard/fold/crush. */
++#define DUET_TARGET_MASTER 7
++typedef enum duet_knob {
++    DUET_KNOB_LEVEL = 0, DUET_KNOB_PAN = 1, DUET_KNOB_FADER_ON = 2,
++    DUET_KNOB_EQ_ON = 3, DUET_KNOB_EQ_LOW = 4, DUET_KNOB_EQ_MID = 5, DUET_KNOB_EQ_HIGH = 6,
++    DUET_KNOB_SEND_DELAY = 8, DUET_KNOB_SEND_REVERB = 9, DUET_KNOB_SEND_CHORUS = 10, DUET_KNOB_SEND_DRIVE = 11,
++    DUET_KNOB_COMP_ON = 16, DUET_KNOB_COMP_THRESHOLD = 17, DUET_KNOB_COMP_RATIO = 18, DUET_KNOB_COMP_ATTACK = 19,
++    DUET_KNOB_COMP_RELEASE = 20, DUET_KNOB_COMP_MAKEUP = 21, DUET_KNOB_LIMITER_ON = 22, DUET_KNOB_LIMITER_CEILING = 23,
++    DUET_KNOB_UNIT_ON = 24, DUET_KNOB_UNIT_RETURN = 25, DUET_KNOB_UNIT_A = 26, DUET_KNOB_UNIT_B = 27,
++    DUET_KNOB_UNIT_C = 28, DUET_KNOB_UNIT_D = 29, DUET_KNOB_UNIT_DUCK = 30, DUET_KNOB_UNIT_MODE = 31
++} duet_knob;
++
++/** Turn a knob while it plays: it lands at the next span, clamped to the
++ *  knob's rails. A stage is heard once its ON knob is 1. -1 = no such knob. */
++int   duet_engine_set_mix(duet_engine *eng, int target, int index, int knob, float value);
++/** Where a knob stands; NaN = no such knob. */
++float duet_engine_mix(duet_engine *eng, int target, int index, int knob);
++/** The strip's level since the last call, linear, 1 = full scale - the numbers
++ *  the tracker's meters read; a voice answers with its envelope. `which` = 1: a unit's return instead of its
++ *  input; the limiter's gain reduction (dB) instead of the compressor's on
++ *  DUET_TARGET_MASTER. -1 = nothing to measure there. */
++float duet_engine_level(duet_engine *eng, int target, int index, int which);
++
+ /* ------------------------------------------------------- the length */
+ 
+ /** THE LENGTH, libopenmpt's own way: a dry run of a private engine over
+diff --git a/src/capi.zig b/src/capi.zig
+index c71914e..3010df6 100644
+--- a/src/capi.zig
++++ b/src/capi.zig
+@@ -238,6 +238,14 @@ export fn duet_song_open(
+     };
+ }
+ 
++/// for src/pagesheet.zig: the document behind a handle
++pub fn pageSong(h: *anyopaque) *duet.Song {
++    return @as(*Song, @ptrCast(@alignCast(h))).song;
++}
++/// for src/pageeye.zig: the graph behind an engine handle
++pub fn pageEngine(h: *anyopaque) *duet.Engine {
++    return @as(*Engine, @ptrCast(@alignCast(h))).eng;
++}
+ export fn duet_song_free(h: ?*Song) void {
+     const s = h orelse return;
+     s.destroy();
+@@ -804,6 +812,181 @@ export fn duet_engine_set_solo(h: ?*Engine, target: c_int, index: c_int, on: c_i
+     return 0;
+ }
+ 
++// ------------------------------------------------------------ the console
++//
++// THE MIXER, LIVE: the room's knobs and the levels the engine already
++// publishes, by `duet_target` (7 = MASTER, which mute and solo do not take).
++// A knob lands at the next span, the way the tracker's own console writes it:
++// the field, then `room_gen`. Nothing here is structural and nothing allocates.
++
++/// `duet_knob`. LEVEL is 0..64 on a channel and dB on every other strip.
++const Knob = enum(c_int) { level = 0, pan = 1, fader_on = 2, eq_on = 3, eq_lo = 4, eq_mid = 5, eq_hi = 6, send_delay = 8, send_reverb = 9, send_chorus = 10, send_drive = 11, comp_on = 16, comp_threshold = 17, comp_ratio = 18, comp_attack = 19, comp_release = 20, comp_makeup = 21, limiter_on = 22, limiter_ceiling = 23, unit_on = 24, unit_return = 25, unit_a = 26, unit_b = 27, unit_c = 28, unit_d = 29, unit_duck = 30, unit_mode = 31 };
++
++/// One knob as a place: where it stands, its rails, and how it is written.
++const Slot = union(enum) { f: struct { p: *f32, lo: f32, hi: f32 }, b: *bool, u8_: struct { p: *u8, hi: u8 }, i8_: struct { p: *i8, lo: i8, hi: i8 }, u16_: struct { p: *u16, lo: u16, hi: u16 }, pan64: *u8 };
++
++fn fslot(p: *f32, lo: f32, hi: f32) Slot {
++    return .{ .f = .{ .p = p, .lo = lo, .hi = hi } };
++}
++
++fn knobSlot(e: *Engine, target: c_int, index: c_int, knob: c_int) ?Slot {
++    const k = std.meta.intToEnum(Knob, knob) catch return null;
++    const song = @constCast(e.eng.song); // the host's own document: single writer, as in the tracker
++    const room = &song.room;
++    if (index < 0 or index > 255) return null;
++    const i: usize = @intCast(index);
++    if (target == 6) { // a send unit and its return
++        const kn = &room.fx;
++        return switch (i) {
++            inline 0...3 => |u| blk: {
++                const x = switch (u) { 0 => &kn.delay, 1 => &kn.reverb, 2 => &kn.chorus, else => &kn.drive };
++                break :blk switch (k) {
++                    .unit_on => .{ .b = &x.on },
++                    .unit_return => fslot(&x.ret_db, -60, 12),
++                    .unit_duck => .{ .u8_ = .{ .p = &x.duck, .hi = 100 } },
++                    // A..D in the order of the tracker's page: DELAY rows feedback tone width · REVERB decay damping
++                    // pre-delay low cut · CHORUS rate depth feedback tone · DRIVE amount tone bits rate
++                    .unit_a => switch (u) { 0 => .{ .u8_ = .{ .p = &kn.delay.rows2, .hi = 64 } }, 1 => .{ .u8_ = .{ .p = &kn.reverb.decay, .hi = 100 } }, 2 => .{ .u8_ = .{ .p = &kn.chorus.rate, .hi = 100 } }, else => .{ .u8_ = .{ .p = &kn.drive.drive, .hi = 100 } } },
++                    .unit_b => switch (u) { 0 => .{ .u8_ = .{ .p = &kn.delay.fdbk, .hi = 95 } }, 1 => .{ .u8_ = .{ .p = &kn.reverb.damp, .hi = 100 } }, 2 => .{ .u8_ = .{ .p = &kn.chorus.depth, .hi = 100 } }, else => .{ .i8_ = .{ .p = &kn.drive.tone, .lo = -50, .hi = 50 } } },
++                    .unit_c => switch (u) { 0 => .{ .i8_ = .{ .p = &kn.delay.tone, .lo = -50, .hi = 50 } }, 1 => .{ .u8_ = .{ .p = &kn.reverb.pre_ms, .hi = 200 } }, 2 => .{ .i8_ = .{ .p = &kn.chorus.fdbk, .lo = -95, .hi = 95 } }, else => .{ .u8_ = .{ .p = &kn.drive.bits, .hi = 16 } } },
++                    .unit_d => switch (u) { 0 => .{ .u8_ = .{ .p = &kn.delay.width, .hi = 100 } }, 1 => .{ .u8_ = .{ .p = &kn.reverb.locut, .hi = 100 } }, 2 => .{ .i8_ = .{ .p = &kn.chorus.tone, .lo = -50, .hi = 50 } }, else => .{ .u8_ = .{ .p = &kn.drive.rate_div, .hi = 64 } } },
++                    else => null,
++                };
++            },
++            else => null,
++        };
++    }
++    const send: ?usize = switch (k) { .send_delay => 0, .send_reverb => 1, .send_chorus => 2, .send_drive => 3, else => null };
++    if (send) |u| return .{ .u8_ = .{ .hi = 100, .p = switch (target) {
++        0 => if (i < 64) &room.chan_send[i][u] else return null,
++        1 => &room.sum_send[u],
++        2 => if (i < room.chip_send.len) &room.chip_send[i][u] else return null,
++        3 => if (i < room.dust_send.len) &room.dust_send[i][u] else return null,
++        4 => if (i < room.dusk_send.len) &room.dusk_send[i][u] else return null,
++        else => return null,
++    } } };
++    if (target == 7) switch (k) {
++        .comp_on => return .{ .b = &room.comp.on },
++        .comp_threshold => return fslot(&room.comp.thr_db, duet.audio.dsp.COMP_THR_MIN, 0),
++        .comp_ratio => return fslot(&room.comp.ratio, duet.audio.dsp.COMP_RATIO_MIN, duet.audio.dsp.COMP_RATIO_MAX),
++        .comp_attack => return fslot(&room.comp.atk_ms, duet.audio.dsp.COMP_ATK_MIN, duet.audio.dsp.COMP_ATK_MAX),
++        .comp_release => return fslot(&room.comp.rel_ms, duet.audio.dsp.COMP_REL_MIN, duet.audio.dsp.COMP_REL_MAX),
++        .comp_makeup => return fslot(&room.comp.mk_db, 0, duet.audio.dsp.COMP_MK_MAX),
++        .limiter_on => return .{ .b = &room.lim.on },
++        .limiter_ceiling => return fslot(&room.lim.ceil_db, duet.audio.dsp.LIM_CEIL_MIN, 0),
++        else => {},
++    };
++    if (target == 0) {
++        if (i >= 64) return null;
++        const m = song.module orelse return null;
++        switch (k) {
++            .level => return .{ .u8_ = .{ .p = &m.chan_vol[i], .hi = 64 } },
++            .pan => return .{ .pan64 = &m.chan_pan[i] },
++            else => {},
++        }
++    }
++    if (k == .pan) return switch (target) {
++        3 => if (i < room.dust_pan.len) .{ .i8_ = .{ .p = &room.dust_pan[i], .lo = -100, .hi = 100 } } else null,
++        4 => if (i < room.dusk_bal.len) .{ .i8_ = .{ .p = &room.dusk_bal[i], .lo = -100, .hi = 100 } } else null,
++        else => null,
++    };
++    const strip: ?*duet.audio.dsp.Strip = switch (target) {
++        1 => &room.it_sum,
++        2 => if (i < room.chips.len) &room.chips[i] else null,
++        3 => if (i < room.dust.len) &room.dust[i] else null,
++        4 => if (i < room.dusk.len) &room.dusk[i] else null,
++        7 => &room.master,
++        else => null,
++    };
++    const eq = if (target == 0) &room.chan_eq[i] else if (strip) |st| &st.eq else return null;
++    const R = duet.audio.dsp.EQ_DB_RAIL;
++    return switch (k) {
++        .level => if (strip) |st| fslot(&st.fader.db, -60, 12) else null,
++        .fader_on => if (strip) |st| .{ .b = &st.fader.on } else null,
++        .eq_on => .{ .b = &eq.on },
++        .eq_lo => fslot(&eq.lo_db, -R, R),
++        .eq_mid => fslot(&eq.mid_db, -R, R),
++        .eq_hi => fslot(&eq.hi_db, -R, R),
++        else => null,
++    };
++}
++
++/// Turn a mixer knob while it plays; the value is clamped to the knob's rails. -1 = this strip has no such knob.
++export fn duet_engine_set_mix(h: ?*Engine, target: c_int, index: c_int, knob: c_int, value: f32) c_int {
++    const e = h orelse return -1;
++    if (std.math.isNan(value)) return -1;
++    if (target == 2 and knob == 1 and index >= 0 and index < sidrig.MAX_SIDS) { // a chip's place, live in the engine
++        e.eng.sid.pan[@intCast(index)].store(@intFromFloat(@round(std.math.clamp(value, -100, 100))), .monotonic);
++        return 0;
++    }
++    if (target == 6 and knob == 31) { // MONO WIDE PING · ROOM PLATE HALL · 2 3 4 voices · SOFT HARD FOLD CRUSH
++        const kn = &@constCast(e.eng.song).room.fx;
++        const v: u8 = @intFromFloat(@round(std.math.clamp(value, 0, 3)));
++        switch (index) {
++            0 => kn.delay.mode = std.meta.intToEnum(@TypeOf(kn.delay.mode), v) catch return -1,
++            1 => kn.reverb.space = std.meta.intToEnum(@TypeOf(kn.reverb.space), v) catch return -1,
++            2 => kn.chorus.voices = 2 + @min(v, 2),
++            3 => kn.drive.shape = std.meta.intToEnum(@TypeOf(kn.drive.shape), v) catch return -1,
++            else => return -1,
++        }
++        _ = @constCast(&e.eng.song.room_gen).fetchAdd(1, .release);
++        return 0;
++    }
++    const s = knobSlot(e, target, index, knob) orelse return -1;
++    switch (s) {
++        .f => |x| x.p.* = std.math.clamp(value, x.lo, x.hi),
++        .b => |p| p.* = value != 0,
++        .u8_ => |x| x.p.* = @intFromFloat(@round(std.math.clamp(value, 0, @as(f32, @floatFromInt(x.hi))))),
++        .i8_ => |x| x.p.* = @intFromFloat(@round(std.math.clamp(value, @as(f32, @floatFromInt(x.lo)), @as(f32, @floatFromInt(x.hi))))),
++        .u16_ => |x| x.p.* = @intFromFloat(@round(std.math.clamp(value, @as(f32, @floatFromInt(x.lo)), @as(f32, @floatFromInt(x.hi))))),
++        .pan64 => |p| p.* = (p.* & 0x80) | @as(u8, @intFromFloat(@round(std.math.clamp(value, 0, 64)))),
++    }
++    _ = @constCast(&e.eng.song.room_gen).fetchAdd(1, .release);
++    if (target == 0) if (e.eng.player) |p| {
++        _ = p.chan_setup_gen.fetchAdd(1, .release);
++    };
++    return 0;
++}
++
++/// Where a mixer knob stands; NaN = this strip has no such knob.
++export fn duet_engine_mix(h: ?*Engine, target: c_int, index: c_int, knob: c_int) f32 {
++    const e = h orelse return std.math.nan(f32);
++    if (target == 2 and knob == 1 and index >= 0 and index < sidrig.MAX_SIDS) return @floatFromInt(e.eng.sid.pan[@intCast(index)].load(.monotonic));
++    return switch (knobSlot(e, target, index, knob) orelse return std.math.nan(f32)) {
++        .f => |x| x.p.*,
++        .b => |p| if (p.*) 1 else 0,
++        .u8_ => |x| @floatFromInt(x.p.*),
++        .i8_ => |x| @floatFromInt(x.p.*),
++        .u16_ => |x| @floatFromInt(x.p.*),
++        .pan64 => |p| @floatFromInt(p.* & 0x7f),
++    };
++}
++
++fn takeLevel(p: *std.atomic.Value(u32)) f32 {
++    return @bitCast(p.swap(0, .monotonic));
++}
++
++/// A strip's level since the last call, linear (1 = full scale): the numbers the tracker's own meters read.
++/// A chip voice (target 5) answers with its real envelope, 0..1.
++/// `which` 1 asks for a unit's return instead of what it was fed (target 6), for the limiter's gain
++/// reduction in dB instead of the compressor's (target 7). -1 = nothing to measure there.
++export fn duet_engine_level(h: ?*Engine, target: c_int, index: c_int, which: c_int) f32 {
++    const e = h orelse return -1;
++    if (index < 0 or index > 63) return -1;
++    const i: usize = @intCast(index);
++    return switch (target) {
++        0 => if (e.eng.player) |p| @as(f32, @floatFromInt(p.vu_levels[i].load(.monotonic))) / 255.0 else -1,
++        1 => if (e.eng.player) |p| takeLevel(&p.sum_peak_pub) else -1,
++        2 => if (i < e.eng.sid.chip_peak_pub.len) takeLevel(&e.eng.sid.chip_peak_pub[i]) else -1,
++        3 => if (e.eng.dust) |d| (if (i < d.peak_pub.len) takeLevel(&d.peak_pub[i]) else -1) else -1,
++        4 => if (e.eng.dusk) |d| (if (i < d.peak_pub.len) takeLevel(&d.peak_pub[i]) else -1) else -1,
++        5 => if (i < sidrig.MAX_SIDS * sidrig.VOICES) @as(f32, @floatFromInt(e.eng.sid.env_pub[i / sidrig.VOICES][i % sidrig.VOICES].load(.monotonic))) / 255.0 else -1,
++        6 => if (e.eng.fx) |r| (if (i < r.in_pub.len) takeLevel(if (which == 1) &r.ret_pub[i] else &r.in_pub[i]) else -1) else -1,
++        7 => takeLevel(&e.eng.master.gr_pub[if (which == 1) 1 else 0]),
++        else => -1,
++    };
++}
++
+ /// The song's GLOBAL VOL, live (0..128; the road a `Vxx` takes).
+ export fn duet_engine_set_global_volume(h: ?*Engine, volume: c_int) void {
+     const e = h orelse return;
+@@ -1396,6 +1579,42 @@ test "a .zon through the resolver callback: the transport moves and the ring spe
+     try noLeaks();
+ }
+ 
++test "the console: a knob lands while it plays, clamps, reads back, and says when a strip has none" {
++    const gpa = t.allocator;
++    const bytes = try readCorpus(gpa, "tests/corpus/classics/dk-tune.it");
++    defer gpa.free(bytes);
++    var err: OpenError = undefined;
++    const s = duet_song_open(bytes.ptr, bytes.len, "dk-tune.it", null, null, &err).?;
++    defer duet_song_free(s);
++    const opts = Opts{ .loop = -1, .jam = 0 };
++    const e = duet_engine_new(s, 48000, &opts).?;
++    defer duet_engine_free(e);
++    duet_engine_play(e);
++    var buf: [1024 * 2]f32 = undefined;
++    const Loud = struct {
++        fn of(h: *Engine, b: *[1024 * 2]f32) f32 {
++            var sum: f32 = 0;
++            var i: usize = 0;
++            while (i < 40) : (i += 1) {
++                _ = duet_engine_render_f32(h, b, 1024);
++                for (b) |v| sum += v * v;
++            }
++            return sum;
++        }
++    };
++    const open_ = Loud.of(e, &buf);
++    try t.expect(duet_engine_level(e, 1, 0, 0) > 0.001); // IT SUM was heard, and taken
++    try t.expectEqual(@as(c_int, 0), duet_engine_set_mix(e, 7, 0, 2, 1)); // MASTER fader on
++    try t.expectEqual(@as(c_int, 0), duet_engine_set_mix(e, 7, 0, 0, -200)); // past the rail
++    try t.expectEqual(@as(f32, -60), duet_engine_mix(e, 7, 0, 0));
++    _ = duet_engine_render_f32(e, &buf, 1024); // the ramp
++    try t.expect(Loud.of(e, &buf) < open_ * 0.001);
++    try t.expectEqual(@as(c_int, -1), duet_engine_set_mix(e, 1, 0, 16, 1)); // no compressor on IT SUM
++    try t.expect(std.math.isNan(duet_engine_mix(e, 1, 0, 16)));
++    try t.expectEqual(@as(c_int, -1), duet_engine_set_mix(e, 7, 0, 0, std.math.nan(f32)));
++    try t.expectEqual(@as(f32, -1), duet_engine_level(e, 9, 0, 0));
++}
++
+ test "the keyboard: a note through every family answers, or says the family is absent" {
+     {
+         const gpa = t.allocator;
+diff --git a/src/pageeye.zig b/src/pageeye.zig
+new file mode 100644
+index 0000000..bc653a1
+--- /dev/null
++++ b/src/pageeye.zig
+@@ -0,0 +1,77 @@
++//! pageeye.zig: pattern 02 of the product page looks into the running engine: the envelope dot (THE ENVELOPE DOT,
++//! player.zig), where each SID voice stands in its three tables, how many IT voices sound. And it turns one
++//! envelope while the song plays, as the tracker's own editor does. Not a part of libduet's C ABI. GPL-2.0-or-later.
++const std = @import("std");
++const duet = @import("duet");
++const capi = @import("capi.zig");
++const pl = duet.player;
++const Envelope = duet.it.format.Envelope;
++
++pub const VOICE_LEN = 8;
++pub const LEN = 5 + 3 * VOICE_LEN;
++
++/// out[0..3] the three envelope positions of instrument `ins`'s newest voice, in ticks, -1 = none · [3] sounding IT
++/// voices · [4] free · then per voice of chip 0: instrument, WF, PULSE and FILTER position (byte offsets into the
++/// instrument; -1 = not the filter's owner), the pulse and filter sweep counters, arp ticks left, gate.
++export fn duet_page_eye(h: ?*anyopaque, ins: u8, out: *[LEN]i32) c_int {
++    out.* = @splat(-1);
++    const e = capi.pageEngine(h orelse return -1);
++    const p = e.player orelse return -1;
++    if (p.watch_ins.load(.monotonic) != ins) {
++        p.watch_ins.store(ins, .monotonic);
++        for (&p.env_pos_pub) |*a| a.store(pl.ENV_POS_NONE, .monotonic);
++    }
++    for (0..3) |k| {
++        const v = p.env_pos_pub[k].load(.monotonic);
++        if (v != pl.ENV_POS_NONE) out[k] = @intCast(v);
++    }
++    var n: i32 = 0;
++    for (&p.channels) |*c| n += @intFromBool(c.v.active);
++    for (&p.bg) |*v| n += @intFromBool(v.active);
++    out[3] = n;
++    const sid = p.sids[0] orelse return 0;
++    for (&sid.chip.voices, 0..) |*v, i| {
++        const o = out[5 + i * VOICE_LEN ..][0..VOICE_LEN];
++        o[0] = sid.cur_ins[i];
++        o[1] = v.wft_pos;
++        o[2] = v.pwt_pos;
++        o[3] = if (sid.chip.flt_ctrl == i) sid.chip.flt_posi else -1;
++        o[4] = v.pweep_cnt;
++        o[5] = sid.chip.cwep_cnt;
++        o[6] = v.arp_scnt;
++        o[7] = v.wf_ghost & 1;
++    }
++    return 0;
++}
++
++/// which: 0 VOL 1 PAN 2 PITCH · `bytes` = Envelope.pack's image. The next tick plays it.
++export fn duet_page_env(h: ?*anyopaque, ins: u8, which: u8, bytes: [*]const u8, len: usize) c_int {
++    const i = instrument(h, ins) orelse return -1;
++    const env = Envelope.unpack(bytes[0..len]) orelse return -2;
++    if (env.nodes < 2) return -2;
++    for (1..env.nodes) |k| if (env.points[k].tick <= env.points[k - 1].tick) return -2;
++    if (@max(env.loop_begin, env.loop_end, env.sus_begin, env.sus_end) >= env.nodes) return -2;
++    switch (which) {
++        0 => i.vol_env = env,
++        1 => i.pan_env = env,
++        2 => i.pitch_env = env,
++        else => return -2,
++    }
++    return 0;
++}
++
++/// NNA 0 cut 1 continue 2 off 3 fade, and the fadeout that goes with it.
++export fn duet_page_nna(h: ?*anyopaque, ins: u8, nna: u8, fadeout: u32) c_int {
++    const i = instrument(h, ins) orelse return -1;
++    if (nna > 3) return -2;
++    i.nna = nna;
++    i.fadeout = fadeout;
++    return 0;
++}
++
++fn instrument(h: ?*anyopaque, ins: u8) ?*duet.it.format.Instrument {
++    const e = capi.pageEngine(h orelse return null);
++    const m = @constCast(e.song).module orelse return null; // the host's own document: single writer, as in the tracker
++    if (ins == 0 or ins > m.instruments.len) return null;
++    return &m.instruments[ins - 1];
++}
+diff --git a/src/pagesheet.zig b/src/pagesheet.zig
+new file mode 100644
+index 0000000..c1aece8
+--- /dev/null
++++ b/src/pagesheet.zig
+@@ -0,0 +1,100 @@
++//! pagesheet.zig: the WAV SHEET for the product page's pattern 07: DUET's own sheet job (src/sheet.zig) and the
++//! tracker's own targets, names and markers (src/app/wavsheet.zig), stepped by a web worker. Not a part of libduet's
++//! C ABI. GPL-2.0-or-later.
++const std = @import("std");
++const duet = @import("duet");
++const capi = @import("capi.zig");
++const ws = @import("app/wavsheet.zig");
++const sheet = duet.sheet;
++const gpa = std.heap.wasm_allocator;
++
++var data: std.ArrayList(f32) = .empty;
++var job: ?*sheet.Job = null;
++var stats: sheet.Stats = .{};
++var opts: ws.Opts = .{ .ins = .{ .kind = .d, .num = 1 } };
++var name_buf: [96]u8 = undefined;
++var out: []u8 = &.{};
++
++var ctx: u8 = 0;
++fn sink(_: *anyopaque, s: []const f32) anyerror!void {
++    try data.appendSlice(gpa, s);
++}
++
++/// kind: 0 P 1 I 2 S 3 D 4 K · num 1-based · len and tail in rows (duet.sheet.Value). < 0 = refused.
++export fn duet_page_sheet(h: ?*anyopaque, kind: u8, num: u8, oct: u8, notes: u8, len: u16, tail: u16, mixer: c_int) c_int {
++    const song = capi.pageSong(h orelse return -1);
++    opts = .{ .ins = .{ .kind = std.meta.intToEnum(ws.Kind, kind) catch return -1, .num = num }, .oct = oct, .notes = notes, .len = @enumFromInt(len), .tail = @enumFromInt(tail), .mixer = mixer != 0 };
++    if (!opts.len.valid() or !opts.tail.valid()) return -2;
++    if (job) |j| j.destroy();
++    job = null;
++    data.clearRetainingCapacity();
++    const row = ws.rowFrames(song, opts.rate);
++    job = sheet.Job.create(gpa, .{
++        .song = song,
++        .target = ws.targetFor(song, opts.ins, null) catch return -3,
++        .first_sw = ws.firstSw(oct),
++        .notes = notes,
++        .note_frames = row * opts.len.rows(),
++        .tail_frames = row * opts.tail.rows(),
++        .sample_rate = opts.rate,
++        .mixer = opts.mixer,
++        .sink = .{ .ctx = &ctx, .write = sink },
++    }) catch return -4;
++    return 0;
++}
++/// One engine call further: 1 = still running, 0 = done, < 0 = failed.
++export fn duet_page_sheet_step() c_int {
++    const j = job orelse return -1;
++    switch (j.step() catch return -2) {
++        .running => return 1,
++        .done => |s| {
++            stats = s;
++            j.destroy();
++            job = null;
++            return 0;
++        },
++    }
++}
++export fn duet_page_sheet_progress() f32 {
++    const j = job orelse return 1;
++    return @as(f32, @floatFromInt(j.framesDone())) / @as(f32, @floatFromInt(@max(1, j.totalFrames())));
++}
++export fn duet_page_sheet_slice_frames() u32 {
++    return @intCast(stats.slice_frames);
++}
++export fn duet_page_sheet_name(nm: [*]const u8, n: usize) [*]const u8 {
++    const s = ws.defaultName(&name_buf, nm[0..n], opts);
++    name_buf[s.len] = 0;
++    return &name_buf;
++}
++/// The file: 16-bit stereo, normalized to -1 dBFS if asked, a cue point at every key if asked. Its length; 0 = failed.
++export fn duet_page_sheet_wav(normalize: c_int, markers: c_int) usize {
++    var g: f32 = 1;
++    if (normalize != 0) g = sheet.normalizeGain(data.items, ws.NORM_TARGET);
++    const cue: usize = if (markers != 0) duet.audio.wav.cueChunkLen(stats.slices) else 0;
++    const bytes = data.items.len * 2;
++    if (out.len > 0) gpa.free(out);
++    out = gpa.alloc(u8, 44 + bytes + cue) catch return 0;
++    @memcpy(out[0..4], "RIFF");
++    std.mem.writeInt(u32, out[4..8], @intCast(36 + bytes + cue), .little);
++    @memcpy(out[8..16], "WAVEfmt ");
++    std.mem.writeInt(u32, out[16..20], 16, .little);
++    std.mem.writeInt(u16, out[20..22], 1, .little);
++    std.mem.writeInt(u16, out[22..24], 2, .little);
++    std.mem.writeInt(u32, out[24..28], opts.rate, .little);
++    std.mem.writeInt(u32, out[28..32], opts.rate * 4, .little);
++    std.mem.writeInt(u16, out[32..34], 4, .little);
++    std.mem.writeInt(u16, out[34..36], 16, .little);
++    @memcpy(out[36..40], "data");
++    std.mem.writeInt(u32, out[40..44], @intCast(bytes), .little);
++    for (data.items, 0..) |v, i| std.mem.writeInt(i16, out[44 + i * 2 ..][0..2], duet.audio.wav.pcm16(if (normalize != 0) v * g else v), .little);
++    if (cue > 0) {
++        var pts: [64]u32 = undefined;
++        for (pts[0..stats.slices], 0..) |*p, k| p.* = @intCast(@as(u64, k) * stats.slice_frames);
++        _ = duet.audio.wav.cueChunk(out[44 + bytes ..], pts[0..stats.slices]);
++    }
++    return out.len;
++}
++export fn duet_page_sheet_bytes() [*]const u8 {
++    return out.ptr;
++}
+diff --git a/src/pagesynth.zig b/src/pagesynth.zig
+new file mode 100644
+index 0000000..0af4f28
+--- /dev/null
++++ b/src/pagesynth.zig
+@@ -0,0 +1,103 @@
++//! pagesynth.zig: the product page's pattern 0C looks into DUST and DUSK while they play, and turns their macros the way
++//! `SFx` and `Zxx` do in a pattern. Everything is read and written on the audio thread, between two renders. Not a part of
++//! libduet's C ABI. GPL-2.0-or-later.
++const std = @import("std");
++const capi = @import("capi.zig");
++const duet = @import("duet");
++
++pub const LEN = 48;
++
++/// Macro `m` (0 = M01) of a slot's column goes to `v`, 0..127. family: 2 DUST, 3 DUSK.
++export fn duet_page_macro(h: ?*anyopaque, family: c_int, slot: c_int, m: c_int, v: c_int) c_int {
++    const e = capi.pageEngine(h orelse return -1);
++    if (slot < 0 or m < 0 or m >= 16) return -1;
++    const s: usize = @intCast(slot);
++    const k: usize = @intCast(m);
++    const val: u8 = @intCast(std.math.clamp(v, 0, 127));
++    switch (family) {
++        2 => {
++            const d = e.dust orelse return -1;
++            if (s >= d.slots.len) return -1;
++            d.slots[s].macro_val[k] = val;
++            d.slots[s].macro_set[k] = true;
++        },
++        3 => {
++            const d = e.dusk orelse return -1;
++            if (s >= d.slots.len) return -1;
++            d.slots[s].macro_val[k] = val;
++            d.slots[s].macro_set[k] = true;
++        },
++        else => return -1,
++    }
++    return 0;
++}
++
++/// The macros are forgotten again: the patch sounds as it is dialed, until a pattern or a hand sends one.
++export fn duet_page_macros_off(h: ?*anyopaque, family: c_int, slot: c_int) c_int {
++    const e = capi.pageEngine(h orelse return -1);
++    if (slot < 0) return -1;
++    const s: usize = @intCast(slot);
++    if (family == 2) {
++        const d = e.dust orelse return -1;
++        if (s < d.slots.len) d.slots[s].macro_set = @splat(false);
++    } else if (family == 3) {
++        const d = e.dusk orelse return -1;
++        if (s < d.slots.len) d.slots[s].macro_set = @splat(false);
++    } else return -1;
++    return 0;
++}
++
++/// out[0..16] the macros, -1 = never sent · [16] envelope 0..255 · [17] patch, from 0 · [18] note · [19] gate
++/// DUST: [20..45] the 25 registers of its SID, as last written
++/// DUSK: [20] the place in the wavetable 0..1000 · [21] cutoff 0..2047 · [22] resonance · [23] sounding voices · [24] frames in the table
++export fn duet_page_synth(h: ?*anyopaque, family: c_int, slot: c_int, out: *[LEN]i32) c_int {
++    out.* = @splat(-1);
++    const e = capi.pageEngine(h orelse return -1);
++    if (slot < 0) return -1;
++    const s: usize = @intCast(slot);
++    if (family == 2) {
++        const d = e.dust orelse return -1;
++        if (s >= d.slots.len) return -1;
++        const sl = &d.slots[s];
++        for (0..16) |i| if (sl.macro_set[i]) {
++            out[i] = sl.macro_val[i];
++        };
++        out[16] = d.env_pub[s].load(.monotonic);
++        out[17] = sl.patch_idx;
++        out[18] = sl.note;
++        out[19] = @intFromBool(sl.gate);
++        for (sl.shadow, 0..) |v, i| out[20 + i] = v;
++        return 0;
++    }
++    if (family != 3) return -1;
++    const d = e.dusk orelse return -1;
++    if (s >= d.slots.len) return -1;
++    const sl = &d.slots[s];
++    for (0..16) |i| if (sl.macro_set[i]) {
++        out[i] = sl.macro_val[i];
++    };
++    out[16] = d.env_pub[s].load(.monotonic);
++    out[17] = sl.patch_idx;
++    // the newest note that still sounds
++    var best: ?usize = null;
++    var voices: i32 = 0;
++    for (&sl.pool, 0..) |*i, n| {
++        if (!i.live()) continue;
++        voices += i.n_voices;
++        if (best == null or sl.births -% i.born < sl.births -% sl.pool[best.?].born) best = n;
++    }
++    out[23] = voices;
++    const inst = &sl.pool[best orelse return 0];
++    const bank = sl.bank orelse return 0;
++    const p = &bank[inst.patch_idx];
++    out[18] = inst.note;
++    out[19] = @intFromBool(inst.gate);
++    const held = if (p.morph_clock.on()) inst.h_morph else p.morph;
++    out[20] = @intFromFloat(std.math.clamp(held + inst.mods.morph / 100.0, 0.0, 1.0) * 1000.0);
++    const cut: f32 = @floatFromInt(if (p.filter_clock.on()) inst.h_cut else p.filter.cutoff);
++    out[21] = @intFromFloat(std.math.clamp(cut + inst.mods.cutoff, 0, 2047));
++    const res: f32 = @floatFromInt(if (p.filter_clock.on()) inst.h_res else p.filter.resonance);
++    out[22] = @intFromFloat(std.math.clamp(res + inst.mods.res, 0, 255));
++    out[24] = @intCast(inst.set.frames);
++    return 0;
++}
+diff --git a/src/wasm.zig b/src/wasm.zig
+index 8a916e8..deb1946 100644
+--- a/src/wasm.zig
++++ b/src/wasm.zig
+@@ -24,6 +24,9 @@ const builtin = @import("builtin");
+ 
+ comptime {
+     _ = @import("capi.zig"); // the 57 duet_* exports
++    _ = @import("pagesheet.zig"); // the product page's wav sheet
++    _ = @import("pageeye.zig"); // the product page's look into the tables and envelopes
++    _ = @import("pagesynth.zig"); // ... and into DUST and DUSK
+ }
+ 
+ /// The module's build mode, for the page's header: a "Debug" module
