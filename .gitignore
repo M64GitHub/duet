@@ -12,6 +12,9 @@ zig-out/
 # OUT of the repo by his s94 ruling — corpus tests use tiny mkit tables
 tests/corpus/samples/wavetables/
 .oracle-build/
+# tools/build-oracle.sh makes these two
+tools/sidrender
+tools/regplay
 __pycache__/
 # session tooling worktrees (Claude Code), never sources
 .claude/worktrees/

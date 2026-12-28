@@ -58,9 +58,8 @@ Copy `duet-web.js`, `duet-worklet.js` and `duet.wasm` beside your page:
 ```
 
 `embed.html` shows the rest: the transport, the notes and markers off
-the event ring, the position. The documentation is
-[docs/web-player.md](https://github.com/M64GitHub/duetracker/blob/master/docs/web-player.md)
-in the repository.
+the event ring, the position. The documentation is at
+<https://docs.duet.m64.io>.
 
 ## Licences
 
@@ -71,4 +70,4 @@ The songs each carry their author, licence and source in
 `songs.json` and `songs/MANIFEST.md`. `LICENSES/README.txt` lists all
 of it, with the texts beside it.
 
-Source: <https://github.com/M64GitHub/duetracker>
+Source: <https://github.com/M64GitHub/duet>

@@ -1,0 +1,20 @@
+#!/bin/sh
+# xcrun, for Zig 0.15.2 on a Mac whose newest SDK is macOS 26's.
+#
+#   PATH="$PWD/tools/zig-sdk:$PATH" zig build
+#
+# Zig 0.15.2 cannot link against that SDK (`undefined symbol: _abort`, and many
+# more): its libSystem.tbd names arm64e-macos alone, and Zig wants arm64-macos.
+# Zig asks `xcrun --show-sdk-path` where the SDK is and takes no other hint
+# (not SDKROOT, not --sysroot for its own build runner), so this answers with
+# the macOS 15 SDK, which Apple's Command Line Tools install beside the new one.
+# Every other question goes to the real xcrun. Put it in front of one command
+# only, never into your shell's settings: other programs ask xcrun, too.
+sdk=/Library/Developer/CommandLineTools/SDKs/MacOSX15.sdk
+case " $* " in
+*" --show-sdk-path "*)
+    if [ -d "$sdk" ]; then echo "$sdk"; exit 0; fi
+    echo "tools/zig-sdk/xcrun: $sdk is not there; 'xcode-select --install' brings it" >&2
+    ;;
+esac
+exec /usr/bin/xcrun "$@"
