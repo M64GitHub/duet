@@ -126,9 +126,9 @@ fn linkOsAudio(exe: *std.Build.Step.Compile, os_tag: std.Target.Os.Tag) void {
 /// THE WEB DIRECTORY (XXII.d, XXIII.e): everything that serves as the player
 /// — the module, the page (its index.html the STAMPED one), the font with its
 /// OFL beside it, THE GALLERY wholesale as songs/ (its layout is load-bearing:
-/// duet/co-demo.zon names "../swm/congabeat.swm", which is exactly where
-/// Hermit's examples live) with songs.json one level up because the page
-/// fetches `songs.json` then `songs/<main>`, and the licences the page hands
+/// a project's song files are fetched from where its own spelling says) with
+/// songs.json one level up because the page fetches `songs.json` then
+/// `songs/<main>`, and the licences the page hands
 /// out (the module is a distributed reSID build, so the GPL text travels
 /// with it). Installed twice: into zig-out/web for `zig build wasm` / `serve`
 /// (incremental — an install never prunes), and into the dist's staging dir,

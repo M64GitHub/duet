@@ -25,7 +25,7 @@
 <p class="dim">The DUET engine in a page of your own: <code>duet-web.js</code> + <code>duet-worklet.js</code> + <code>duet.wasm</code>,
   three files beside your page and one class. This is the whole of it — view the source. <a href="index.html">The full player</a> is the same class with a page around it.</p>
 <p>
-  <button id="demo">▶ PLAY THE CO-PLAY DEMO</button>
+  <button id="demo">▶ PLAY A SONG</button>
   <button id="stop">■ STOP</button>
   <button id="pause">‖ PAUSE</button>
   <span class="dim">or your own:</span> <input type="file" id="files" multiple>
@@ -44,7 +44,7 @@ const duet = new DuetEngine();                                    // the AudioCo
 const say = (t) => (document.getElementById('status').textContent = t);
 const rows = document.getElementById('rows'), last = [];
 duet.ready.then(({ version, mode }) => say(`libduet ${version} (${mode}) is ready — press play`)).catch((e) => say(e.message));
-document.getElementById('demo').onclick = () => duet.open('songs/duet/co-demo.zon', { play: true }).then((i) => i && say(`playing ${i.title} — ${i.channels} channels, ${i.chips} chip(s)`)).catch((e) => say(e.message));
+document.getElementById('demo').onclick = () => duet.open('songs/songs/trance/two-suns-one-sky-banger.zon', { play: true }).then((i) => i && say(`playing ${i.title} — ${i.channels} channels, ${i.chips} chip(s)`)).catch((e) => say(e.message));
 document.getElementById('files').onchange = (e) => duet.open(e.target.files, { play: true }).then((i) => i && say(`playing ${i.title || i.name}`)).catch((e) => say(e.message));
 document.getElementById('stop').onclick = () => duet.stop();
 document.getElementById('pause').onclick = () => duet.togglePause();

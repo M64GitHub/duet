@@ -19,6 +19,11 @@ The page itself (index.html, duet-player.js, duet-worklet.js) is part of
 the same repository and the same licence.
 
 
+What plays the SID-Wizard modules in it is a port of the 6502 driver by
+Hermit (Mihaly Horvath): WTF licence, see SID-Wizard-WTFPL.txt beside
+this file.
+
+
 THE FONT — JetBrainsMono-Regular.ttf
 ------------------------------------
 SIL Open Font License 1.1.  Full text: OFL-1.1.txt (beside this file,
@@ -32,13 +37,7 @@ Every song ships with its author, its licence and where it came from.
 The machine-readable list is songs.json; the prose, file by file, is
 songs/MANIFEST.md.  In short:
 
-  songs/swm/   The SID-Wizard example modules, by Hermit (Mihaly
-               Horvath) and the musicians credited inside each file.
-               WTF licence — see SID-Wizard-WTFPL.txt beside this file.
-               https://csdb.dk/release/?id=137580
-
-  songs/duet/  DUET's own demonstration songs (m64 and Claude), part of
-               the DUET repository: GPL-2.0-or-later, GPL-2.0.txt.
+  songs/songs/ m64's songs: WTFPL, songs/songs/LICENSE.txt.
 
   songs/it/    Impulse Tracker modules by other musicians, taken from
                The Mod Archive, each one carrying a licence deed that

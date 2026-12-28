@@ -6,7 +6,7 @@
 // wasm compiled, the worklet up, a gallery song opened, frames rendered,
 // ring events drawn. Node's own WebSocket (>= 22) is the client.
 //
-//   node tools/webplay-smoke.mjs [--song swm/congabeat.swm | --files a.zon,a.it |
+//   node tools/webplay-smoke.mjs [--song one-sid/strychnine.swm | --files a.zon,a.it |
 //                                 --folder DIR] [--seconds 8] [--shot page.png]
 //                                [--keys "f ArrowDown Enter"] [--click "#b-view"] [--web DIR]
 //                                [--page embed.html] [--path duet]

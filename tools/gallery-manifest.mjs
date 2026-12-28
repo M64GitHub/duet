@@ -2,11 +2,10 @@
 // gallery-manifest — THE GALLERY's manifest, written from the files
 // themselves (XXIII.b, s137). `gallery/` is a product, not a fixture: the
 // songs the web player ships, each with who made it, under what licence, and
-// where it came from. Seventy of them are Hermit's SID-Wizard examples, and
-// nobody types seventy titles by hand — a module says its own AUTHOR:TITLE in
-// its header, an .it says its title at offset 4, a project says its `.name`.
-// What a file cannot say (the licence, the source, a word about what it is)
-// lives in the tables below and is edited HERE, not in the .json.
+// where it came from. A project says its `.name` and `.author`, a SID-Wizard
+// module its own AUTHOR:TITLE in its header, an .it its title at offset 4.
+// What a file cannot say (the licence, the source, who made an .it) lives in
+// the tables below and is edited HERE, not in the .json.
 //
 //   node tools/gallery-manifest.mjs            # write gallery/songs.json
 //   node tools/gallery-manifest.mjs --check    # fail if it is out of date (the wrap runs this)
@@ -21,8 +20,7 @@
 // `zig build wasm` installs gallery/ wholesale as zig-out/web/songs/ plus
 // songs.json at the top, so the page fetches `songs.json` and then
 // `songs/<main>`; a project's song files are fetched beside it by its own
-// spelling, which is why gallery/duet/co-demo.zon's "../swm/congabeat.swm"
-// lands in gallery/swm/ — the same folder Hermit's examples went into.
+// spelling, so they stand in its folder.
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -31,31 +29,18 @@ const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..')
 const GALLERY = path.join(ROOT, 'gallery');
 const OUT = path.join(GALLERY, 'songs.json');
 
-// ---------------------------------------------------------------- the folders
-const FOLDERS = {
-  duet: { group: 'DUET DEMOS', license: 'GPL-2.0-or-later', source: 'tests/corpus/ in this repository' },
-  swm: { group: 'SID-WIZARD EXAMPLES', license: 'WTFPL', source: 'SID-Wizard 1.97, resources/examples/ (Hermit)' },
-  it: { group: 'IT MODULES', license: '', source: '' }, // per file, below
-};
-const ORDER = ['duet', 'swm', 'it'];
+// ---------------------------------------------------------------- the groups
+// In the order the page lists them: m64's songs first, a folder of
+// gallery/songs/ is a group; then the modules by others.
+const PACK = { by: 'm64', license: 'WTFPL', source: "DUET's demo pack" }; // gallery/songs/LICENSE.txt
+const GROUPS = [
+  { dir: 'songs/acid', group: 'ACID', ...PACK },
+  { dir: 'songs/chiptune', group: 'CHIPTUNE', ...PACK },
+  { dir: 'songs/trance', group: 'TRANCE', ...PACK },
+  { dir: 'songs/one-sid', group: 'ONE SID', ...PACK },
+  { dir: 'it', group: 'IT MODULES' }, // who, which licence, from where: per file, below
+];
 
-// DUET's own demos: the title is ours to write, and a project's song files are
-// not entries of their own (co-demo.it is half of co-demo.zon, not a song to pick)
-const DUET = {
-  'co-demo.zon': ['M8 Co-Play Demo (an .it and an .swm on one clock)', 'm64 + Claude (the SID half: Hermit)'],
-  'co3-demo.zon': ['CO3 SD FX Duet (3 chips)', 'm64 + Claude'],
-  'hybrid-demo.it': ['hybrid demo (SID columns inside an .it)', 'm64 + Claude'],
-  'bam1.zon': ['bam1 (hybrid: 4 IT channels and an 8580)', 'm64'],
-  'test1.zon': ['duet-test (58 channels, 2 chips)', 'm64'],
-  'dust-demo.zon': ['dust-demo (DUST, the default patch)', 'm64 + Claude'],
-  'dust-topos.zon': ['dust-topos (DUST)', 'm64 + Claude'],
-  'dust-cloud.zon': ['dust-cloud (DUST, the grain engine)', 'm64 + Claude'],
-  'dust-wobble.zon': ['dust-wobble (DUST)', 'm64 + Claude'],
-  'dusk-first.zon': ['dusk first (DUSK)', 'm64 + Claude'],
-  'acid-demo.zon': ['acid demo (DUSK, the 303 filter)', 'm64 + Claude'],
-  'acid-demo2.zon': ['acid demo II (DUSK)', 'm64 + Claude'],
-  'sends.zon': ['send automation (the mixer\'s sends)', 'm64 + Claude'],
-};
 // The IT modules: found on The Mod Archive with a licence deed that allows
 // redistribution, downloaded in s137. Each row is its artist, its licence and
 // the page it came from — CC BY asks for exactly that, and the rest deserve it.
@@ -76,6 +61,7 @@ const IT = {
 // (src/sid/swmod.zig's layout table).
 const SW_LOAD = 2, SW_AUTHOR = { SWM1: 24, SWMS: 24, SWMT: 25, SWMQ: 29 };
 const SW_CHIPS = { SWM1: 1, SWMS: 2, SWMT: 3, SWMQ: 4 };
+const SONG = /\.(it|swm|sws|swt|swq|zon)$/i;
 const text = (buf) => buf.toString('latin1').replace(/[\0-\x1f]/g, ' ').trim();
 
 function readHeader(file) {
@@ -103,38 +89,27 @@ function songFilesOf(file) {
 
 // --------------------------------------------------------------- the manifest
 function build() {
-  const rows = [], notEntries = new Set();
-  for (const folder of ORDER) {
-    const dir = path.join(GALLERY, folder);
-    for (const name of fs.readdirSync(dir).sort()) {
-      const rel = folder + '/' + name;
-      if (!/\.(it|swm|sws|swt|swq|zon)$/i.test(name)) continue;
-      // A project's song files, kept BESIDE it, are halves of it, not songs to
-      // pick; one it borrows from another folder is still a song of its own —
-      // co-demo.zon plays Hermit's congabeat.swm, which stands in the gallery too.
-      for (const s of songFilesOf(path.join(dir, name))) {
-        const p = path.posix.normalize(folder + '/' + s);
-        if (path.posix.dirname(p) === folder) notEntries.add(p);
-      }
-      rows.push({ folder, name, rel, file: path.join(dir, name) });
-    }
+  // a folder with songs that is no group would be shipped and never listed
+  for (const e of fs.readdirSync(GALLERY, { recursive: true, withFileTypes: true })) {
+    const dir = path.relative(GALLERY, e.parentPath || e.path).split(path.sep).join('/');
+    if (e.isFile() && SONG.test(e.name) && !GROUPS.some((g) => g.dir === dir)) throw new Error('gallery/' + dir + '/' + e.name + ' is in no group of this tool\'s GROUPS table');
   }
   const out = [];
-  for (const r of rows) {
-    if (notEntries.has(r.rel)) continue; // a project's own song file
-    const h = readHeader(r.file);
-    let title = h.title, by = h.by, license = FOLDERS[r.folder].license, source = FOLDERS[r.folder].source;
-    if (r.folder === 'duet') {
-      const hand = DUET[r.name];
-      if (!hand) throw new Error('gallery/duet/' + r.name + ' has no row in this tool\'s DUET table');
-      [title, by] = hand;
-    } else if (r.folder === 'it') {
-      const hand = IT[r.name];
-      if (!hand) throw new Error('gallery/it/' + r.name + ' has no row in this tool\'s IT table');
-      [by, license, source] = hand;
-      if (!title) title = r.name;
-    } else if (!title) title = r.name;
-    out.push({ main: r.rel, title, by, group: FOLDERS[r.folder].group, license, source });
+  for (const g of GROUPS) {
+    const dir = path.join(GALLERY, g.dir), names = fs.readdirSync(dir).filter((n) => SONG.test(n)).sort();
+    // a project's song files are halves of it, not songs to pick
+    const halves = new Set(names.flatMap((n) => songFilesOf(path.join(dir, n))));
+    for (const half of halves) if (!names.includes(half)) throw new Error('gallery/' + g.dir + ': a project names ' + half + ', which is not there');
+    for (const name of names) {
+      if (halves.has(name)) continue;
+      const h = readHeader(path.join(dir, name)), rel = g.dir + '/' + name;
+      let { by, license, source } = g;
+      if (g.dir === 'it') {
+        if (!IT[name]) throw new Error('gallery/' + rel + ' has no row in this tool\'s IT table');
+        [by, license, source] = IT[name];
+      } else if (h.by.toLowerCase() !== by) throw new Error('gallery/' + rel + ' says it is by "' + h.by + '", not by ' + by);
+      out.push({ main: rel, title: h.title || name, by, group: g.group, license, source });
+    }
   }
   return out;
 }
@@ -155,7 +130,7 @@ function buildLocal() {
     for (const name of fs.readdirSync(dir).sort()) {
       const full = path.join(dir, name), r = rel ? rel + '/' + name : name;
       if (fs.statSync(full).isDirectory()) { if (!name.startsWith('_')) walk(full, r); continue; } // _leads/ and the like: kept, not listed
-      if (!rel || !/\.(it|swm|sws|swt|swq|zon)$/i.test(name)) continue; // the top level holds no songs
+      if (!rel || !SONG.test(name)) continue; // the top level holds no songs
       for (const sf of songFilesOf(full)) notEntries.add(path.posix.normalize(path.posix.dirname(r) + '/' + sf));
       rows.push({ rel: r, file: full });
     }

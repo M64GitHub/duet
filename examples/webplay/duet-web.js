@@ -8,7 +8,7 @@
 //   import { DuetEngine } from './duet-web.js';
 //   const duet = new DuetEngine();                 // the AudioContext + the worklet; the module beside this script
 //   await duet.ready;                              // the module compiled in the worklet
-//   await duet.open('songs/swm/congabeat.swm');    // a URL, a File, a FileList, or [{ name, bytes }]
+//   await duet.open('music/tune.swm');             // a URL, a File, a FileList, or [{ name, bytes }]
 //   duet.play(); duet.stop(); duet.pause(); duet.seek(order, row); duet.loop = true;
 //   duet.mute(TARGET.CHANNEL, 2, true); duet.subtune = 1; duet.model = '8580'; duet.quality = 'resample';
 //   duet.on('row' | 'note_on' | 'marker' | 'ended' | 'position', fn);   // stamped in the context's clock: fired when HEARD

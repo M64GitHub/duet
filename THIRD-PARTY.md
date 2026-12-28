@@ -1,8 +1,10 @@
 # What is not ours
 
 DUET is by m64 and is under the GNU General Public License, version 2 or later
-([LICENSE](LICENSE)). It builds on the work of others. This page names every part,
-who made it, its licence, and where that licence can be read.
+([LICENSE](LICENSE)); m64's songs have their own licence,
+[gallery/songs/LICENSE.txt](gallery/songs/LICENSE.txt). DUET builds on the work of
+others. This page names every part, who made it, its licence, and where that
+licence can be read.
 
 "Binaries" are the programs of a release: `duet` (the terminal), `duet-gui` (the
 window), the library `libduet`, the two example players and `duet.wasm` (the web
@@ -17,7 +19,7 @@ player).
 | stb_truetype, draws the font | Sean Barrett | 1.26 | public domain or MIT, as you like | the end of `vendor/stb/stb_truetype.h` | `duet-gui` |
 | JetBrains Mono, the font | The JetBrains Mono Project Authors | 2.305 | SIL Open Font License 1.1 | `src/app/gui/assets/OFL.txt` | `duet-gui`, and beside `duet.wasm` |
 | SID-Wizard's player and file formats, rewritten in Zig in `src/sid/` | Hermit (Mihály Horváth) | 1.97 | "WTF licence": do what you want, a mention would be nice | `examples/webplay/LICENSES/SID-Wizard-WTFPL.txt` | all of them |
-| 70 SID-Wizard modules in `gallery/swm/`, 13 modules in `tests/corpus/swm/`, 324 instruments in `tests/corpus/swi/` | Hermit and the musicians named in the modules | from SID-Wizard 1.97 | the same | the same | the web player's gallery |
+| 21 SID-Wizard modules in `tests/corpus/swm/`, 324 instruments in `tests/corpus/swi/` | Hermit and the musicians named in the modules | from SID-Wizard 1.97 | the same | the same | no |
 | cRSID, a SID emulation, inside the two test programs `tools/sidrender` and `tools/regplay` | Hermit (Mihály Horváth) | from SID-Wizard 1.97 | the same | the same | no |
 | 7 Impulse Tracker modules in `gallery/it/` | NEPTUNIUM237, Beyond, elPatrixF, Djego Flochs, K. Jose | | public domain, CC0 1.0 or CC BY 4.0, each named | `gallery/MANIFEST.md` | the web player's gallery |
 | descriptions of OpenMPT's IT tests, quoted in `tests/corpus/MANIFEST.md` | the authors of the [OpenMPT wiki](https://wiki.openmpt.org/Development:_Test_Cases/IT) | | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) | the foot of that page | no |

@@ -205,12 +205,13 @@
         files it names were found. If they were not, the row says which is missing
         in red, and so does the status line when you try to open it.</p>
       <h3>THE GALLERY</h3>
-      <p>Ninety songs ship with the page: DUET's own demos, every SID-Wizard
-        example module, and Impulse Tracker modules by other musicians. Every one
-        of them carries its author, its licence and where it came from — see
-        <em>ABOUT</em>, or <a href="songs/MANIFEST.md">songs/MANIFEST.md</a>.</p>
+      <p>25 songs ship with the page. 18 are m64's: acid, chiptune, trance, and
+        tunes for one SID chip. Seven are Impulse Tracker modules by
+        other musicians. Every song carries its author, its licence and where it
+        came from — see <em>ABOUT</em>, or
+        <a href="songs/MANIFEST.md">songs/MANIFEST.md</a>.</p>
       <h3>A LINK STRAIGHT TO A SONG</h3>
-      <p><span class="note">?song=swm/congabeat.swm</span> on the page's address
+      <p><span class="note">?song=trance/clockwork-lullaby.zon</span> on the page's address
         opens that gallery song at once — any file under
         <span class="note">songs/</span> works, and a project fetches its song
         files beside it.</p>
@@ -352,8 +353,8 @@
       <h3>IT STUTTERS</h3>
       <p>Watch <em>render</em> in the number line. Near 100% the engine is using the
         whole audio budget: turn <b>resample</b> down to <b>interpolate</b> or
-        <b>fast</b>, or try a lighter song. Two chips at <b>resample</b> is the
-        heaviest thing here.</p>
+        <b>fast</b>, or try a lighter song. Three or four chips at
+        <b>resample</b> are the heaviest thing here.</p>
       <h3>“THIS PROJECT NAMES x.it — NOT IN THE FOLDER YOU OPENED”</h3>
       <p>A project needs the song file it names. Open the whole folder, or drop the
         project and its song file together.</p>
@@ -378,15 +379,16 @@
         too. The font is <b>JetBrains Mono</b> under the SIL Open Font License.
         The full texts are in <a href="LICENSES/README.txt">LICENSES/</a>.</p>
       <h3>THE MUSIC</h3>
-      <p>The SID-Wizard example modules are Hermit's (Mihaly Horvath) and his
-        friends', under the WTF licence — DUET's whole SID-Wizard side is a port of
-        his 6502 driver, and each module is credited by the name inside it. The
-        Impulse Tracker modules were taken only where their author attached a
-        licence that allows passing them on — Public Domain, CC0 or CC BY — and
-        each one names its author, its licence and the page it came from in
-        <a href="songs/MANIFEST.md">songs/MANIFEST.md</a>. DUET's own demos are
-        m64's and Claude's.</p>
-      <p><b>If you wrote one of these and would rather it were not here, say so and
+      <p>The songs under ACID, CHIPTUNE, TRANCE and ONE SID are m64's and free to
+        use: the licence is the WTFPL
+        (<a href="songs/songs/LICENSE.txt">LICENSE.txt</a>). The Impulse Tracker
+        modules were taken only where their author attached a licence that allows
+        passing them on — Public Domain, CC0 or CC BY — and each one names its
+        author, its licence and the page it came from in
+        <a href="songs/MANIFEST.md">songs/MANIFEST.md</a>.</p>
+      <p>What plays the SID-Wizard modules is a port of the 6502 driver by Hermit
+        (Mihaly Horvath), under his WTF licence.</p>
+      <p><b>If you wrote one of these modules and would rather it were not here, say so and
         it goes — no argument, no delay.</b></p>
       <h3>THE ENGINE IN A PAGE OF YOUR OWN</h3>
       <p>Three files are the engine: <span class="note">duet-web.js</span> (one
@@ -415,7 +417,7 @@
 </div>
 <footer>
   <span id="status">loading duet.wasm …</span>
-  <span>libduet — the DUET engine in your browser · GPL-2.0-or-later (reSID by Dag Lem) · SID-Wizard examples by Hermit and friends (WTFPL) · font: JetBrains Mono (<a href="OFL.txt">OFL</a>)</span>
+  <span>libduet — the DUET engine in your browser · GPL-2.0-or-later (reSID by Dag Lem) · SID-Wizard by Hermit (WTFPL) · font: JetBrains Mono (<a href="OFL.txt">OFL</a>)</span>
   <span><a href="https://github.com/M64GitHub/duet" title="DUET's source — the tracker, the library, this page">source</a> · <a href="embed.html" title="the engine in a page of your own: duet-web.js">embed it</a> · <a href="LICENSES/README.txt">licences</a> · <span class="build" title="the build stamp: a hash of the engine's files">build __DUET_STAMP__</span></span>
   <span id="selftest"></span>
 </footer>
