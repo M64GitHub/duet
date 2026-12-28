@@ -189,13 +189,15 @@ pub const FileDialog = struct {
         return self.picked_buf[0..self.picked_len];
     }
 
-    /// Open the dialog for a context: start in that context's last-used
-    /// directory (config), else the cwd, else '/'. `mode` is the
+    /// Open the dialog for a context, in the folder `config.dialogDir`
+    /// picks: the one that context remembers, if it is there. `mode` is the
     /// session's FILE MODE — it narrows the listing (s46), and it is a
     /// PARAMETER rather than a setter so no future open road can forget
     /// it (the compiler asks).
     pub fn openFor(self: *FileDialog, ctx: Context, mode: hud.FileMode, arms: hud.Arms, cfg: *const config.Config) void {
-        self.openAt(ctx, mode, arms, cfg.lastDir(ctx) orelse cwdOrRoot(&self.dir_buf));
+        var cwd: [std.fs.max_path_bytes]u8 = undefined;
+        var home: [std.fs.max_path_bytes]u8 = undefined;
+        self.openAt(ctx, mode, arms, config.dialogDir(cfg.lastDir(ctx), std.process.getCwd(&cwd) catch null, config.homeDir(&home)));
     }
 
     /// IMPORT ALL's: a SID-Wizard tune, whatever else this session could
@@ -375,7 +377,7 @@ pub const FileDialog = struct {
 
     fn setDir(self: *FileDialog, path: []const u8) void {
         const n = @min(path.len, self.dir_buf.len);
-        // (self-copy safe: cwdOrRoot may already fill dir_buf in place)
+        // (self-copy safe: `path` may be dir_buf's own)
         std.mem.copyForwards(u8, self.dir_buf[0..n], path[0..n]);
         self.dir_len = n;
     }
@@ -1185,10 +1187,6 @@ fn overwrites(buf: *[96]u8, stem: []const u8, there: []const []const u8) []const
     return std.fmt.bufPrint(buf, " {s}{s} {s} - ENTER overwrites ", .{ name, xb[0..n], verb }) catch " EXISTS - ENTER overwrites ";
 }
 
-fn cwdOrRoot(buf: *[std.fs.max_path_bytes]u8) []const u8 {
-    return std.process.getCwd(buf) catch "/";
-}
-
 /// $HOME becomes '~'; long paths keep their TAIL ("…/deep/inside").
 pub fn shortPath(path: []const u8, max: usize, buf: *[96]u8) []const u8 {
     var p = path;
@@ -1676,6 +1674,26 @@ const Drive = struct {
         try std.testing.expectEqualStrings(folder, std.fs.path.basename(self.d.dir()));
     }
 };
+
+test "a remembered folder that is gone: every dialog opens in the working folder, and it stays remembered" {
+    var v = Drive{};
+    defer v.cfg.deinit();
+    defer v.d.deinit();
+    var cb: [std.fs.max_path_bytes]u8 = undefined;
+    const cwd = try std.process.getCwd(&cb);
+    const gone = "/no/such/folder";
+    for (std.enums.values(config.Context)) |ctx| {
+        v.cfg.last.set(ctx, try std.testing.allocator.dupe(u8, gone));
+        for ([_]bool{ false, true }) |save| {
+            if (save) v.d.openForSave(ctx, .zon, &v.cfg, .UNTITLED, null) else v.d.openFor(ctx, .zon, .{}, &v.cfg);
+            try std.testing.expectEqualStrings(cwd, v.d.dir());
+            try std.testing.expect(!v.d.scan_err);
+            try v.key(.Down);
+            try std.testing.expectEqual(Action.closed, v.d.handleKey(.{ .type = .Escape, .sequence = "", .event = .Press }, &v.cfg, &v.st));
+            try std.testing.expectEqualStrings(gone, v.cfg.lastDir(ctx).?);
+        }
+    }
+}
 
 test "XXXV.2: a name nobody chose is a suggestion, and a name somebody chose is not" {
     var v = Drive{};

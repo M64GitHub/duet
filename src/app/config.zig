@@ -41,6 +41,31 @@ pub fn homeDir(buf: []u8) ?[]const u8 {
     return std.posix.getenv("HOME");
 }
 
+/// Where a dialog opens: in the folder it remembers, else in the working folder,
+/// else in the home folder. One that cannot be opened counts as none, and stays
+/// remembered: its disk may not be plugged in today. `/` as the working folder
+/// counts as none, too: the Finder starts a program there, and no song lives in it.
+pub fn dialogDir(remembered: ?[]const u8, cwd: ?[]const u8, home: ?[]const u8) []const u8 {
+    if (opens(remembered)) |d| return d;
+    if (cwd) |d| if (!std.mem.eql(u8, d, "/")) if (opens(d)) |x| return x;
+    return opens(home) orelse "/";
+}
+
+/// `dir` if it can be listed right now.
+pub fn opens(dir: ?[]const u8) ?[]const u8 {
+    var d = std.fs.cwd().openDir(dir orelse return null, .{ .iterate = true }) catch return null;
+    d.close();
+    return dir;
+}
+
+/// The home folder where the working folder is `/`, for a file that is written
+/// without a dialog. Null = the working folder is somebody's choice, and stands.
+pub fn homeForRoot(buf: []u8) ?[]const u8 {
+    var cwd: [std.fs.max_path_bytes]u8 = undefined;
+    const at = std.process.getCwd(&cwd) catch return null;
+    return if (std.mem.eql(u8, at, "/")) homeDir(buf) else null;
+}
+
 /// Which dialog is asking — selects the remembered start directory.
 /// Extend freely (wav, theme, ...); unknown fields on disk are ignored.
 /// `.import` is THE IMPORT's source picker (s45): it lists the same
@@ -445,6 +470,62 @@ const tst = std.testing;
 fn listIs(cfg: *const Config, want: []const []const u8) !void {
     try tst.expectEqual(want.len, cfg.recent_n);
     for (want, cfg.recentList()) |w, got| try tst.expectEqualStrings(w, got);
+}
+
+/// Three folders that are there, and the path of one that is not.
+const Folders = struct {
+    tmp: std.testing.TmpDir,
+    buf: [4][std.fs.max_path_bytes]u8 = undefined,
+    songs: []const u8 = "",
+    work: []const u8 = "",
+    home: []const u8 = "",
+    gone: []const u8 = "",
+
+    fn make(self: *Folders) !void {
+        for ([_][]const u8{ "songs", "work", "home", "gone" }) |n| try self.tmp.dir.makeDir(n);
+        self.songs = try self.tmp.dir.realpath("songs", &self.buf[0]);
+        self.work = try self.tmp.dir.realpath("work", &self.buf[1]);
+        self.home = try self.tmp.dir.realpath("home", &self.buf[2]);
+        self.gone = try self.tmp.dir.realpath("gone", &self.buf[3]);
+        try self.tmp.dir.deleteDir("gone");
+    }
+};
+
+test "a dialog opens in the folder it remembers" {
+    var f = Folders{ .tmp = tst.tmpDir(.{}) };
+    defer f.tmp.cleanup();
+    try f.make();
+    try tst.expectEqualStrings(f.songs, dialogDir(f.songs, f.work, f.home));
+    try tst.expectEqualStrings(f.songs, dialogDir(f.songs, "/", null));
+    try tst.expectEqualStrings("/", dialogDir("/", f.work, f.home)); // somebody picked a file there
+}
+
+test "a remembered folder that is gone counts as none: the working folder" {
+    var f = Folders{ .tmp = tst.tmpDir(.{}) };
+    defer f.tmp.cleanup();
+    try f.make();
+    try tst.expectEqualStrings(f.work, dialogDir(f.gone, f.work, f.home));
+    try tst.expectEqualStrings(f.work, dialogDir(null, f.work, f.home));
+    try f.tmp.dir.writeFile(.{ .sub_path = "gone", .data = "a file has its name now" });
+    try tst.expectEqualStrings(f.work, dialogDir(f.gone, f.work, f.home));
+}
+
+test "a working folder that is gone counts as none: the home folder" {
+    var f = Folders{ .tmp = tst.tmpDir(.{}) };
+    defer f.tmp.cleanup();
+    try f.make();
+    try tst.expectEqualStrings(f.home, dialogDir(f.gone, f.gone, f.home));
+    try tst.expectEqualStrings(f.home, dialogDir(null, null, f.home));
+    try tst.expectEqualStrings("/", dialogDir(null, f.gone, f.gone));
+}
+
+test "started from the Finder the working folder is `/`: the home folder" {
+    var f = Folders{ .tmp = tst.tmpDir(.{}) };
+    defer f.tmp.cleanup();
+    try f.make();
+    try tst.expectEqualStrings(f.home, dialogDir(f.gone, "/", f.home));
+    try tst.expectEqualStrings(f.home, dialogDir(null, "/", f.home));
+    try tst.expectEqualStrings("/", dialogDir(null, "/", null)); // no home: `/` it is
 }
 
 test "XXXIII: the recent list is newest first, moves a repeat to the top, and keeps twelve" {

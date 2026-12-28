@@ -1334,6 +1334,8 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             if (i + 1 >= args.len) return usageError("--keys <layout.zon>");
             keys_path_arg = args[i + 1];
             i += 1;
+        } else if (frontend == .gui and @import("builtin").os.tag == .macos and std.mem.startsWith(u8, a, "-psn_")) {
+            // the Finder may hand an app its process number, `-psn_0_12345`
         } else if (a.len > 0 and a[0] == '-') {
             return usageError(a);
         } else if (std.mem.endsWith(u8, a, ".swi")) {
@@ -3352,8 +3354,8 @@ fn startPartJob(allocator: std.mem.Allocator, er: *ExportRun) !*render.Job {
 /// that identity IS the honesty pin.
 fn startExport(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) void {
     const ex = &st.exp;
-    const anchor: ?[]const u8 = sess.proj_path orelse sess.module_path orelse sess.swm_path;
-    const dir: []const u8 = if (anchor) |a| (std.fs.path.dirname(a) orelse ".") else ".";
+    var db: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = songDir(&db, sess);
     const er = allocator.create(ExportRun) catch |e| return failExport(st, e);
     er.* = .{ .job = undefined, .total_est = 0, .exact = true, .t0 = std.time.nanoTimestamp() };
     var nbuf: [1024]u8 = undefined;
@@ -3510,8 +3512,8 @@ fn exportSampleWav(sess: *Session, st: *hud.State) void {
         snlen += 1;
     }
     const clean = std.mem.trim(u8, snbuf[0..snlen], " ");
-    const anchor: ?[]const u8 = sess.proj_path orelse sess.module_path orelse sess.swm_path;
-    const dir: []const u8 = if (anchor) |a| (std.fs.path.dirname(a) orelse ".") else ".";
+    var db: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = songDir(&db, sess);
     var nbuf: [1024]u8 = undefined;
     const want = (if (clean.len > 0)
         std.fmt.bufPrint(&nbuf, "{s}/{s}.wav", .{ dir, clean })
@@ -3901,8 +3903,8 @@ fn bounceWriteWav(sess: *Session, st: *hud.State) void {
     const bs = &st.bnc;
     if (sess.bounce_pcm.len == 0) return;
     var buf: [96]u8 = undefined;
-    const anchor: ?[]const u8 = sess.proj_path orelse sess.module_path orelse sess.swm_path;
-    const dir: []const u8 = if (anchor) |a| (std.fs.path.dirname(a) orelse ".") else ".";
+    var db: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = songDir(&db, sess);
     var nbuf: [1024]u8 = undefined;
     const want = std.fmt.bufPrint(&nbuf, "{s}/{s}.wav", .{
         dir, std.mem.trim(u8, bs.nameSlice(), " "),
@@ -4457,12 +4459,12 @@ fn sheetWriteDialog(sess: *Session, st: *hud.State, dlg: *filedialog.FileDialog,
         .oct = ss.k.oct,
     });
     const stem = if (std.ascii.endsWithIgnoreCase(name, ".wav")) name[0 .. name.len - 4] else name;
-    const anchor: ?[]const u8 = sess.proj_path orelse sess.module_path orelse sess.swm_path;
-    const rel: []const u8 = if (anchor) |a| (std.fs.path.dirname(a) orelse ".") else ".";
+    var db: [std.fs.max_path_bytes]u8 = undefined;
+    const rel = songDir(&db, sess);
     // the DIR row names a real folder, not a relative "."
     var hb: [std.fs.max_path_bytes]u8 = undefined;
     const home = std.fs.cwd().realpath(rel, &hb) catch rel;
-    dlg.openForSaveIn(.wav, sessFileMode(sess), .{ .made = stem }, cfg.lastDir(.wav) orelse home);
+    dlg.openForSaveIn(.wav, sessFileMode(sess), .{ .made = stem }, configm.opens(cfg.lastDir(.wav)) orelse home);
 }
 
 /// The dialog picked a path: write it (`writeData`, the CLI's own),
@@ -22325,6 +22327,13 @@ fn setSongMv(sess: *Session, st: *hud.State, v: u8) void {
 /// module — the one OPEN would bring back.
 fn sessIdentity(sess: *const Session) ?[]const u8 {
     return sess.proj_path orelse sess.module_path orelse sess.swm_path;
+}
+
+/// The folder a WAV goes into: the song's own. A song without a file writes into
+/// the working folder, or, started from the Finder, into the home folder.
+fn songDir(buf: *[std.fs.max_path_bytes]u8, sess: *const Session) []const u8 {
+    const path = sessIdentity(sess) orelse return configm.homeForRoot(buf) orelse ".";
+    return std.fs.path.dirname(path) orelse ".";
 }
 
 /// An open or a save made `path` this session's own: remember it
