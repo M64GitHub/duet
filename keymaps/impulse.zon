@@ -1,0 +1,112 @@
+// DUET key layout — the built-in default, written out in full as
+// a reference (loading this file changes nothing). THE F-ROW IS
+// IMPULSE TRACKER'S: F1 help, F2 the pattern editor, F4 the instrument
+// lists, F5-F8 the transport, F9/F10 load/save, F11 the order list,
+// F12 the song setup — plus IT's modified rows (ALT+F1..F8 mute
+// channels 1-8, ^F2 pattern length, ^F4 the instrument library,
+// SHIFT+F10 the export). Four are DUET's own. A Mac takes F11 and
+// Ctrl+UP/DOWN for itself: SHIFT+F2 the order list, SHIFT+F3 the
+// visualizer, SHIFT+F4 the mixer. SHIFT+F12 turns SID TIMING, so one can
+// hear both. The letter rows stay free for the PIANO, which is why IT
+// puts its commands here in the first place.
+//
+// The ONE deliberate deviation is F3, which stays DUET's grid pulse
+// (m64's ruling, s63): IT's sample list is one of the four lists F4
+// walks, so nothing is lost by keeping the key.
+//
+// Notes:
+//  - "a,b" = alternatives for one action; "none" unbinds.
+//  - kitty-protocol terminals report shifted keys as their BASE key:
+//    '?' arrives as '/', '<' as ';', '+' as '=' — that is why defaults
+//    pair them.
+//  - a MODIFIED F-key ("ctrl+f4", "alt+f9", "shift+f10") only exists on
+//    terminals that send the modifier form, so each one here is an
+//    alternative to a key you can press without a modifier.
+//  - Cursor keys, the jam piano rows and ESC/Ctrl+C quit are fixed, and
+//    so are ALT+UP and ALT+DOWN: they jump 8 rows, 8 entries in a list.
+//  - "ctrl+x" binds Ctrl chords (^C/^H/^I/^J/^M are reserved).
+//  - a key belongs to ONE action: binding a key another action holds
+//    takes it, and the loser stops naming it in the help popup.
+.{
+    .name = "impulse",
+    .play_start = "f5,ctrl+f5", // IT: F5 = play song
+    .play_pattern = "f6", // IT: F6 = play pattern
+    .play_resume = "f7,ctrl+f6", // IT: F7 = play from mark/position
+    .stop = "f8", // IT: F8 = stop
+    .rewind = "ctrl+r",
+    // THE SCREEN LIST is one vertical column, and the two screens you
+    // work in share a rung: TAB goes to the notes, SHIFT+TAB to the
+    // sounds, and from either one they flip.
+    .screen_next = "tab", //                    PROJECT      F12
+    .screen_prev = "shift+tab", //              SONG         F11
+    .screen_up = "ctrl+up", //                  PATTERN | INSTRUMENTS
+    .screen_down = "ctrl+down", //                F2    |   F4
+    // nothing moves sideways: ctrl+left/right  VOLUME/FX
+    // hop CHANNELS on the pattern page instead VISUALS
+    .screen_left = "none",
+    .screen_right = "none",
+    .help = "?,/,f1", // F1 = IT's help key
+    .quit = "q",
+    // THE SIX JUMPS. They LAND, they never toggle — that is what makes
+    // them muscle memory. F4 alone has several places to be: it comes back
+    // to the list one was on, and there it rotates them, I## -> P## -> S##
+    // -> W## -> I##, skipping what this session does not have, and never
+    // walking out to the pattern (TAB's cycle is the one that does).
+    .page_pattern = "f2",
+    .page_rack = "f4",
+    .page_song = "f11,shift+f2",
+    .page_mixer = "shift+f4",
+    .page_viz = "shift+f3",
+    .page_project = "f12",
+    .sid_timing = "shift+f12", // EXACT / TIGHT, from every page
+    // f/v/g/s belong to the PIANO and the hex fields (session 12):
+    // letters type, commands live on F-keys and ctrl chords
+    // (sidwizard.zon restores the old letter home)
+    .grid_cycle = "ctrl+v", // IT > UNITY > POLY > SWM
+    .split_toggle = "ctrl+t", // pin the SID columns to the right edge
+    .col_view = "ctrl+w", // channel width: FULL > NOTE+INS > NOTE
+    .follow_toggle = "ctrl+f",
+    .pulse_toggle = "f3", // grid pulses: CHAR (char-cell rasterbar) > LINE (playhead line only) > OFF
+    .pattern_next = "+,=", // IT: +/- browse patterns
+    .pattern_prev = "-,_",
+    .pattern_hop_next = "ctrl+=,ctrl++", // ... PATTERN HOP at a time
+    .pattern_hop_prev = "ctrl+-,ctrl+_",
+    .goto_pattern = "ctrl+g", // GO TO pattern: type the number
+    .octave_down = "[,{",
+    .octave_up = "],}",
+    .ins_prev = ";,<", // IT: instrument select on the pattern editor
+    .ins_next = "',>", //     (;/' = the kitty-safe unshifted twins)
+    .jam_toggle = "space", // pattern page: EDIT <-> JAM (the SW deviation)
+    .jam_all_off = "enter",
+    .reload_keys = "ctrl+k", // ^K for KEYS: re-read this file, live
+    .open_file = "o,f9,ctrl+o", // IT: F9 = load
+    .open_instrument = "i,ctrl+f4", // IT: ^F4 = instrument library
+    .project_save = "f10,ctrl+s", // IT: F10 = save
+    .project_new = "ctrl+n", // fresh duet (asks when something is unsaved)
+    .pattern_length = "l,ctrl+f2", // IT: ^F2 = set pattern length
+    .undo = "ctrl+z",
+    .redo = "ctrl+y",
+    .undo_list = "ctrl+u", // the history of the thing you are on
+    // MUTE/SOLO — IT's own ALT+F9/F10 on the cursor's channel, and its
+    // numbered row underneath. ^M is the kitty-only twin (legacy
+    // Ctrl+M IS the Enter byte, so the binding never fires there).
+    .chan_mute = "ctrl+m,alt+f9",
+    .chan_solo = "alt+f10",
+    .chan_mute_1 = "alt+f1",
+    .chan_mute_2 = "alt+f2",
+    .chan_mute_3 = "alt+f3",
+    .chan_mute_4 = "alt+f4",
+    .chan_mute_5 = "alt+f5",
+    .chan_mute_6 = "alt+f6",
+    .chan_mute_7 = "alt+f7",
+    .chan_mute_8 = "alt+f8",
+    .export_audio = "ctrl+e,shift+f10", // schism: SHIFT+F10 = export
+    .export_sample = "ctrl+b", // the selected P## as a .wav
+    // THE ALT ARROWS, sideways: which half of the grid you stand in.
+    .zone_prev = "alt+left",
+    .zone_next = "alt+right",
+    // how much of it there is: the IT CHANNELS field on the PROJECT page.
+    // No key of their own; any one but ALT+UP and ALT+DOWN works here
+    .it_chans_more = "none",
+    .it_chans_less = "none",
+}

@@ -1,0 +1,40 @@
+// DUET key layout — SID-Wizard flavored transport (the old
+// built-in default, m64's C64 home).
+//
+//   duet --keys keymaps/sidwizard.zon song.it
+//
+// or copy to ~/.config/duet/keys.zon (loaded automatically);
+// ^K reloads the file live. Unlisted actions keep the built-in
+// defaults; "none" unbinds; "a,b" binds alternatives.
+.{
+    .name = "sidwizard",
+    .play_start = "f1", // SW: F1 = play from start
+    .play_resume = "f2", // SW: F2 = play from current position
+    .play_pattern = "f3", // SW: F3 = pattern play (loops)
+    .stop = "f4", // SW: F4 = stop
+    .help = "?,/", // F1 belongs to the transport here
+    // ... which is four keys the IT default spends on the pattern
+    // editor, the pulse and the instrument lists. The transport TAKES
+    // them either way (a key belongs to one action, and the loser stops
+    // printing it) — saying so here is what makes it a decision instead
+    // of a surprise. TAB and SHIFT+TAB still reach both screens, which
+    // is how this layout always worked. SHIFT+F2 (the order list),
+    // SHIFT+F3 (the visualizer), SHIFT+F4 (the mixer) and SHIFT+F12 (SID
+    // TIMING) are free here, so they stay.
+    .page_pattern = "none",
+    .page_rack = "none",
+    // the pre-editor letter home: v/g/f/s as they always were
+    // (the impulse default moved these to ^V and F3).
+    //
+    // The `,f2` / `,f3` alternatives these two used to carry existed
+    // because the pattern grid's alphabet capture eats a bare letter on
+    // the note field — but they SHADOWED this file's own transport (a
+    // later field wins the key), so SW's F2 cycled the grid instead of
+    // playing from the current position, and F3 pulsed instead of
+    // looping the pattern. The transport above owns F1-F4; the always-
+    // reachable twin is the impulse default's own ^V.
+    .grid_cycle = "v,ctrl+v",
+    .follow_toggle = "f",
+    .pulse_toggle = "g",
+    .rewind = "s",
+}

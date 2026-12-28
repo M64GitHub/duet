@@ -381,7 +381,7 @@ def keys_pages(home):
     s = Desk(home, "tune.swm", name="y").keys("sf4").says("THE MIXER").keys("sf2").says("SWM SONG|SONG")
     s.d.quit()
     # the other layout has them too, and there F2 and F4 play
-    keys = os.path.join(pd.ROOT, "docs/keymaps/sidwizard.zon")
+    keys = os.path.join(pd.ROOT, "keymaps/sidwizard.zon")
     s = Desk(home, "rack.zon", "--keys", keys, name="z").keys("sf4").says("THE MIXER").keys("sf2").says("SONG // ARRANGE")
     return "SHIFT+F4 and SHIFT+F2, in both layouts"
 
@@ -423,7 +423,7 @@ def keys_way_back(home):
     s.keys("+ aright home z up right enter", r"K01 .*on DUSK1 - F2 back to the pattern")
     s.keys("f2 aright home z up right enter", r"D01 ONE on DUST1 - F2 back to the pattern")
     s.d.quit()
-    keys = os.path.join(pd.ROOT, "docs/keymaps/sidwizard.zon")
+    keys = os.path.join(pd.ROOT, "keymaps/sidwizard.zon")
     s = Desk(home, "rack.zon", "--keys", keys, name="z").keys("right enter", r"P01 kick").says(no="back to")
     return "F2, and in a layout without one no word of it"
 
@@ -558,7 +558,7 @@ def every_page(*layout):
 
 
 CASES["keys-every-page"] = every_page()
-CASES["keys-every-page-sw"] = every_page("--keys", os.path.join(pd.ROOT, "docs/keymaps/sidwizard.zon"))
+CASES["keys-every-page-sw"] = every_page("--keys", os.path.join(pd.ROOT, "keymaps/sidwizard.zon"))
 
 
 @case

@@ -7,7 +7,7 @@
 //! because IT's commands live on the PIANO GAP KEYS and F-row, leaving
 //! the letter rows to the notes). `--keys file.zon` or
 //! ~/.config/duet/keys.zon loads one; the reload_keys action
-//! (default ^K) re-reads it live. docs/keymaps/ ships examples
+//! (default ^K) re-reads it live. keymaps/ ships examples
 //! (sidwizard.zon = F1-F4 transport, m64's old home).
 //!
 //! THE F-ROW IS IMPULSE TRACKER'S (s63, m64: *"the closest match to
@@ -1209,7 +1209,7 @@ test "modified F-keys parse, rebind and unbind like any other key" {
 
 test "XXXV.5: both layouts have the two new keys, and a file that uses one keeps it" {
     const gpa = std.testing.allocator;
-    for ([_][]const u8{ "docs/keymaps/impulse.zon", "docs/keymaps/sidwizard.zon" }) |path| {
+    for ([_][]const u8{ "keymaps/impulse.zon", "keymaps/sidwizard.zon" }) |path| {
         const km = try loadFile(gpa, path);
         try std.testing.expectEqual(Action.page_viz, km.action(.{ .special = .shift_f3 }).?);
         try std.testing.expectEqual(Action.sid_timing, km.action(.{ .special = .shift_f12 }).?);
@@ -1352,8 +1352,8 @@ test "XXXV.8: ALT+UP and ALT+DOWN are no action's, and IT CHANNELS takes any oth
     const none = [_]Action{ .it_chans_more, .it_chans_less };
     var kms = [_]Keymap{
         default(),
-        try loadFile(gpa, "docs/keymaps/impulse.zon"),
-        try loadFile(gpa, "docs/keymaps/sidwizard.zon"),
+        try loadFile(gpa, "keymaps/impulse.zon"),
+        try loadFile(gpa, "keymaps/sidwizard.zon"),
         // a copy of the old impulse.zon, and one that spells them its own way
         try loadSlice(gpa,
             \\.{ .it_chans_more = "alt+up", .it_chans_less = "alt+down", .stop = "f4" }

@@ -1365,8 +1365,8 @@ const Songs = struct {
 fn layouts() ![3]kb.Keymap {
     return .{
         kb.default(),
-        try kb.loadFile(tt.allocator, "docs/keymaps/impulse.zon"),
-        try kb.loadFile(tt.allocator, "docs/keymaps/sidwizard.zon"),
+        try kb.loadFile(tt.allocator, "keymaps/impulse.zon"),
+        try kb.loadFile(tt.allocator, "keymaps/sidwizard.zon"),
     };
 }
 
@@ -1638,7 +1638,7 @@ test "XXXIV.5c: every command of the layout stands in the help, and one without 
     };
 
     // the layout we ship with the SID-Wizard transport
-    const sw = try kb.loadFile(tt.allocator, "docs/keymaps/sidwizard.zon");
+    const sw = try kb.loadFile(tt.allocator, "keymaps/sidwizard.zon");
     const other = try dumpPages(tt.allocator, null, &sw);
     defer tt.allocator.free(other);
     for ([_][]const u8{ "F1        play from start", "F2        continue; SONG: from row", "F3        loop pattern on screen", "F4        stop, silence all notes" }) |l|
