@@ -14,8 +14,7 @@ TERMINAL  duet likes kitty, Ghostty, WezTerm and foot. WezTerm wants a line in
           protocol, nobody has tried it with DUET.
 MANUAL    https://docs.duet.m64.io
 NEEDS     A 64-bit PC (x86), glibc @GLIBC@ or newer ("ldd --version" says yours),
-          ALSA or PulseAudio for the sound. duet has run on Ubuntu 24.04.
-          Nobody has tried the sound and the window by hand yet.
+          ALSA or PulseAudio for the sound. Tried on Ubuntu 24.04.
 SETTINGS  ~/.config/duet and ~/.local/share/duet
 REMOVE    Delete this folder and those two.
 LICENCE   Free software, GPL 2 or later (licences/); the songs have their own
