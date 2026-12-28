@@ -4,7 +4,8 @@ beginner stop. An effect typed in one go, the picked patch, the note that says
 why it is silent, the keys a Mac does not take, `-12`, a .wav among instruments,
 `;` and `'`. XXXV.5's right words, too: the grey effects, SHIFT+F3, SHIFT+F12, the
 MAP in hex, a phrase of a lone .swm, `--help` on one screen. XXXV.8's jump: ALT
-and an arrow against eight plain steps, by every cell and its colours.
+and an arrow against eight plain steps, by every cell and its colours. OPEN's one
+line a song and its first hit, and a machine without a sound card.
 
   python3 tools/first-evening.py              # every case; exit 0 = all pass
   python3 tools/first-evening.py --only pick
@@ -653,6 +654,129 @@ def help_on_one_screen(home):
         if err.returncode != 2 or "`duet --help all`" not in err.stderr:
             raise Fail(f"{args}: {err.stderr}")
     return f"{len(lines)} lines, {max(map(len, lines))} columns; -v; {len(exes)} exe(s)"
+
+
+# ------------------------------------------------------- OPEN, one line a song
+
+def songs(home, name="x"):
+    """A bare DUET in a folder `songs`: two projects with their `.it`, one that
+    plays the other's, one that is cut short, and what a Desk has."""
+    s = Desk(home, name=name)
+    b = s.box
+    for stem, it in ("clockwork-lullaby", "clockwork-lullaby.it"), ("clock-mix", "clockwork-lullaby.it"), ("torn", None):
+        with open(b.path(stem + ".zon"), "w") as f:
+            f.write(RACK.replace("rack.it", it) if it else RACK[:200])
+        shutil.copyfile(b.path("rack.it"), b.path(stem + ".it"))
+    s.keys("^o").d.see("OPEN: FILE", None)
+    return s
+
+
+def listed(d):
+    """The dialog's rows: the name with what stands beside it."""
+    rows = d.rows()
+    x, y = next(m.span() for m in (re.search("╭── OPEN: .*?╮", r) for r in rows) if m)
+    rows = [re.fullmatch(r" +(\S+\.\w+(?: \+ \.it)?) +\d+[kM]? ", r[x + 1 : y - 1]) for r in rows]
+    return [m.group(1) for m in rows if m]
+
+
+@case
+def open_lights_the_first_hit(home):
+    """Three DOWN before a name is typed, and it is the project all the same."""
+    for i, walk in enumerate(("", "down down down ", "end ", "down c bksp down down down ")):
+        s = songs(home, f"w{i}")
+        s.keys(walk + "c l o c k w enter").d.see(r"OPENED clockwork-lullaby\.zon")
+        s.d.quit()
+    s = songs(home, "typed").keys("down down down c l o c k w . i t enter")
+    s.d.see(r"OPENED clockwork-lullaby\.it - clockwork-lullaby\.zon is the whole song")
+    # out of a folder the light is on that folder, and a letter is the first hit's
+    s.keys("^o bksp").d.see(r"DIR \S+ \S*/typed ", None)
+    s.keys("enter").d.see(r"DIR \S+ \S*/songs ", None)
+    s.keys("bksp s o n g s enter").d.see(r"DIR \S+ \S*/songs ", None)
+    return "after no DOWN, three, END, a letter taken back; `.it` typed; out of a folder"
+
+
+@case
+def open_one_line_a_song(home):
+    hint = r"type \.it for the \.it files"
+    s = songs(home)
+    want = ["agogo.swi", "clock-mix.zon", "clock-mix.it", "clockwork-lullaby.zon + .it", "ins.it", "kick.wav", "patches.zon + .it",
+            "rack.zon + .it", "torn.zon", "torn.it", "tune.swm"]
+    if listed(s.d) != want:
+        raise Fail(f"{listed(s.d)}")
+    s.d.see(hint, None)
+    for typed, want, says in (
+        ("t o r n", ["torn.zon", "torn.it"], False),
+        ("bksp " * 4 + "r a c k", ["rack.zon + .it"], True),
+        (". i t", ["rack.it"], False),
+        ("bksp", [], True),  # `rack.i`, on the way there
+        ("bksp " * 6 + ". I T", ["ins.it", "rack.it", "torn.it", "clock-mix.it", "patches.it", "clockwork-lullaby.it"], False),
+    ):
+        s.keys(typed)
+        if sorted(listed(s.d)) != sorted(want) or bool(re.search(hint, s.d.text())) != says:
+            raise Fail(f"{typed}: {listed(s.d)}")
+    # a dialog for parts lists every file it did
+    s.keys("esc f4 ^p i m p o r t enter").d.see("IMPORT FROM", None)
+    if "rack.it" not in listed(s.d) or re.search(hint, s.d.text()):
+        raise Fail(f"IMPORT: {listed(s.d)}")
+    s.d.quit()
+    old = nl.ct.ROWS, nl.ct.COLS
+    nl.ct.ROWS, nl.ct.COLS = 24, 80
+    try:
+        s = songs(home, "narrow")
+        s.d.see(hint, None)
+        if "clockwork-lullaby.zon + .it" not in listed(s.d):
+            raise Fail(f"80 x 24: {listed(s.d)}")
+    finally:
+        s.d.quit()
+        nl.ct.ROWS, nl.ct.COLS = old
+    return "what is left out, what says so, `.it` typed, IMPORT, 80 x 24"
+
+
+# --------------------------------------------------------------- no sound card
+
+@case
+def no_sound_card(home):
+    """DUET_NO_CARD: a machine without one (ma_shim.c)."""
+    env = {**os.environ, "DUET_NO_CARD": "1", "HOME": home}
+    out = subprocess.run([pd.BIN, "--audio-test"], env=env, capture_output=True, text=True, timeout=20)
+    if out.returncode != 1 or "audio: no sound device" not in out.stderr or "OK" in out.stderr:
+        raise Fail(f"--audio-test: {out.returncode}, {out.stderr}")
+    os.environ["DUET_NO_CARD"] = "1"
+    try:
+        s = Desk(home, "rack.zon", first="f2")
+    finally:
+        del os.environ["DUET_NO_CARD"]
+    s.d.see(r"■ KITTY ON  AUDIO OFF$", timeout=8)
+    for key in "f5", "f6", "f7":
+        s.keys(key, r"■ NO SOUND DEVICE: nothing can play - EXPORT WAV still writes the song")
+    # an edit, a jam, a chip more, and back
+    s.keys("+ z").cell("CH01", 0, "C-4 01 ··· ···").keys("space z x c space")
+    s.keys("^z", "undo").cell("CH01", 0, "··· ·· ··· ···")
+    s.field("off > 8580 > 6581")
+    s.keys("down enter", r"SID 2 ON").keys("enter enter", r"SID 2 (off|OFF)").keys("f4 bksp", "CLEARED").keys("^z", "undo").keys("^s", "SAVED rack.zon")
+    # both bounces, and it ends
+    s.d.keys("^e").see("EXPORT AUDIO", None)
+    s.d.keys(("down " * 12 + "enter")).see("BOUNCED", None, 30)
+    s.d.keys("enter f2 ^b").see(r"WRITE P\w\w", None, 10)
+    s.keys("esc")
+    if not any(f.endswith(".wav") and f != "kick.wav" for f in os.listdir(s.box.dir)):
+        raise Fail("EXPORT WAV wrote nothing")
+    s.keys("esc").d.see(r"REALLY QUIT\?", None)
+    s.d.pump(0.2)
+    t0 = time.time()
+    os.write(s.d.fd, b"y")
+    while (end := os.waitpid(s.d.pid, os.WNOHANG)) == (0, 0):
+        if time.time() - t0 > 3:
+            raise Fail("it does not end")
+        try:
+            s.d.pump(0.03)
+        except Fail:
+            pass  # its last words are read
+    nl.Duet.live.remove(s.d)
+    os.close(s.d.fd)
+    if end[1]:
+        raise Fail(f"it ended with {end[1]}")
+    return "AUDIO OFF, play says why, edits, both bounces, the quit"
 
 
 # ------------------------------------------------------ ALT and an arrow jump
