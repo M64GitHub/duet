@@ -405,6 +405,7 @@ pub const DuskRack = struct {
             .bank = bank,
             .sets = &self.sets,
             .patch_idx = @min(patch, dusk.PATCHES - 1),
+            .home = @min(patch, dusk.PATCHES - 1),
             .sample_rate = @as(f64, @floatFromInt(@max(self.sample_rate, 1))),
             // fixed per slot, never from a clock: THE DETERMINISM LAW
             .seed = 0x5EED_D05C ^ (@as(u32, @intCast(slot)) *% 0x9E37_79B9),
@@ -689,6 +690,7 @@ test "XXIX.B2: arm and park build the DUSK slot in place, field for field the li
         .bank = &bank,
         .sets = &r.sets,
         .patch_idx = 7,
+        .home = 7,
         .sample_rate = 48000,
         .seed = 0x5EED_D05C ^ (@as(u32, 2) *% 0x9E37_79B9),
     };

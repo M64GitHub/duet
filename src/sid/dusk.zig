@@ -1641,6 +1641,8 @@ pub const Slot = struct {
     /// the editor by hand, the `.zon` saves it. One fact, the slot owns
     /// it, last writer wins.
     patch_idx: u8 = 0,
+    /// The column's own patch, the one the song names for it.
+    home: u8 = 0,
 
     pool: [POOL]Inst = @splat(.{}),
     /// steal-order clock, bumped per note-on
@@ -1888,6 +1890,11 @@ pub const Slot = struct {
         if (idx >= PATCHES) return;
         self.patch_idx = idx;
         self.patch_pub.store(idx, .monotonic);
+    }
+
+    /// A start from the top: the column begins with its own patch, as an export does.
+    pub fn goHome(self: *Slot) void {
+        self.selectPatch(self.home);
     }
 
     /// The row dispatch — the player hands the cell over at the row's
@@ -2427,6 +2434,7 @@ pub const Slot = struct {
     /// Two K## changed places. `cells` = in the patterns, too.
     pub fn renumber(self: *Slot, a: u8, b: u8, cells: bool) void {
         self.patch_idx = rig.renumbered(self.patch_idx, a, b);
+        self.home = rig.renumbered(self.home, a, b);
         self.patch_pub.store(self.patch_idx, .monotonic);
         for (&self.pool) |*i| i.patch_idx = rig.renumbered(i.patch_idx, a, b);
         if (cells) self.del_cell.ins = rig.renumbered(self.del_cell.ins, a + 1, b + 1);

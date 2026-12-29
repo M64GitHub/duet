@@ -34,6 +34,10 @@ testing.
   between two songs. `ALT+UP` and `ALT+DOWN` go from heading to heading there.
 - Names take capitals. Before, a kitty terminal and the window gave small letters only.
 - A SID-Wizard instrument with `00` as its first waveform plays it as `09`, as SID-Wizard does.
+- `F5` starts each DUST and DUSK column with its own patch, as an export does. Before, a note
+  without a patch number played whatever had sounded last in its column, also when that was you.
+- On a computer without a graphics chip the window draws VOLTAGE and OBSIDIAN as fast as the
+  other colour schemes.
 - `SID TIMING` stands below `QUALITY`. `--seconds` takes `8.7`. A plain `=` on SONG and SWM SONG
   is the `+` of the same key.
 - `DEL` on the row that ends a SID-Wizard track says which key changes it: `-` makes a jump

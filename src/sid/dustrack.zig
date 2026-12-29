@@ -575,6 +575,7 @@ pub const DustRack = struct {
         self.slots[slot] = .{
             .bank = bank,
             .patch_idx = @min(patch, dust.PATCHES - 1),
+            .home = @min(patch, dust.PATCHES - 1),
             .write_fn = Wire.write,
             .write_ctx = &self.wires[slot],
             .rise_fn = Wire.rise,

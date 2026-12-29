@@ -843,10 +843,14 @@ pub const Engine = struct {
         // after a swap a column's patch went along
         if (moved == null) {
             if (self.dust) |d| for (&d.slots, &was.dust, &self.song.rig.dust) |*sl, old, *now| {
-                if (now.patch != old) sl.selectPatch(now.patch);
+                if (now.patch == old) continue;
+                sl.home = now.patch;
+                sl.goHome();
             };
             if (self.dusk) |d| for (&d.slots, &was.dusk, &self.song.rig.dusk) |*sl, old, *now| {
-                if (now.patch != old) sl.selectPatch(now.patch);
+                if (now.patch == old) continue;
+                sl.home = now.patch;
+                sl.goHome();
             };
         }
     }
@@ -3277,5 +3281,57 @@ test "co-play: a line the .it never gets to plays that half alone, and no note o
             const top = (try eng.playBoth(.{ .it = .{ .order = o } })).?;
             try t.expect(!top.alone and top.order == 0 and top.row == 0);
         }
+    }
+}
+
+test "a start from the top begins with the column's own patch, a continue goes on with the last one" {
+    const gpa = t.allocator;
+    var buf: [2048 * 2]f32 = undefined;
+    for ([_]ChunkFamily{ .dust, .dusk }) |fam| {
+        const doc = try familySong(gpa, fam);
+        defer doc.destroy();
+        const base: usize = if (fam == .dust) sidrig.DUST_BASE else sidrig.DUSK_BASE;
+        // two notes that name no patch: they take the column's
+        for ([_]usize{ 0, 8 }) |row| doc.module.?.patterns[0].cells[row * itf.MAX_CHANNELS + base].ins = 0;
+        doc.rig.dust[0].patch = 2;
+        doc.rig.dusk[0].patch = 2;
+        const eng = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000 });
+        defer eng.destroy();
+        const now = struct {
+            fn f(e: *const Engine, of: ChunkFamily) u8 {
+                return if (of == .dust) e.dust.?.slots[0].patch_idx else e.dusk.?.slots[0].patch_idx;
+            }
+        }.f;
+        const key: Jam = if (fam == .dust) .{ .dust = .{ .slot = 0, .note = 49, .patch = 6 } } else .{ .dusk = .{ .slot = 0, .note = 49, .patch = 6 } };
+        eng.start();
+        eng.render(&buf);
+        try t.expectEqual(@as(u8, 2), now(eng, fam));
+        // the keyboard plays another one, and it stays in hand: also after a stop
+        try t.expect(eng.noteOn(key));
+        eng.render(&buf);
+        try t.expectEqual(@as(u8, 5), now(eng, fam));
+        eng.stop();
+        eng.render(&buf);
+        eng.start();
+        eng.render(&buf);
+        try t.expectEqual(@as(u8, 5), now(eng, fam));
+        // from the top: as an export begins
+        eng.rewind();
+        eng.start();
+        eng.render(&buf);
+        try t.expectEqual(@as(u8, 2), now(eng, fam));
+        // the column gets another one of its own, under the running song
+        var was: Engine.Before = undefined;
+        was.take(doc);
+        doc.rig.dust[0].patch = 9;
+        doc.rig.dusk[0].patch = 9;
+        eng.edited(&was, null);
+        try t.expectEqual(@as(u8, 9), now(eng, fam));
+        try t.expect(eng.noteOn(key));
+        eng.render(&buf);
+        eng.rewind();
+        eng.start();
+        eng.render(&buf);
+        try t.expectEqual(@as(u8, 9), now(eng, fam));
     }
 }

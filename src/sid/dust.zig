@@ -1879,6 +1879,8 @@ pub const Slot = struct {
     /// note-on, the editor sets it by hand, the `.zon` saves it. One
     /// fact, the slot owns it, last writer wins.
     patch_idx: u8 = 0,
+    /// The column's own patch, the one the song names for it.
+    home: u8 = 0,
 
     write_fn: WriteFn = nullWrite,
     write_ctx: *anyopaque = &null_ctx,
@@ -2212,10 +2214,16 @@ pub const Slot = struct {
         self.patch_pub.store(idx, .monotonic);
     }
 
+    /// A start from the top: the column begins with its own patch, as an export does.
+    pub fn goHome(self: *Slot) void {
+        self.selectPatch(self.home);
+    }
+
     /// NOBODY RENDERS (XXXV.4): two D## changed places, and the note this slot
     /// is on goes with its own. `cells` = in the patterns, too.
     pub fn renumber(self: *Slot, a: u8, b: u8, cells: bool) void {
         self.selectPatch(rig.renumbered(self.patch_idx, a, b));
+        self.home = rig.renumbered(self.home, a, b);
         if (cells) self.del_cell.ins = rig.renumbered(self.del_cell.ins, a + 1, b + 1);
     }
 

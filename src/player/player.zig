@@ -1755,7 +1755,12 @@ pub const Player = struct {
         // change in here, so the UI's read is never stale by more than
         // one callback)
         defer self.publishPreviewBusy();
-        if (self.reset_request.swap(false, .acq_rel)) self.restart();
+        if (self.reset_request.swap(false, .acq_rel)) {
+            self.restart();
+            // only from the top: a pattern or a line in the middle keeps what sounded last
+            for (self.dust) |maybe| if (maybe) |sl| sl.goHome();
+            for (self.dusk) |maybe| if (maybe) |sl| sl.goHome();
+        }
         const pat_req = self.pattern_request.swap(0, .acq_rel);
         if (pat_req != 0) {
             // F3: fresh transport, then loop pattern pat_req-1 from the
