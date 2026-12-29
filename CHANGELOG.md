@@ -38,6 +38,8 @@ testing.
   Tracker, the phrases of a SID-Wizard tune as well. `Ctrl+F6` was a second key for `F7`.
 - `F5` starts each DUST and DUSK column with its own patch, as an export does. Before, a note
   without a patch number played whatever had sounded last in its column, also when that was you.
+- In DUST a width typed into a new step of the PULSE table sets it (`=`), as in DUSK's MORPH.
+  Before, the step stayed a hold (`-`) and the number was not seen.
 - On a computer without a graphics chip the window draws VOLTAGE and OBSIDIAN as fast as the
   other colour schemes.
 - `SID TIMING` stands below `QUALITY`. `--seconds` takes `8.7`. A plain `=` on SONG and SWM SONG

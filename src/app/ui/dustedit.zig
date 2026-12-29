@@ -2263,6 +2263,7 @@ fn pulseKey(ed: *Editor, p: *const Patch, out: *Patch, ch: u8, grew: bool) bool 
     // a pulse width IS a register: hex, and contiguous (m64, s83)
     const v = signed.key(ed, ch, if (grew) 0 else p.pulse[ed.row].value, 16) orelse return false;
     s.value = @intCast(std.math.clamp(v, -4095, 4095));
+    if (ch != '-' and s.mode == .hold) s.mode = .absolute; // a value wants a mode
     return true;
 }
 
@@ -4392,6 +4393,35 @@ test "dustedit: Phase 3's SID IN row - sources cycle, amounts rail, the greys fo
     ed = fmEd(FM_SIDIN_ROW, 4);
     _ = command(&ed, &p, &out, .backspace);
     try t.expectEqual(dust.FmSrc.none, out.fm.sync_src);
+}
+
+test "a width typed into a step that holds sets it, one that adds goes on adding" {
+    var p = dust.defaultPatch();
+    var out = p;
+    var ed = Editor{ .face = .tables, .tab = .pulse, .col = 1 };
+    p.pulse_clock.len = 0;
+    for ([_]dust.PulseMode{ .hold, .absolute, .delta }, [_]dust.PulseMode{ .absolute, .absolute, .delta }, 0..) |from, to, row| {
+        ed.row = @intCast(row);
+        refocus(&ed, &p);
+        for ("100", 0..) |ch, i| {
+            if (i == 1 and from != .hold) p.pulse[row].mode = from; // (the first digit gave birth to it)
+            try t.expect(key(&ed, &p, &out, ch) == .write);
+            p = out;
+        }
+        try t.expectEqual(to, p.pulse[row].mode);
+        try t.expectEqual(@as(i16, 0x100), p.pulse[row].value);
+    }
+    // a minus alone is no value yet, and `.` takes the number, not the sign
+    p.pulse[0] = .{};
+    ed.row = 0;
+    refocus(&ed, &p);
+    if (key(&ed, &p, &out, '-') == .write) p = out;
+    try t.expectEqual(dust.PulseMode.hold, p.pulse[0].mode);
+    p.pulse[1].mode = .delta;
+    ed.row = 1;
+    refocus(&ed, &p);
+    _ = key(&ed, &p, &out, '.');
+    try t.expectEqual(dust.PulseMode.delta, out.pulse[1].mode);
 }
 
 test "XXXV.3: -12 as it is printed, on every face that has a signed number" {

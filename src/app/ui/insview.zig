@@ -2786,7 +2786,7 @@ fn drawDuskVoice(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w:
             break :blk m.samples[si].data.len == 0;
         };
         if (empty) {
-            const s = std.fmt.bufPrint(&buf, "S{X:0>2} IS EMPTY - the notes render silence", .{p.sample}) catch "";
+            const s = std.fmt.bufPrint(&buf, "P{X:0>2} IS EMPTY - the notes render silence", .{p.sample}) catch "";
             c.putStr(x, y1 + 1, s[0..@min(s.len, w -| x)], theme.accent_pink, theme.bg);
         }
     }
