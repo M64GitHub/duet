@@ -130,7 +130,7 @@ const HKind = enum {
     bits, // a masked sub-field (HR timer, vibrato type, arp speed)
     flag, // ENTER toggles; the bit reads as the ON state
     flag_inv, // ENTER toggles; the bit reads as the OFF state (reset switches)
-    signed, // octave shift: nudge-only, displayed as signed semitones
+    octaves, // a sign and one digit, SID-Wizard's own; semitones in the file
     button, // ENTER fires; no value, no typing (the SAVE button)
 };
 
@@ -175,7 +175,7 @@ pub const HEADER = [_]HSlot{
     .{ .f = .vib_rate, .row = 2, .col = 1, .kind = .nib_lo, .off = C.OFF_VIB },
     .{ .f = .vib_delay, .row = 2, .col = 2, .kind = .byte, .off = C.OFF_VIB_DELAY },
     .{ .f = .vib_type, .row = 2, .col = 3, .kind = .bits, .off = C.OFF_CTRL, .mask = 0x30, .shift = 4, .cycle = 4 },
-    .{ .f = .octave, .row = 2, .col = 4, .kind = .signed, .off = C.OFF_OCTAVE },
+    .{ .f = .octave, .row = 2, .col = 4, .kind = .octaves, .off = C.OFF_OCTAVE },
     .{ .f = .chord, .row = 2, .col = 5, .kind = .byte, .off = C.OFF_DEF_CHORD },
 
     .{ .f = .arp_speed, .row = 3, .col = 0, .kind = .bits, .off = C.OFF_ARP_SPEED, .mask = 0x3F, .cycle = 0x40 },
@@ -233,7 +233,7 @@ pub fn hvalue(inst: *const Ins, idx: usize) u8 {
         .name => 0,
         .nib_hi => b >> 4,
         .nib_lo => b & 0x0F,
-        .byte, .signed => b,
+        .byte, .octaves => b,
         .bits => (b & s.mask) >> s.shift,
         .flag => @intFromBool(b & s.mask != 0),
         .flag_inv => @intFromBool(b & s.mask == 0),
@@ -250,12 +250,60 @@ fn hstore(inst: *Ins, idx: usize, v: u8) u8 {
         .name, .button => old,
         .nib_hi => (old & 0x0F) | (v << 4),
         .nib_lo => (old & 0xF0) | (v & 0x0F),
-        .byte, .signed => v,
+        .byte, .octaves => v,
         .bits => (old & ~s.mask) | (@as(u8, @truncate(@as(u16, v) << s.shift)) & s.mask),
         .flag => if (v != 0) old | s.mask else old & ~s.mask,
         .flag_inv => if (v != 0) old & ~s.mask else old | s.mask,
     };
     return s.off;
+}
+
+// ------------------------------------------------------------ the octave
+
+/// SID-Wizard's own limit, one digit.
+pub const OCT_MAX = 7;
+
+/// The instrument's shift in whole octaves, as SID-Wizard shows and types it.
+/// The file counts semitones; null = no whole octave, which SID-Wizard's editor
+/// cannot make and no tune we know has (DUET's own could, before 1.0).
+pub fn octavesOf(inst: *const Ins) ?i8 {
+    const semis = inst.octaveShift();
+    return if (@rem(semis, 12) == 0) @divExact(semis, 12) else null;
+}
+
+fn setOctave(inst: *const Ins, semis: i16) Action {
+    var out = inst.*;
+    out.data[C.OFF_OCTAVE] = @bitCast(@as(i8, @intCast(std.math.clamp(semis, -OCT_MAX * 12, OCT_MAX * 12))));
+    return .{ .write = .{ .inst = out, .patch = .{ .byte = .{ .off = C.OFF_OCTAVE, .val = out.data[C.OFF_OCTAVE] } } } };
+}
+
+/// The other sign (ENTER, as in SID-Wizard, and '-'). On a 0 it waits for the digit.
+fn turnOctave(ed: *Editor, inst: *const Ins, typed: bool) Action {
+    const now: i16 = inst.octaveShift();
+    ed.minus = (typed or now == 0) and !ed.minus;
+    return if (now != 0) setOctave(inst, -now) else .wait;
+}
+
+/// One key on OCTAVE. A digit keeps the sign that stands there, a '-' before it
+/// makes it negative.
+fn octaveKey(ed: *Editor, inst: *const Ins, ch: u8) Action {
+    const now: i16 = inst.octaveShift();
+    if (ch == '-') return turnOctave(ed, inst, true);
+    const down = ed.minus or now < 0;
+    ed.minus = false;
+    return switch (ch) {
+        '+' => setOctave(inst, @intCast(@abs(now))),
+        '.' => setOctave(inst, 0),
+        '0'...'0' + OCT_MAX => setOctave(inst, @as(i16, ch - '0') * @as(i16, if (down) -12 else 12)),
+        '8', '9' => .{ .refuse = "OCTAVE goes from -7 to +7" },
+        else => .pass,
+    };
+}
+
+/// SHIFT and an arrow, whichever: one octave. From between two it goes to the next.
+fn stepOctave(inst: *const Ins, delta: i16) Action {
+    const now: i16 = inst.octaveShift();
+    return setOctave(inst, 12 * if (delta > 0) @divFloor(now, 12) + 1 else -(@divFloor(-now, 12) + 1));
 }
 
 // ------------------------------------------------------------ the cursor
@@ -288,12 +336,16 @@ pub const Editor = struct {
     /// and not a `Pane`: every pane switch in this file is a TABLE's
     /// geometry, and a row of buttons has none.
     on_rare: bool = false,
+    /// A '-' typed on OCTAVE that waits for its digit: `-3` is typed as it is
+    /// printed. Any other key, and leaving the field, forgets it.
+    minus: bool = false,
 };
 
 /// Re-derive the state that hangs off WHERE the cursor is. Call after
 /// any jump the reducer did not make itself (entering the editor,
 /// selecting another instrument).
 pub fn refocus(ed: *Editor, inst: *const Ins) void {
+    ed.minus = false;
     clamp(ed, inst);
     if (ed.cur.pane == .header and slotOf(ed.cur.idx).kind == .name)
         ed.name_len = @intCast(inst.nameTrim().len);
@@ -404,6 +456,7 @@ pub fn gateoffRow(inst: *const Ins, p: Pane) ?usize {
 /// the nearest column; falling off the bottom enters the last-used
 /// table, and rising off a table's first row returns to the header.
 pub fn moveVert(ed: *Editor, inst: *const Ins, dy: i8) void {
+    ed.minus = false;
     const c = &ed.cur;
     if (c.pane == .header) {
         const s = slotOf(c.idx);
@@ -460,6 +513,7 @@ fn nearestInRow(row: u8, col: u8) usize {
 /// table at the edges — patedit's stepField rule, so the arrows alone
 /// reach every field in the instrument.
 pub fn moveHoriz(ed: *Editor, inst: *const Ins, dx: i8) void {
+    ed.minus = false;
     if (ed.on_rare) return; // one button on the row: nowhere to walk
     const c = &ed.cur;
     if (c.pane == .header) {
@@ -558,6 +612,8 @@ pub const Action = union(enum) {
     pass, // not this field's alphabet — fall through to the hotkeys
     write: Write,
     refuse: []const u8, // with the reason, always
+    /// The key is taken and nothing is written yet: a minus that waits.
+    wait,
     /// ENTER on one of the title row's SLOT BUTTONS: the CALLER runs
     /// the verb on the instrument this editor stands in (CLEAR and
     /// CLEAR+NOTES are the rack's own two, LOAD/SAVE the `.swi` pair).
@@ -604,7 +660,7 @@ pub fn key(ed: *Editor, inst: *const Ins, ch: u8) Action {
                 while (i < swinst.NAME_LEN) : (i += 1) out.name[i] = ' ';
                 return .{ .write = .{ .inst = out, .patch = .name } };
             },
-            .signed => return .pass, // nudge-only (Shift+arrows, ±1/±12)
+            .octaves => return octaveKey(ed, inst, ch),
             .button => return .pass, // ENTER fires it; no alphabet
             .nib_hi, .nib_lo => {
                 const nib = hexNibble(ch) orelse return .pass;
@@ -718,6 +774,7 @@ pub fn command(ed: *Editor, inst: *const Ins, cmd: Cmd) Action {
                 if (s.f == .chord) return .open_chords; // s39: dive into the table it names
                 switch (s.kind) {
                     .button => return .{ .slot = slotVerbOf(s.f) },
+                    .octaves => return turnOctave(ed, inst, false),
                     .flag, .flag_inv => {
                         const off = hstore(&out, c.idx, hvalue(inst, c.idx) ^ 1);
                         return .{ .write = .{ .inst = out, .patch = .{ .byte = .{
@@ -810,9 +867,9 @@ fn insertAt(inst: *const Ins, p: Pane, row: usize) Action {
     return .{ .write = .{ .inst = grown, .patch = .whole, .restructured = true } };
 }
 
-/// Shift+arrow nudge: ±1 / ±16 on bytes, ±1 / ±12 on the octave shift
-/// (SID-Wizard's own editor steps that field by twelves).
+/// Shift+arrow nudge: ±1 / ±16 on bytes, one octave on OCTAVE.
 pub fn nudge(ed: *Editor, inst: *const Ins, delta: i16) Action {
+    ed.minus = false;
     if (ed.on_rare) return .pass;
     var out = inst.*;
     const c = ed.cur;
@@ -820,16 +877,7 @@ pub fn nudge(ed: *Editor, inst: *const Ins, delta: i16) Action {
         const s = slotOf(c.idx);
         switch (s.kind) {
             .name, .button => return .pass,
-            .signed => {
-                const step: i16 = if (delta > 1 or delta < -1) (if (delta > 0) 12 else -12) else delta;
-                const v: i16 = @as(i8, @bitCast(inst.data[s.off]));
-                const n: i8 = @intCast(std.math.clamp(v + step, -128, 127));
-                const off = hstore(&out, c.idx, @bitCast(n));
-                return .{ .write = .{ .inst = out, .patch = .{ .byte = .{
-                    .off = off,
-                    .val = out.data[off],
-                } } } };
-            },
+            .octaves => return stepOctave(inst, delta),
             else => {
                 const span: i16 = switch (s.kind) {
                     .nib_hi, .nib_lo => 16,
@@ -1266,7 +1314,10 @@ fn describeHeader(inst: *const Ins, idx: usize, buf: []u8) []const u8 {
             2 => "vibrato DOWN-oriented: swings below the note",
             else => "vibrato UP-oriented: swings above the note",
         },
-        .octave => fmt(buf, "octave shift {d} semitones (SID-Wizard steps this by twelves)", .{@as(i8, @bitCast(inst.data[C.OFF_OCTAVE]))}),
+        .octave => if (octavesOf(inst)) |n| (if (n == 0)
+            "OCTAVE 0: every note as it is written - 1-7 type it, '-' or ENTER turns the sign"
+        else
+            fmt(buf, "{d} octave{s} {s} - 0-7 type it, '-' or ENTER turns the sign", .{ @abs(n), if (@abs(n) == 1) "" else "s", if (n < 0) "down" else "up" })) else fmt(buf, "{d} semitones {s}, no whole octave - Shift+arrows go to the next one", .{ @abs(inst.octaveShift()), if (inst.octaveShift() < 0) "down" else "up" }),
         .chord => fmt(buf, "default chord {X:0>2} - what arp column $7F runs - ENTER edits the table", .{v}),
         .arp_speed => fmt(buf, "WF-table speed ${X:0>2}: every row is held {d} player call(s)", .{ v, @as(u16, v) + 1 }),
         .ms_pw => "in a multispeed tune, run the PULSE table at the full call rate",
@@ -1515,6 +1566,51 @@ test "the walker crosses panes with the arrows alone" {
     try t.expect(!atLeftEdge(&ed));
 }
 
+test "OCTAVE is a sign and one digit, whole octaves whatever the key" {
+    var ed = Editor{};
+    ed.cur = .{ .pane = .header, .idx = indexOf(.octave) };
+    const Run = struct {
+        fn go(e: *Editor, from: i8, keys: []const u8) i8 {
+            var i = blank();
+            i.data[C.OFF_OCTAVE] = @bitCast(from);
+            refocus(e, &i); // a fresh visit: nothing waits
+            for (keys) |ch| {
+                const a = switch (ch) {
+                    '>' => nudge(e, &i, 1),
+                    '<' => nudge(e, &i, -1),
+                    '^' => nudge(e, &i, 16),
+                    'v' => nudge(e, &i, -16),
+                    '\r' => command(e, &i, .activate),
+                    else => key(e, &i, ch),
+                };
+                if (a == .write) i = a.write.inst;
+            }
+            return i.octaveShift();
+        }
+    };
+    const cases = [_]struct { i8, []const u8, i8 }{
+        .{ 0, "2", 24 },    .{ 0, "-3", -36 },   .{ 0, "3-", -36 },  .{ -24, "-3", -36 }, .{ 24, "-3", -36 },
+        .{ -24, "3", -36 }, .{ -24, "\r3", 36 }, .{ 0, "\r3", -36 }, .{ 36, "\r", -36 },  .{ -36, "+", 36 },
+        .{ -36, "0", 0 },   .{ -36, ".", 0 },    .{ 0, "8", 0 },     .{ 0, "9", 0 },      .{ 0, "--2", 24 },
+        .{ 0, ">", 12 },    .{ 0, "<", -12 },    .{ 0, "^", 12 },    .{ 0, "v", -12 },    .{ 0, ">>>>>>>>>", 84 },
+        .{ 2, ">", 12 },    .{ 2, "<", 0 },      .{ -13, ">", -12 }, .{ -13, "<", -24 },  .{ 0, "<<<<<<<<<", -84 },
+    };
+    for (cases) |c| {
+        errdefer std.debug.print("from {d}, keys '{s}'\n", .{ c[0], c[1] });
+        try t.expectEqual(c[2], Run.go(&ed, c[0], c[1]));
+    }
+    // a minus that waited is gone with the field
+    var i = blank();
+    try t.expectEqual(Action.wait, key(&ed, &i, '-'));
+    moveHoriz(&ed, &i, 1);
+    ed.cur.idx = indexOf(.octave);
+    i = key(&ed, &i, '1').write.inst;
+    try t.expectEqual(@as(?i8, 1), octavesOf(&i));
+    i.data[C.OFF_OCTAVE] = 2;
+    try t.expectEqual(@as(?i8, null), octavesOf(&i));
+    try t.expectEqual(Action.pass, key(&ed, &i, 'x'));
+}
+
 test "header fields: nibbles take one digit, bytes shift, ENTER cycles" {
     var ed = Editor{};
     var inst = blank();
@@ -1553,13 +1649,6 @@ test "header fields: nibbles take one digit, bytes shift, ENTER cycles" {
     inst = key(&ed, &inst, '5').write.inst;
     try t.expectEqual(@as(u8, 5), inst.arpSpeed());
     try t.expect(inst.fltMultispeed());
-    // the octave shift is nudge-only, and steps by twelves
-    ed.cur.idx = indexOf(.octave);
-    try t.expectEqual(Action.pass, key(&ed, &inst, '5'));
-    inst = nudge(&ed, &inst, -16).write.inst;
-    try t.expectEqual(@as(i8, -12), inst.octaveShift());
-    inst = nudge(&ed, &inst, -1).write.inst;
-    try t.expectEqual(@as(i8, -13), inst.octaveShift());
     // ENTER on the CHORD field opens the chord table (s39) — the
     // fx-picker idiom; the field still shift-types hex like any byte
     ed.cur.idx = indexOf(.chord);

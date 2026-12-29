@@ -11379,7 +11379,7 @@ fn swiAct(sess: *Session, st: *hud.State, act: swiedit.Action) bool {
         // swiEditNav intercepts both before this router; anything that
         // slips through is a no-op
         // ... and `.pick_special` (s143c) opens the picker there too
-        .slot, .open_chords, .pick_special => return true,
+        .slot, .open_chords, .pick_special, .wait => return true,
         .refuse => |why| {
             st.setStatusImportant(why);
             return true;
@@ -24150,7 +24150,7 @@ fn runSession(
                                 itiTarget(sess, &st) != null or
                                 dustTarget(sess, &st) != null or
                                 duskTarget(sess, &st) != null) continue;
-                        } else if (swiEditChar(sess, &st, k.sequence[0]) or
+                        } else if (swiEditChar(sess, &st, pageops.typed(k)) or
                             smpEditChar(sess, &st, k.sequence[0]) or
                             itiEditChar(sess, &st, k.sequence[0], k.shift) or
                             dustEditChar(sess, &st, k.sequence[0], k.shift) or

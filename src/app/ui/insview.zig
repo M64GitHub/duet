@@ -5317,7 +5317,7 @@ fn rectOf(f: swiedit.HField) Rect {
         .vib_rate => .{ .dx = 7, .row = 2, .w = 1 },
         .vib_delay => .{ .dx = 9, .row = 2, .w = 2 },
         .vib_type => .{ .dx = 12, .row = 2, .w = 4 },
-        .octave => .{ .dx = 32, .row = 2, .w = 4 },
+        .octave => .{ .dx = 32, .row = 2, .w = 2 },
         .chord => .{ .dx = 50, .row = 2, .w = 2 },
 
         .arp_speed => .{ .dx = 6, .row = 3, .w = 2 },
@@ -5481,7 +5481,7 @@ fn drawSwiDetail(
         c.putStr(x + 2, c.h - 2, text[0..@min(text.len, w -| (x + 2))], theme.text, theme.bg);
     } else if (focused) {
         var hint: [160]u8 = undefined;
-        const text = if (ed.on_rare) screens.SHEET_HINT else swiedit.describe(inst, ed.cur, &hint);
+        const text = if (ed.on_rare) screens.SHEET_HINT else if (ed.minus and inst.octaveShift() == 0) "OCTAVE -: down - now type 1 to 7" else swiedit.describe(inst, ed.cur, &hint);
         c.put(x, c.h - 2, 0x25B8, theme.accent_pink, theme.bg); // ▸
         const room = w -| (x + 2);
         c.putStr(x + 2, c.h - 2, text[0..@min(text.len, room)], theme.text, theme.bg);
@@ -5678,10 +5678,11 @@ fn hfield(
             2 => "DOWN",
             else => "UP",
         },
-        .octave => std.fmt.bufPrint(buf, "{s}{d}", .{
-            @as([]const u8, if (inst.octaveShift() < 0) "" else "+"),
-            inst.octaveShift(),
-        }) catch "?",
+        .octave => (if (swiedit.octavesOf(inst)) |n| std.fmt.bufPrint(buf, "{c}{d}", .{
+            @as(u8, if (n < 0 or (n == 0 and st.swi_ed.minus)) '-' else if (n > 0) '+' else ' '), @abs(n),
+        }) else std.fmt.bufPrint(buf, "{c}{d}st", .{
+            @as(u8, if (inst.octaveShift() < 0) '-' else '+'), @abs(inst.octaveShift()),
+        })) catch "?",
         .ms_pw, .ms_flt, .reset_pw, .reset_flt, .frame1_on => if (v == 1) "ON" else "--",
         .vib_delay, .arp_speed, .chord, .frame1_wf => std.fmt.bufPrint(buf, "{X:0>2}", .{v}) catch "??",
         else => std.fmt.bufPrint(buf, "{X:0>1}", .{v}) catch "?",
@@ -5690,8 +5691,10 @@ fn hfield(
         st.swi_ed.cur.idx == idx;
     const fg = if (active) theme.bg else fieldColor(f, v);
     const bg = if (active) theme.focus_bg else theme.bg;
-    c.putRepeat(x, y, r.w, ' ', fg, bg);
-    c.putStr(x, y, text[0..@min(text.len, r.w)], fg, bg);
+    // a shift that is no whole octave says so, `+2st`
+    const wide = if (f == .octave) @max(r.w, text.len) else r.w;
+    c.putRepeat(x, y, wide, ' ', fg, bg);
+    c.putStr(x, y, text[0..@min(text.len, wide)], fg, bg);
     // s166: an OPEN name wears the project page's chip — the caret
     // where the next character lands
     if (active and f == .name and st.text_edit)

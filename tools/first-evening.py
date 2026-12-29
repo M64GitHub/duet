@@ -968,6 +968,19 @@ def held_arrows(home):
 
 
 @case
+def octave_like_sid_wizard(home):
+    """An S##'s OCTAVE is a sign and one digit: typed, turned and stepped in whole octaves."""
+    s = Desk(home, "tune.swm").keys("f4 enter down down " + "right " * 4).d
+    s.see(r"OCTAVE +-3(?!\d)", None)
+    s.see(r"3 octaves down - 0-7 type it", None)
+    for keys, shows in ("enter", r"\+3"), ("2", r"\+2"), ("- 1", "-1"), ("shift+=", r"\+1"), ("sright", r"\+2"), ("sup", r"\+3"), ("0", "0"), ("sleft", "-1"), ("0 -", "-0"), ("4", "-4"):
+        s.keys(keys).see(rf"OCTAVE +{shows}(?!\d)", None)
+    s.keys("8").see(r"OCTAVE goes from -7 to \+7")
+    s.keys("^z").see(r"OCTAVE +-3(?!\d)", None)
+    return "typed, turned, stepped, and ^Z"
+
+
+@case
 def plus_on_a_us_keyboard(home):
     """kitty tells `+` as `=` with SHIFT: a mark on both order lists, an octave in a chord. A
     plain `=` marks nothing. And DEL on the row that ends a track names the key that changes it."""

@@ -815,6 +815,7 @@ const INS = [_]Section{
         fix("SH+ARROWS", "value -/+ 1, +/- $10"),
         fix("ENTER", "edit name, switch"),
         fix("", "table: JUMP, END popup"),
+        fix("0-7 -", "OCTAVE: number, sign"),
         fix("INS", "insert row (or SH+BKSP)"),
         fix("DEL BKSP", "delete row"),
         fix("g", "gate-off row"),
