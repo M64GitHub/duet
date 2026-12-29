@@ -22139,6 +22139,16 @@ fn stepScheme(st: *hud.State, cfg: *configm.Config, dir: i2) void {
     }) catch "COLOURS changed");
 }
 
+/// POPUP: the big name of a page, for those who know their way. The label in the top line stays.
+fn flipPopup(st: *hud.State, cfg: *configm.Config) void {
+    st.big_name = !st.big_name;
+    cfg.setBigName(st.big_name);
+    st.setStatus(if (st.big_name)
+        "POPUP ON - each page says its name in big letters when you get there"
+    else
+        "POPUP OFF - the top line still says where you are");
+}
+
 fn stepQuality(
     sess: *Session,
     st: *hud.State,
@@ -22675,6 +22685,7 @@ fn projNav(
             .timing => flipTiming(sess, st),
             .scheme => stepScheme(st, cfg, 1),
             .keys => st.layout_step = 1, // the loop has the layout
+            .popup => flipPopup(st, cfg),
             .export_wav => openExportPopup(sess, st),
             .export_swm => switch (swmVerb(sess)) {
                 // no SID half at all — say what would make one
@@ -22901,6 +22912,7 @@ fn projNav(
             .timing => flipTiming(sess, st),
             .scheme => stepScheme(st, cfg, if (cy.delta >= 0) 1 else -1),
             .keys => st.layout_step = if (cy.delta >= 0) 1 else -1,
+            .popup => flipPopup(st, cfg),
             // XV: the DUST switch is a THREE-stop ring now (off > 8580 >
             // 6581 > off), so SHIFT+arrows walk it both ways exactly as
             // they walk a chip's — the LSDJ rule (s59) with something
@@ -23166,8 +23178,11 @@ fn runSession(
     // told otherwise, so a shot is the same picture on every machine
     if (!scheme_cli and !scripted_shot) {
         if (cfg.scheme) |name| theme.apply(theme.schemeByName(name) orelse 0);
-        // ... and the ORDER RAIL's fold (XXVIII B1), by the same rule
+    }
+    // ... and the ORDER RAIL's fold (XXVIII B1) and POPUP, which no option outranks
+    if (!scripted_shot) {
         st.rail_folded = cfg.rail_folded;
+        st.big_name = cfg.big_name;
     }
     // THE KEY LAYOUT by the same rule: `--keys`, else what KEYS picked, else the
     // user's own file, else the default
@@ -26209,8 +26224,8 @@ fn runSession(
         // WHERE AM I: the new place in big letters, never over a popup or the start logo
         sign.step(whereami.Place.of(&st), st.frame_no, pressed);
         pressed = false;
-        const sign_box = if (st.frame_no >= logo_until and jump.pageHasKeys(&st, dlg.open)) sign.box(cols, rows, st.frame_no) else none: {
-            sign.up = false; // whatever stands in front of the page ends it, for good
+        const sign_box = if (st.big_name and st.frame_no >= logo_until and jump.pageHasKeys(&st, dlg.open)) sign.box(cols, rows, st.frame_no) else none: {
+            sign.up = false; // switched off, or something stands in front of the page: it ends, for good
             break :none null;
         };
         if (sign_box) |b| frame.shadeRect(@intCast(b.x0), @intCast(b.y0 * 2), @intCast(b.w), @intCast(b.h * 2), b.shade);

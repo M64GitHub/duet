@@ -9,6 +9,8 @@
 //!   - THE COLOUR SCHEME (s166): the project page's COLOURS pick —
 //!     the user's, never a song's, so it lives here and nowhere else
 //!
+//!   - POPUP: whether a page says its name in big letters when one comes to it
+//!
 //!   - THE RECENT LIST (s177, XXXIII): the last 12 songs opened or
 //!     saved, newest first, absolute paths — the PROJECT page's FILES
 //!     chapter lists them. Yours, not a song's, like the favorites
@@ -102,6 +104,8 @@ const Disk = struct {
     keys: []const u8 = "",
     /// XXVIII B1: the pattern page's order rail folded away (ALT+R)
     rail_folded: bool = false,
+    /// POPUP on the PROJECT page: the big name of a page
+    big_name: bool = true,
     /// XXXIII THE RECENT LIST, newest first. A NESTED struct, not twelve
     /// more flat fields: std.zon's parser unrolls a struct's fields at
     /// comptime and the flat Disk ran out of branch quota the moment it
@@ -153,6 +157,8 @@ pub const Config = struct {
     /// The ORDER RAIL's fold (ALT+R, s168) — a view preference, kept
     /// like the scheme so the next start opens the page the same way.
     rail_folded: bool = false,
+    /// The POPUP switch: a page's name in big letters when one comes to it.
+    big_name: bool = true,
     /// XXXIII THE RECENT LIST: owned absolute paths, newest first.
     recent: [N_RECENT][]const u8 = @splat(""),
     recent_n: usize = 0,
@@ -332,6 +338,11 @@ pub const Config = struct {
         self.save();
     }
 
+    pub fn setBigName(self: *Config, on: bool) void {
+        self.big_name = on;
+        self.save();
+    }
+
     pub fn lastDir(self: *const Config, ctx: Context) ?[]const u8 {
         return self.last.get(ctx);
     }
@@ -372,6 +383,7 @@ pub const Config = struct {
         disk.scheme = self.scheme orelse "";
         disk.keys = self.keys orelse "";
         disk.rail_folded = self.rail_folded;
+        disk.big_name = self.big_name;
         inline for (0..N_RECENT) |i| {
             @field(disk.recent, recentField(i)) = if (i < self.recent_n) self.recent[i] else "";
         }
@@ -429,6 +441,7 @@ pub fn load(gpa: std.mem.Allocator) Config {
     if (raw.scheme.len > 0) cfg.scheme = gpa.dupe(u8, raw.scheme) catch null;
     if (raw.keys.len > 0) cfg.keys = gpa.dupe(u8, raw.keys) catch null;
     cfg.rail_folded = raw.rail_folded;
+    cfg.big_name = raw.big_name;
     cfg.takeRecent(raw);
     return cfg;
 }
@@ -624,4 +637,21 @@ test "XXXIII: the list survives the config's own text, slot for slot" {
     defer back.deinit();
     back.takeRecent(raw);
     try listIs(&back, &.{ "/two.zon", "/one.it" });
+}
+
+test "POPUP is on in a config that does not know it, and stays as it was switched" {
+    const gpa = tst.allocator;
+    const old = try std.zon.parse.fromSlice(Disk, gpa, ".{ .scheme = \"IMPULSE\", .rail_folded = true }", null, .{ .ignore_unknown_fields = true });
+    defer std.zon.parse.free(gpa, old);
+    try tst.expect(old.big_name);
+    for ([_]bool{ false, true }) |on| {
+        var aw = std.Io.Writer.Allocating.init(gpa);
+        defer aw.deinit();
+        try std.zon.stringify.serialize(Disk{ .big_name = on }, .{}, &aw.writer);
+        const src = try gpa.dupeZ(u8, aw.writer.buffered());
+        defer gpa.free(src);
+        const back = try std.zon.parse.fromSlice(Disk, gpa, src, null, .{ .ignore_unknown_fields = true });
+        defer std.zon.parse.free(gpa, back);
+        try tst.expectEqual(on, back.big_name);
+    }
 }

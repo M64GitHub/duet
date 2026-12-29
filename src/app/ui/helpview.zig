@@ -563,6 +563,8 @@ const PROJ = [_]Section{
         fix("QUALITY", "FAST > INTERP > RESAMPLE: cleaner SID, more CPU"),
         fix("CPU %", "header, top right; 100% = dropouts"),
         fix("COLOURS", count("{d} schemes, kept for this machine", .{theme.SCHEMES.len})),
+        fix("KEYS", "the key layout: Impulse Tracker's or SID-Wizard's"),
+        fix("POPUP", "a page's name in big letters when you get there"),
     } },
 };
 

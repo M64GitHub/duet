@@ -580,6 +580,8 @@ pub const State = struct {
     /// is the band on screen?
     /// XXVIII B1 THE ORDER RAIL folded away (ALT+R; config.zon keeps it)
     rail_folded: bool = false,
+    /// POPUP on the PROJECT page: the big name of a page (config.zon keeps it)
+    big_name: bool = true,
     osc_open: bool = false,
     /// XVIII.i THE LARGE BAND (s141): ALT+O's SECOND press. The band
     /// takes every row the page's face does not use — half the screen

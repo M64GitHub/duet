@@ -26,7 +26,8 @@ testing.
   song's tempo goes along, and a box says what a `.sid` cannot hold. The buttons beside it are
   named after the file as well: `EXPORT .SWM`.
 - The top line says in colour where you are: SAMPLES, IT INSTRUMENTS, SID, DUST or DUSK. When
-  that changes, the name appears in big letters for a moment.
+  that changes, the name appears in big letters for a moment. `POPUP` on the PROJECT page
+  switches the big letters off.
 - `KEYS` on the PROJECT page switches the key layout: Impulse Tracker's, or SID-Wizard's with
   its whole F-row, both built in. A `keys.zon` of your own is the third one.
 - `Ctrl+P` on the PROJECT page lists the recent files; `Ctrl+P`, `ENTER` goes back and forth

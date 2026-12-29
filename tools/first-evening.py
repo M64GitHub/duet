@@ -632,6 +632,43 @@ def quality_down_is_timing(home):
 
 
 @case
+def popup_switch(home):
+    """POPUP on PROJECT, under KEYS: OFF, and no page comes with its big name, now and at the next
+    start; the label in the top line stays. ON again, and it comes."""
+    to_popup = "f12 up up up up right right down down"
+    big = lambda: any("┏━" in r for r in s.d.rows())
+
+    def pages(want, n=4):
+        for key, label in (("f2", "PATTERN"), ("f4", "SAMPLES|IT INSTRUMENTS"), ("f11", "SONG"), ("f12", "PROJECT"))[:n]:
+            at_once(s.d, key)
+            s.d.pump(0.25)
+            if big() != want:
+                raise Fail(f"POPUP {'ON' if want else 'OFF'}, and {label} {'has no' if want else 'has a'} big name")
+            s.says(rf"1\.0 +({label})")
+            if want:
+                s.d.pump(0.9)  # it goes by itself
+
+    s = Desk(home, "ins.it", name="p").keys(to_popup)
+    s.d.see(r"POPUP\W+ON +\]", None)
+    s.says(r"POPUP: a page's name", row=-2)
+    pages(True, 1)
+    s.keys("f12").d.pump(1)
+    s.keys("sright").says("POPUP OFF").d.see(r"POPUP\W+OFF +\]", None)
+    pages(False)
+    s.d.quit()
+    for options in (), ("--scheme", "impulse"):
+        s.d = s.box.duet(*options, "ins.it")
+        s.keys("f2").says(r"1\.0 +PATTERN")
+        pages(False)
+        if not options:
+            s.d.quit()
+    s.keys(to_popup)
+    s.keys("enter").says("POPUP ON").d.see(r"POPUP\W+ON +\]", None)
+    pages(True)
+    return "ON, OFF, the next start, ON"
+
+
+@case
 def keys_switch(home):
     """KEYS on PROJECT, under COLOURS: SID-Wizard's layout is there at once, on the bottom line and
     in the hand, and at the next start. With a keys.zon of one's own there is a third one."""

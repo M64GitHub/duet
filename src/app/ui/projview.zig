@@ -180,6 +180,8 @@ pub const Wid = enum(u8) {
     /// THE KEY LAYOUT, under it and the user's as well: Impulse Tracker's, SID-Wizard's, or a
     /// file of one's own.
     keys,
+    /// ... and under that the big name of a page when one comes to it, ON or OFF.
+    popup,
     /// XXXIII THE RECENT LIST (s177, m64's design): `[ RECENT ]` on the
     /// save row, directly under OPEN, jumps the cursor (and the page's
     /// scroll) to the first entry of the list under FILES.
@@ -389,12 +391,13 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.author), .kind = .text, .row = 1, .col = 0 },
     .{ .id = @intFromEnum(Wid.gv), .kind = .num, .row = 1, .col = 1 },
     .{ .id = @intFromEnum(Wid.mv), .kind = .num, .row = 1, .col = 2 },
-    .{ .id = @intFromEnum(Wid.keys), .kind = .cycle, .row = 1, .col = 3 },
+    .{ .id = @intFromEnum(Wid.keys), .kind = .cycle, .row = 1, .col = 3, .down_col = 5 },
     .{ .id = @intFromEnum(Wid.speed), .kind = .num, .row = 2, .col = 0 },
     .{ .id = @intFromEnum(Wid.tempo), .kind = .num, .row = 2, .col = 1 },
     .{ .id = @intFromEnum(Wid.it_chans), .kind = .num, .row = 2, .col = 2 },
     .{ .id = @intFromEnum(Wid.chan_hop), .kind = .num, .row = 2, .col = 3 },
     .{ .id = @intFromEnum(Wid.pat_hop), .kind = .num, .row = 2, .col = 4 },
+    .{ .id = @intFromEnum(Wid.popup), .kind = .cycle, .row = 2, .col = 5 },
     .{ .id = @intFromEnum(Wid.open), .kind = .button, .row = 3, .col = 0 },
     .{ .id = @intFromEnum(Wid.new), .kind = .button, .row = 3, .col = 1 },
     .{ .id = @intFromEnum(Wid.new_it), .kind = .button, .row = 3, .col = 2 },
@@ -488,10 +491,11 @@ pub const FORM_WIDGETS_SWM = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.sw_name), .kind = .text, .row = 0, .col = 0 },
     .{ .id = @intFromEnum(Wid.scheme), .kind = .cycle, .row = 0, .col = 1 },
     .{ .id = @intFromEnum(Wid.sw_author), .kind = .text, .row = 1, .col = 0 },
-    .{ .id = @intFromEnum(Wid.keys), .kind = .cycle, .row = 1, .col = 1 },
+    .{ .id = @intFromEnum(Wid.keys), .kind = .cycle, .row = 1, .col = 1, .down_col = 3 },
     .{ .id = @intFromEnum(Wid.sw_speed), .kind = .num, .row = 2, .col = 0 },
     .{ .id = @intFromEnum(Wid.sw_hilite), .kind = .num, .row = 2, .col = 1 },
     .{ .id = @intFromEnum(Wid.sw_ptnlen), .kind = .num, .row = 2, .col = 2 },
+    .{ .id = @intFromEnum(Wid.popup), .kind = .cycle, .row = 2, .col = 3 },
     .{ .id = @intFromEnum(Wid.open), .kind = .button, .row = 3, .col = 0 },
     .{ .id = @intFromEnum(Wid.new), .kind = .button, .row = 3, .col = 1 },
     .{ .id = @intFromEnum(Wid.new_it), .kind = .button, .row = 3, .col = 2 },
@@ -715,7 +719,7 @@ pub fn widY(st: *const hud.State, L: Layout, id: u8) usize {
     return switch (@as(Wid, @enumFromInt(id))) {
         .name, .sw_name, .ins_mode, .scheme => L.name,
         .author, .sw_author, .gv, .mv, .keys => L.author,
-        .speed, .tempo, .it_chans, .chan_hop, .pat_hop, .sw_speed, .sw_hilite, .sw_ptnlen => L.nums,
+        .speed, .tempo, .it_chans, .chan_hop, .pat_hop, .sw_speed, .sw_hilite, .sw_ptnlen, .popup => L.nums,
         .open, .new, .new_it, .new_swm, .coplay => L.verbs,
         .recent, .save, .save_as, .save_swm_as, .save_as_duet => L.verbs + 1,
         .export_wav, .export_swm, .export_sid => L.verbs + 2,
@@ -879,7 +883,7 @@ fn sectionOf(w: Wid) Section {
     return switch (w) {
         .name, .ins_mode, .scheme, .author, .gv, .mv, .speed, .tempo, .it_chans, .chan_hop, .pat_hop => .song,
         .sw_name, .sw_author, .sw_speed, .sw_hilite, .sw_ptnlen => .song,
-        .open, .new, .new_it, .new_swm, .coplay, .recent, .save, .save_as, .save_as_duet, .save_swm_as, .export_wav, .export_swm, .export_sid, .keys => .song,
+        .open, .new, .new_it, .new_swm, .coplay, .recent, .save, .save_as, .save_as_duet, .save_swm_as, .export_wav, .export_swm, .export_sid, .keys, .popup => .song,
         else => .setup,
     };
 }
@@ -960,19 +964,31 @@ fn drawScheme(c: *TextCanvas, y: usize, from: usize, focused: bool) void {
     widgets.button(c, right - sw, y, &pad, focused);
 }
 
-/// KEYS, right under COLOURS and as wide, where the row has room for it: `from` is where the
-/// row's own fields end. A window too narrow for both has it one row lower, which is empty.
-fn drawKeys(c: *TextCanvas, st: *const hud.State, y: usize, from: usize, focused: bool) void {
+/// KEYS and POPUP, right under COLOURS and as wide, where the rows have room for them: `from` is
+/// where the fields of both rows end. A window too narrow has the two side by side in the row
+/// below the numbers, which is empty.
+fn drawKeysAndPopup(c: *TextCanvas, st: *const hud.State, L: Layout, from: usize, fw: ?Wid) void {
     comptime var widest: usize = 0;
     inline for (theme.SCHEMES) |sc| widest = @max(widest, sc.name.len);
-    var pad: [widest]u8 = @splat(' ');
-    const word = st.layout.label();
-    @memcpy(pad[0..word.len], word);
-    const right = c.w -| 1;
-    const at = right - (widest + 4);
-    const row = if (at >= from + 8) y else y + 2;
-    c.putStr(at - 8, row, "KEYS", theme.chan_hdr, theme.bg);
-    widgets.button(c, at, row, &pad, focused);
+    const label_w = 8;
+    const at = c.w -| 1 - (widest + 4);
+    const room = at >= from + label_w;
+    const both = [_]struct { x: usize, y: usize, label: []const u8, word: []const u8, on: bool }{
+        .{ .x = at, .y = if (room) L.author else L.nums + 1, .label = "KEYS", .word = st.layout.label(), .on = fw == .keys },
+        .{
+            .x = if (room) at else at - (widest + 4 + label_w + 2),
+            .y = if (room) L.nums else L.nums + 1,
+            .label = "POPUP",
+            .word = if (st.big_name) "ON" else "OFF",
+            .on = fw == .popup,
+        },
+    };
+    for (both) |b| {
+        var pad: [widest]u8 = @splat(' ');
+        @memcpy(pad[0..b.word.len], b.word);
+        c.putStr(b.x - label_w, b.y, b.label, theme.chan_hdr, theme.bg);
+        widgets.button(c, b.x, b.y, &pad, b.on);
+    }
 }
 
 /// SID-Wizard's per-chip-count caps, from settings.cfg — the numbers
@@ -1393,7 +1409,7 @@ fn drawDuetBody(c: *TextCanvas, st: *const hud.State, m: anytype, buf: *[160]u8,
     numChip(c, VAL_X + 39, L.author, st, .gv, m.global_vol);
     c.putStr(VAL_X + 47, L.author, "MIX VOL", theme.chan_hdr, theme.bg);
     numChip(c, VAL_X + 55, L.author, st, .mv, m.mix_vol);
-    drawKeys(c, st, L.author, VAL_X + 59, fw == .keys);
+    drawKeysAndPopup(c, st, L, VAL_X + 59, fw);
 
     // the song's numbers, on one even rhythm (label, chip, two-cell gap).
     // They sit with the fields since s60 — they ARE fields, and the verb
@@ -1811,6 +1827,7 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
             .sidwizard => "KEYS: SID-Wizard's - F1 F2 F3 play, F4 stop, F5 F6 F7 F8 the pages",
             .own => "KEYS: your own file, keys.zon - CTRL+K reads it again",
         },
+        .popup => "POPUP: a page's name in big letters when you get there, ON or OFF",
         .scheme => std.fmt.bufPrint(
             buf,
             "{s} - SHIFT+Left/Right walks the schemes, kept for this machine",
@@ -1948,7 +1965,7 @@ fn drawSwmSong(
     else
         swmod.infoAuthor(&sm.header);
     widgets.valueChip(c, VAL_X, L.author, NAME_W, auth_val, fw == .sw_author, editing and fw == .sw_author);
-    drawKeys(c, st, L.author, VAL_X + NAME_W + 1, fw == .keys);
+    drawKeysAndPopup(c, st, L, VAL_X + 38, fw);
 
     // ... and the three header bytes SID-Wizard lets you set, on the
     // duet row's own rhythm (label, chip, two-cell gap).
@@ -2573,3 +2590,47 @@ test "focusOf: the bare launch's cursor finds OPEN in either table" {
     );
 }
 
+test "COLOURS, KEYS and POPUP stand under each other, the walk goes down them, and nothing is drawn over" {
+    const m = try itf.Module.createEmpty(tst.allocator, "a");
+    defer m.deinit();
+    const sm = try swmod.createTemplate(tst.allocator, 1);
+    defer sm.deinit();
+    for ([_]bool{ true, false }) |it| {
+        var st = hud.State{};
+        st.rig = sidrig.Rig.init();
+        st.module = if (it) m else null;
+        st.swm = if (it) null else sm;
+        const W: []const widgets.FormWidget = if (it) &FORM_WIDGETS else &FORM_WIDGETS_SWM;
+        st.proj_form = .{ .widgets = W, .focus = focusOf(W, .scheme) };
+        for ([_]Wid{ .keys, .popup }) |next| {
+            _ = st.proj_form.key(.down);
+            try tst.expectEqual(@intFromEnum(next), st.proj_form.focused().id);
+        }
+        _ = st.proj_form.key(.up);
+        try tst.expectEqual(@intFromEnum(Wid.keys), st.proj_form.focused().id);
+        st.proj_form.focus = focusOf(W, .popup);
+        var buf: [160]u8 = undefined;
+        try tst.expect(fieldHint(&st, &buf).?.len <= 80 - (X + 2));
+
+        const L = layoutFor(&st);
+        for (80..200) |w| {
+            var c = try TextCanvas.init(tst.allocator, w, 60);
+            defer c.deinit();
+            for ([_]bool{ true, false }) |on| {
+                st.big_name = on;
+                c.clear();
+                if (it) drawDuetBody(&c, &st, m, &buf, L) else drawSwmSong(&c, &st, &buf, L, null);
+                const x = w - 1 - 14;
+                const wide = !it or w >= 95;
+                const px = if (wide) x else x - 24;
+                const word = if (on) "[ ON         ]" else "[ OFF        ]";
+                const ky = L.author + @as(usize, if (wide) 0 else 2);
+                const py = L.nums + @as(usize, if (wide) 0 else 1);
+                try tst.expect(rowHas(&c, ky, x - 8, "KEYS") and rowHas(&c, ky, x, "[ IMPULSE    ]"));
+                try tst.expect(rowHas(&c, py, px - 8, "POPUP") and rowHas(&c, py, px, word));
+                // the last number of the row is whole
+                try tst.expect(if (it) rowHas(&c, L.nums, VAL_X + 49, "P-HOP") else rowHas(&c, L.nums, VAL_X + 23, "PHRASE LEN"));
+            }
+        }
+    }
+}
