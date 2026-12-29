@@ -13,8 +13,8 @@ plays the module. After every call of the player the two are compared, in every 
           call and DUET only those that change, so there this one always differs
 
 And the file itself: `duet --export-sid` runs the same SID-Maker on another C64, so its .sid has to be
-this one, byte for byte, but for the spaces around title and author, which DUET takes off. --bytes
-looks at that alone, a second or two for all modules.
+this one, byte for byte, but for two things in the header that DUET changes: no spaces around title and
+author, and version 4 for three SIDs. --bytes looks at that alone, a second or two for all modules.
 
 A line for each module: its file, the SIDs, the player it was made for, the speed, the subtunes, in
 how many calls it differs, and whether --export-sid writes the same file. The same module under two
@@ -73,9 +73,11 @@ def compare(ours, theirs, calls):
     return held, writes, first
 
 
-def without_spaces(sid):
-    """What DUET changes in the header of a .sid at 125: no spaces around title and author."""
+def finished(sid):
+    """What DUET changes in the header of a .sid at 125 with all chips alike (src/sidmaker/finish.zig)."""
     b = bytearray(sid)
+    if b[5] == 3 and b[0x7B]:
+        b[5] = 4
     for at in 0x16, 0x36:
         b[at:at + 32] = bytes(b[at:at + 32]).split(b"\0")[0].strip(b" ").ljust(32, b"\0")
     return bytes(b)
@@ -87,7 +89,7 @@ def exported(path, sid, tmp):
     said = run(DUET, "--export-sid", mine, path)
     if said.returncode:
         return said.stderr.strip()
-    a, b = open(mine, "rb").read(), without_spaces(open(sid, "rb").read())
+    a, b = open(mine, "rb").read(), finished(open(sid, "rb").read())
     return "same" if a == b else f"{sum(x != y for x, y in zip(a, b)) + abs(len(a) - len(b))} bytes differ"
 
 

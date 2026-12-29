@@ -12,7 +12,9 @@ ends:
     you use it would still be nice.)
 
 
-So: mentioned, gladly.  DUET's repository also holds example tunes and
+So: mentioned, gladly.  The programs duet and duet-gui hold four programs of
+SID-Wizard's as they are: SID-Maker, which makes their .sid files.  The web
+player does not.  DUET's repository also holds example tunes and
 instruments of SID-Wizard's, for its tests.  Several of the tunes are
 Hermit's own; the others carry their composer's name in the module's own
 AUTHOR field.

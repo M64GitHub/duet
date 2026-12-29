@@ -6,7 +6,8 @@
 //! presses RETURN. Nothing in here knows how a module becomes a .sid.
 //!
 //! What SID-Maker cannot be asked for is done to the finished file, in finish.zig: a SID of
-//! another kind for each chip, a tempo that is not a C64's fifty calls a second.
+//! another kind for each chip, a tempo that is not a C64's fifty calls a second, a header that every
+//! player reads.
 //!
 //! No file is opened, bytes in and bytes out.
 

@@ -87,6 +87,8 @@ beside() { # <mac|windows|linux> <folder>
   licence "$2" LLVM-libcxx-Apache-2.0.txt '`lib/libcxx/LICENSE.TXT`' "$lib/libcxx/LICENSE.TXT"
   licence "$2" musl-MIT.txt '`lib/libc/musl/COPYRIGHT`' "$lib/libc/musl/COPYRIGHT"
   licence "$2" Go-BSD-3-Clause.txt '`tools/package/Go-LICENSE.txt`' tools/package/Go-LICENSE.txt
+  licence "$2" SID-Wizard-and-SID-Maker-WTFPL.txt '`examples/webplay/LICENSES/SID-Wizard-WTFPL.txt`' examples/webplay/LICENSES/SID-Wizard-WTFPL.txt
+  licence "$2" zig64-MIT.txt '`tools/package/zig64-LICENSE.txt`' tools/package/zig64-LICENSE.txt
   licence "$2" JetBrainsMono-OFL-1.1.txt '`src/app/gui/assets/OFL.txt`' src/app/gui/assets/OFL.txt
   licence "$2" SDL.txt '`LICENSE.txt` of the SDL package' "$sdl/LICENSE.txt"
   case $1 in

@@ -1,8 +1,10 @@
-//! What DUET changes in a .sid that SID-Maker has written. Three things, and the player and the
+//! What DUET changes in a .sid that SID-Maker has written. Four things, and the player and the
 //! tune are none of them:
 //!
 //!   the names     SID-Maker cuts AUTHOR:TITLE at the colon and leaves the spaces around both
 //!   the chips     SID-Maker writes one model for all SIDs, DUET has one for each
+//!   the version   a header has a third SID from version 4 on, and SID-Maker writes 3: sidplayfp and
+//!                 VICE play two SIDs of such a file
 //!   the tempo     a .sid is called fifty times a second, a song in DUET as often as its tempo says
 //!
 //! A .sid starts with a header, all numbers in it with the high byte first:
@@ -31,6 +33,7 @@ pub fn all(gpa: std.mem.Allocator, sid: []const u8, chips: []const Model, bpm: u
     trim(out[0x16..][0..32]);
     trim(out[0x36..][0..32]);
     setChips(out, chips);
+    if (out[0x05] == 3 and out[0x7B] != 0) out[0x05] = 4;
     if (!timed) return out;
     if (speed) |s| {
         out[s.high] = @truncate(count >> 8);
@@ -177,7 +180,7 @@ test "the names: no spaces around them, all of them inside" {
     }
 }
 
-test "the chips: each SID its own, and all alike is what SID-Maker writes" {
+test "the chips: each SID its own, and all alike is what SID-Maker writes; three SIDs are version 4" {
     const files = [_][]const u8{ "congabeat.swm", "chb-stickman.sws", "thizizda.swt", "4sid-example.swq" };
     // $76, $77, $7A to $7F: 6581 and 8580 in turn. The picture is PAL (4), SIDs 2 to 4 stand at
     // $D420, $D440 and $D460
@@ -187,7 +190,7 @@ test "the chips: each SID its own, and all alike is what SID-Maker writes" {
         .{ 1, 0x94, 0x42, 0x44, 0, 0x10, 0x4C, 0xDC },
         .{ 0, 0x14, 0x42, 0x60, 0x44, 0x90, 0x46, 0xE0 },
     };
-    for (files, mixed) |name, want| {
+    for (files, mixed, [_]u8{ 2, 3, 4, 0x4E }) |name, want, version| {
         const module = try corpus(name);
         defer t.allocator.free(module);
         for ([_]Model{ .mos6581, .mos8580 }) |model| {
@@ -195,6 +198,8 @@ test "the chips: each SID its own, and all alike is what SID-Maker writes" {
             defer t.allocator.free(theirs);
             const ours = try sidmaker.make(t.allocator, module, .{ .chips = @splat(model) });
             defer t.allocator.free(ours);
+            try t.expectEqual(version, ours[0x05]);
+            theirs[0x05] = version;
             try t.expectEqualSlices(u8, theirs[0..0x16], ours[0..0x16]);
             try t.expectEqualSlices(u8, theirs[0x56..], ours[0x56..]);
         }
