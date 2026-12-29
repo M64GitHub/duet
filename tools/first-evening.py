@@ -5,7 +5,7 @@ why it is silent, the keys a Mac does not take, `-12`, a .wav among instruments,
 `;` and `'`. XXXV.5's right words, too: the grey effects, SHIFT+F3, SHIFT+F12, the
 MAP in hex, a phrase of a lone .swm, `--help` on one screen. XXXV.8's jump: ALT
 and an arrow against eight plain steps, by every cell and its colours. OPEN's one
-line a song and its first hit, and a machine without a sound card.
+line a song and its first hit, and a machine without a sound card. EXPORT .SID.
 
   python3 tools/first-evening.py              # every case; exit 0 = all pass
   python3 tools/first-evening.py --only pick
@@ -622,6 +622,86 @@ def quality_down_is_model(home):
         s.keys("down right" if "EXPORT" in s.d.rows()[-2] else "down")
     s.says(r"FAST > INTERP", row=-2).keys("down").says(r"off > 8580 > 6581", row=-2)
     return "DOWN from QUALITY is SID 1's MODEL"
+
+
+@case
+def export_sid(home):
+    """[ EXPORT .SID ]: a duet at 136, a module, a co-play; the name, the file that is there, a refusal."""
+    s = Desk(home, "tune.swm")
+    b = s.box
+    made = lambda name: open(b.path(name), "rb").read()  # noqa: E731
+
+    def go(d, keys, *wants, row=None):
+        d.keys(keys)
+        for want in wants:
+            d.see(want, row)
+
+    def same(name, song):
+        """The button's file is the command's."""
+        out = b.path("cli.sid")
+        subprocess.run([pd.BIN, "--export-sid", out, b.path(song)], check=True, capture_output=True)
+        if made(name) != made("cli.sid"):
+            raise Fail(f"{name}: the button and --export-sid write two files")
+        os.remove(out)
+
+    # a module: the button beside EXPORT WAV, the song's name in the dialog
+    to_wav = "f12" + " up" * 16 + " down" * 5
+    dialog, line = r"── EXPORT \.SID: name\.sid ──", r"▸.EXPORT \.SID: "
+    d = s.d
+    go(d, to_wav, r"▸.EXPORT WAV", r"\[ EXPORT WAV \][ ▄]+\[ EXPORT \.SID \]")
+    go(d, "right", line + "the module")
+    go(d, "enter", dialog, r"❯ tune")
+    go(d, "esc", line)
+    if os.path.exists(b.path("tune.sid")):
+        raise Fail("ESC wrote a file")
+    go(d, "enter enter", r"── EXPORTED tune\.sid ──", r"1 SID, 8580, \d+ bytes, 50 Hz", "Hermit's SID-Wizard")
+    same("tune.sid", "tune.swm")
+    # the box waits for ENTER, and a second time the dialog asks
+    go(d, "down enter enter", dialog)
+    was = os.stat(b.path("tune.sid")).st_mtime_ns
+    go(d, "enter", r"tune\.sid EXISTS - ENTER overwrites")
+    if os.stat(b.path("tune.sid")).st_mtime_ns != was:
+        raise Fail("it did not ask")
+    go(d, "enter", r"── EXPORTED tune\.sid ──")
+    d.quit()
+
+    # a duet at 136, with a chip, DUST and DUSK on
+    song = bytearray(made("rack.it"))
+    song[0x33] = 136
+    open(b.path("rack.it"), "wb").write(song)
+    d = b.duet("rack.zon")
+    go(d, to_wav, r"\[ EXPORT WAV \][ ▄]+\[ EXPORT \.SWM \][ ▄]+\[ EXPORT \.SID \]")
+    go(d, "right right", line + "the SID columns")
+    go(d, "enter enter", r"── EXPORTED rack\.sid ──", r"136 BPM = 54\.40 Hz")
+    same("rack.sid", "rack.zon")
+    head = made("rack.sid")
+    if head[0x0A:0x0C] != b"\x0f\xf3" or head[0x12:0x16] != b"\xff" * 4:
+        raise Fail("no start of its own for 136 BPM")
+    d.quit()
+
+    # too slow for a C64: said at once, and no dialog
+    song[0x33] = 33
+    open(b.path("slow.it"), "wb").write(song)
+    open(b.path("slow.zon"), "w").write(RACK.replace("rack.it", "slow.it"))
+    d = b.duet("slow.zon")
+    go(d, to_wav + " right right enter", r"NO \.SID: 33 BPM, and a C64 counts no slower than 38")
+    if re.search(dialog, d.text()):
+        raise Fail("a dialog for a song that cannot be one")
+    d.quit()
+
+    # a co-play: its module. An .it alone has no SID half and no button
+    d = b.duet("ins.it", "tune.swm")
+    go(d, to_wav + " right", line + "the module")
+    go(d, "enter", r"❯ tune")
+    go(d, "bksp " * 4 + "c o enter", r"── EXPORTED co\.sid ──", "NOT in the file: SAMPLES")
+    if made("co.sid")[:4] != b"PSID":
+        raise Fail("co.sid is no .sid")
+    d.quit()
+    d = b.duet("ins.it")
+    go(d, to_wav, r"▸.EXPORT WAV")
+    if ".SID ]" in d.text():
+        raise Fail("a button for a song without a SID half")
+    return "a module, a duet at 136, a co-play, the file that is there, too slow, no SID half"
 
 
 @case

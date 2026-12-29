@@ -260,7 +260,7 @@ pub const Report = struct {
         return w.buffered();
     }
 
-    pub const NOTES = 4;
+    pub const NOTES = 5;
 
     /// ... and what has no word but a sentence of its own, null = it does not apply.
     pub fn note(self: *const Report, i: usize, buf: []u8) ?[]const u8 {
@@ -289,6 +289,7 @@ pub const Report = struct {
             3 => if (self.stats.dropped_chip_fx == 0) null else std.fmt.bufPrint(buf, "{d} filter FX past SID 1: left out, they would go to SID 1.", .{
                 self.stats.dropped_chip_fx,
             }) catch null,
+            4 => if (self.sids == 4) "4 SIDs: WebSid's format. sidplayfp and VICE 3.9 do not open it." else null,
             else => null,
         };
     }

@@ -252,6 +252,7 @@ test "after EXPORT .SID: what is in it, what is not, and nothing to choose" {
             "200 jumps, loops or row delays of the .it: not followed. ",
             "200 note delays or tempo FX in the SID columns: left out. ",
             "200 filter FX past SID 1: left out, they would go to SID 1. ",
+            "4 SIDs: WebSid's format. sidplayfp and VICE 3.9 do not open it. ",
             "Hermit's SID-Wizard.",
         }, &.{} },
     }) |say| {
