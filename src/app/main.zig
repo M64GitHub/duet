@@ -24165,7 +24165,7 @@ fn runSession(
                         k.type == .Char and k.sequence.len == 1 and st.edit_mode)
                     {
                         if (k.event != .Press) continue; // no held typing
-                        if (chordChar(sess, &st, k.sequence[0])) continue;
+                        if (chordChar(sess, &st, pageops.typed(k))) continue;
                     }
                     // THE JAM SWITCH (s102, m64's strict ruling): SPACE
                     // arms and disarms the piano on the WORK pages, and

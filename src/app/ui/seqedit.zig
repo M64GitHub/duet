@@ -217,7 +217,10 @@ pub fn key(seq: []const u8, pos: usize, ctx: Ctx, k: Key) Action {
             // END or a JUMP, and one that ended in a phrase would walk
             // the C64 into whatever bytes came next.
             if (atTrackEnd(seq, s))
-                return .{ .refuse = "a track ends in an END or a JUMP - drop a row above it instead" };
+                return .{ .refuse = if (s.entry == .end)
+                    "the last row stays - 'j' makes it a JUMP, or DEL a row above it"
+                else
+                    "the last row stays - '-' makes it an END, or DEL a row above it" };
             return .delete;
         },
         .enter => {
@@ -720,7 +723,7 @@ test "s72: THE TERMINATOR LAW - a track ends in an END or a JUMP" {
 
     // ... and it cannot be dropped: a column that ended in a phrase
     // would walk the C64 into whatever bytes came next
-    try t.expect(key(&seq, 1, ctx, .delete) == .refuse);
+    try t.expect(std.mem.indexOf(u8, key(&seq, 1, ctx, .delete).refuse, "'j' makes it a JUMP") != null);
     try t.expectEqual(Action.delete, key(&seq, 0, ctx, .delete)); // a row above it: fine
 
     // A JUMP's OWN DIGITS still pick the row it loops to — that is its
@@ -729,6 +732,10 @@ test "s72: THE TERMINATOR LAW - a track ends in an END or a JUMP" {
     const lctx = Ctx{ .n_entries = 3, .max_pattern = 9, .n_subtunes = 1 };
     try t.expectEqual(swmod.SeqEntry{ .jump = 1 }, key(&loop, 2, lctx, .{ .char = '1' }).set);
     try t.expectEqual(swmod.SeqEntry.end, key(&loop, 2, lctx, .{ .char = '-' }).set);
+    // DEL there names the key that takes the jump away, a `U##` the same
+    const sub = [_]u8{ 0x01, 0x02, 0xFF, 0x80 };
+    for ([_][]const u8{ &loop, &sub }) |s|
+        try t.expect(std.mem.indexOf(u8, key(s, 2, lctx, .delete).refuse, "'-' makes it an END") != null);
 
     // A JUMP IN THE MIDDLE of a foreign list is an ordinary row: the law
     // is about the LAST entry, not about the byte

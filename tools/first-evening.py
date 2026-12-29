@@ -37,6 +37,7 @@ COR = os.path.join(pd.ROOT, "tests", "corpus")
 SHIFT = pd.E + "[57441;2u"  # a SHIFT alone, as kitty tells it
 pd.KEYS["shift"] = SHIFT
 pd.KEYS["shift+a"] = pd.E + "[97;2u"  # a capital as kitty tells it: the small letter and a flag
+pd.KEYS["shift+="] = pd.E + "[61;2u"  # the '+' of a US layout, told the same way
 SWI = "a1042e0f000c0064060001dc141500000009310000ffffefc000bf04041001041e4241535347554954"
 # every kind of column in one song: IT, DUSK 1, DUST 1 and 2, SID 1
 RACK = """.{ .version = 11, .name = "first evening", .it = "rack.it", .it_channels = 2,
@@ -964,6 +965,31 @@ def held_arrows(home):
     if stuck:
         raise Fail("held, and it stands: " + ", ".join(stuck))
     return f"{len(pages)} pages, DOWN and UP"
+
+
+@case
+def plus_on_a_us_keyboard(home):
+    """kitty tells `+` as `=` with SHIFT: a mark on both order lists, an octave in a chord. A
+    plain `=` marks nothing. And DEL on the row that ends a track names the key that changes it."""
+    s = Desk(home, "ins.it", name="it").keys("f11 =")
+    if "+++" in "\n".join(s.d.rows()):
+        raise Fail("a plain = placed a +++ on SONG")
+    s.keys("shift+=").d.see(r"00 +\+\+\+", None)
+    s.d.quit()
+    s = Desk(home, "tune.swm", name="swm").keys("f11 down =").d
+    s.see(r"\b01 +13 +15 +14", None)
+    s.keys("shift+=").see(r"\b01 +-- +15 +14", None)
+    s.keys("^z end del").see(r"the last row stays - '-' makes it an END, or DEL a row above it")
+    s.keys("-").see(r"\b14 +END +J00 +J00", None)
+    s.keys("del").see(r"the last row stays - 'j' makes it a JUMP, or DEL a row above it")
+    s.keys("u").see(r"SUBTUNE JUMP - the track goes on in the subtune", None)
+    s.keys("j").see(r"(?<!SUBTUNE )JUMP - the orderlist loops to this position", None)
+    s.quit()
+    s = Desk(home, "tune.swm", name="chord").keys("f4 enter " + "down " * 7 + "right " * 12).d
+    s.see(r"\b00 +FB +-5 st", None)
+    s.keys("shift+=").see(r"\b00 +07 +\+7 st", None)
+    s.keys("-").see(r"\b00 +FB +-5 st", None)
+    return "SONG, SWM SONG and a chord take it, = is no mark; DEL says - and j"
 
 
 # ... and where there is no list, ALT+DOWN is DOWN and ALT+UP is UP

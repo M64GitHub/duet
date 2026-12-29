@@ -70,6 +70,15 @@ pub fn keyOf(p: Press, ch: *[1]u8) ?movy.input.Key {
     return k;
 }
 
+/// The character a key types. kitty and the window report the key and a SHIFT
+/// flag, so the `+` of a US layout arrives as `=` with the flag; a terminal
+/// without the protocol, and a layout with a key of its own, send the `+`.
+/// A plain `=` stays one.
+pub fn typed(k: anytype) u8 {
+    const ch = k.sequence[0];
+    return if (ch == '=' and k.shift) '+' else ch;
+}
+
 /// SONG. The letters `n` and `N` insert on the order list alone.
 pub fn ordKey(k: anytype, orders: bool) ?ordedit.Key {
     return switch (k.type) {
@@ -105,7 +114,7 @@ pub fn ordKey(k: anytype, orders: bool) ?ordedit.Key {
         .CtrlChar => if (orders and std.mem.eql(u8, k.sequence, "d")) .duplicate else null,
         .Char => blk: {
             if (k.sequence.len != 1) return null;
-            const ch = k.sequence[0];
+            const ch = typed(k);
             // legacy terminals send the capital, kitty the base key plus
             // a shift flag — take both
             if (orders and (ch == 'n' or ch == 'N'))
@@ -133,7 +142,7 @@ pub fn seqKey(k: anytype) ?seqedit.Key {
         .ShiftDown => .{ .adjust = -10 },
         .Char => blk: {
             if (k.sequence.len != 1) return null;
-            const ch = k.sequence[0];
+            const ch = typed(k);
             // legacy terminals send the capital, kitty the base key
             // plus a shift flag — take both (the IT face's own pair)
             if (ch == 'n' or ch == 'N')
@@ -615,6 +624,21 @@ const Bench = struct {
 };
 
 const KINDS = [_][]const u8{ "TRANSPOSE", "MAIN VOLUME", "TRACK TEMPO", "SEPARATOR" };
+
+test "a '+' is a '+' however the keyboard sends it" {
+    const K = struct { type: movy.input.KeyType = .Char, sequence: []const u8, shift: bool = false, alt: bool = false };
+    const plus = [_]K{ .{ .sequence = "+" }, .{ .sequence = "=", .shift = true }, .{ .sequence = "+", .shift = true } };
+    for (plus) |k| {
+        try t.expectEqual(@as(u8, '+'), ordKey(k, true).?.char);
+        try t.expectEqual(@as(u8, '+'), seqKey(k).?.char);
+        try t.expectEqual(@as(u8, '+'), typed(k));
+    }
+    // ... and nothing else changes: a plain '=', the '-', another key with SHIFT
+    try t.expectEqual(@as(u8, '='), seqKey(K{ .sequence = "=" }).?.char);
+    try t.expectEqual(@as(u8, '='), ordKey(K{ .sequence = "=" }, true).?.char);
+    try t.expectEqual(@as(u8, '-'), seqKey(K{ .sequence = "-" }).?.char);
+    try t.expectEqual(@as(u8, 'j'), seqKey(K{ .sequence = "j", .shift = true }).?.char);
+}
 
 test "XXXIV.2b: SWM SONG, every kind of row and only what it can do" {
     const sm = try swmod.createTemplate(t.allocator, 1);

@@ -860,6 +860,8 @@ pub const GuiFrontend = struct {
             .{ "end", PushSpec{ .scan = c.SDL_SCANCODE_END } },
             .{ "c-", PushSpec{ .key = '-', .mod = c.SDL_KMOD_LCTRL } },
             .{ "c=", PushSpec{ .key = '=', .mod = c.SDL_KMOD_LCTRL } },
+            // the '+' of a US layout
+            .{ "s=", PushSpec{ .key = '=', .mod = c.SDL_KMOD_LSHIFT } },
             // the frontend's own zoom chords, scriptable for the harness
             .{ "zin", PushSpec{ .key = '=', .mod = c.SDL_KMOD_LCTRL | c.SDL_KMOD_LSHIFT } },
             .{ "zout", PushSpec{ .key = '-', .mod = c.SDL_KMOD_LCTRL | c.SDL_KMOD_LSHIFT } },

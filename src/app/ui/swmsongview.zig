@@ -434,7 +434,10 @@ pub fn cellHint(e: swmod.SeqEntry) []const u8 {
         .tempo => "TRACK TEMPO - frames per row for this track, from the next row",
         .separator => "SECTION MARK - SID-Wizard's separator: a labelled rule, no sound",
         .end => "END - this track halts here (the others keep playing)",
-        .jump => "JUMP - the orderlist loops to this position (U## = a subtune jump)",
+        .jump => |to| if (to & 0x80 != 0)
+            "SUBTUNE JUMP - the track goes on in the subtune with this number"
+        else
+            "JUMP - the orderlist loops to this position",
     };
 }
 
