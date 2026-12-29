@@ -21,6 +21,20 @@ testing.
   where it is `SHIFT` and `=`. Before, it moved to the next pattern instead.
 - `OCTAVE` of a SID-Wizard instrument is a sign and one digit, as in SID-Wizard: `-3` is three
   octaves down. Before, it showed and stepped semitones. The files and their sound are the same.
+- `EXPORT .SID` on the PROJECT page, and `--export-sid`: a SID-Wizard module, or a duet's SID
+  columns, as a C64 music file. Hermit's SID-Maker makes it, inside DUET, on zig64's 6510. The
+  song's tempo goes along, and a box says what a `.sid` cannot hold. The buttons beside it are
+  named after the file as well: `EXPORT .SWM`.
+- The top line says in colour where you are: SAMPLES, IT INSTRUMENTS, SID, DUST or DUSK. When
+  that changes, the name appears in big letters for a moment.
+- `KEYS` on the PROJECT page switches the key layout: Impulse Tracker's, or SID-Wizard's with
+  its whole F-row, both built in. A `keys.zon` of your own is the third one.
+- `Ctrl+P` on the PROJECT page lists the recent files; `Ctrl+P`, `ENTER` goes back and forth
+  between two songs. `ALT+UP` and `ALT+DOWN` go from heading to heading there.
+- Names take capitals. Before, a kitty terminal and the window gave small letters only.
+- A SID-Wizard instrument with `00` as its first waveform plays it as `09`, as SID-Wizard does.
+- `SID TIMING` stands below `QUALITY`. `--seconds` takes `8.7`. A plain `=` on SONG and SWM SONG
+  is the `+` of the same key.
 - `DEL` on the row that ends a SID-Wizard track says which key changes it: `-` makes a jump
   an END, `j` an END a jump.
 
