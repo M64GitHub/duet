@@ -636,12 +636,17 @@ def play_from_row(home):
     """CTRL+F6 and SHIFT+F6: the pattern from the cursor's row, then all of it again; F6 begins at
     its top. In a SID-Wizard tune the phrases on the screen."""
     s = Desk(home, "ins.it")
-    where = lambda: int(re.search(r" ROW ([0-9A-F]+) ", s.d.rows()[1]).group(1), 16)
 
-    def first(key):
+    def rows(key, n=4):
+        """The first `n` rows the header names after this key. It may say 00 until the first one sounds."""
         s.keys("f8 f8").d.keys(key)
-        s.d.see(r"[▶●] .*ROW|ROW [0-9A-F]+ ", None)
-        return where()
+        seen, end = [], time.time() + 6
+        while len(seen) < n and time.time() < end:
+            at = re.search(r" ROW ([0-9A-F]+) ", s.d.rows()[1])
+            if at and (not seen or seen[-1] != int(at.group(1), 16)):
+                seen.append(int(at.group(1), 16))
+            s.d.pump(0.02)
+        return seen
 
     for song, row, said in ("ins.it", 0x10, "PATTERN 00 from row 10, looping"), ("tune.swm", 3, "from row 03, looping"):
         if song != "ins.it":
@@ -650,13 +655,15 @@ def play_from_row(home):
             s.keys("f8 f8")
         s.keys("f2 " + "down " * row)
         for key in "cf6", "sf6":
-            at = first(key)
+            seen = rows(key)
             s.says(said)
-            if not row <= at < row + 8:
-                raise Fail(f"{song}, {key}: the song stands at row {at:02X}, the cursor on {row:02X}")
-        s.keys("f8 f8").d.keys("f6")
-        if where() >= row + 2:
-            raise Fail(f"{song}, f6: it begins at row {where():02X}")
+            if seen[0] == 0:
+                seen = seen[1:]
+            if not seen or not row <= seen[0] < row + 3:  # (a phrase of 6 rows is soon at 0 again)
+                raise Fail(f"{song}, {key}: the rows {seen}, the cursor on {row}")
+        seen = rows("f6")
+        if not seen or seen[0] >= row:
+            raise Fail(f"{song}, f6: the rows {seen}, not from the top")
     return "from the cursor's row with both keys, F6 from the top"
 
 
