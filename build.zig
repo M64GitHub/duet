@@ -33,7 +33,9 @@ pub fn build(b: *std.Build) void {
         .strip = strip,
         .movy = movy.module("movy"),
         .duet = engine(b, target, optimize, .{}, sizes),
+        .sidmaker = b.createModule(.{ .root_source_file = b.path("src/sidmaker/sidmaker.zig"), .target = target, .optimize = optimize }),
     };
+    addSidMaker(p);
 
     addTerminal(p);
     addWindow(p);
@@ -51,6 +53,7 @@ const Parts = struct {
     strip: ?bool,
     movy: *std.Build.Module, // draws the terminal, and the glow in both programs
     duet: *std.Build.Module, // the engine
+    sidmaker: *std.Build.Module, // a module becomes a .sid
 
     fn os(p: Parts) std.Target.Os.Tag {
         return p.target.result.os.tag;
@@ -155,10 +158,21 @@ fn program(p: Parts, root: []const u8) *std.Build.Module {
     });
     mod.addImport("duet", p.duet);
     mod.addImport("movy", p.movy);
+    mod.addImport("sidmaker", p.sidmaker);
     mod.addAnonymousImport("duet_logo_png", .{ .root_source_file = p.b.path("assets/duet.png") });
     mod.addAnonymousImport("keymap_sidwizard", .{ .root_source_file = p.b.path("keymaps/sidwizard.zon") });
     addSoundDevice(p.b, mod);
     return mod;
+}
+
+/// SID-Maker, Hermit's four C64 programs, and zig64, the 6510 they run on.
+fn addSidMaker(p: Parts) void {
+    const b = p.b;
+    p.sidmaker.addImport("duet", p.duet);
+    p.sidmaker.addImport("zig64", b.dependency("zig64", .{ .target = p.target, .optimize = p.optimize }).module("zig64"));
+    for ([_][]const u8{ "SID-Maker", "SID-Maker-2SID", "SID-Maker-3SID", "SID-Maker-4SID" }, 1..) |name, n| {
+        p.sidmaker.addAnonymousImport(b.fmt("sid-maker-{d}", .{n}), .{ .root_source_file = b.path(b.fmt("vendor/sid-maker/{s}.prg", .{name})) });
+    }
 }
 
 fn linkProgram(p: Parts, exe: *std.Build.Step.Compile) void {
@@ -341,7 +355,7 @@ fn addServeStep(b: *std.Build, name: []const u8, about: []const u8, dir: std.Bui
 
 // ----------------------------------------------------------------- the tests
 
-/// Three sets: the engine's, the C library's and the programs'. They read tests/ and gallery/.
+/// Four sets: the engine's, the C library's, SID-Maker's and the programs'. They read tests/ and gallery/.
 fn addTests(p: Parts, capi: *std.Build.Module) void {
     const b = p.b;
     const app = b.createModule(.{
@@ -354,9 +368,10 @@ fn addTests(p: Parts, capi: *std.Build.Module) void {
     app.addImport("duet", p.duet);
     app.addImport("movy", p.movy);
     app.addAnonymousImport("keymap_sidwizard", .{ .root_source_file = b.path("keymaps/sidwizard.zon") });
+    app.addImport("sidmaker", p.sidmaker);
 
-    const step = b.step("test", "Run the library's, the C ABI's and the app's test roots over the corpus");
-    for ([_]*std.Build.Module{ p.duet, capi, app }) |root| {
+    const step = b.step("test", "Run the library's, the C ABI's, SID-Maker's and the app's test roots over the corpus");
+    for ([_]*std.Build.Module{ p.duet, capi, p.sidmaker, app }) |root| {
         const run = b.addRunArtifact(b.addTest(.{ .root_module = root }));
         run.setCwd(b.path("."));
         step.dependOn(&run.step);
