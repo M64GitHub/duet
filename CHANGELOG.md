@@ -3,16 +3,7 @@
 What changed for somebody who uses DUET, the newest version first. The versions
 before 1.0 were steps of the development.
 
-## Unreleased
-
-- `F7` in a co-play plays both halves from the line under the cursor, on SONG and on SWM
-  SONG: the other half comes in where it would be if the song had played from the start.
-  Before, the SID-Wizard module always started at its top.
-- On an instrument's first page the cursor stands on `VOL-ENV`, `PAN-ENV` and `PITCH-ENV`:
-  `ENTER` opens the envelope, `e` switches it on or off.
-- A held arrow key goes on moving the cursor on the PROJECT page, as everywhere else.
-
-## 1.0.0-beta.1 (2027-01-01)
+## 1.0.0-beta.2 (2027-01-01)
 
 The first public version. It is still beta: does all it should, thoroughly tested, needs user
 testing.
@@ -20,6 +11,18 @@ testing.
 - The source code is public.
 - The web player plays m64's songs, and its strip names every note right.
 - `page-engine/` builds the programs of the product page.
+- `F7` in a co-play plays both halves from the line under the cursor, on SONG and on SWM
+  SONG: the other half comes in where it would be if the song had played from the start.
+  Before, the SID-Wizard module always started at its top.
+- On an instrument's first page the cursor stands on `VOL-ENV`, `PAN-ENV` and `PITCH-ENV`:
+  `ENTER` opens the envelope, `e` switches it on or off.
+- A held arrow key goes on moving the cursor on the PROJECT page, as everywhere else.
+- `+` places its mark on both order lists, and goes up an octave in a chord, on keyboards
+  where it is `SHIFT` and `=`. Before, it moved to the next pattern instead.
+- `OCTAVE` of a SID-Wizard instrument is a sign and one digit, as in SID-Wizard: `-3` is three
+  octaves down. Before, it showed and stepped semitones. The files and their sound are the same.
+- `DEL` on the row that ends a SID-Wizard track says which key changes it: `-` makes a jump
+  an END, `j` an END a jump.
 
 ## 0.16.2 (2026-12-28)
 

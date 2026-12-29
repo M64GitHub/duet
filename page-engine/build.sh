@@ -7,7 +7,7 @@
 # visualizer, xlat.wasm the translating paste. All of them are built from the tag below, in a temporary clone: this
 # checkout stays as it is.
 set -euo pipefail
-tag=v1.0.0-beta.1
+tag=v1.0.0-beta.2
 
 stop() { printf 'STOPPED: %s\n' "$@" >&2; exit 1; }
 (($# == 1)) && [[ $1 != -* ]] || { sed -n '2,8s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; exit 2; }
