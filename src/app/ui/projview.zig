@@ -1664,7 +1664,7 @@ fn hasSidHalf(st: *const hud.State) bool {
 fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
     var dbb: [8]u8 = undefined; // XIX: the level hints' dB text
     return switch (focusedWid(st) orelse return null) {
-        .open => "OPEN: a project, song, module, instrument or sample - 'o' here, F9 anywhere",
+        .open => std.fmt.bufPrint(buf, "OPEN: a project, song, module, instrument or sample - 'o' here, {s} anywhere", .{st.key2(.open_file)}) catch "OPEN",
         .export_wav => "EXPORT WAV: render the song to a .wav - length, fade and stems next (^E)",
         .new => "NEW: a fresh untitled DUET - PCM channels + a SID chip, saves as .zon project",
         .new_it => "NEW IT: a fresh Impulse Tracker song - pure PCM, no chips, SAVE writes the .it",

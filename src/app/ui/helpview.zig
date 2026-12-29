@@ -1678,15 +1678,14 @@ test "XXXIV.5c: every command of the layout stands in the help, and one without 
         },
     };
 
-    // the layout we ship with the SID-Wizard transport
-    const sw = try kb.loadFile(tt.allocator, "keymaps/sidwizard.zon");
+    // SID-Wizard's layout: its whole row, and not one of ours left over
+    const sw = try kb.builtin(tt.allocator, .sidwizard);
     const other = try dumpPages(tt.allocator, null, &sw);
     defer tt.allocator.free(other);
     for ([_][]const u8{ "F1        play from start", "F2        continue; SONG: from row", "F3        loop pattern on screen", "F4        stop, silence all notes" }) |l|
         try tt.expect(has(other, l) and !has(all, l));
-    try tt.expect(has(all, "F4        next list, stays here") and !has(other, "next list, stays here"));
-    try tt.expect(has(other, "\n            PATTERN │ INSTRUMENTS")); // the page is there without its keys
-    try tt.expect(!has(other, "F7") and !has(other, "F6"));
+    try tt.expect(has(all, "F4        next list, stays here") and has(other, "F7        next list, stays here"));
+    try tt.expect(!has(all, "F7        next list") and !has(other, "F4        next list"));
 
     // IT CHANNELS has no key of ours: the two lines stand where a file gives it one
     const wide = try kb.loadSlice(tt.allocator,

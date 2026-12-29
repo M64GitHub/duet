@@ -96,6 +96,8 @@ const Disk = struct {
     last_wav: []const u8 = "",
     /// the scheme's name as `theme.SCHEMES` spells it; "" = DUET
     scheme: []const u8 = "",
+    /// the key layout KEYS on the PROJECT page picked: "impulse", "sidwizard", "own"; "" = never
+    keys: []const u8 = "",
     /// XXVIII B1: the pattern page's order rail folded away (ALT+R)
     rail_folded: bool = false,
     /// XXXIII THE RECENT LIST, newest first. A NESTED struct, not twelve
@@ -144,6 +146,8 @@ pub const Config = struct {
         std.EnumArray(Context, ?[]u8).initFill(null),
     /// The COLOURS pick (s166), null = never picked (DUET).
     scheme: ?[]u8 = null,
+    /// The KEYS pick, null = never picked: the user's own file when there is one.
+    keys: ?[]u8 = null,
     /// The ORDER RAIL's fold (ALT+R, s168) — a view preference, kept
     /// like the scheme so the next start opens the page the same way.
     rail_folded: bool = false,
@@ -167,6 +171,8 @@ pub const Config = struct {
         }
         if (self.scheme) |sc| self.gpa.free(sc);
         self.scheme = null;
+        if (self.keys) |k| self.gpa.free(k);
+        self.keys = null;
         self.clearRecent();
     }
 
@@ -311,6 +317,14 @@ pub const Config = struct {
         self.save();
     }
 
+    /// ... and the KEYS pick, by the same rule.
+    pub fn setKeys(self: *Config, name: []const u8) void {
+        const copy = self.gpa.dupe(u8, name) catch return;
+        if (self.keys) |old| self.gpa.free(old);
+        self.keys = copy;
+        self.save();
+    }
+
     pub fn setRailFolded(self: *Config, folded: bool) void {
         self.rail_folded = folded;
         self.save();
@@ -353,6 +367,7 @@ pub const Config = struct {
         disk.last_import = self.last.get(.import) orelse "";
         disk.last_wav = self.last.get(.wav) orelse "";
         disk.scheme = self.scheme orelse "";
+        disk.keys = self.keys orelse "";
         disk.rail_folded = self.rail_folded;
         inline for (0..N_RECENT) |i| {
             @field(disk.recent, recentField(i)) = if (i < self.recent_n) self.recent[i] else "";
@@ -408,6 +423,7 @@ pub fn load(gpa: std.mem.Allocator) Config {
     setIf(&cfg, .import, raw.last_import);
     setIf(&cfg, .wav, raw.last_wav);
     if (raw.scheme.len > 0) cfg.scheme = gpa.dupe(u8, raw.scheme) catch null;
+    if (raw.keys.len > 0) cfg.keys = gpa.dupe(u8, raw.keys) catch null;
     cfg.rail_folded = raw.rail_folded;
     cfg.takeRecent(raw);
     return cfg;

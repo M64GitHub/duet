@@ -42,6 +42,8 @@ fn schemesIn(comptime used: usize) []const u8 {
 }
 /// `--scheme` was given, and the config's choice does not count.
 var scheme_cli = false;
+/// ... and `--keys`: a layout by its name, or `.own` for a file.
+var keys_cli: ?keymap.Layout = null;
 /// `--gui-shot`: a picture has the same colours everywhere, whatever the config says.
 var scripted_shot = false;
 /// `--gui-motion`: pictures show an animation as it runs, not where it ends.
@@ -1292,8 +1294,9 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 return usageError("--bars <normal|scanlines|gap>");
             i += 1;
         } else if (std.mem.eql(u8, a, "--keys")) {
-            if (i + 1 >= args.len) return usageError("--keys <layout.zon>");
-            keys_path_arg = args[i + 1];
+            if (i + 1 >= args.len) return usageError("--keys <impulse|sidwizard|layout.zon>");
+            keys_cli = keymap.Layout.byName(args[i + 1]) orelse .own;
+            if (keys_cli == .own) keys_path_arg = args[i + 1];
             i += 1;
         } else if (frontend == .gui and @import("builtin").os.tag == .macos and std.mem.startsWith(u8, a, "-psn_")) {
             // the Finder may hand an app its process number, `-psn_0_12345`
@@ -1619,7 +1622,9 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
         std.fs.cwd().access(p, .{}) catch break :default_cfg;
         keys_path = p;
     }
-    const km = if (keys_path) |kp|
+    const km = if (keys_cli != null and keys_cli != .own)
+        try keymap.builtin(allocator, keys_cli.?)
+    else if (keys_path) |kp|
         keymap.loadFile(allocator, kp) catch |err| blk: {
             std.debug.print("keys: {s}: {s} — using the built-in layout\n", .{ kp, keymapErrorText(err) });
             break :blk keymap.default();
@@ -1633,7 +1638,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             // the built-in layout unless --keys named one: the pages
             // are generated into docs/keys.md, and a user's own
             // ~/.config/duet/keys.zon must not leak into them
-            const dkm = if (keys_path_arg != null) km else keymap.default();
+            const dkm = if (keys_cli != null) km else keymap.default();
             // with a song it is that song's help, without one every line
             const st = helpState(song);
             const text = try helpview.dumpPages(allocator, if (songless) null else &st, &dkm);
@@ -5187,8 +5192,9 @@ fn printHelp(allocator: std.mem.Allocator, all: bool) !void {
         \\  --scheme <s>         colour scheme:
         ++ " " ++ SCHEME_LIST ++ "\n" ++
         \\                       (the project page's COLOURS picks and keeps one)
-        \\  --keys <file.zon>    key layout (default: the Impulse Tracker layout;
-        \\                       ~/.config/duet/keys.zon loads on its own; ^K reloads)
+        \\  --keys <layout>      impulse, sidwizard, or a file.zon of your own. Without
+        \\                       it: what KEYS on the PROJECT page says, else
+        \\                       ~/.config/duet/keys.zon, else impulse. ^K reloads
         \\  --sid-channels <a[,b[,c]]>
         \\                       bind pattern channels (1-based) to SID voices; the
         \\                       instrument column there picks a loaded .swi by its
@@ -9090,19 +9096,20 @@ fn noCard(st: *hud.State) bool {
 /// would be had one pressed F5 and waited, the first time the song gets there.
 fn playBoth(sess: *Session, st: *hud.State, from: graph.Engine.Line) bool {
     var buf: [96]u8 = undefined;
+    const key = st.key(.play_resume); // what one has pressed, unless it was ^P's row
     const at = (sess.eng.playBoth(from) catch {
-        st.setStatusImportant("F7: out of memory");
+        st.setStatusImportant("PLAY FROM HERE: out of memory");
         return false;
     }) orelse {
-        st.setStatusImportant(std.fmt.bufPrint(&buf, "F7: track {d} never gets to POS {X:0>2} - nothing to play", .{
-            st.seq_track + 1, @min(st.seq_pos, 0xFF),
-        }) catch "F7: the tune never gets there");
+        st.setStatusImportant(std.fmt.bufPrint(&buf, "{s}: track {d} never gets to POS {X:0>2} - nothing to play", .{
+            key, st.seq_track + 1, @min(st.seq_pos, 0xFF),
+        }) catch "the tune never gets there");
         return false;
     };
     st.setStatus((if (at.alone)
-        std.fmt.bufPrint(&buf, "F7: ORDER {X:0>2} alone: the song never gets there, no {s}", .{ at.order, sessSwmExt(sess) })
+        std.fmt.bufPrint(&buf, "{s}: ORDER {X:0>2} alone: the song never gets there, no {s}", .{ key, at.order, sessSwmExt(sess) })
     else
-        std.fmt.bufPrint(&buf, "F7: ORDER {X:0>2} ROW {X:0>2} - TUNE POS {X:0>2} ROW {X:0>2}", .{ at.order, at.row, at.pos, at.sw_row })) catch "F7");
+        std.fmt.bufPrint(&buf, "{s}: ORDER {X:0>2} ROW {X:0>2} - TUNE POS {X:0>2} ROW {X:0>2}", .{ key, at.order, at.row, at.pos, at.sw_row })) catch key);
     return true;
 }
 
@@ -9116,7 +9123,7 @@ fn playBoth(sess: *Session, st: *hud.State, from: graph.Engine.Line) bool {
 fn playHere(sess: *Session, st: *hud.State) bool {
     if (noCard(st)) return false;
     if (sess.eng.sw_player == null and itPlacesNothing(sess)) {
-        st.setStatusImportant(EMPTY_ORDERS_MSG);
+        sayEmptyOrders(st);
         return false;
     }
     st.follow = true;
@@ -9129,9 +9136,10 @@ fn playHere(sess: *Session, st: *hud.State) bool {
         return playBoth(sess, st, .{ .tune = .{ .subtune = @intCast(st.swm_subtune), .track = @intCast(st.seq_track), .pos = @intCast(@min(st.seq_pos, 0xFF)) } });
     if (st.page() == .song_swm and sess.eng.playSwFrom(@intCast(@min(st.seq_pos, 0xFF)))) {
         var fb: [48]u8 = undefined;
-        st.setStatus(std.fmt.bufPrint(&fb, "F7: playing from POS {X:0>2}", .{
+        st.setStatus(std.fmt.bufPrint(&fb, "{s}: playing from POS {X:0>2}", .{
+            st.key(.play_resume),
             @min(st.seq_pos, 0xFF),
-        }) catch "F7: playing from the cursor's row");
+        }) catch "playing from the cursor's row");
         return true;
     }
     sess.eng.playOn();
@@ -14925,8 +14933,9 @@ fn previewEntry(
                 // silent — there is nothing to play. Silence with no
                 // reason is the one thing the screen may not do (m64's
                 // rule), so it says which key fills the pool.
-                st.setStatus("no SID instrument selected - 'i' or ^F4 loads a " ++
-                    ".swi into the S## pool, then type its number in the ins column");
+                var nb: [140]u8 = undefined;
+                st.setStatus(std.fmt.bufPrint(&nb, "no SID instrument selected - {s} loads a " ++
+                    ".swi into the S## pool, then type its number in the ins column", .{st.key(.open_instrument)}) catch "no SID instrument selected");
                 return;
             }
             if (!st.jam_ready) return;
@@ -21226,7 +21235,8 @@ fn newProject(
     };
     st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
     syncStateContent(st, sess);
-    st.setStatus("NEW SONG: untitled duet, CH01-04 + SID CH05-07 - F5 plays pattern 00");
+    var nb: [100]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&nb, "NEW SONG: untitled duet, CH01-04 + SID CH05-07 - {s} plays pattern 00", .{st.key(.play_start)}) catch "NEW SONG");
 }
 
 /// VIII.4: does the IT half place ANY pattern? A new song does (XXXV.2); one
@@ -21234,7 +21244,10 @@ fn newProject(
 /// start a transport that ends on its first tick — a dead key with no
 /// receipt, which is the one thing a refusal must never be. F6 still
 /// plays the pattern under the cursor, so the receipt names it.
-const EMPTY_ORDERS_MSG = "ORDERLIST EMPTY: F6 plays this pattern - SHIFT+N on SONG places it";
+fn sayEmptyOrders(st: *hud.State) void {
+    var buf: [100]u8 = undefined;
+    st.setStatusImportant(std.fmt.bufPrint(&buf, "ORDERLIST EMPTY: {s} plays this pattern - SHIFT+N on SONG places it", .{st.key(.play_pattern)}) catch "ORDERLIST EMPTY");
+}
 /// ... and what EXPORT says, where a WAV of 0:00 would come out.
 const EMPTY_EXPORT_MSG = "ORDERLIST EMPTY: nothing to export - SHIFT+N on SONG places a pattern";
 
@@ -21282,7 +21295,8 @@ fn newItSession(
     };
     st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
     syncStateContent(st, sess);
-    st.setStatus("NEW IT SONG: untitled, pure PCM - F5 plays pattern 00");
+    var nb: [100]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&nb, "NEW IT SONG: untitled, pure PCM - {s} plays pattern 00", .{st.key(.play_start)}) catch "NEW IT SONG");
 }
 
 /// NEW SWM… (IV.3, the star of the drop-in-SID-Wizard push; the picker
@@ -23130,6 +23144,14 @@ fn runSession(
         // ... and the ORDER RAIL's fold (XXVIII B1), by the same rule
         st.rail_folded = cfg.rail_folded;
     }
+    // THE KEY LAYOUT by the same rule: `--keys`, else what KEYS picked, else the
+    // user's own file, else the default
+    st.layout = keys_cli orelse if (keys_path != null) .own else .impulse;
+    if (keys_cli == null and !scripted_shot) if (cfg.keys) |name| if (keymap.Layout.byName(name)) |l| {
+        km = keymap.builtin(allocator, l) catch km;
+        st.layout = l;
+        buildKeyHint(&st, &km);
+    };
     // XXXIII THE RECENT LIST, at the start. A FIXTURE when one is named
     // (`--recent-list`), an EMPTY one in a scripted shot (the same
     // picture on every machine, the scheme's own rule) — and in a live
@@ -24514,7 +24536,7 @@ fn runSession(
                                 // co-play has its own lists and still
                                 // runs, so only a lone IT side refuses.
                                 if (sw_player == null and itPlacesNothing(sess)) {
-                                    st.setStatusImportant(EMPTY_ORDERS_MSG);
+                                    sayEmptyOrders(&st);
                                     continue;
                                 }
                                 st.follow = true;
@@ -24548,7 +24570,8 @@ fn runSession(
                                     swPatternLoopRequest(sess, &st);
 
                                     var fb: [64]u8 = undefined;
-                                    st.setStatus(swComboText(&st, "F6: looping", &fb));
+                                    var pb: [24]u8 = undefined;
+                                    st.setStatus(swComboText(&st, std.fmt.bufPrint(&pb, "{s}: looping", .{st.key(.play_pattern)}) catch "looping", &fb));
                                 } else sess.eng.play();
                             },
                             .stop => {
@@ -25176,6 +25199,8 @@ fn runSession(
                                 if (keys_path) |kp| {
                                     if (keymap.loadFile(allocator, kp)) |new_km| {
                                         km = new_km;
+                                        st.layout = .own;
+                                        if (keys_cli == null) cfg.setKeys(@tagName(keymap.Layout.own));
                                         buildKeyHint(&st, &km);
                                         st.setStatus("KEYS RELOADED");
                                     } else |err| {
@@ -25832,6 +25857,26 @@ fn runSession(
             // cursor position is the only thing that says when to
             // scroll, so no face was told anything).
             insview.followDetailScroll(&st, cols, pane_h);
+        }
+
+        // KEYS on the PROJECT page: the next layout of the ring, from the next key on
+        if (st.layout_step != 0) {
+            const want = st.layout.step(st.layout_step, keys_path != null);
+            st.layout_step = 0;
+            if (if (want == .own) keymap.loadFile(allocator, keys_path.?) else keymap.builtin(allocator, want)) |new_km| {
+                km = new_km;
+                st.layout = want;
+                cfg.setKeys(@tagName(want));
+                buildKeyHint(&st, &km);
+                st.setStatus(switch (want) {
+                    .impulse => "KEYS: IMPULSE - F5 F6 F7 play, F8 stop, F2 F4 F11 F12 the pages",
+                    .sidwizard => "KEYS: SID-WIZARD - F1 F2 F3 play, F4 stop, F5 F6 F7 F8 the pages",
+                    .own => "KEYS: KEYS.ZON - your own file",
+                });
+            } else |err| {
+                var kb: [128]u8 = undefined;
+                st.setStatus(std.fmt.bufPrint(&kb, "KEYS: the file {s} - {s} stays", .{ keymapErrorText(err), st.layout.label() }) catch "KEYS: the file failed to load");
+            }
         }
 
         st.frame_no += 1;

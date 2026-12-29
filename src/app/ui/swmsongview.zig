@@ -295,7 +295,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     } else if (st.seq_on_subtune) {
         // ... and what PICKING one does, which since s77 is more than
         // look: the transport starts on whatever is shown here
-        c.putStr(3, hint_y, "SUBTUNE - a set of orderlists, one per track - F5 plays the one shown here", theme.text_dim, theme.bg);
+        c.putStr(3, hint_y, std.fmt.bufPrint(&buf, "SUBTUNE - a set of orderlists, one per track - {s} plays the one shown here", .{st.key(.play_start)}) catch "SUBTUNE", theme.text_dim, theme.bg);
         c.putStr(3, hint_y + 1, if (w >= 100)
             "SHIFT+LEFT/RIGHT pick it - LEFT/RIGHT walk to [+ SUBTUNE] - DOWN into the matrix"
         else

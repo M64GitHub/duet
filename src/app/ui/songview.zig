@@ -174,6 +174,7 @@ pub fn ctxFor(st: *const hud.State, m: *const itf.Module, cols: usize) ordedit.C
         .has_channels = channelX(cols, strip) != null,
         .can_grow = m.ordersCanGrow(),
         .next_unused = firstUnusedPattern(m),
+        .from_here = st.key(.play_resume),
         .next_empty = firstEmptyPattern(m),
         .max_pattern = @intCast(@min(m.patterns.len -| 1, ordedit.MAX_PATTERN)),
         .strip_max_off = stripMaxOff(st, cols),

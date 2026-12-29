@@ -156,6 +156,7 @@ fn program(p: Parts, root: []const u8) *std.Build.Module {
     mod.addImport("duet", p.duet);
     mod.addImport("movy", p.movy);
     mod.addAnonymousImport("duet_logo_png", .{ .root_source_file = p.b.path("assets/duet.png") });
+    mod.addAnonymousImport("keymap_sidwizard", .{ .root_source_file = p.b.path("keymaps/sidwizard.zon") });
     addSoundDevice(p.b, mod);
     return mod;
 }
@@ -352,6 +353,7 @@ fn addTests(p: Parts, capi: *std.Build.Module) void {
     });
     app.addImport("duet", p.duet);
     app.addImport("movy", p.movy);
+    app.addAnonymousImport("keymap_sidwizard", .{ .root_source_file = b.path("keymaps/sidwizard.zon") });
 
     const step = b.step("test", "Run the library's, the C ABI's and the app's test roots over the corpus");
     for ([_]*std.Build.Module{ p.duet, capi, app }) |root| {

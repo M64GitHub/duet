@@ -87,6 +87,8 @@ pub const Ctx = struct {
     /// (M27: there are 254 of them, so this is a refusal, not a MAKE —
     /// there is nothing left to make).
     next_unused: ?u8 = null,
+    /// The key that plays from the order under the cursor, for the hint line.
+    from_here: []const u8 = "",
     /// The lowest one that is unplaced AND empty: where DUPLICATE AS NEW puts
     /// its copy. null = every number is placed or holds notes.
     next_empty: ?u8 = null,
@@ -650,7 +652,7 @@ pub fn hint(cur: Cursor, ctx: Ctx, w: usize, buf: []u8) []const u8 {
         // three characters off the right edge and lost "…from here"
         return if (wide)
             (std.fmt.bufPrint(rest, "0-F pattern \x01 '+' skip \x01 '-' end \x01 n repeat \x01 {s} \x01 " ++
-                "DEL delete \x01 F7 from here \x01 ^P ALL", .{n_does}) catch
+                "DEL delete \x01 {s} from here \x01 ^P ALL", .{ n_does, ctx.from_here }) catch
                 "0-F pattern \x01 ^P ALL")
         else
             (std.fmt.bufPrint(rest, "0-F pattern  '+' skip  '-' end  n repeat  {s}  DEL  ^P ALL", .{n_does}) catch

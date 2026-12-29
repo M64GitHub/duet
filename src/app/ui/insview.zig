@@ -819,11 +819,15 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         else
             "arrows  hex types  ENTER picks  INS +row  BKSP -row  g gate-off  SPACE jam")
     else
-        std.fmt.bufPrint(
+        (if (n_lists > 1) std.fmt.bufPrint(
             &obuf,
-            "{s}  UP/DN select  RIGHT edit  SPACE jam: Z..M Q2W3.. (oct {d})  [ ] octave",
-            .{ @as([]const u8, if (n_lists > 1) "TAB/F4 next list" else "TAB to PATTERN"), st.jam_octave },
-        ) catch "";
+            "TAB/{s} next list  UP/DN select  RIGHT edit  SPACE jam: Z..M Q2W3.. (oct {d})  [ ] octave",
+            .{ st.key(.page_rack), st.jam_octave },
+        ) else std.fmt.bufPrint(
+            &obuf,
+            "TAB to PATTERN  UP/DN select  RIGHT edit  SPACE jam: Z..M Q2W3.. (oct {d})  [ ] octave",
+            .{st.jam_octave},
+        )) catch "";
     // THE FOOTER'S SPACE PROMISE FOLLOWS THE FIELD (s124): on a text
     // field (a NAME, a macro label) SPACE types — the text exception —
     // so the footer must not promise the jam there. Computed from `st`

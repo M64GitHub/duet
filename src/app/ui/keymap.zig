@@ -8,7 +8,7 @@
 //! the letter rows to the notes). `--keys file.zon` or
 //! ~/.config/duet/keys.zon loads one; the reload_keys action
 //! (default ^K) re-reads it live. keymaps/ ships examples
-//! (sidwizard.zon = F1-F4 transport, m64's old home).
+//! (sidwizard.zon = SID-Wizard's F-row; it is built in, too: `Layout`).
 //!
 //! THE F-ROW IS IMPULSE TRACKER'S (s63, m64: *"the closest match to
 //! impulse tracker / schismtracker"*). Every F-key that IT defines
@@ -1014,6 +1014,42 @@ const Raw = struct {
     sysclip_translate: ?[]const u8 = null,
 };
 
+/// The layouts that need no file, and the user's own.
+pub const Layout = enum {
+    impulse,
+    sidwizard,
+    /// `--keys` or ~/.config/duet/keys.zon
+    own,
+
+    pub fn label(self: Layout) []const u8 {
+        return switch (self) {
+            .impulse => "IMPULSE",
+            .sidwizard => "SID-WIZARD",
+            .own => "KEYS.ZON",
+        };
+    }
+
+    /// `duet --keys sidwizard`, and the config's word. The user's own is a file and has no name.
+    pub fn byName(s: []const u8) ?Layout {
+        for ([_]Layout{ .impulse, .sidwizard }) |l| {
+            if (std.ascii.eqlIgnoreCase(s, @tagName(l)) or std.ascii.eqlIgnoreCase(s, l.label())) return l;
+        }
+        return null;
+    }
+
+    /// The next one of the ring; the user's own is in it when there is a file.
+    pub fn step(self: Layout, dir: i2, has_file: bool) Layout {
+        const n: usize = if (has_file) 3 else 2;
+        const at = @min(@intFromEnum(self), n - 1);
+        return @enumFromInt((at + n + @as(usize, if (dir > 0) 1 else n - 1)) % n);
+    }
+};
+
+/// One of the two that are inside the program.
+pub fn builtin(gpa: std.mem.Allocator, l: Layout) LoadError!Keymap {
+    return if (l == .sidwizard) loadSlice(gpa, @embedFile("keymap_sidwizard")) else default();
+}
+
 pub const LoadError = error{ KeymapParse, KeymapNotFound, KeymapRead, BadKeyToken, OutOfMemory };
 
 /// Parse a layout from ZON text and overlay it on the built-in default.
@@ -1068,6 +1104,35 @@ pub fn loadFile(gpa: std.mem.Allocator, path: []const u8) LoadError!Keymap {
 }
 
 // ------------------------------------------------------------------ tests
+
+test "SID-Wizard's layout is inside the program, the file in keymaps/, and has its whole F-row" {
+    const gpa = std.testing.allocator;
+    const km = try builtin(gpa, .sidwizard);
+    try std.testing.expectEqualDeep(try loadFile(gpa, "keymaps/sidwizard.zon"), km);
+    for ([_]struct { SpecialKey, Action }{
+        .{ .f1, .play_start },    .{ .f2, .play_resume }, .{ .f3, .play_pattern },
+        .{ .f4, .stop },          .{ .f5, .page_pattern }, .{ .f6, .page_song },
+        .{ .f7, .page_rack },     .{ .f8, .page_project }, .{ .f9, .page_project },
+        .{ .f10, .project_save }, .{ .shift_f4, .page_mixer }, .{ .shift_f3, .page_viz },
+    }) |c| try std.testing.expectEqual(c[1], km.action(.{ .special = c[0] }).?);
+    // no command the default can reach is out of reach here
+    const imp = default();
+    for (std.enums.values(Action)) |a| {
+        if (imp.label(a).len > 0) try std.testing.expect(km.label(a).len > 0);
+    }
+    try std.testing.expectEqualDeep(imp, try builtin(gpa, .impulse));
+}
+
+test "the layouts are a ring, with the user's own when there is a file" {
+    try std.testing.expectEqual(Layout.sidwizard, Layout.impulse.step(1, false));
+    try std.testing.expectEqual(Layout.impulse, Layout.sidwizard.step(1, false));
+    try std.testing.expectEqual(Layout.own, Layout.sidwizard.step(1, true));
+    try std.testing.expectEqual(Layout.own, Layout.impulse.step(-1, true));
+    try std.testing.expectEqual(Layout.impulse, Layout.own.step(1, true));
+    try std.testing.expectEqual(Layout.sidwizard, Layout.byName("SID-Wizard").?);
+    try std.testing.expectEqual(Layout.sidwizard, Layout.byName("sidwizard").?);
+    try std.testing.expectEqual(@as(?Layout, null), Layout.byName("keys.zon"));
+}
 
 test "default layout: Impulse Tracker transport on F5-F8" {
     const km = default();

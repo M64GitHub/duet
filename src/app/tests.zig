@@ -74,3 +74,49 @@ test {
     _ = @import("ui/jump.zig"); // XXXV.8 ALT AND AN ARROW JUMPS — every list, table and popup, against plain steps
     _ = @import("ui/vizview.zig"); // THE VU PAGE's column map (s119c)
 }
+
+test "no sentence on the screen spells an F-key by hand: another layout has other keys" {
+    const std = @import("std");
+    const t = std.testing;
+    var dir = try std.fs.cwd().openDir("src/app/ui", .{ .iterate = true });
+    defer dir.close();
+    var it = dir.iterate();
+    var files: std.ArrayList([]u8) = .{};
+    defer {
+        for (files.items) |f| t.allocator.free(f);
+        files.deinit(t.allocator);
+    }
+    try files.append(t.allocator, try t.allocator.dupe(u8, "src/app/main.zig"));
+    while (try it.next()) |e| {
+        // the layouts themselves, and the help, which has a test of its own for this
+        if (!std.mem.endsWith(u8, e.name, ".zig") or std.mem.eql(u8, e.name, "keymap.zig") or std.mem.eql(u8, e.name, "helpview.zig")) continue;
+        try files.append(t.allocator, try std.fmt.allocPrint(t.allocator, "src/app/ui/{s}", .{e.name}));
+    }
+    var found: usize = 0;
+    for (files.items) |path| {
+        const src = try std.fs.cwd().readFileAlloc(t.allocator, path, 4 << 20);
+        defer t.allocator.free(src);
+        var lines = std.mem.splitScalar(u8, src, '\n');
+        var n: usize = 0;
+        while (lines.next()) |line| {
+            n += 1;
+            if (std.mem.startsWith(u8, line, "test \"")) break; // tests say what they expect
+            const text = std.mem.trimLeft(u8, line, " ");
+            if (std.mem.startsWith(u8, text, "//") or std.mem.startsWith(u8, text, "\\\\")) continue;
+            // the two sentences that ARE about a layout, and the line of a State without one
+            if (std.mem.indexOf(u8, line, "\"KEYS: ") != null or std.mem.indexOf(u8, line, "\"F5 play  F7 cont") != null) continue;
+            var in_text = false;
+            for (line, 0..) |ch, i| {
+                if (ch == '"') in_text = !in_text;
+                if (!in_text or ch != 'F' or i + 1 == line.len or !std.ascii.isDigit(line[i + 1]) or line[i + 1] == '0') continue;
+                const before = line[i - 1];
+                // `1-F8`, `$F8`, `0F1` are numbers
+                if (std.ascii.isAlphanumeric(before) or before == '-' or before == '$' or before == '#') continue;
+                std.debug.print("{s}:{d}: {s}\n", .{ path, n, text });
+                found += 1;
+                break;
+            }
+        }
+    }
+    try t.expectEqual(0, found);
+}

@@ -452,6 +452,10 @@ pub const State = struct {
     /// CTRL+P on the PROJECT page: the recent files
     recent_popup: bool = false,
     recent_pick: recentpick.State = .{},
+    /// The key layout in use, and KEYS' wish for the next one: -1, +1, 0 = none.
+    /// The loop has the layout and the config, the page has neither.
+    layout: kb_mod.Layout = .impulse,
+    layout_step: i2 = 0,
     /// THE NUMBER IN HAND, a rack index for each list: the last I## and the
     /// last P## apart (XXXIV.5d), because only one of the two is what a cell
     /// names, and a look at the other list must change nothing (`pcmHand`).
@@ -1102,6 +1106,14 @@ pub const State = struct {
     /// The key an action has in the live layout; "" = none.
     pub fn key(self: *const State, a: kb_mod.Action) []const u8 {
         return if (self.km) |km| km.label(a) else "";
+    }
+
+    /// ... and its second one, for a sentence that names both; "" = it has one.
+    pub fn key2(self: *const State, a: kb_mod.Action) []const u8 {
+        const km = self.km orelse return "";
+        var it = std.mem.tokenizeScalar(u8, km.labelAll(a), ' ');
+        _ = it.next();
+        return it.next() orelse "";
     }
 
     /// The pink class: a second press is armed, or a save went wrong.
