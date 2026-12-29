@@ -36,7 +36,7 @@ cache (`~/.cache/zig/p/`), the licence files are in there.
 | [movy](https://github.com/M64GitHub/movy), draws the terminal | m64 | 0.4.2 | MIT | `LICENSE` in the package | `duet`, `duet-gui` |
 | LodePNG, inside movy | Lode Vandevenne | 20230410 | zlib | the head of `src/core/lodepng/lodepng.h` | `duet`, `duet-gui` |
 | the fonts JetBrains Mono and DejaVu Sans Mono, inside movy | named in the licence files | | OFL 1.1, and Bitstream Vera's licence for DejaVu | `src/export/fonts/` in the package | no |
-| [zig64](https://github.com/M64GitHub/zig64), a C64's processor, for SID-Maker | m64 | 0.7.0 | MIT | `tools/package/zig64-LICENSE.txt`, a copy of the `LICENSE` in its repository; the package has none | `duet`, `duet-gui` |
+| [zig64](https://github.com/M64GitHub/zig64), a C64's processor, for SID-Maker | m64 | 0.8.0 | MIT | `tools/package/zig64-LICENSE.txt`, a copy of the `LICENSE` in its repository; the package has none | `duet`, `duet-gui` |
 | [flagZ](https://github.com/M64GitHub/flagZ), used by the own tools of movy and zig64 | m64 | 1.1.0 | MIT, by its `README.md` | no licence file in the package | no |
 | [SDL](https://www.libsdl.org), the window | Sam Lantinga and the SDL contributors | 3.4.4 | zlib | `LICENSE.txt` in the package | `duet-gui` |
 | parts of other projects inside SDL | named in `REUSE.toml` in the package | | BSD-3-Clause, MIT, SunPro, HIDAPI, Unlicense, CC0, Apache-2.0, HPND | `LICENSE.txt` in the package has all of them | `duet-gui`, some of them |

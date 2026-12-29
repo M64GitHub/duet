@@ -11,8 +11,8 @@
         },
         // a C64's processor, for SID-Maker: https://github.com/M64GitHub/zig64
         .zig64 = .{
-            .url = "https://github.com/M64GitHub/zig64/archive/refs/tags/v0.7.0.tar.gz",
-            .hash = "zig64-0.7.0-OrrYOmcuBAD1Wv_vtxJLZO_L7demYH9578RYXA9_yddA",
+            .url = "https://github.com/M64GitHub/zig64/archive/refs/tags/v0.8.0.tar.gz",
+            .hash = "zig64-0.8.0-OrrYOvEjBQCZz6-yZ6ASGyieevf9iPjrzznSt9Le603f",
         },
         // SDL3 for the window, built from source. This is the newest version for Zig 0.15.
         .sdl = .{
