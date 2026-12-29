@@ -1,14 +1,15 @@
 # Compatibility
 
-How DUET 1.0.0-beta.2 plays and saves Impulse Tracker and SID-Wizard files, compared with the programs they come
+How DUET 1.0.0-beta.3 plays and saves Impulse Tracker and SID-Wizard files, compared with the programs they come
 from. Measured on 2026-12-29. This page is written by a script out of the test results, the differences included.
 
 SID-Maker is the program that comes with SID-Wizard and makes a `.sid` or a `.prg` out of a module.
 
 | | the same | compared with |
 |---|---|---|
-| **SID-Wizard**, all modules that come with it, made for the normal player | **89 of 91** | the `.sid` that SID-Maker makes: every register of every SID, after every call of the player |
+| **SID-Wizard**, all modules that come with it, made for the normal player | **90 of 91** | the `.sid` that SID-Maker makes: every register of every SID, after every call of the player |
 | **SID-Wizard**, files opened and saved | **99 of 100** modules, **324 of 324** instruments | the file, byte for byte |
+| **SID-Wizard**, all modules that come with it, exported as a `.sid` | **100 of 100** | the file that SID-Maker makes, byte for byte, but for its header |
 | **Impulse Tracker**, OpenMPT's player tests | **124 of 134** | openmpt123 0.8.9: loudness, pitch and length, measured |
 | **Impulse Tracker**, files opened and saved | **234 of 234** | the sound before and after, sample for sample |
 
@@ -29,14 +30,13 @@ SID-Wizard 1.97 comes with 100 different modules, 91 of them for the normal play
 each, with the normal player in it. The `.sid` runs on an emulated C64, Hermit's as well, and DUET plays the module. After every
 single call of the player the registers of all SIDs are compared, for 3 minutes of every subtune.
 
-- **89 of the 91 for the normal player are the same**, from the first call to the last. They are for 1 to 4 SIDs and have 106 subtunes.
-- Of the 83 with one SID, 82 are the same write for write, in the same order.
+- **90 of the 91 for the normal player are the same**, from the first call to the last. They are for 1 to 4 SIDs and have 107 subtunes.
+- Of the 83 with one SID, 83 are the same write for write, in the same order.
 - The 9 made for another player are the same as well, 9 of 9, when SID-Maker gives them the normal one.
 
 | what differs | in how many calls | why |
 |---|---|---|
 | newwave.swt | 10 of 9,000 | It plays an instrument `3E` that is not in the module. SID-Wizard reads what happens to be in memory there |
-| quickscore.swm | 750 of 9,000 | Its instruments have `00` as their first waveform, from an old SID-Wizard. SID-Wizard plays that as `09`, DUET does not yet |
 
 | module | SIDs | speed | subtunes | made for | result |
 |---|---|---|---|---|---|
@@ -102,7 +102,7 @@ single call of the player the registers of all SIDs are compared, for 3 minutes 
 | pimpnotersfx.swm | 1 | 1x | 1 | normal | the same |
 | polka-2-4.swm | 1 | 1x | 1 | normal | the same |
 | profugos.swm | 1 | 1x | 2 | normal | the same |
-| quickscore.swm | 1 | 1x | 1 | normal | **differs** |
+| quickscore.swm | 1 | 1x | 1 | normal | the same |
 | rain8580.swm | 1 | 1x | 1 | normal | the same |
 | rakoczi.swm | 1 | 1x | 1 | normal | the same |
 | ramos.swt | 3 | 1x | 1 | normal | the same |
@@ -151,7 +151,21 @@ of them are the same. DUET plays and sets every speed up to 8x, the others are n
 All 100 modules and 324 instruments that come with SID-Wizard 1.97, opened in DUET and saved again: 99 and 324 are the same,
 byte for byte. The other one, `sixpack.swm`, has a pattern that is too long for the format, and DUET says so instead of saving it.
 
-DUET saves modules and instruments. A `.prg` or a `.sid` is still made with SID-Maker, out of the `.swm`.
+### As a `.sid`
+
+`EXPORT .SID` on the PROJECT page, and `--export-sid`, make a C64 music file. Hermit's SID-Maker itself does it: his program
+runs inside DUET, on [zig64](https://github.com/M64GitHub/zig64), a C64's processor in Zig. All 100 modules above were exported, and
+100 of 100 files are the one that SID-Maker writes on Hermit's emulated C64, byte for byte, but for three things in the header:
+
+- There are no spaces around the title and the author.
+- The line "released" has the year and the author.
+- A tune with three SIDs says version 4, because players look for a third SID only from there on. SID-Maker writes 3.
+
+That is at 125 BPM and with SIDs of one kind, which is what SID-Maker knows. In DUET each SID of a tune can be another one, and
+then the header says so for each. At another tempo 13 bytes come before the player and set the C64's timer, and in a multispeed
+tune two bytes of its timer change. The player and the tune are never changed.
+
+A `.prg` is still made with SID-Maker, out of the `.swm`.
 
 ## Impulse Tracker
 
@@ -183,14 +197,14 @@ And the length has to be the same. For each test there is a number that it has t
 |---|---|---|---|
 | CarryCompatGxxPortaWithIns | Envelope carry, compatible `Gxx` and an instrument number at once | loudness: 0.191, 0.95 or more | The pitch of the two sides should stay the same, and moves apart |
 | FilterPortaSmpChange-InsMode | The filter, when a portamento changes the sample, in instrument mode | loudness: 0.911, 0.95 or more | Close: a few short passages are too far off |
-| GlobalVolume-Macro | MIDI macros that send the global and the channel volume | ~ loudness: 0.717, 0.95 or more | The macro is random, so OpenMPT plays it differently each time, too |
+| GlobalVolume-Macro | MIDI macros that send the global and the channel volume | ~ loudness: 0.573, 0.95 or more | The macro is random, so OpenMPT plays it differently each time, too |
 | InstrAfterMultisamplePorta | An instrument number after a portamento from one sample of an instrument to another | silence: -30 dB, -55 or less | It should cancel out to silence, and something is left |
 | PatternDelaysRetrig | Both kinds of pattern delay together: every repeat has a first tick | both sides: 0.683, 0.95 or more | OpenMPT's notes change their level a little on the repeats, ours hold it |
 | PortaSmpSwap | A portamento that swaps the sample in the middle of the note | both sides: 0.913, 0.95 or more | Close. The cause is not found yet |
 | SCx-Reset | A lone instrument number after `SCx` sets the pitch back | silence: -37 dB, -50 or less | It should cancel out to silence, and something quiet is left |
 | filter-7F | A cutoff of `7F` still filters | both sides: 0.766, 0.95 or more | The cause is not found yet |
-| vibrato | The waveforms of the vibrato | ~ loudness: 0.904, 0.95 or more | Its last part uses the random waveform, which sounds different each time |
-| vibrato-oldfx | The waveforms of the vibrato with Old Effects on: backwards, and twice as deep | ~ loudness: 0.929, 0.95 or more | The same: its last part is random |
+| vibrato | The waveforms of the vibrato | ~ loudness: 0.878, 0.95 or more | Its last part uses the random waveform, which sounds different each time |
+| vibrato-oldfx | The waveforms of the vibrato with Old Effects on: backwards, and twice as deep | ~ loudness: 0.924, 0.95 or more | The same: its last part is random |
 
 ### All tests
 
@@ -238,7 +252,7 @@ And the length has to be the same. For each test there is a number that it has t
 | glissando | `S1x`: a portamento in semitones | pitch: 10 cents off, 20 at most | pass |
 | globalvol-invalid | `V81` to `VFF` change nothing | silence: -999 dB, -993 or less | pass |
 | GlobalVolFirstTick | `Vxx` counts from the first tick of its row | loudness: 1.000, 0.95 or more | pass |
-| GlobalVolume-Macro | MIDI macros that send the global and the channel volume | ~ loudness: 0.717, 0.95 or more | **differs** |
+| GlobalVolume-Macro | MIDI macros that send the global and the channel volume | ~ loudness: 0.573, 0.95 or more | **differs** |
 | gm-trippy01 | A whole song, full of tremor and pattern loops | loudness: 0.996, 0.95 or more | pass |
 | gxsmp | A portamento across a change of the sample | both sides: 0.996, 0.95 or more | pass |
 | gxsmp2 | The same, a second case | both sides: 0.997, 0.95 or more | pass |
@@ -295,7 +309,7 @@ And the length has to be the same. For each test there is a number that it has t
 | PortaSampleCompat | The same with compatible `Gxx` | pitch: 1 cents off, 20 at most | pass |
 | PortaSmpSwap | A portamento that swaps the sample in the middle of the note | both sides: 0.913, 0.95 or more | **differs** |
 | RandomPan | Random panning is not lost to the instrument's panning or its envelope | loudness: 1.000, 0.95 or more | pass |
-| RandomWaveform | The random waveform of the panbrello holds its value for a while | ~ panning: 1.2 dB off, 3 at most | pass |
+| RandomWaveform | The random waveform of the panbrello holds its value for a while | ~ panning: 0.7 dB off, 3 at most | pass |
 | ResetEnvNoteOffOldFx | Envelopes after a note-off, with Old Effects on | both sides: 0.986, 0.95 or more | pass |
 | ResetEnvNoteOffOldFx2 | The second half of the same rule | loudness: 1.000, 0.95 or more | pass |
 | retrig | `Qxy` and the envelopes of an instrument | both sides: 0.998, 0.95 or more | pass |
@@ -325,9 +339,9 @@ And the length has to be the same. For each test there is a number that it has t
 | swing5 | The same, a third case | random by design | no result |
 | test-notes1c | Schism Tracker's own test of notes, from 2010 | loudness: 1.000, 0.95 or more | pass |
 | tickdelay | A note delay and a tick delay | both sides: 0.998, 0.95 or more | pass |
-| tremolo | The waveforms of the tremolo | ~ loudness: 0.979, 0.95 or more | pass |
-| vibrato | The waveforms of the vibrato | ~ loudness: 0.904, 0.95 or more | **differs** |
-| vibrato-oldfx | The waveforms of the vibrato with Old Effects on: backwards, and twice as deep | ~ loudness: 0.929, 0.95 or more | **differs** |
+| tremolo | The waveforms of the tremolo | ~ loudness: 0.987, 0.95 or more | pass |
+| vibrato | The waveforms of the vibrato | ~ loudness: 0.878, 0.95 or more | **differs** |
+| vibrato-oldfx | The waveforms of the vibrato with Old Effects on: backwards, and twice as deep | ~ loudness: 0.924, 0.95 or more | **differs** |
 | VibratoDouble | Vibrato in the volume column and in the effect column add up | pitch: 2 cents off, 10 at most | pass |
 | VibratoSweep0 | The sample's own vibrato with a sweep of 0 | silence: -57 dB, -51 or less | pass |
 | vol-env-carry | Carry of a volume envelope | both sides: 0.997, 0.95 or more | pass |
