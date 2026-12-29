@@ -31,7 +31,8 @@
     .name = "impulse",
     .play_start = "f5,ctrl+f5", // IT: F5 = play song
     .play_pattern = "f6", // IT: F6 = play pattern
-    .play_resume = "f7,ctrl+f6", // IT: F7 = play from mark/position
+    .play_row = "ctrl+f6,shift+f6", // IT: Ctrl-F6 = play pattern from the current row
+    .play_resume = "f7", // IT: F7 = play from mark/position
     .stop = "f8", // IT: F8 = stop
     .rewind = "ctrl+r",
     // THE SCREEN LIST is one vertical column, and the two screens you

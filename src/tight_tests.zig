@@ -668,16 +668,16 @@ test "TIGHT: the phrases F6 loops in a co-play are on the IT half's rows" {
             var d: Deck = undefined;
             try d.init(gpa, doc, timing, .forever);
             defer d.deinit();
-            for (0..2) |_| { // from the start, and again while it plays
+            for ([_]u16{ 0, 0, 5 }) |from| { // from the start, again while it plays, and from a row
                 d.evs.clearRetainingCapacity();
                 d.ev_ticks.clearRetainingCapacity();
                 const at = d.tick;
-                d.eng.playPattern(0, 0);
-                d.eng.playSwPatterns(&.{ 1, 2, 3 });
+                d.eng.playPattern(0, from);
+                d.eng.playSwPatterns(&.{ 1, 2, 3 }, from);
                 for (0..40) |_| try d.step();
                 var rows: usize = 0;
                 for (d.evs.items, d.ev_ticks.items) |ev, tick| if (ev.dialect == .sw and ev.kind == .row and ev.channel == 0) {
-                    try t.expectEqual(rows, ev.row);
+                    try t.expectEqual((from + rows) % doc.sw_module.?.patterns[0].rows_data.len, ev.row);
                     try t.expectEqual(rows * 6 + @as(usize, if (timing == .tight) 0 else 2), tick - at);
                     rows += 1;
                 };

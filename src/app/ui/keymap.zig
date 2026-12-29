@@ -44,6 +44,7 @@ pub const Action = enum {
     play_start, // transport: from the top (both songs reset)
     play_resume, // continue from the current position, follow on
     play_pattern, // loop the displayed pattern
+    play_row, // ... the first time from the cursor's row
     stop, // pause, position kept
     rewind, // stop + rewind to start
     screen_next, // TAB: to the PATTERN (standing on it: flip to INS)
@@ -642,9 +643,10 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     // IT: F7 = play from mark/position. On the SONG screen the mark is
     // the selected order, which is what "from here" means while you are
     // arranging — the same verb, read on the screen you are on.
-    // IT's pattern-editor Ctrl+F6 ("play from current row") is the same
-    // sentence about the position you are standing on.
-    .{ .play_resume, "f7,ctrl+f6" },
+    .{ .play_resume, "f7" },
+    // IT's pattern editor: "Ctrl-F6 play pattern from the current row". macOS keeps CTRL+F6 for
+    // itself until it is switched off there, so SHIFT+F6 does it as well
+    .{ .play_row, "ctrl+f6,shift+f6" },
     .{ .stop, "f8" }, // IT: F8 = stop
     .{ .rewind, "ctrl+r" },
     // THE PAIR (m64, session 20): TAB goes to the NOTES, SHIFT+TAB to
@@ -817,6 +819,7 @@ pub fn describe(a: Action) []const u8 {
         .play_start => "play from start",
         .play_resume => "resume / SONG, SWM SONG: play from the row",
         .play_pattern => "play pattern (loops)",
+        .play_row => "play pattern from the cursor's row (loops)",
         .stop => "stop (position kept)",
         .rewind => "stop + rewind",
         .screen_next => "PATTERN / flip",
@@ -924,6 +927,7 @@ const Raw = struct {
     play_start: ?[]const u8 = null,
     play_resume: ?[]const u8 = null,
     play_pattern: ?[]const u8 = null,
+    play_row: ?[]const u8 = null,
     stop: ?[]const u8 = null,
     rewind: ?[]const u8 = null,
     screen_next: ?[]const u8 = null,
@@ -1221,7 +1225,8 @@ test "default layout: the F-row means what Impulse Tracker means" {
     try std.testing.expectEqual(Action.pattern_length, km.action(.{ .special = .ctrl_f2 }).?);
     try std.testing.expectEqual(Action.open_instrument, km.action(.{ .special = .ctrl_f4 }).?);
     try std.testing.expectEqual(Action.play_start, km.action(.{ .special = .ctrl_f5 }).?);
-    try std.testing.expectEqual(Action.play_resume, km.action(.{ .special = .ctrl_f6 }).?);
+    try std.testing.expectEqual(Action.play_row, km.action(.{ .special = .ctrl_f6 }).?);
+    try std.testing.expectEqual(Action.play_row, km.action(.{ .special = .shift_f6 }).?);
     try std.testing.expectEqual(Action.export_audio, km.action(.{ .special = .shift_f10 }).?);
     // ... and the DUET verbs that moved off the F-row to make room
     try std.testing.expectEqual(Action.split_toggle, km.action(.{ .ctrl = 't' }).?);

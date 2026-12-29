@@ -9093,7 +9093,7 @@ fn swComboText(st: *const hud.State, prefix: []const u8, buf: []u8) []const u8 {
 /// (polymetric, like the tracks themselves). The VIEW's phrase per
 /// track becomes the Engine's `playSwPatterns` list (XXI.d) — the
 /// one-flag-plus-payload shape is the verb's.
-fn swPatternLoopRequest(sess: *Session, st: *const hud.State) void {
+fn swPatternLoopRequest(sess: *Session, st: *const hud.State, row: u16) void {
     const sm = st.swm orelse {
         // no view to loop: the song (the SW half alone — a co-play's
         // IT clock is the caller's business)
@@ -9108,7 +9108,7 @@ fn swPatternLoopRequest(sess: *Session, st: *const hud.State) void {
         const pidx = @min(st.swm_ptns[t], sm.patterns.len -| 1);
         ptns[t] = @intCast(@min(pidx + 1, 0x7F));
     }
-    sess.eng.playSwPatterns(&ptns);
+    sess.eng.playSwPatterns(&ptns, row);
 }
 
 /// Would F7 start the row under the cursor (SONG, a lone .swm's SONG face)?
@@ -16839,7 +16839,7 @@ fn patternEditChar(
 fn goesOn(k: anytype, km: *const keymap.Keymap) bool {
     if (k.type == .Char or k.type == .Other) return true;
     return switch (km.action(movyToInKey(k) orelse return false) orelse return false) {
-        .play_start, .play_resume, .play_pattern, .stop, .rewind => true,
+        .play_start, .play_resume, .play_pattern, .play_row, .stop, .rewind => true,
         else => false,
     };
 }
@@ -24591,29 +24591,38 @@ fn runSession(
                                 play_t_carry = 0;
                                 play_t_anchor = audio.state.frames.load(.monotonic);
                             },
-                            .play_pattern => {
+                            .play_pattern, .play_row => {
                                 if (noCard(&st)) continue;
+                                const from: u16 = if (act == .play_row) @intCast(st.cursor_row) else 0;
                                 st.follow = true;
                                 play_t_carry = 0;
                                 play_t_anchor = audio.state.frames.load(.monotonic);
                                 if (player_inst != null) {
-                                    sess.eng.playPattern(@intCast(st.pattern_idx), 0);
+                                    sess.eng.playPattern(@intCast(st.pattern_idx), from);
                                     // co-play: the SWM side loops ITS half
                                     // of the view too — F6 means "play
                                     // what I am looking at", both engines
                                     // (and it is exactly as deterministic
                                     // as the old restart-from-the-top)
-                                    if (sw_player != null) swPatternLoopRequest(sess, &st);
+                                    if (sw_player != null) swPatternLoopRequest(sess, &st, from);
+                                    if (act == .play_row) {
+                                        var pb: [64]u8 = undefined;
+                                        st.setStatus(std.fmt.bufPrint(&pb, "PATTERN {X:0>2} from row {X:0>2}, looping", .{ st.pattern_idx, from }) catch "looping");
+                                    }
                                 } else if (sw_player != null) {
                                     // pure SWM: loop the on-screen
                                     // combination — SID-Wizard's columns
                                     // ARE the patterns, so F6's unit is
                                     // the set of phrases you see
-                                    swPatternLoopRequest(sess, &st);
+                                    swPatternLoopRequest(sess, &st, from);
 
-                                    var fb: [64]u8 = undefined;
-                                    var pb: [24]u8 = undefined;
-                                    st.setStatus(swComboText(&st, std.fmt.bufPrint(&pb, "{s}: looping", .{st.key(.play_pattern)}) catch "looping", &fb));
+                                    var fb: [96]u8 = undefined;
+                                    var pb: [40]u8 = undefined;
+                                    const what = if (act == .play_row)
+                                        std.fmt.bufPrint(&pb, "from row {X:0>2}, looping", .{from})
+                                    else
+                                        std.fmt.bufPrint(&pb, "{s}: looping", .{st.key(.play_pattern)});
+                                    st.setStatus(swComboText(&st, what catch "looping", &fb));
                                 } else sess.eng.play();
                             },
                             .stop => {

@@ -632,6 +632,35 @@ def quality_down_is_timing(home):
 
 
 @case
+def play_from_row(home):
+    """CTRL+F6 and SHIFT+F6: the pattern from the cursor's row, then all of it again; F6 begins at
+    its top. In a SID-Wizard tune the phrases on the screen."""
+    s = Desk(home, "ins.it")
+    where = lambda: int(re.search(r" ROW ([0-9A-F]+) ", s.d.rows()[1]).group(1), 16)
+
+    def first(key):
+        s.keys("f8 f8").d.keys(key)
+        s.d.see(r"[▶●] .*ROW|ROW [0-9A-F]+ ", None)
+        return where()
+
+    for song, row, said in ("ins.it", 0x10, "PATTERN 00 from row 10, looping"), ("tune.swm", 3, "from row 03, looping"):
+        if song != "ins.it":
+            s.d.quit()
+            s.d = s.box.duet(song)
+            s.keys("f8 f8")
+        s.keys("f2 " + "down " * row)
+        for key in "cf6", "sf6":
+            at = first(key)
+            s.says(said)
+            if not row <= at < row + 8:
+                raise Fail(f"{song}, {key}: the song stands at row {at:02X}, the cursor on {row:02X}")
+        s.keys("f8 f8").d.keys("f6")
+        if where() >= row + 2:
+            raise Fail(f"{song}, f6: it begins at row {where():02X}")
+    return "from the cursor's row with both keys, F6 from the top"
+
+
+@case
 def popup_switch(home):
     """POPUP on PROJECT, under KEYS: OFF, and no page comes with its big name, now and at the next
     start; the label in the top line stays. ON again, and it comes."""

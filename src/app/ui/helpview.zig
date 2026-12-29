@@ -449,6 +449,7 @@ const GLOBAL = [_]Section{
         act(.play_resume, "continue; SONG: from row"),
         at(.it, act(.play_pattern, "loop pattern on screen")),
         at(.swm, act(.play_pattern, "loop phrases on screen")),
+        act(.play_row, "loop from the cursor row"),
         act(.stop, "stop, silence all notes"),
         act(.rewind, "stop, back to start"),
         at(.chips, act(.sid_timing, "SID TIMING EXACT / TIGHT")),
@@ -672,6 +673,7 @@ const PATTERN = [_]Section{
         act(.goto_pattern, "go to number"),
         act(.pattern_length, "length, rows in hex"),
         act(.play_pattern, "loop pattern on screen"),
+        act(.play_row, "the same from this row"),
     } },
     .{ .title = "PHRASES (SWM tracks)", .on = .sw, .lines = &.{
         two(.pattern_next, .pattern_prev, "next / previous, 1 track"),
@@ -679,6 +681,7 @@ const PATTERN = [_]Section{
         act(.goto_pattern, "go to number"),
         act(.pattern_length, "length, rows in hex"),
         act(.play_pattern, "loop phrases on screen"),
+        act(.play_row, "the same from this row"),
     } },
     .{ .title = "MUTE", .lines = &.{
         act(.chan_mute, "mute column"),
@@ -1766,7 +1769,7 @@ test "XXXIV.5c: the text of every line says whom it is for, a song's own says no
     for ([_][]const u8{
         "  F10 ^S    save the module               [SWM] without a .zon\n",
         "SWM SONG                                  [SWM] [CO]\n",
-        "  F7 ^F6    play from row\n",
+        "  F7        play from row\n",
         "  *         IMPORT ALL...                 S## W##\n",
         "  A         EDIT THE SAMPLE...            P##\n",
         "  *         ONLY IN POPUP\n",

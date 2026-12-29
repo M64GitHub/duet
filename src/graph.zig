@@ -1315,10 +1315,12 @@ pub const Engine = struct {
         self.paused.store(false, .release);
     }
 
-    /// One pattern in each track of a SID-Wizard module, over and over, each as long as it is.
-    /// The numbers count from 1; a track that is not in the list gets pattern 1.
-    pub fn playSwPatterns(self: *Engine, ptns: []const u8) void {
+    /// One pattern in each track of a SID-Wizard module, over and over, each as long as it is, the
+    /// first time from `row`. The numbers count from 1; a track that is not in the list gets
+    /// pattern 1. A pattern that is shorter begins where it stands after that many rows.
+    pub fn playSwPatterns(self: *Engine, ptns: []const u8, row: u16) void {
         const sp = self.sw_player orelse return;
+        sp.pattern_row = @intCast(@min(row, 0xFF));
         for (0..sp.n_tracks) |ti| {
             const n = if (ti < ptns.len) ptns[ti] else 1;
             sp.pattern_req[ti] = @intCast(@min(@max(n, 1), 0x7F));

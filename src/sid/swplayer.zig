@@ -245,6 +245,9 @@ pub const SwPlayer = struct {
     /// F8, a subtune change) leaves the mode.
     pattern_request: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     pattern_req: [MAX_TRACKS]u8 = @splat(1),
+    /// ... and the row they begin at, the first time. A track whose pattern is shorter begins where
+    /// it would stand after that many rows.
+    pattern_row: u8 = 0,
     /// F7's PLAY FROM A POSITION (s179, the SWM SONG face): the UI
     /// writes `seq_req` — ONE orderlist position for every track,
     /// SID-Wizard's Shift+SPACE (all play-marks on the cursor's row) —
@@ -521,15 +524,20 @@ pub const SwPlayer = struct {
                 const tr = &self.tracks[t];
                 const num = self.pattern_req[t];
                 tr.cur_ptn = if (num == 0) 1 else num;
-                tr.seekRow(0);
+                const row: u8 = @intCast(self.pattern_row % @max(self.pattern(tr.cur_ptn).rows_data.len, 1));
+                tr.seekRow(row);
+                // a funktempo is where that many rows have brought it
+                for (0..self.pattern_row) |_| {
+                    if (self.tempoAt(tr.tmp_pos) & 0x80 != 0) tr.tmp_pos = tr.tmp_base else tr.tmp_pos +%= 1;
+                }
                 // a track whose orderlist opens degenerate ($FE first)
                 // primes HALTED — but in pattern mode it has a real
                 // pattern to loop, so it plays like everyone else
                 tr.halted = false;
                 tr.fetch_ptn = tr.cur_ptn;
                 tr.ui_ptn = tr.cur_ptn;
-                tr.fetch_row = 0;
-                tr.ui_row = 0;
+                tr.fetch_row = row;
+                tr.ui_row = row;
             }
         }
         // a position after a pattern loop in the same call wins over it
@@ -1515,6 +1523,64 @@ test "pattern mode: the combination loops polymetrically, reset leaves it" {
     p.reset_request.store(true, .release);
     p.playerCall(&fe);
     try std.testing.expect(!p.pattern_mode);
+}
+
+test "a pattern loop from a row: every track where it stands after that many rows, a funktempo too" {
+    const gpa = std.testing.allocator;
+    const mod = try swmod.createTemplate(gpa, 1);
+    defer mod.deinit();
+    mod.subtune_tempos[0] = .{ 4, 7 | 0x80 }; // odd rows are longer
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swm/congabeat.swm", 1 << 20);
+    defer gpa.free(bytes);
+    const tune = try swmod.load(gpa, bytes);
+    defer tune.deinit();
+    for ([_]*swmod.SwModule{ mod, tune }) |m| for ([_]u8{ 0, 1, 5, 14, 31, 40, 200 }) |from| {
+        // one from the top, one from the row: the same rows with the same lengths from there on
+        var top = SwPlayer.init(m, 0);
+        var here = SwPlayer.init(m, 0);
+        here.pattern_row = from;
+        var fe = [2]FakeEngine{ .{}, .{} };
+        for ([_]*SwPlayer{ &top, &here }, &fe) |p, *e| {
+            for (0..p.n_tracks) |t| p.pattern_req[t] = @intCast(@min(t + 1, m.patterns.len));
+            p.pattern_request.store(true, .release);
+            p.playing.store(true, .release);
+            p.playerCall(e);
+        }
+        for (0..here.n_tracks) |t| {
+            const len = m.patterns[here.tracks[t].cur_ptn - 1].rows_data.len;
+            try std.testing.expectEqual(from % len, here.tracks[t].ui_row);
+        }
+        const n = @max(m.header.fspeed, 1);
+        // what each track plays: a line for each row, how long the one before it was
+        var seen: [2][3][64][2]u32 = undefined;
+        for ([_]*SwPlayer{ &top, &here }, &fe, &seen, [_]usize{ from, 0 }) |p, *e, *out, skip| {
+            for (0..3) |t| {
+                var rows: usize = 0;
+                var last: u32 = 0;
+                var was = p.tracks[t].row;
+                p.pattern_request.store(true, .release);
+                p.playerCall(e);
+                was = p.tracks[t].row;
+                last = 0;
+                var call: u32 = 0;
+                while (rows < skip + 40 and call < 60000) : (call += 1) {
+                    p.playerCall(e);
+                    if (p.tracks[t].row == was) continue;
+                    if (rows >= skip) out[t][rows - skip] = .{ p.tracks[t].row, (call - last) / n };
+                    rows += 1;
+                    was = p.tracks[t].row;
+                    last = call;
+                }
+            }
+        }
+        // (the first length counts from the start)
+        for (0..3) |t| {
+            for (seen[0][t][0..40], seen[1][t][0..40], 0..) |a, b, i| {
+                try std.testing.expectEqual(a[0], b[0]);
+                if (i > 0) try std.testing.expectEqual(a[1], b[1]);
+            }
+        }
+    };
 }
 
 // F7 ON THE SWM SONG FACE (s179, m64: *"place the cursor on a row and

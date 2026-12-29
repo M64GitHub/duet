@@ -34,6 +34,8 @@ testing.
   between two songs. `ALT+UP` and `ALT+DOWN` go from heading to heading there.
 - Names take capitals. Before, a kitty terminal and the window gave small letters only.
 - A SID-Wizard instrument with `00` as its first waveform plays it as `09`, as SID-Wizard does.
+- `Ctrl+F6`, or `SHIFT+F6`, plays the pattern from the cursor's row and loops it, as in Impulse
+  Tracker, the phrases of a SID-Wizard tune as well. `Ctrl+F6` was a second key for `F7`.
 - `F5` starts each DUST and DUSK column with its own patch, as an export does. Before, a note
   without a patch number played whatever had sounded last in its column, also when that was you.
 - On a computer without a graphics chip the window draws VOLTAGE and OBSIDIAN as fast as the
