@@ -1641,6 +1641,8 @@ test "save: the SW family's four names ride on the dialog, not the context" {
     try std.testing.expectEqualStrings(".it", d.saveExt());
     d.ctx = .swi;
     try std.testing.expectEqualStrings(".swi", d.saveExt());
+    d.ctx = .sid;
+    try std.testing.expectEqualStrings(".sid", d.saveExt());
 }
 
 /// A save dialog over the folder `root`, and keys for it. ENTER on a name goes

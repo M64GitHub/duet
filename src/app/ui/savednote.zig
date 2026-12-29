@@ -224,6 +224,47 @@ test "XXXIV.2h: ENTER and ESC close the note, SAVE AS DUET has to be chosen" {
     try t.expectEqual(Act.close, l.key(.enter).?);
 }
 
+/// All a .sid can have to say.
+const EVERYTHING: Report = .{
+    .sids = 4,
+    .chips = .{ .mos8580, .mos6581, .mos8580, .mos6581 },
+    .bytes = 20000,
+    .per_tick = 2,
+    .columns = true,
+    .time = .{ .bpm = 136, .bpm_moves = true, .speed_moves = true, .jumps = 200 },
+    .missing = .initFull(),
+    .stats = .{ .dropped_tempo_fx = 200, .dropped_chip_fx = 200 },
+};
+
+test "after EXPORT .SID: what is in it, what is not, and nothing to choose" {
+    var c = try TextCanvas.init(t.allocator, 80, 24);
+    defer c.deinit();
+    var n = Note.sid("a.sid", .{ .bytes = 7703 });
+    try t.expectEqual(null, n.key(.right));
+    try t.expectEqual(Act.close, n.key(.enter).?);
+    const Say = struct { Note, []const []const u8, []const []const u8 };
+    for ([_]Say{
+        .{ n, &.{ " EXPORTED a.sid ", "1 SID, 8580, 7703 bytes, 50 Hz ", "Hermit's SID-Wizard.", " ENTER " }, &.{ "NOT in the file", "SAVE AS DUET" } },
+        .{ .sid("b.sid", EVERYTHING), &.{
+            "4 SIDs, 8580 + 6581 + 8580 + 6581, 20000 bytes, 136 BPM = 54.40 Hz x 2   │",
+            "NOT in the file: SAMPLES, DUST, DUSK, PAN, MIXER and FX, SENDS ",
+            "Tempo and speed change in the song: the file keeps the first ones. ",
+            "200 jumps, loops or row delays of the .it: not followed. ",
+            "200 note delays or tempo FX in the SID columns: left out. ",
+            "200 filter FX past SID 1: left out, they would go to SID 1. ",
+            "Hermit's SID-Wizard.",
+        }, &.{} },
+    }) |say| {
+        const got = try shown(&c, &say[0]);
+        defer t.allocator.free(got);
+        for (say[1]) |want| if (std.mem.indexOf(u8, got, want) == null) {
+            std.debug.print("no \"{s}\" in:\n{s}\n", .{ want, got });
+            return error.TestExpectedEqual;
+        };
+        for (say[2]) |not| try t.expectEqual(null, std.mem.indexOf(u8, got, not));
+    }
+}
+
 test "XXXIV.2h: the words" {
     var c = try TextCanvas.init(t.allocator, 80, 24);
     defer c.deinit();
@@ -268,7 +309,7 @@ test "XXXIV.2h: the note fits 80x24, whatever the files are called" {
     defer c.deinit();
     const names = [_][]const u8{ "a.swm", "m\u{fc}ller " ** 30 ++ "end.swm", "\xff\xfe.swm", "\u{e4}" ** 80, "\u{1f3b5}" ** 60 ++ ".swm", "x" ** 255 };
     for (names) |a| for (names) |b| for ([_]Note{
-        .duet(a, b, ""), .duet(a, b, a), .duet(b, a, b), .left(a, "PAN"), .left(a, ALL),
+        .duet(a, b, ""), .duet(a, b, a), .duet(b, a, b), .left(a, "PAN"), .left(a, ALL), .sid(a, .{}), .sid(b, EVERYTHING),
     }) |n| {
         const got = try shown(&c, &n);
         defer t.allocator.free(got);

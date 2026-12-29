@@ -2214,6 +2214,36 @@ test "EXPORT .SWM reads as the file that comes out, one format for each number o
     }
 }
 
+test "EXPORT .SID is there for every song with a SID half, its line whole at 80 columns" {
+    const m = try duet.it.format.Module.createEmpty(tst.allocator, "a");
+    defer m.deinit();
+    const sm = try duet.sid.swmod.createTemplate(tst.allocator, 1);
+    defer sm.deinit();
+    for ([_]struct { it: bool, swm: bool, chip: bool, there: bool }{
+        .{ .it = true, .swm = false, .chip = false, .there = false }, // [IT]
+        .{ .it = true, .swm = false, .chip = true, .there = true }, // [DUET]
+        .{ .it = false, .swm = true, .chip = false, .there = true }, // [SWM]
+        .{ .it = true, .swm = true, .chip = false, .there = true }, // [CO]
+    }) |c| {
+        var st = hud.State{};
+        st.module = if (c.it) m else null;
+        st.swm = if (c.swm) sm else null;
+        if (c.chip) try st.rig.setModel(0, .mos8580);
+        st.sid_mask = st.rig.sdMask();
+        const form = if (c.it) &FORM_WIDGETS else &FORM_WIDGETS_SWM;
+        st.proj_form = .{ .widgets = form, .focus = focusOf(form, .export_sid) };
+        try tst.expectEqual(c.there, hiddenMask(&st) >> @intCast(st.proj_form.focus) & 1 == 0);
+        // under + CO-PLAY and SAVE SWM AS
+        const at = st.proj_form.focused();
+        try tst.expectEqual(form[focusOf(form, .coplay)].col, at.col);
+        try tst.expectEqual(form[focusOf(form, .export_wav)].row, at.row);
+        var buf: [160]u8 = undefined;
+        const says = fieldHint(&st, &buf).?;
+        try tst.expect(std.mem.indexOf(u8, says, "Hermit's SID-Maker") != null);
+        try tst.expect(says.len <= 80 - (X + 2));
+    }
+}
+
 // XXXIII: the save row is a GRID with the rows around it — RECENT under
 // OPEN, SAVE under NEW IT and over EXPORT .SWM — so UP and DOWN land
 // where the eye points.

@@ -91,9 +91,8 @@ fn check(gpa: std.mem.Allocator, module: []const u8) Error!u8 {
     defer m.deinit();
     const sids: u8 = @intCast(m.layout.chips);
     if (m.header.fspeed > 8) return error.NotAModule;
-    // its tempo programs and the tempo of each track share half a page ...
-    if (m.tempo_table.len > 127 - (2 + 6 * @as(usize, sids))) return error.TooBig;
-    // ... and the subtunes' pointers a whole one
+    if (m.tempo_table.len > duet.sid.swmod.tempoBudget(sids)) return error.TooBig;
+    // the subtunes' pointers share one page
     if (m.sequences.len / m.layout.tracks() > ([4]usize{ 32, 16, 8, 8 })[sids - 1]) return error.TooBig;
     return sids;
 }

@@ -310,3 +310,168 @@ pub fn refusal(buf: []u8, err: anyerror, song: *const Song) []const u8 {
         else => "",
     } catch "";
 }
+
+// ---------------------------------------------------------------- tests
+
+const t = std.testing;
+
+/// A duet of two patterns with `chips` on, SID notes in the first chip and one sample.
+fn duetOf(chips: []const ?sidmaker.Model) !*Song {
+    const song = try Song.create(t.allocator);
+    errdefer song.destroy();
+    const m = try itf.Module.createEmpty(t.allocator, "Two Suns");
+    song.module = m;
+    m.speed = 6;
+    m.tempo = 125;
+    for (0..2) |p| try m.materializePattern(p);
+    try t.expect(m.setOrders(&.{ 0, 1, 0, ORD_END, 1 }));
+    var rig = sidrig.Rig.init();
+    for (chips, 0..) |c, i| try rig.setModel(i, c);
+    song.setRig(rig);
+    for (chips, rig.chips[0..chips.len]) |c, at| if (c != null) {
+        put(m, 0, 0, at.chans[0], .{ .note = 49, .ins = 1 });
+    };
+    return song;
+}
+
+fn put(m: *itf.Module, pattern: usize, row: usize, chan: usize, cell: itf.Cell) void {
+    m.patterns[pattern].cells[row * itf.MAX_CHANNELS + chan] = cell;
+}
+
+const T = Time.FX_T;
+const A = Time.FX_A;
+
+test "the tempo is the one the song starts with, and what moves it later is said" {
+    const Case = struct {
+        cells: []const struct { u8, u8, u8, u8, u8 } = &.{}, // pattern, row, channel, effect, value
+        bpm: u8 = 125,
+        speed: u8 = 6,
+        note: ?[]const u8 = null,
+        jumps: ?[]const u8 = null,
+    };
+    const keeps = " in the song: the file keeps the first one.";
+    for ([_]Case{
+        .{},
+        .{ .cells = &.{.{ 0, 0, 0, T, 136 }}, .bpm = 136 },
+        .{ .cells = &.{ .{ 0, 0, 0, T, 136 }, .{ 1, 9, 2, T, 136 } }, .bpm = 136 },
+        .{ .cells = &.{ .{ 0, 0, 1, A, 5 }, .{ 0, 1, 1, A, 5 } }, .speed = 5 },
+        .{ .cells = &.{.{ 0, 1, 0, T, 136 }}, .note = "The tempo changes" ++ keeps },
+        .{ .cells = &.{.{ 1, 0, 0, T, 0x02 }}, .note = "The tempo changes" ++ keeps }, // a slide
+        .{ .cells = &.{.{ 1, 0, 0, T, 0 }} },
+        .{ .cells = &.{.{ 1, 0, 0, A, 3 }}, .note = "The speed changes" ++ keeps },
+        .{ .cells = &.{ .{ 1, 0, 0, A, 3 }, .{ 1, 0, 1, T, 99 } }, .note = "Tempo and speed change in the song: the file keeps the first ones." },
+        // Txx in a SID column is the .it's, and $01 there is SID-Wizard's
+        .{ .cells = &.{.{ 1, 0, 52, T, 99 }}, .note = "The tempo changes" ++ keeps },
+        .{ .cells = &.{.{ 1, 0, 52, A, 3 }} },
+        // back to the top on the last row, and a break where the pattern ends, change nothing
+        .{ .cells = &.{ .{ 1, 63, 0, Time.FX_C, 0 }, .{ 1, 5, 0, Time.FX_S, 0xB0 }, .{ 1, 5, 1, Time.FX_S, 0x80 } } },
+        .{ .cells = &.{.{ 1, 7, 0, Time.FX_C, 0 }}, .jumps = "1 jump, loop or row delay of the .it: not followed." },
+        .{ .cells = &.{ .{ 1, 7, 0, Time.FX_B, 0 }, .{ 0, 5, 0, Time.FX_S, 0xB2 }, .{ 0, 6, 0, Time.FX_S, 0xE1 } }, .jumps = "3 jumps, loops or row delays of the .it: not followed." },
+    }) |c| {
+        const song = try duetOf(&.{.mos8580});
+        defer song.destroy();
+        for (c.cells) |x| put(song.module.?, x[0], x[1], x[2], .{ .fx = x[3], .fxparam = x[4] });
+        const made = try make(t.allocator, song);
+        defer t.allocator.free(made.sid);
+        const r = &made.report;
+        try t.expectEqual(c.bpm, r.time.bpm);
+        try t.expectEqual(c.speed, r.time.speed);
+        var buf: [100]u8 = undefined;
+        for ([_]?[]const u8{ c.note, c.jumps }, 0..) |want, i| {
+            const got = r.note(i, &buf);
+            if (want) |w| try t.expectEqualStrings(w, got orelse "nothing") else try t.expectEqual(null, got);
+        }
+        // the timer is there when the tempo asks for it
+        try t.expectEqual(c.bpm != 125, made.sid[0x15] != 0);
+    }
+}
+
+test "what is not in the .sid is said, and only what the song has" {
+    const song = try duetOf(&.{ .mos6581, .mos8580 });
+    defer song.destroy();
+    const m = song.module.?;
+    var buf: [100]u8 = undefined;
+    const say = struct {
+        fn say(s: *const Song, left: []const u8, b: []u8) !Report {
+            const made = try make(t.allocator, s);
+            defer t.allocator.free(made.sid);
+            try t.expectEqualStrings(left, made.report.left(b));
+            return made.report;
+        }
+    }.say;
+    const r = try say(song, "", &buf);
+    var want: [100]u8 = undefined;
+    try t.expectEqualStrings(try std.fmt.bufPrint(&want, "2 SIDs, 6581 + 8580, {d} bytes, 50 Hz", .{r.bytes}), r.facts(&buf));
+
+    put(m, 0, 0, 0, .{ .note = 61, .ins = 1 });
+    _ = try say(song, "SAMPLES", &buf);
+    var rig = song.rig;
+    try rig.setDust(0, true);
+    try rig.setDusk(0, true);
+    song.setRig(rig);
+    _ = try say(song, "SAMPLES", &buf); // switched on, and nothing in them
+    put(m, 1, 0, sidrig.DUST_BASE, .{ .note = 61 });
+    put(m, 1, 0, sidrig.DUSK_BASE, .{ .note = 61 });
+    try rig.setPan(1, -50);
+    song.setRig(rig);
+    song.room.master.fader.db = -3;
+    put(m, 1, 0, song.rig.chips[0].chans[1], .{ .fx = duet.audio.fx.SD_SEND_FX[0], .fxparam = 40 });
+    put(m, 1, 1, song.rig.chips[0].chans[1], .{ .fx = Time.FX_S, .fxparam = 0xD2 });
+    put(m, 1, 1, song.rig.chips[1].chans[1], .{ .fx = 0x0B, .fxparam = 2 });
+    m.tempo = 136;
+    const all = try say(song, "SAMPLES, DUST, DUSK, PAN, MIXER and FX, SENDS", &buf);
+    try t.expectEqualStrings("136 BPM = 54.40 Hz", all.facts(&buf)[all.facts(&buf).len - 18 ..]);
+    try t.expectEqualStrings("1 note delay or tempo FX in the SID columns: left out.", all.note(2, &buf).?);
+    try t.expectEqualStrings("1 filter FX past SID 1: left out, they would go to SID 1.", all.note(3, &buf).?);
+}
+
+test "a chip that is off is not in the file, and a module brings its own" {
+    const song = try duetOf(&.{ .mos8580, null, .mos6581 });
+    defer song.destroy();
+    const made = try make(t.allocator, song);
+    defer t.allocator.free(made.sid);
+    try t.expectEqual(2, made.report.sids);
+    try t.expectEqual(0x60, made.sid[0x77] & 0xF0); // an 8580, and a 6581 behind it
+    try t.expectEqualStrings("TWO SUNS", std.mem.sliceTo(made.sid[0x16..], 0));
+
+    // a module beside samples: its own notes, the .it's tempo, and no word of the .it's rows
+    song.clearRig();
+    song.setSwm(try swmod.createTemplate(t.allocator, 3));
+    song.adoptSwmChips();
+    song.module.?.tempo = 100;
+    put(song.module.?, 1, 7, 0, .{ .fx = Time.FX_C });
+    put(song.module.?, 1, 8, 0, .{ .fx = A, .fxparam = 3 });
+    const co = try make(t.allocator, song);
+    defer t.allocator.free(co.sid);
+    var buf: [100]u8 = undefined;
+    try t.expectEqual(3, co.report.sids);
+    try t.expectEqual(100, co.report.time.bpm);
+    try t.expectEqualStrings("SAMPLES", co.report.left(&buf));
+    for (0..Report.NOTES) |i| try t.expectEqual(null, co.report.note(i, &buf));
+}
+
+test "no .sid, and the reason" {
+    var buf: [100]u8 = undefined;
+    const Case = struct { err: anyerror, says: []const u8, slow: u8 = 125, speed: u8 = 6 };
+    for ([_]Case{
+        .{ .err = error.TooSlow, .says = "37 BPM, and a C64 counts no slower than 38", .slow = 37 },
+        .{ .err = error.SpeedOutOfRange, .says = "speed 2, and SID-Wizard takes 3 to 127", .speed = 2 },
+    }) |c| {
+        const song = try duetOf(&.{.mos8580});
+        defer song.destroy();
+        song.module.?.tempo = c.slow;
+        song.module.?.speed = c.speed;
+        try t.expectError(c.err, make(t.allocator, song));
+        try t.expectEqualStrings(c.says, refusal(&buf, c.err, song));
+    }
+    const none = try duetOf(&.{});
+    defer none.destroy();
+    try t.expect(!has(none));
+    try t.expectError(error.NoSid, make(t.allocator, none));
+    // every reason of our own has words that fit the top row of 80 columns
+    for ([_]anyerror{ error.NoSid, error.TooManyInstruments, error.TooManyPatterns, error.PatternTooLong, error.PatternTooBig, error.SequenceTooLong, error.SpeedOutOfRange, error.TooBig, error.TooSlow, error.NoAnswer, error.NotAModule, error.UnencodableRow }) |err| {
+        const words = refusal(&buf, err, none);
+        try t.expect(words.len > 0 and words.len <= 58);
+    }
+    try t.expectEqualStrings("", refusal(&buf, error.AccessDenied, none));
+}
