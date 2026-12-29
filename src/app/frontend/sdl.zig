@@ -120,10 +120,14 @@ const Font = struct {
         var lsb: c_int = 0;
         c.stbtt_GetCodepointHMetrics(&self.info, 'M', &adv, &lsb);
         const cw: i32 = @intFromFloat(@round(@as(f32, @floatFromInt(adv)) * scale));
+        // The software renderer packs a STATIC texture (RLE) and packs all of it anew whenever the
+        // text goes from pure white to a colour or back: half the time of a white scheme's frame.
+        const name = c.SDL_GetRendererName(renderer);
+        const soft = name != null and std.mem.eql(u8, std.mem.span(name), "software");
         const atlas = c.SDL_CreateTexture(
             renderer,
             c.SDL_PIXELFORMAT_RGBA32,
-            c.SDL_TEXTUREACCESS_STATIC,
+            if (soft) c.SDL_TEXTUREACCESS_STREAMING else c.SDL_TEXTUREACCESS_STATIC,
             cw * @as(i32, @intCast(MAX_SLOTS)),
             px,
         ) orelse return error.AtlasTexture;
