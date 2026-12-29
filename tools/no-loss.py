@@ -140,9 +140,11 @@ def open_(d, name):
 
 
 def no_sign(d):
-    """Wait until the big name of a page one has just gone to has faded: it is no part of the page."""
+    """Wait until the big name of a page one has just gone to has faded: it is no part of the page.
+    A frame comes row by row, from the top: while the name's last corner stands, the rows above
+    it may be new and the ones below them old."""
     for _ in range(20):
-        if not any("┏━" in r for r in d.rows()):
+        if not any("┏" in r or "┛" in r for r in d.rows()):
             return
         d.pump(0.1)
     raise Fail("the big name does not go")
@@ -172,9 +174,9 @@ def asked(d):
 
 def settle(ask, timeout=3.0):
     end = time.time() + timeout
-    while not ask() and time.time() < end:
+    while not (held := ask()) and time.time() < end:
         Duet.live[0].pump(0.05)
-    return ask()
+    return held
 
 
 def twins(a, b, what, hand):
@@ -226,7 +228,7 @@ def opened(home, old, new):
             raise Fail(f"{f}: other bytes than `duet {name}` saves")
     if new == "it":  # an .it holds little: a chip makes it a project, which holds all
         for b in a, b:
-            b.keys("f12 " + "up " * 9 + "down " * 7 + "sright").see(r"SID 1 ON")
+            b.keys("f12 " + "up " * 9 + "left left " + "down " * 7 + "sright").see(r"SID 1 ON")
             b.keys("^s")
             b.pump(0.2)
             b.keys("enter enter").see(r"SAVED new\.zon")
@@ -280,7 +282,7 @@ def recent(home):
         f.write(os.path.realpath(x.path("new.it")) + "\n")
     was = tree(x.dir)
     a = x.duet("--recent-list", os.path.join(x.home, "list"), "old.zon")
-    a.keys("f2 right 0 2 f12 " + "up " * 9 + "down " * 4 + "enter down enter").see(r"then OPEN new\.it", None)
+    a.keys("f2 right 0 2 f12 " + "up " * 9 + "left left " + "down " * 4 + "enter down enter").see(r"then OPEN new\.it", None)
     a.keys("left enter").see(r"OPENED new\.it")
     for page in PAGES:
         a.keys(page + " ^z").see(r"(?i)nothing to undo")
@@ -797,7 +799,7 @@ def killed(home):
 A, B = "6581", "8580"
 TUNES = [(SWM + "clear-sky.swm", ".swm"), (SWM + "childhood.sws", ".sws"),
          (CORPUS + "swm/thizizda.swt", ".swt"), (CORPUS + "swm/4sid-example.swq", ".swq")]
-TOP = "f12 " + "up " * 9
+TOP = "f12 " + "up " * 9 + "left left "  # NAME, wherever the cursor stood
 MODEL = TOP + "down " * 7  # the switch of SID 1 ...
 MODEL_IT = MODEL + "left left "  # ... with SID TIMING at the end of its row, where the way down comes by
 SAVE_AS, SWM_AS = TOP + "down " * 4 + "right right enter", TOP + "down " * 4 + "right right right enter"

@@ -70,6 +70,8 @@ def listed(d):
     if top is None:
         return None, []
     left = re.search(r"[┌╭┏╔]", rows[top]).start()
+    if not any(r[left:left + 1] in tuple("└╰┗╚") for r in rows[top + 1:]):
+        return None, []  # the rest of it is still on its way
     right = max(m.start() for m in re.finditer(r"[┐╮┓╗]", rows[top]))
     title = re.sub(r"[─━═]", "", rows[top][left + 1:right]).strip()
     out = []
@@ -96,7 +98,7 @@ def opens(d, title, rows, wait=0.8):
 def body(d):
     """The screen under the header line that carries the CPU figure."""
     for _ in range(20):  # the big name of the page is no part of it, and goes by itself
-        if not any("┏━" in r for r in d.rows()):
+        if not any("┏" in r or "┛" in r for r in d.rows()):  # the first corner and the last
             break
         d.pump(0.1)
     # (the half blocks are the pixel layer under the text: it glows, so it moves)
@@ -106,9 +108,9 @@ def body(d):
 def settle(ask, timeout=2.0):
     """Pump until `ask()` holds: a slow machine is slow and not red."""
     end = time.time() + timeout
-    while not ask() and time.time() < end:
+    while not (held := ask()) and time.time() < end:
         Duet.live[0].pump(0.05)
-    return ask()
+    return held
 
 
 def differ(a, b):

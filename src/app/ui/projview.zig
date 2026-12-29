@@ -491,11 +491,11 @@ pub const FORM_WIDGETS_SWM = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.sw_name), .kind = .text, .row = 0, .col = 0 },
     .{ .id = @intFromEnum(Wid.scheme), .kind = .cycle, .row = 0, .col = 1 },
     .{ .id = @intFromEnum(Wid.sw_author), .kind = .text, .row = 1, .col = 0 },
-    .{ .id = @intFromEnum(Wid.keys), .kind = .cycle, .row = 1, .col = 1, .down_col = 3 },
+    .{ .id = @intFromEnum(Wid.keys), .kind = .cycle, .row = 1, .col = 1, .down_col = 5 },
     .{ .id = @intFromEnum(Wid.sw_speed), .kind = .num, .row = 2, .col = 0 },
     .{ .id = @intFromEnum(Wid.sw_hilite), .kind = .num, .row = 2, .col = 1 },
     .{ .id = @intFromEnum(Wid.sw_ptnlen), .kind = .num, .row = 2, .col = 2 },
-    .{ .id = @intFromEnum(Wid.popup), .kind = .cycle, .row = 2, .col = 3 },
+    .{ .id = @intFromEnum(Wid.popup), .kind = .cycle, .row = 2, .col = 5 },
     .{ .id = @intFromEnum(Wid.open), .kind = .button, .row = 3, .col = 0 },
     .{ .id = @intFromEnum(Wid.new), .kind = .button, .row = 3, .col = 1 },
     .{ .id = @intFromEnum(Wid.new_it), .kind = .button, .row = 3, .col = 2 },
@@ -2602,10 +2602,11 @@ test "COLOURS, KEYS and POPUP stand under each other, the walk goes down them, a
         st.swm = if (it) null else sm;
         const W: []const widgets.FormWidget = if (it) &FORM_WIDGETS else &FORM_WIDGETS_SWM;
         st.proj_form = .{ .widgets = W, .focus = focusOf(W, .scheme) };
-        for ([_]Wid{ .keys, .popup }) |next| {
+        for ([_]Wid{ .keys, .popup, .coplay }) |next| {
             _ = st.proj_form.key(.down);
             try tst.expectEqual(@intFromEnum(next), st.proj_form.focused().id);
         }
+        st.proj_form.focus = focusOf(W, .popup);
         _ = st.proj_form.key(.up);
         try tst.expectEqual(@intFromEnum(Wid.keys), st.proj_form.focused().id);
         st.proj_form.focus = focusOf(W, .popup);

@@ -172,7 +172,7 @@ def d_keys(d, script):
 
 # ------------------------------------------------------------------- door
 
-TOP = "f12 " + "up " * 9 + "down down down "  # the row of OPEN and the NEWs
+TOP = "f12 " + "up " * 9 + "left left " + "down down down "  # the row of OPEN and the NEWs
 DOORS = {
     "ctrl-n": ("^n", "then NEW", r"NEW SONG"),
     "new": (TOP + "right enter", "then NEW", r"NEW SONG"),
@@ -263,7 +263,7 @@ def recent(home):
     d.quit()
     with open(os.path.join(x.home, "list"), "w") as f:
         f.write(os.path.realpath(x.path("new.it")) + "\n" + os.path.realpath(x.path("old.it")) + "x\n")
-    row = "f12 " + "up " * 9 + "down " * 4 + "enter down enter"
+    row = "f12 " + "up " * 9 + "left left " + "down " * 4 + "enter down enter"
     for answer, did in ("enter", None), (DONT, r"OPENED new\.it"):
         d = x.duet("--recent-list", os.path.join(x.home, "list"), "old.it")
         d.keys(EDIT + " " + row)
@@ -1811,8 +1811,8 @@ PLACES = {
     "pattern": "f2", "mark": "f2 alt+b down", "length": "f2 l", "goto": "^g", "ops": "f2 ^p", "undo": "^u",
     "markers": "f2 alt+k", "fx": "f2 right right right enter", "history": "f2 alt+shift+p", "bounce": "f2 alt+b down ^b",
     "help": "?", "instruments": "f4", "editor": I, "name": I + "up up enter X", "pcm": "f4 a", "import": "f4 ^p i m p o r t",
-    "ins-ops": "f4 ^p", "song": "f11", "song-ops": "f11 ^p", "project": "f12", "project-name": "f12 " + "up " * 9 + "enter X",
-    "number": "f12 " + "up " * 9 + "down down 7", "mixer": "f2 cdown", "mixer-ops": "f2 cdown ^p", "mixer-fx": "f2 cdown tab",
+    "ins-ops": "f4 ^p", "song": "f11", "song-ops": "f11 ^p", "project": "f12", "project-name": "f12 " + "up " * 9 + "left left " + "enter X",
+    "number": "f12 " + "up " * 9 + "left left " + "down down 7", "mixer": "f2 cdown", "mixer-ops": "f2 cdown ^p", "mixer-fx": "f2 cdown tab",
     "export": "^e", "dialog": "^o", "dialog-favs": "^o tab", "load": "f4 i", "save-as": TOP + "down right right enter",
     "newswm": TOP + "right right right enter", "scope": "f4 o",
 }
