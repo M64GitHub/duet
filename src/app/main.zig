@@ -22674,6 +22674,7 @@ fn projNav(
             .quality => stepQuality(sess, st, 1),
             .timing => flipTiming(sess, st),
             .scheme => stepScheme(st, cfg, 1),
+            .keys => st.layout_step = 1, // the loop has the layout
             .export_wav => openExportPopup(sess, st),
             .export_swm => switch (swmVerb(sess)) {
                 // no SID half at all — say what would make one
@@ -22899,6 +22900,7 @@ fn projNav(
             ),
             .timing => flipTiming(sess, st),
             .scheme => stepScheme(st, cfg, if (cy.delta >= 0) 1 else -1),
+            .keys => st.layout_step = if (cy.delta >= 0) 1 else -1,
             // XV: the DUST switch is a THREE-stop ring now (off > 8580 >
             // 6581 > off), so SHIFT+arrows walk it both ways exactly as
             // they walk a chip's — the LSDJ rule (s59) with something
@@ -24736,7 +24738,7 @@ fn runSession(
                                 pageTransitions(sess, &st, old);
                             },
                             // the switch's ENTER, from any page (XXXV.5)
-                            .sid_timing => if (projview.timingRows(&st) > 0)
+                            .sid_timing => if (projview.hasTiming(&st))
                                 flipTiming(sess, &st)
                             else
                                 st.setStatus(if (st.module == null)

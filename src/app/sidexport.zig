@@ -17,8 +17,14 @@ const Song = duet.Song;
 /// The `---` in an order list. It ends the song, whatever stands behind it.
 const ORD_END = 0xFF;
 
-/// The .sid's third line, "released", 31 characters at most. Empty: SID-Maker's own way.
-pub const RELEASED = "";
+/// The .sid's third line, "released", 31 characters: the year of the export and who made the song.
+pub fn released(buf: *[31]u8, seconds: i64, author: []const u8) []const u8 {
+    const day = (std.time.epoch.EpochSeconds{ .secs = @intCast(@max(seconds, 0)) }).getEpochDay();
+    const year = std.fmt.bufPrint(buf, "{d} ", .{day.calculateYearDay().year}) catch unreachable;
+    const n = @min(author.len, buf.len - year.len);
+    for (buf[year.len..][0..n], author[0..n]) |*to, c| to.* = std.ascii.toUpper(c);
+    return std.mem.trimRight(u8, buf[0 .. year.len + n], " ");
+}
 
 /// A pattern may be fuller here than in a .swm: SID-Wizard's editor holds 249 bytes, and nobody
 /// opens a .sid in it.
@@ -80,7 +86,9 @@ pub fn make(gpa: std.mem.Allocator, song: *const Song) Error!Made {
         if (r.stats.dropped_duet_fx > 0) r.missing.insert(.sends);
         break :blk try sww.writeUpTo(mem, sm, PATTERN_BYTES);
     };
-    const sid = try sidmaker.make(gpa, module, .{ .chips = r.chips, .bpm = r.time.bpm, .released = RELEASED });
+    var rb: [31]u8 = undefined;
+    const by = if (song.sw_module) |sm| swmod.infoAuthor(&sm.header) else song.author();
+    const sid = try sidmaker.make(gpa, module, .{ .chips = r.chips, .bpm = r.time.bpm, .released = released(&rb, std.time.timestamp(), std.mem.trim(u8, by, " ")) });
     r.bytes = sid.len;
     return .{ .sid = sid, .report = r };
 }
@@ -324,6 +332,14 @@ pub fn refusal(buf: []u8, err: anyerror, song: *const Song) []const u8 {
 // ---------------------------------------------------------------- tests
 
 const t = std.testing;
+
+test "released: the year and the author, in capitals, 31 characters at most" {
+    var buf: [31]u8 = undefined;
+    try t.expectEqualStrings("2026 M64", released(&buf, 1798743599, "m64")); // 2026-12-31 18:59:59 UTC
+    try t.expectEqualStrings("2027 M64", released(&buf, 1798761600, "M64")); // midnight
+    try t.expectEqualStrings("2027", released(&buf, 1798761600, ""));
+    try t.expectEqualStrings("2024 " ++ "X" ** 26, released(&buf, 1709164800, "x" ** 40)); // 29 February
+}
 
 /// A duet of two patterns with `chips` on, SID notes in the first chip and one sample.
 fn duetOf(chips: []const ?sidmaker.Model) !*Song {

@@ -614,14 +614,41 @@ def phrase_in_its_column(home):
 
 
 @case
-def quality_down_is_model(home):
+def quality_down_is_timing(home):
     s = Desk(home, "rack.zon").keys("f12")
     for _ in range(30):
         if re.search(r"FAST > INTERP", s.d.rows()[-2]):
             break
         s.keys("down right" if "EXPORT" in s.d.rows()[-2] else "down")
-    s.says(r"FAST > INTERP", row=-2).keys("down").says(r"off > 8580 > 6581", row=-2)
-    return "DOWN from QUALITY is SID 1's MODEL"
+    s.says(r"FAST > INTERP", row=-2).keys("down").says(r"SID TIMING|EXACT|TIGHT", row=-2)
+    s.keys("down").says(r"off > 8580 > 6581", row=-2).keys("up up").says(r"FAST > INTERP|SID TIMING|EXACT", row=-2)
+    return "DOWN from QUALITY is SID TIMING, then a MODEL"
+
+
+@case
+def keys_switch(home):
+    """KEYS on PROJECT, under COLOURS: SID-Wizard's layout is there at once, on the bottom line and
+    in the hand, and at the next start. With a keys.zon of one's own there is a third one."""
+    to_keys = "f12 up up up up right right down"
+    s = Desk(home, "ins.it", name="k").keys(to_keys)
+    s.says(r"KEYS: Impulse Tracker's", row=-2).keys("sright").says(r"KEYS: SID-Wizard's", row=-2)
+    s.says(r"F1 play +F2 cont +F3 \S+ +F4 stop", row=-1)
+    s.keys("f5").says("1.0 +PATTERN +EDIT").keys("f7").says("1.0 +(SAMPLES|IT INSTRUMENTS)").keys("f6").says("1.0 +SONG").keys("f8").says("1.0 +PROJECT")
+    s.d.quit()
+    s.d = s.box.duet("ins.it")
+    s.keys("f4 f4 f7").says("1.0 +(SAMPLES|IT INSTRUMENTS)")
+    s.d.quit()
+    conf = os.path.join(s.box.home, ".config", "duet")
+    with open(os.path.join(conf, "keys.zon"), "w") as f:
+        f.write('.{ .name = "mine", .page_song = "f3" }')
+    s.d = s.box.duet("ins.it")
+    s.keys("f4 f4 f8 up up up up right right down").says(r"KEYS: SID-Wizard's", row=-2)  # the choice stays
+    s.keys("sright").says(r"KEYS: your own file", row=-2).keys("f3").says("1.0 +SONG")
+    s.keys(to_keys + " sright").says(r"KEYS: Impulse Tracker's", row=-2)
+    s.d.quit()
+    s.d = s.box.duet("--keys", "sidwizard", "ins.it")
+    s.keys("f4 f4 f5").says("1.0 +PATTERN +EDIT")
+    return "both layouts, one's own, the next start, --keys sidwizard"
 
 
 @case

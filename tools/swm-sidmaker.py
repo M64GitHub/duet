@@ -14,7 +14,7 @@ plays the module. After every call of the player the two are compared, in every 
 
 And the file itself: `duet --export-sid` runs the same SID-Maker on another C64, so its .sid has to be
 this one, byte for byte, but for two things in the header that DUET changes: no spaces around title and
-author, and version 4 for three SIDs. --bytes looks at that alone, a second or two for all modules.
+author, version 4 for three SIDs, and the line "released". --bytes looks at that alone, a second or two for all modules.
 
 A line for each module: its file, the SIDs, the player it was made for, the speed, the subtunes, in
 how many calls it differs, and whether --export-sid writes the same file. The same module under two
@@ -30,6 +30,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DUET = os.environ.get("DUET_BIN", os.path.join(ROOT, "zig-out", "bin", "duet"))
@@ -90,6 +91,11 @@ def exported(path, sid, tmp):
     if said.returncode:
         return said.stderr.strip()
     a, b = open(mine, "rb").read(), finished(open(sid, "rb").read())
+    # the line "released" is DUET's: the year of the export and the author
+    made = a[0x56:0x76].split(b"\0")[0].decode("latin-1")
+    if made != f"{time.gmtime().tm_year} {b[0x36:0x56].split(bytes(1))[0].decode('latin-1')}".strip()[:31]:
+        return f"released says {made!r}"
+    a = a[:0x56] + b[0x56:0x76] + a[0x76:]
     return "same" if a == b else f"{sum(x != y for x, y in zip(a, b)) + abs(len(a) - len(b))} bytes differ"
 
 

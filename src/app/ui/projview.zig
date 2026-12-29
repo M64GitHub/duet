@@ -131,7 +131,7 @@ pub const Wid = enum(u8) {
     /// SID TIMING (XXXV.3b): EXACT / TIGHT, when a SID note's tone comes —
     /// the project's and no chip's, like QUALITY. A row of its own under the
     /// chips (the header row is full at 80 columns), and only where there is
-    /// a SID half beside samples (`timingRows`).
+    /// a SID half beside samples (`hasTiming`).
     timing,
     // one MODEL switch + one PAN switch per chip, in rig order
     chip0,
@@ -177,6 +177,9 @@ pub const Wid = enum(u8) {
     /// the first row's free right end (beside SOUNDS or SUBTUNES, s170),
     /// both shapes, and its line says so.
     scheme,
+    /// THE KEY LAYOUT, under it and the user's as well: Impulse Tracker's, SID-Wizard's, or a
+    /// file of one's own.
+    keys,
     /// XXXIII THE RECENT LIST (s177, m64's design): `[ RECENT ]` on the
     /// save row, directly under OPEN, jumps the cursor (and the page's
     /// scroll) to the first entry of the list under FILES.
@@ -314,7 +317,7 @@ pub fn hiddenMask(st: *const hud.State) u64 {
         // ladder — not drawn means not focusable.
         if (widDusk(w.id) != null and duskRows(st) == 0)
             m |= @as(u64, 1) << @intCast(i);
-        if (w.id == @intFromEnum(Wid.timing) and timingRows(st) == 0)
+        if (w.id == @intFromEnum(Wid.timing) and !hasTiming(st))
             m |= @as(u64, 1) << @intCast(i);
         // XXXIII: one row per entry the list HOLDS — the rest are not
         // drawn, so the cursor walking DOWN stops on the last file
@@ -382,10 +385,11 @@ pub fn rigIsAway(r: *const sidrig.Rig) bool {
 pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.name), .kind = .text, .row = 0, .col = 0 },
     .{ .id = @intFromEnum(Wid.ins_mode), .kind = .button, .row = 0, .col = 1 },
-    .{ .id = @intFromEnum(Wid.scheme), .kind = .cycle, .row = 0, .col = 2 },
+    .{ .id = @intFromEnum(Wid.scheme), .kind = .cycle, .row = 0, .col = 2, .down_col = 3 },
     .{ .id = @intFromEnum(Wid.author), .kind = .text, .row = 1, .col = 0 },
     .{ .id = @intFromEnum(Wid.gv), .kind = .num, .row = 1, .col = 1 },
     .{ .id = @intFromEnum(Wid.mv), .kind = .num, .row = 1, .col = 2 },
+    .{ .id = @intFromEnum(Wid.keys), .kind = .cycle, .row = 1, .col = 3 },
     .{ .id = @intFromEnum(Wid.speed), .kind = .num, .row = 2, .col = 0 },
     .{ .id = @intFromEnum(Wid.tempo), .kind = .num, .row = 2, .col = 1 },
     .{ .id = @intFromEnum(Wid.it_chans), .kind = .num, .row = 2, .col = 2 },
@@ -413,8 +417,9 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.home_rig), .kind = .button, .row = 6, .col = 0 },
     // ... and the SAMPLING switch shares that row: the SIDS header line
     // carries the table's two page-level controls, one at each end
-    // ... and DOWN goes to the table's first switch, MODEL, not to PAN
-    .{ .id = @intFromEnum(Wid.quality), .kind = .cycle, .row = 6, .col = 1, .down_col = 0 },
+    // ... and DOWN goes to SID TIMING under it. It is hidden only with every chip off, and
+    // then PAN is, too: DOWN is the first MODEL
+    .{ .id = @intFromEnum(Wid.quality), .kind = .cycle, .row = 6, .col = 1, .down_col = 2 },
     // THE SIDS TABLE — one row per chip, and the rows exist whether the
     // chip is live or not so the CAP is visible without being hunted for.
     // Both switches are `.cycle`: their label IS their value, so SHIFT+
@@ -422,14 +427,15 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
     // stays the one-way walk it always was.
     .{ .id = @intFromEnum(Wid.chip0), .kind = .cycle, .row = 7, .col = 0 },
     .{ .id = @intFromEnum(Wid.pan0), .kind = .cycle, .row = 7, .col = 1 },
+    // the SID half's timing (XXXV.3b) stands under QUALITY (m64: those two belong together), at
+    // the right end of the first chip's row
+    .{ .id = @intFromEnum(Wid.timing), .kind = .cycle, .row = 7, .col = 2, .down_col = 0 },
     .{ .id = @intFromEnum(Wid.chip1), .kind = .cycle, .row = 8, .col = 0 },
     .{ .id = @intFromEnum(Wid.pan1), .kind = .cycle, .row = 8, .col = 1 },
     .{ .id = @intFromEnum(Wid.chip2), .kind = .cycle, .row = 9, .col = 0 },
     .{ .id = @intFromEnum(Wid.pan2), .kind = .cycle, .row = 9, .col = 1 },
     .{ .id = @intFromEnum(Wid.chip3), .kind = .cycle, .row = 10, .col = 0 },
     .{ .id = @intFromEnum(Wid.pan3), .kind = .cycle, .row = 10, .col = 1 },
-    // ... the SID half's timing under them (XXXV.3b)
-    .{ .id = @intFromEnum(Wid.timing), .kind = .cycle, .row = 11, .col = 0 },
     // ... and DUST's four slots under them (XIII). Same table, same
     // walk: a SYN slot is a chip you cannot buy anywhere else.
     .{ .id = @intFromEnum(Wid.syn0), .kind = .cycle, .row = 12, .col = 0 },
@@ -481,6 +487,7 @@ pub const FORM_WIDGETS_SWM = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.sw_name), .kind = .text, .row = 0, .col = 0 },
     .{ .id = @intFromEnum(Wid.scheme), .kind = .cycle, .row = 0, .col = 1 },
     .{ .id = @intFromEnum(Wid.sw_author), .kind = .text, .row = 1, .col = 0 },
+    .{ .id = @intFromEnum(Wid.keys), .kind = .cycle, .row = 1, .col = 1 },
     .{ .id = @intFromEnum(Wid.sw_speed), .kind = .num, .row = 2, .col = 0 },
     .{ .id = @intFromEnum(Wid.sw_hilite), .kind = .num, .row = 2, .col = 1 },
     .{ .id = @intFromEnum(Wid.sw_ptnlen), .kind = .num, .row = 2, .col = 2 },
@@ -644,7 +651,7 @@ pub fn layoutFor(st: *const hud.State) Layout {
     return layoutInv(
         .duet,
         fileOwnedChips(st) orelse sidrig.MAX_SIDS,
-        timingRows(st) + synRows(st) + duskRows(st),
+        synRows(st) + duskRows(st),
         invFor(st),
         st.recent.len,
     );
@@ -659,12 +666,11 @@ fn invFor(st: *const hud.State) usize {
 /// XXXV.3b — is there a SID half that can stand beside samples: SID columns,
 /// or a co-play's module? A lone module plays its own timing and has no
 /// switch, an `.it` without a chip has no SID.
-pub fn timingRows(st: *const hud.State) usize {
-    if (st.module == null) return 0;
-    return @intFromBool(st.swm != null or st.rig.sdChanCount() > 0);
+pub fn hasTiming(st: *const hud.State) bool {
+    return st.module != null and (st.swm != null or st.rig.sdChanCount() > 0);
 }
 
-/// The first row under the chips: SID TIMING's, or what comes after it.
+/// The first row under the chips.
 fn underChips(st: *const hud.State) usize {
     return 1 + (fileOwnedChips(st) orelse sidrig.MAX_SIDS);
 }
@@ -703,17 +709,17 @@ pub fn maxScroll(st: *const hud.State, h: usize) usize {
 pub fn widY(st: *const hud.State, L: Layout, id: u8) usize {
     if (widRec(id)) |r| return L.recent + r;
     if (widChip(id)) |ci| return L.sids + 1 + ci;
-    if (widSyn(id) != null) return L.sids + underChips(st) + timingRows(st);
-    if (widDusk(id)) |d| return L.sids + underChips(st) + timingRows(st) + synRows(st) + d / SLOTS_PER_ROW;
+    if (widSyn(id) != null) return L.sids + underChips(st);
+    if (widDusk(id)) |d| return L.sids + underChips(st) + synRows(st) + d / SLOTS_PER_ROW;
     return switch (@as(Wid, @enumFromInt(id))) {
         .name, .sw_name, .ins_mode, .scheme => L.name,
-        .author, .sw_author, .gv, .mv => L.author,
+        .author, .sw_author, .gv, .mv, .keys => L.author,
         .speed, .tempo, .it_chans, .chan_hop, .pat_hop, .sw_speed, .sw_hilite, .sw_ptnlen => L.nums,
         .open, .new, .new_it, .new_swm, .coplay => L.verbs,
         .recent, .save, .save_as, .save_swm_as, .save_as_duet => L.verbs + 1,
         .export_wav, .export_swm, .export_sid => L.verbs + 2,
         .home_rig, .quality => L.sids,
-        .timing => L.sids + underChips(st),
+        .timing => L.sids + 1,
         else => L.name,
     };
 }
@@ -872,12 +878,11 @@ fn sectionOf(w: Wid) Section {
     return switch (w) {
         .name, .ins_mode, .scheme, .author, .gv, .mv, .speed, .tempo, .it_chans, .chan_hop, .pat_hop => .song,
         .sw_name, .sw_author, .sw_speed, .sw_hilite, .sw_ptnlen => .song,
-        .open, .new, .new_it, .new_swm, .coplay, .recent, .save, .save_as, .save_as_duet, .save_swm_as, .export_wav, .export_swm => .song,
+        .open, .new, .new_it, .new_swm, .coplay, .recent, .save, .save_as, .save_as_duet, .save_swm_as, .export_wav, .export_swm, .export_sid, .keys => .song,
         else => .setup,
     };
 }
 
-/// The EXPORT SID button names the FILE the rig will actually produce
 /// The EXPORT .SWM button names the FILE the rig will actually produce
 /// — a two-chip duet exports .sws, and a button that still said ".SWM"
 /// would be the last thing you read before finding out otherwise. (The
@@ -952,6 +957,21 @@ fn drawScheme(c: *TextCanvas, y: usize, from: usize, focused: bool) void {
     if (right >= from + sw + 8)
         c.putStr(right - sw - 8, y, "COLOURS", theme.chan_hdr, theme.bg);
     widgets.button(c, right - sw, y, &pad, focused);
+}
+
+/// KEYS, right under COLOURS and as wide, where the row has room for it: `from` is where the
+/// row's own fields end. A window too narrow for both has it one row lower, which is empty.
+fn drawKeys(c: *TextCanvas, st: *const hud.State, y: usize, from: usize, focused: bool) void {
+    comptime var widest: usize = 0;
+    inline for (theme.SCHEMES) |sc| widest = @max(widest, sc.name.len);
+    var pad: [widest]u8 = @splat(' ');
+    const word = st.layout.label();
+    @memcpy(pad[0..word.len], word);
+    const right = c.w -| 1;
+    const at = right - (widest + 4);
+    const row = if (at >= from + 8) y else y + 2;
+    c.putStr(at - 8, row, "KEYS", theme.chan_hdr, theme.bg);
+    widgets.button(c, at, row, &pad, focused);
 }
 
 /// SID-Wizard's per-chip-count caps, from settings.cfg — the numbers
@@ -1045,6 +1065,19 @@ fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize, syn_n: u
     } else if (qright >= qmin + qsw) {
         widgets.button(c, qright - qsw, y0, qlab, fw == .quality);
     }
+    // ... and SID TIMING (XXXV.3b) under it, both boxes one width. Beside MOVE SIDS HOME in a
+    // narrow window it takes the row's own end, so that its word stays
+    var room_1 = c.w; // the first chip's row ends where it begins
+    if (hasTiming(st)) {
+        const word = st.rig.timing.word();
+        var pad: [sidrig.Quality.resample.label().len]u8 = @splat(' ');
+        @memcpy(pad[0..word.len], word);
+        const tright = if (qright >= qmin + qsw + 11) qright else c.w -| 1;
+        const tx = tright - qsw - 11;
+        c.putStr(tx, y0 + 1, "SID TIMING", theme.chan_hdr, theme.bg);
+        widgets.button(c, tright - qsw, y0 + 1, &pad, fw == .timing);
+        room_1 = tx - 1;
+    }
 
     var lbuf: [5]u8 = undefined;
     var pbuf: [5]u8 = undefined;
@@ -1077,7 +1110,8 @@ fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize, syn_n: u
             // because that is the only place the bytes are visible
             const parked = parkedCells(st, chip.chans);
             if (parked > 0) {
-                const s = std.fmt.bufPrint(buf, "-- {d} cells parked, switch on to get them back --", .{parked}) catch "";
+                const long = std.fmt.bufPrint(buf, "-- {d} cells parked, switch on to get them back --", .{parked}) catch "";
+                const s = if (i > 0 or VAL_X + 11 + long.len <= room_1) long else std.fmt.bufPrint(buf, "-- {d} cells parked --", .{parked}) catch "";
                 c.putStr(VAL_X + 11, y, s, theme.text_dim, theme.bg);
             } else {
                 c.putStr(VAL_X + 11, y, "--", theme.dots, theme.bg);
@@ -1085,13 +1119,7 @@ fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize, syn_n: u
         }
     }
 
-    // ---- SID TIMING (XXXV.3b), the project's word on all of them ----
-    const under = y0 + underChips(st) + timingRows(st);
-    if (timingRows(st) > 0) {
-        const y = y0 + underChips(st);
-        c.putStr(X, y, "SID TIMING", theme.sid_hdr, theme.bg);
-        widgets.button(c, VAL_X + 1, y, st.rig.timing.word(), fw == .timing);
-    }
+    const under = y0 + underChips(st);
 
     // ---- DUST's four slots (XIII), under the chips ------------------
     // A SYN slot is a WHOLE reSID instance driven from software, so it
@@ -1364,6 +1392,7 @@ fn drawDuetBody(c: *TextCanvas, st: *const hud.State, m: anytype, buf: *[160]u8,
     numChip(c, VAL_X + 39, L.author, st, .gv, m.global_vol);
     c.putStr(VAL_X + 47, L.author, "MIX VOL", theme.chan_hdr, theme.bg);
     numChip(c, VAL_X + 55, L.author, st, .mv, m.mix_vol);
+    drawKeys(c, st, L.author, VAL_X + 59, fw == .keys);
 
     // the song's numbers, on one even rhythm (label, chip, two-cell gap).
     // They sit with the fields since s60 — they ARE fields, and the verb
@@ -1776,6 +1805,11 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
             "EXPORT .SID: the module as a C64 music file, by Hermit's SID-Maker"
         else
             "EXPORT .SID: the SID columns as a C64 music file, by Hermit's SID-Maker",
+        .keys => switch (st.layout) {
+            .impulse => "KEYS: Impulse Tracker's - F5 F6 F7 play, F8 stop, F2 F4 F11 F12 the pages",
+            .sidwizard => "KEYS: SID-Wizard's - F1 F2 F3 play, F4 stop, F5 F6 F7 F8 the pages",
+            .own => "KEYS: your own file, keys.zon - CTRL+K reads it again",
+        },
         .scheme => std.fmt.bufPrint(
             buf,
             "{s} - SHIFT+Left/Right walks the schemes, kept for this machine",
@@ -1913,6 +1947,7 @@ fn drawSwmSong(
     else
         swmod.infoAuthor(&sm.header);
     widgets.valueChip(c, VAL_X, L.author, NAME_W, auth_val, fw == .sw_author, editing and fw == .sw_author);
+    drawKeys(c, st, L.author, VAL_X + NAME_W + 1, fw == .keys);
 
     // ... and the three header bytes SID-Wizard lets you set, on the
     // duet row's own rhythm (label, chip, two-cell gap).
@@ -2426,13 +2461,13 @@ test "SID TIMING is there for a SID half beside samples and nowhere else, its li
             if (w.id == @intFromEnum(Wid.timing)) shown = hiddenMask(&st) >> @intCast(i) & 1 == 0;
         }
         try tst.expectEqual(say.row, shown);
-        // its row is the one under the last chip, and pushes the rest down
+        // it stands under QUALITY and takes no row of its own
         const L = layoutFor(&st);
         const chips = fileOwnedChips(&st) orelse sidrig.MAX_SIDS;
-        if (say.row) try tst.expectEqual(L.sids + chips + 1, widY(&st, L, @intFromEnum(Wid.timing)));
+        if (say.row) try tst.expectEqual(widY(&st, L, @intFromEnum(Wid.quality)) + 1, widY(&st, L, @intFromEnum(Wid.timing)));
         if (say.it and !say.swm)
-            try tst.expectEqual(L.sids + chips + 1 + @intFromBool(say.row), widY(&st, L, @intFromEnum(Wid.syn0)));
-        try tst.expect(L.sids + chips + 1 + timingRows(&st) + synRows(&st) + duskRows(&st) < L.files_rule);
+            try tst.expectEqual(L.sids + chips + 1, widY(&st, L, @intFromEnum(Wid.syn0)));
+        try tst.expect(L.sids + chips + 1 + synRows(&st) + duskRows(&st) < L.files_rule);
         for ([_]bool{ false, true }) |playing| for ([_]sidrig.Timing{ .exact, .tight }) |timing| {
             st.playing = playing;
             st.rig.timing = timing;
