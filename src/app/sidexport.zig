@@ -21,6 +21,10 @@ const ORD_END = 0xFF;
 /// The .sid's third line, "released", 31 characters at most. Empty: SID-Maker's own way.
 pub const RELEASED = "";
 
+/// A pattern may be fuller here than in a .swm: SID-Wizard's editor holds 249 bytes, and nobody
+/// opens a .sid in it.
+const PATTERN_BYTES = 255;
+
 pub const CREDIT = "Made by SID-Maker, out of Hermit's SID-Wizard.";
 
 pub const Error = swexport.BuildError || sww.Error || sidmaker.Error || error{NoSid};
@@ -55,7 +59,7 @@ pub fn make(gpa: std.mem.Allocator, song: *const Song) Error!Made {
     }
     const module = if (song.sw_module) |sm| blk: {
         r.per_tick = sm.header.fspeed;
-        break :blk try sww.write(mem, sm);
+        break :blk try sww.writeUpTo(mem, sm, PATTERN_BYTES);
     } else blk: {
         // `build` takes every order there is, and DUET stops at the first `---`
         var m = song.module.?.*;
@@ -69,7 +73,7 @@ pub fn make(gpa: std.mem.Allocator, song: *const Song) Error!Made {
             .chords = song.chords,
         }, &r.stats);
         if (r.stats.dropped_duet_fx > 0) r.missing.insert(.sends);
-        break :blk try sww.write(mem, sm);
+        break :blk try sww.writeUpTo(mem, sm, PATTERN_BYTES);
     };
     const sid = try sidmaker.make(gpa, module, .{ .chips = r.chips, .bpm = r.time.bpm, .released = RELEASED });
     r.bytes = sid.len;
@@ -299,7 +303,7 @@ pub fn refusal(buf: []u8, err: anyerror, song: *const Song) []const u8 {
         error.TooManyInstruments => std.fmt.bufPrint(buf, "{d} instruments, and a {d}SID tune holds {d}", .{ song.swi_pool.count(), sids, swexport.instCap(sids) }),
         error.TooManyPatterns => "the SID columns need more than SID-Wizard's 127 patterns",
         error.PatternTooLong => "a pattern has more than SID-Wizard's 248 rows",
-        error.PatternTooBig => "a pattern has more in it than SID-Wizard's 249 bytes",
+        error.PatternTooBig => std.fmt.bufPrint(buf, "a pattern is too full: more than {d} bytes", .{PATTERN_BYTES}),
         error.SequenceTooLong => "the orderlist is longer than SID-Wizard's",
         error.SpeedOutOfRange => std.fmt.bufPrint(buf, "speed {d}, and SID-Wizard takes 3 to 127", .{speed}),
         error.TooBig => "the tune is too big for SID-Maker",
@@ -448,6 +452,22 @@ test "a chip that is off is not in the file, and a module brings its own" {
     try t.expectEqual(100, co.report.time.bpm);
     try t.expectEqualStrings("SAMPLES", co.report.left(&buf));
     for (0..Report.NOTES) |i| try t.expectEqual(null, co.report.note(i, &buf));
+}
+
+test "a pattern too full for a .swm still goes into a .sid" {
+    const song = try duetOf(&.{.mos8580});
+    defer song.destroy();
+    const chan = song.rig.chips[0].chans[0];
+    // note, instrument, effect and value: four bytes a row, and one at the end
+    const full = itf.Cell{ .note = 49, .ins = 1, .fx = 3, .fxparam = 0x40 };
+    for (0..63) |row| put(song.module.?, 0, row, chan, full); // 63 * 4 + 1 empty + 1 = 254
+    var made = try make(t.allocator, song);
+    t.allocator.free(made.sid);
+    put(song.module.?, 0, 63, chan, full); // 257
+    try t.expectError(error.PatternTooBig, make(t.allocator, song));
+    put(song.module.?, 0, 63, chan, .{ .note = 49, .ins = 1 }); // 255
+    made = try make(t.allocator, song);
+    t.allocator.free(made.sid);
 }
 
 test "no .sid, and the reason" {

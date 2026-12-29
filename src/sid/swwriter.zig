@@ -57,6 +57,12 @@ pub const MAX_PATTERN_ROWS = 248;
 pub const MAX_SEQ_BYTES = 255;
 
 pub fn write(gpa: std.mem.Allocator, mod: *const swmod.SwModule) Error![]u8 {
+    return writeUpTo(gpa, mod, MAX_PATTERN_BYTES);
+}
+
+/// The same for a reader that is not SID-Wizard's editor. `pattern_bytes` is the longest stream
+/// it takes, 255 at most, what the size byte can say. SID-Maker takes them all.
+pub fn writeUpTo(gpa: std.mem.Allocator, mod: *const swmod.SwModule, pattern_bytes: u8) Error![]u8 {
     const lay = mod.layout;
     const tracks = lay.tracks();
     if (mod.patterns.len == 0 or mod.patternCount() > 0x7F)
@@ -160,7 +166,7 @@ pub fn write(gpa: std.mem.Allocator, mod: *const swmod.SwModule) Error![]u8 {
                 i += 1;
             }
         }
-        if (stream_len > MAX_PATTERN_BYTES) return Error.PatternTooBig;
+        if (stream_len > pattern_bytes) return Error.PatternTooBig;
         try out.append(gpa, @intCast(stream_len)); // size byte (replaces $FF)
         try out.append(gpa, @intCast(rows_view.len));
     }

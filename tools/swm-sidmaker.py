@@ -2,7 +2,7 @@
 """Every module that comes with SID-Wizard: what SID-Maker makes of it, against DUET.
 
     sh tools/build-oracle.sh <folder of SID-Wizard 1.97>
-    python3 tools/swm-sidmaker.py <folder of SID-Wizard 1.97> [--seconds 180] [part of a name ...]
+    python3 tools/swm-sidmaker.py <folder of SID-Wizard 1.97> [--seconds 180] [--bytes] [part of a name ...]
 
 SID-Maker, Hermit's own, turns each module into a .sid (tools/sidmaker.c), always with the normal
 player, the one DUET has. That .sid plays in his emulation of a C64 (tools/sidrender.c), and DUET
@@ -12,8 +12,13 @@ plays the module. After every call of the player the two are compared, in every 
   writes  every single write and its order. The player for 2 to 4 SIDs writes all registers in each
           call and DUET only those that change, so there this one always differs
 
-A line for each module: its file, the SIDs, the player it was made for, the speed, the subtunes, and
-in how many calls it differs. The same file under two names counts once. DUET_BIN is another DUET.
+And the file itself: `duet --export-sid` runs the same SID-Maker on another C64, so its .sid has to be
+this one, byte for byte, but for the spaces around title and author, which DUET takes off. --bytes
+looks at that alone, a second or two for all modules.
+
+A line for each module: its file, the SIDs, the player it was made for, the speed, the subtunes, in
+how many calls it differs, and whether --export-sid writes the same file. The same module under two
+names counts once. DUET_BIN is another DUET.
 """
 import argparse
 import collections
@@ -68,6 +73,24 @@ def compare(ours, theirs, calls):
     return held, writes, first
 
 
+def without_spaces(sid):
+    """What DUET changes in the header of a .sid at 125: no spaces around title and author."""
+    b = bytearray(sid)
+    for at in 0x16, 0x36:
+        b[at:at + 32] = bytes(b[at:at + 32]).split(b"\0")[0].strip(b" ").ljust(32, b"\0")
+    return bytes(b)
+
+
+def exported(path, sid, tmp):
+    """Is `duet --export-sid` the file that SID-Maker wrote?"""
+    mine = os.path.join(tmp, "mine.sid")
+    said = run(DUET, "--export-sid", mine, path)
+    if said.returncode:
+        return said.stderr.strip()
+    a, b = open(mine, "rb").read(), without_spaces(open(sid, "rb").read())
+    return "same" if a == b else f"{sum(x != y for x, y in zip(a, b)) + abs(len(a) - len(b))} bytes differ"
+
+
 def one(job):
     path, folder, seconds = job
     head = open(path, "rb").read(24)
@@ -77,7 +100,10 @@ def one(job):
         sid, trace, ref = (os.path.join(tmp, n) for n in ("x.sid", "ours", "theirs"))
         made = run(MAKER, folder, path, sid, "normal")
         if made.returncode:
-            return path, kind + 1, player, 0, [], made.stderr.strip()
+            return path, kind + 1, player, 0, [], made.stderr.strip(), ""
+        file = exported(path, sid, tmp)
+        if not seconds:
+            return path, kind + 1, player, head[6], [], "", file
         tunes = int.from_bytes(open(sid, "rb").read(16)[14:16], "big")
         out, speed = [], 0
         for tune in range(tunes):
@@ -97,9 +123,9 @@ def one(job):
                     theirs[call].append((reg, int(val, 16)))
             chips = {r >> 5 for w in theirs for r, _ in w}
             if len(chips) != kind + 1:
-                return path, kind + 1, player, speed, [], f"only {len(chips)} of {kind + 1} SIDs heard in the .sid"
+                return path, kind + 1, player, speed, [], f"only {len(chips)} of {kind + 1} SIDs heard in the .sid", file
             out.append(compare(ours, theirs, calls - 4))
-    return path, kind + 1, player, speed, out, ""
+    return path, kind + 1, player, speed, out, "", file
 
 
 def main():
@@ -107,7 +133,10 @@ def main():
     ap.add_argument("folder")
     ap.add_argument("only", nargs="*")
     ap.add_argument("--seconds", type=int, default=180)
+    ap.add_argument("--bytes", action="store_true")
     o = ap.parse_args()
+    if o.bytes:
+        o.seconds = 0
     folder = os.path.abspath(o.folder)
     for f in MAKER, RENDER, DUET:
         if not os.path.exists(f):
@@ -118,14 +147,15 @@ def main():
         once.setdefault(hashlib.sha256(open(f, "rb").read()).digest(), f)
     jobs = [(f, folder, o.seconds) for f in once.values() if not o.only or any(w in f for w in o.only)]
     print(f"== {len(jobs)} modules, {o.seconds} s of each subtune ==")
-    print(f"{'module':52} SIDs player speed tunes  held    writes")
+    print(f"{'module':52} SIDs player speed tunes  held    writes  --export-sid")
     total = collections.defaultdict(collections.Counter)
-    broken = 0
+    broken = files_same = 0
     with cf.ProcessPoolExecutor() as pool:
-        for path, sids, player, speed, tunes, error in pool.map(one, jobs):
+        for path, sids, player, speed, tunes, error, file in pool.map(one, jobs):
             name = os.path.relpath(path, folder)
             t = total[PLAYERS[player]]
             t["modules"] += 1
+            files_same += file == "same"
             if error:
                 broken += 1
                 print(f"{name:52} {sids:4} {PLAYERS[player]:6} NO RESULT {error}")
@@ -136,12 +166,13 @@ def main():
             t["same"] += sum(not x[0] for x in tunes)
             t["writes"] += not writes
             t["one"] += sids == 1
-            print(f"{name:52} {sids:4} {PLAYERS[player]:6} {speed:4}x {len(tunes):5}  {held:<7} {writes if sids == 1 else '-'}")
+            print(f"{name:52} {sids:4} {PLAYERS[player]:6} {speed:4}x {len(tunes):5}  {held:<7} {writes if sids == 1 else '-':<7} {file}")
     for player in PLAYERS:
-        if t := total.get(player):
+        if o.seconds and (t := total.get(player)):
             print(f"-- {player}: {t['held']} of {t['modules']} modules hold the same after every call, {t['same']} of {t['tunes']} subtunes; "
                   f"{t['writes']} of {t['one']} with one SID write for write")
-    return 1 if broken else 0
+    print(f"-- --export-sid writes SID-Maker's file, byte for byte: {files_same} of {len(jobs)}")
+    return 1 if broken or files_same < len(jobs) else 0
 
 
 if __name__ == "__main__":
