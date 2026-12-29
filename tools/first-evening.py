@@ -377,14 +377,14 @@ def silent_note(home):
 @case
 def keys_pages(home):
     s = Desk(home, "rack.zon")
-    for k, title in ("sf4", r"THE MIXER"), ("sf2", r"SONG // ARRANGE"), ("sf4", r"THE MIXER"), ("f2", r":: PATTERN"):
+    for k, title in ("sf4", r"MIXER +THE MASTER"), ("sf2", r"SONG +ARRANGE"), ("sf4", r"MIXER +THE MASTER"), ("f2", r"PATTERN +EDIT"):
         s.keys(k).says(title)
     s.d.quit()
-    s = Desk(home, "tune.swm", name="y").keys("sf4").says("THE MIXER").keys("sf2").says("SWM SONG|SONG")
+    s = Desk(home, "tune.swm", name="y").keys("sf4").says(" MIXER ").keys("sf2").says("SWM SONG|SONG")
     s.d.quit()
     # the other layout has them too, and there F2 and F4 play
     keys = os.path.join(pd.ROOT, "keymaps/sidwizard.zon")
-    s = Desk(home, "rack.zon", "--keys", keys, name="z").keys("sf4").says("THE MIXER").keys("sf2").says("SONG // ARRANGE")
+    s = Desk(home, "rack.zon", "--keys", keys, name="z").keys("sf4").says(" MIXER ").keys("sf2").says(" SONG ")
     return "SHIFT+F4 and SHIFT+F2, in both layouts"
 
 
@@ -421,7 +421,7 @@ def keys_import(home):
 
 @case
 def keys_way_back(home):
-    s = Desk(home, "rack.zon").keys("f2 right enter", r"P01 kick - F2 back to the pattern").keys("f2").says(":: PATTERN")
+    s = Desk(home, "rack.zon").keys("f2 right enter", r"P01 kick - F2 back to the pattern").keys("f2").says("1.0 +PATTERN")
     s.keys("+ aright home z up right enter", r"K01 .*on DUSK1 - F2 back to the pattern")
     s.keys("f2 aright home z up right enter", r"D01 ONE on DUST1 - F2 back to the pattern")
     s.d.quit()
@@ -540,7 +540,7 @@ def words_of_letters(home):
     return "S9x, U, a slide on both synths"
 
 
-PAGES = {"f12": "PROJECT", "f11": "SONG", "f2": "PATTERN", "f4": "INSTRUMENTS|##", "f4 right": "INSTRUMENTS|##", "sf4": "THE MIXER", "sf4 tab": "MIXER", "sf3": "VISUALIZER"}
+PAGES = {"f12": "PROJECT", "f11": "SONG", "f2": "PATTERN", "f4": "INSTRUMENTS|##", "f4 right": "INSTRUMENTS|##", "sf4": " MIXER ", "sf4 tab": "MIXER", "sf3": "VISUALIZER"}
 
 
 def every_page(*layout):
@@ -579,7 +579,7 @@ def keys_timing_says(home):
     mine = os.path.join(home, "mine.zon")
     with open(mine, "w") as f:
         f.write('.{ .page_mixer = "shift+f3", .page_song = "shift+f12" }')
-    Desk(home, "rack.zon", "--keys", mine, name="m").keys("sf3").says("THE MIXER").keys("sf12").says("SONG")
+    Desk(home, "rack.zon", "--keys", mine, name="m").keys("sf3").says(" MIXER ").keys("sf12").says("SONG")
     return "the switch's line, what has no switch says why, a layout file keeps its key"
 
 
@@ -600,7 +600,7 @@ def phrase_in_its_column(home):
     s = Desk(home, "tune.swm")
     for track in 3, 1, 2:
         for go in "enter", "senter":
-            s.keys("f11 home down " + "left " * 3 + "right " * (track - 1) + go).says(":: PATTERN")
+            s.keys("f11 home down " + "left " * 3 + "right " * (track - 1) + go).says("1.0 +PATTERN")
             was = s.d.rows()
             s.keys("home m")
             now = s.d.rows()
@@ -1084,8 +1084,38 @@ def project_from_heading_to_heading(home):
 
 
 @case
+def where_am_i(home):
+    """The label in the top line names the list one is on, always in the same column. The big name
+    comes when the place changes, not at the start, and goes by itself or by a key."""
+    d = Desk(home, "rack.zon").d
+    big = lambda: any("┏━" in r for r in d.rows())
+    if big():
+        raise Fail("the start has a big name")
+    d.keys("f4")
+    seen = []
+    for _ in range(4):
+        at_once(d, "f4")
+        d.pump(0.25)
+        up = big()
+        d.pump(1.1)
+        if not up or big():
+            raise Fail(f"the big name: after a quarter of a second {up}, after another 1.1 s {big()}")
+        seen.append(re.match(r" DUET 1\.0 {3}(.+?)  ", d.rows()[0]).group(1))
+    if sorted(seen) != ["DUSK", "DUST", "SAMPLES", "SID"]:
+        raise Fail(f"the lists call themselves {seen}")
+    at_once(d, "f2")
+    d.pump(0.2)
+    d.keys("down").pump(0.2)
+    if big():
+        raise Fail("a key that goes nowhere leaves the big name up")
+    d.see(r"1\.0 +PATTERN +EDIT", None)
+    return "SAMPLES, SID, DUST, DUSK, each big for a moment"
+
+
+@case
 def project_recent_files(home):
-    """CTRL+P lists the recent files. Typing filters, ENTER opens, with unsaved work it asks."""
+    """CTRL+P lists the recent files. Typing filters, ENTER opens, with unsaved work it asks. It
+    opens on the song before, so the same two keys go back and forth."""
     s = Desk(home, "ins.it").keys("f12 ^p")
     d = s.d
     d.see("RECENT FILES", None)
@@ -1097,7 +1127,14 @@ def project_recent_files(home):
     if "RECENT FILES" in "\n".join(d.rows()):
         raise Fail("ESC leaves it open")
     d.keys("up up up up enter x enter ^p enter").see(r"SAVE.*DON'T SAVE", None)
-    return "a list, a filter, ENTER, ESC, and the question"
+    d.quit()
+    s = Desk(home, "ins.it", name="two").keys("f12")
+    s.d.quit()
+    s.d = s.box.duet("rack.zon")
+    s.keys("f8 f8 f12")
+    for name in "ins", "rack", "ins":
+        s.keys("^p enter").keys("f12").d.see(r"(IT SONG|PROJECT)\W+" + name, None)
+    return "a list, a filter, ENTER, ESC, the question, and back and forth"
 
 
 @case

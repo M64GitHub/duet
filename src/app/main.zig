@@ -48,6 +48,7 @@ var scripted_shot = false;
 var gui_motion = false;
 const insview = @import("ui/insview.zig");
 const motion = @import("ui/motion.zig");
+const whereami = @import("ui/whereami.zig");
 const canvas_mod = @import("ui/canvas.zig");
 const itl = duet.it.loader;
 const itf = duet.it.format;
@@ -8610,7 +8611,8 @@ fn opsOpen(sess: *const Session, st: *hud.State, cols: usize) void {
             } else if (st.recent.len == 0) {
                 st.setStatus("CTRL+P: nothing yet - a song you open or save is listed here");
             } else {
-                st.recent_pick = .{};
+                // the open song stands first: ENTER at once is the way back into the one before
+                st.recent_pick = .{ .sel = if (st.recent_cur == 0 and st.recent.len > 1) 1 else 0 };
                 st.recent_popup = true;
             }
             return;
@@ -23234,6 +23236,8 @@ fn runSession(
     var flash: motion.Anim = .{};
     var flash_spot: canvas_mod.KeysSpot = .{};
     var flash_edits: u64 = sess.undo.edits;
+    var sign: whereami.Sign = .{};
+    var pressed = false; // a key came in since the last frame
 
     var next_deadline: i128 = std.time.nanoTimestamp();
     // THE CPU METER's UI half (s64) — the audio thread publishes raw
@@ -23255,6 +23259,7 @@ fn runSession(
         var jumps: usize = 0;
         var arrow: fe_event.FeEvent = undefined;
         while (if (jumps > 0) arrow else try fe.next()) |fev| {
+            if (fev == .key and fev.key.event == .Press) pressed = true;
             jumps -|= 1;
             switch (fev) {
                 .quit => if (st.ask == null or st.ask.?.next != .quit)
@@ -26129,6 +26134,14 @@ fn runSession(
             @intCast(r.h * 2 + 4),
             0.45,
         );
+        // WHERE AM I: the new place in big letters, never over a question or the start logo
+        sign.step(whereami.Place.of(&st), st.frame_no, pressed);
+        pressed = false;
+        const sign_box = if (st.frame_no >= logo_until and !dlg.open and st.ask == null and st.note == null and st.move == null and st.offerUp() == null)
+            sign.box(cols, rows, st.frame_no)
+        else
+            null;
+        if (sign_box) |b| frame.shadeRect(@intCast(b.x0), @intCast(b.y0 * 2), @intCast(b.w), @intCast(b.h * 2), b.shade);
         frame.composite();
 
         // ---- undo: the gesture ends when the cursor leaves (ONE
@@ -26160,6 +26173,8 @@ fn runSession(
             theme.cursor_fg,
             (1 - motion.ease(theme.flash_curve, flash.t(st.frame_no))) * theme.flash_peak,
         );
+
+        if (sign_box != null) sign.draw(&canvas, st.frame_no);
 
         // ---- on the glass (frontend/*.zig): pixel surface under the
         // cells, glyphs on top — terminal: half-block composite + the

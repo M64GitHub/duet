@@ -26,6 +26,8 @@ test {
     _ = @import("ui/screens.zig"); // THE SCREEN LIST — rungs + the pair
     _ = @import("ui/widgets.zig"); // the form kit reducer
     _ = @import("ui/theme.zig"); // THE COLOUR SCHEMES (s166) — apply, names, contrast
+    _ = @import("ui/whereami.zig"); // the label in the top line, the big name
+    _ = @import("ui/recentpick.zig"); // CTRL+P on PROJECT
     _ = @import("ui/motion.zig"); // THE FRAME CLOCK (XXVIII D) — settled in every dump
     _ = @import("ui/patedit.zig"); // the pattern editor reducer
     _ = @import("ui/patchpick.zig"); // XXXV.3 THE PICKED PATCH — a step in the list, a landing, MOVE TO, CLEAR

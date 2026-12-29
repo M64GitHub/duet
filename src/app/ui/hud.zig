@@ -16,6 +16,7 @@ const rescueask = @import("rescueask.zig");
 const movy = @import("movy");
 const theme = @import("theme.zig");
 const motion = @import("motion.zig");
+const whereami = @import("whereami.zig");
 const itf = duet.it.format;
 const swinst = duet.sid.swinst;
 const swmod = duet.sid.swmod;
@@ -2598,22 +2599,17 @@ pub fn drawHeader(c: *TextCanvas, st: *const State) void {
     c.putStr(1, 0, "DUET", theme.accent_pink, theme.header_bg);
     c.putStr(6, 0, version.BAR, theme.text_dim, theme.header_bg);
     const tagline: []const u8 = switch (st.page()) {
-        .project => ":: PROJECT // SONG SETUP",
-        .song => ":: SONG // ARRANGE",
-        .song_swm => ":: SWM SONG // SID ARRANGE",
-        // XXVIII A4 (m64: "STRONGLY AGREE"): the page names itself like
-        // every other one did — and says what the keys do here, the one
-        // fact the slogan never carried
-        .pattern => if (st.edit_mode) ":: PATTERN // EDIT" else ":: PATTERN // JAM",
-        .instruments => ":: INSTRUMENTS // IT + SID-WIZARD",
-        .mixer => ":: THE MIXER // THE MASTER CONSOLE",
-        // the console's two FX faces name themselves apart (XI.2): the
-        // sends teach the four LETTERS, the settings say what they are
+        .project => "SONG SETUP",
+        .song => "ARRANGE",
+        .song_swm => "SID ARRANGE",
+        .pattern => if (st.edit_mode) "EDIT" else "JAM",
+        .instruments => "",
+        .mixer => "THE MASTER CONSOLE",
         .mixer_fx => if (st.fx_face == 0)
-            ":: MIXER FX SENDS // A DELAY  B REVERB  C CHORUS  D DRIVE"
+            "SENDS: A DELAY  B REVERB  C CHORUS  D DRIVE"
         else
-            ":: MIXER FX // FX AND RETURN SETTINGS",
-        .visualizer => ":: VISUALIZER // NEON FLOOR",
+            "FX AND RETURN SETTINGS",
+        .visualizer => "NEON FLOOR",
     };
     // THE RIGHT SIDE GOES DOWN FIRST, AND THE TAGLINE YIELDS TO IT
     // (s62). Both used to be right-/left-aligned against the WINDOW with
@@ -2691,8 +2687,13 @@ pub fn drawHeader(c: *TextCanvas, st: *const State) void {
         right_x -= 2;
         c.put(right_x, 0, glyph, gcol, theme.header_bg);
     }
-    if (11 + tagline.len + 1 <= right_x)
-        c.putStr(11, 0, tagline, theme.text_dim, theme.header_bg);
+    // the place, always here; only news that needs these columns takes them for its seconds
+    const place = whereami.Place.of(st);
+    if (whereami.CHIP_X + whereami.chipW(place) <= right_x) {
+        const here = whereami.chip(c, whereami.CHIP_X, 0, place);
+        if (here + 1 + tagline.len + 1 <= right_x)
+            c.putStr(here + 1, 0, tagline, theme.text_dim, theme.header_bg);
+    }
 
     // song line: name left; the right side is per-view IDENTITY with a
     // transport prefix that joins only while the song RUNS (m64's
