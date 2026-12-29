@@ -169,7 +169,10 @@ pub const SwVoice = struct {
             // shifted below C-1 wraps to $80-$FF and reads on past the
             // table (only the arp's index is masked, ABSPTCH)
             w.vwrite(voice, R_FREQ_HI, tbl.freqHi(self.dpitch, self.sid_amount));
-            self.wf_ghost = instrument.byte(ins.OFF_FRAME1_WF);
+            // a $00 is an old tune's: SID-Wizard writes $09 over it when it
+            // loads an instrument (packdepack.inc); the data here stays
+            const wf = instrument.byte(ins.OFF_FRAME1_WF);
+            self.wf_ghost = if (wf == 0) 0x09 else wf;
         }
         self.wft_pos = ins.WF_TABLE;
         self.ptn_gate = 0xFF;

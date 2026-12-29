@@ -24,7 +24,6 @@ FILES = dict(version="1.0.0-beta.2", modules=100, modules_same=99, instruments=3
 # Why a module of SID-Wizard's differs
 WHY_SW = {
     "newwave.swt": "It plays an instrument `3E` that is not in the module. SID-Wizard reads what happens to be in memory there",
-    "quickscore.swm": "Its instruments have `00` as their first waveform, from an old SID-Wizard. SID-Wizard plays that as `09`, DUET does not yet",
 }
 
 TESTS = {

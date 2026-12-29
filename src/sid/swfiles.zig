@@ -192,8 +192,9 @@ test "note start writes ADSR + frame-1 waveform, tables start next frame" {
     const note: u8 = 0x30 + 12; // something mid-range; octave shift lands it low
     chip.voices[0].noteStart(&chip, &sink, 0, note, 0, &inst_, true);
     chip.voices[0].writeWaveOnly(&sink, 0);
-    // frame1 waveform (ctrl bit3 set on bass-drum) written to CTRL
-    try std.testing.expectEqual(inst_.byte(swinst.OFF_FRAME1_WF), sink.regs[R_CTRL]);
+    // frame1 waveform (ctrl bit3 set on bass-drum) written to CTRL: its $00 plays as $09
+    try std.testing.expectEqual(@as(u8, 0x00), inst_.byte(swinst.OFF_FRAME1_WF));
+    try std.testing.expectEqual(@as(u8, 0x09), sink.regs[R_CTRL]);
     try std.testing.expectEqual(inst_.byte(swinst.OFF_AD), sink.regs[R_AD]);
     try std.testing.expectEqual(inst_.byte(swinst.OFF_SR), sink.regs[R_SR]);
     // dpitch = note + octave shift (-36)
@@ -208,6 +209,28 @@ test "note start writes ADSR + frame-1 waveform, tables start next frame" {
     const wf0 = inst_.wfTable()[0];
     try std.testing.expectEqual(wf0[0], sink.regs[R_CTRL]); // $81 noise+gate
     try std.testing.expect(sink.regs[R_FREQ_HI] != 0 or sink.regs[R_FREQ_LO] != 0);
+}
+
+test "a first-frame waveform of 00 plays as 09, and only where it is switched on" {
+    var i = try testfiles.instrument(std.testing.allocator, "bass-drum");
+    const ctrl = i.data[swinst.OFF_CTRL];
+    for ([_]struct { wf: u8, on: bool, plays: u8 }{
+        .{ .wf = 0x00, .on = true, .plays = 0x09 },
+        .{ .wf = 0x01, .on = true, .plays = 0x01 },
+        .{ .wf = 0x81, .on = true, .plays = 0x81 },
+        .{ .wf = 0x00, .on = false, .plays = 0x40 }, // the note before it stands there
+        .{ .wf = 0x09, .on = false, .plays = 0x40 },
+    }) |c| {
+        i.data[swinst.OFF_FRAME1_WF] = c.wf;
+        i.data[swinst.OFF_CTRL] = if (c.on) ctrl | 8 else ctrl & ~@as(u8, 8);
+        var chip = swvoice.SwChip{};
+        var sink = CaptureSink{};
+        chip.voices[0].wf_ghost = 0x40;
+        chip.voices[0].noteStart(&chip, &sink, 0, 0x3C, 0, &i, true);
+        chip.voices[0].writeWaveOnly(&sink, 0);
+        try std.testing.expectEqual(c.plays, sink.regs[R_CTRL]);
+        try std.testing.expectEqual(c.wf, i.data[swinst.OFF_FRAME1_WF]);
+    }
 }
 
 fn expectGateOffRedirects(inst: *const swinst.SwInstrument) !void {

@@ -1322,7 +1322,7 @@ fn describeHeader(inst: *const Ins, idx: usize, buf: []u8) []const u8 {
         .arp_speed => fmt(buf, "WF-table speed ${X:0>2}: every row is held {d} player call(s)", .{ v, @as(u16, v) + 1 }),
         .ms_pw => "in a multispeed tune, run the PULSE table at the full call rate",
         .ms_flt => "in a multispeed tune, run the FILTER table at the full call rate too",
-        .frame1_wf => fmt(buf, "first-frame waveform ${X:0>2} ($09 = gate+test, the oscillator-reset trick)", .{v}),
+        .frame1_wf => if (v == 0) "first-frame waveform $00: plays as $09 (gate+test), as in SID-Wizard" else fmt(buf, "first-frame waveform ${X:0>2} ($09 = gate+test, the oscillator-reset trick)", .{v}),
         .frame1_on => if (v == 1)
             "first-frame waveform ON: the byte above is written on the note's own frame"
         else
