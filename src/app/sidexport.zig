@@ -2,8 +2,7 @@
 //! become one first (`swexport`), and Hermit's SID-Maker (src/sidmaker/) makes the .sid.
 //!
 //! Most of this file is about what is NOT in it: a .sid has no samples, no mixer, and one tempo.
-//! `Report` knows it, and the command line, the box after an export and the line under the button
-//! take their words from here.
+//! `Report` knows it, and the command line and the box after an export take their words from here.
 
 const std = @import("std");
 const duet = @import("duet");
@@ -61,9 +60,15 @@ pub fn make(gpa: std.mem.Allocator, song: *const Song) Error!Made {
         r.per_tick = sm.header.fspeed;
         break :blk try sww.writeUpTo(mem, sm, PATTERN_BYTES);
     } else blk: {
-        // `build` takes every order there is, and DUET stops at the first `---`
+        // `build` takes every entry of the order list, and DUET plays none behind the first
+        // `---` and none that names a pattern the song does not have
         var m = song.module.?.*;
-        m.orders = m.orders[0 .. std.mem.indexOfScalar(u8, m.orders, ORD_END) orelse m.orders.len];
+        var orders: std.ArrayList(u8) = try .initCapacity(mem, m.orders.len);
+        for (m.orders) |o| {
+            if (o == ORD_END) break;
+            if (o < m.patternSpan()) orders.appendAssumeCapacity(o);
+        }
+        m.orders = orders.items;
         r.columns = true;
         var cb: [swmod.MAX_TRACKS]u8 = undefined;
         var ib: [40]u8 = undefined;
@@ -453,6 +458,19 @@ test "a chip that is off is not in the file, and a module brings its own" {
     try t.expectEqual(100, co.report.time.bpm);
     try t.expectEqualStrings("SAMPLES", co.report.left(&buf));
     for (0..Report.NOTES) |i| try t.expectEqual(null, co.report.note(i, &buf));
+}
+
+test "the order list goes in as DUET plays it: nothing behind ---, no pattern there is not" {
+    var sids: [2][]u8 = undefined;
+    for (&sids, [_][]const u8{ &.{ 0, 1, 0, ORD_END }, &.{ 0, 0xFE, 1, 150, 0, ORD_END, 1, 1 } }) |*sid, orders| {
+        const song = try duetOf(&.{.mos8580});
+        defer song.destroy();
+        song.module.?.declared_patterns = 2;
+        try t.expect(song.module.?.setOrders(orders));
+        sid.* = (try make(t.allocator, song)).sid;
+    }
+    defer for (sids) |sid| t.allocator.free(sid);
+    try t.expectEqualSlices(u8, sids[0], sids[1]);
 }
 
 test "a pattern too full for a .swm still goes into a .sid" {
