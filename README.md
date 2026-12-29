@@ -1,5 +1,5 @@
 ![License](https://img.shields.io/badge/License-GPL--2.0--or--later-d678ff?style=flat)
-![Version](https://img.shields.io/badge/Version-1.0.0--beta.2-d678ff?style=flat)
+![Version](https://img.shields.io/badge/Version-1.0.0--beta.3-d678ff?style=flat)
 ![Zig](https://img.shields.io/badge/Zig-0.15.2-orange?style=flat)
 
 # DUET
@@ -41,6 +41,16 @@ Put the same in front of every `zig build`:
 ```sh
 PATH="$PWD/tools/zig-sdk:$PATH" zig build -Doptimize=ReleaseFast
 ```
+
+## What DUET uses
+
+Three older projects of m64 are at work in here, and each is there for others as well:
+
+- [movy](https://github.com/M64GitHub/movy), a graphics engine for the terminal: it draws DUET.
+- [zig64](https://github.com/M64GitHub/zig64), a C64's processor in Zig: Hermit's SID-Maker runs
+  on it when you export a `.sid`.
+- [zigreSID](https://github.com/M64GitHub/zigreSID), the SID in Zig: the files of reSID in DUET
+  were taken from it.
 
 ## Contribute
 

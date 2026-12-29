@@ -19,7 +19,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Opened and saved again: files, and how many came back the same
-FILES = dict(version="1.0.0-beta.2", modules=100, modules_same=99, instruments=324, instruments_same=324, it=234, it_same=234)
+FILES = dict(version="1.0.0-beta.3", modules=100, modules_same=99, instruments=324, instruments_same=324, it=234, it_same=234)
 
 # Why a module of SID-Wizard's differs
 WHY_SW = {
@@ -226,24 +226,28 @@ def measured(judge, now, bar):
 
 
 def read_swm(path):
-    """file, SIDs, player, speed, subtunes, calls that differ, and that in the writes (None: 2 to 4 SIDs); the seconds."""
+    """file, SIDs, player, speed, subtunes, calls that differ, and that in the writes (None: 2 to 4 SIDs); the seconds;
+    and of how many modules --export-sid writes SID-Maker's file, of how many."""
     text = open(path, encoding="utf-8").read()
     rows = []
     for l in text.splitlines():
-        m = re.match(r"(\S.*?\.sw[mstq])\s+(\d) (\w+)\s+(\d)x\s+(\d+)\s+(\d+)\s+(\d+|-)$", l)
+        m = re.match(r"(\S.*?\.sw[mstq])\s+(\d) (\w+)\s+(\d)x\s+(\d+)\s+(\d+)\s+(\d+|-)(?:\s+\S.*)?$", l)
         if m:
             name = re.sub(r"^\S+( yer cma\.swm)$", r"\\*\\*\\*\1", os.path.basename(m[1]))  # its author chose a rude word
             rows.append((name, int(m[2]), m[3], int(m[4]), int(m[5]), int(m[6]), None if m[7] == "-" else int(m[7])))
     if not rows or "NO RESULT" in text:
         stop(f"{path} is no whole output of tools/swm-sidmaker.py")
-    return rows, int(re.search(r"(\d+) s of each subtune", text)[1])
+    files = re.search(r"--export-sid writes SID-Maker's file, byte for byte: (\d+) of (\d+)", text)
+    if not files or files[1] != files[2] or int(files[2]) != len(rows):
+        stop(f"{path}: the text about the .sid says that all are the same: read it again")
+    return rows, int(re.search(r"(\d+) s of each subtune", text)[1]), int(files[1])
 
 
 def main():
     if len(sys.argv) not in (3, 4):
         sys.exit(__doc__.strip())
     it, openmpt = read_it(sys.argv[1])
-    swm, seconds = read_swm(sys.argv[2])
+    swm, seconds, sid_files = read_swm(sys.argv[2])
     date = sys.argv[3] if len(sys.argv) > 3 else datetime.date.today().isoformat()
     version = re.search(r'STRING = "(.*)"', open(os.path.join(ROOT, "src", "version.zig")).read())[1]
     if missing := [r[0] for r in it if r[0] not in TESTS]:
@@ -280,6 +284,7 @@ SID-Maker is the program that comes with SID-Wizard and makes a `.sid` or a `.pr
 |---|---|---|
 | **SID-Wizard**, all modules that come with it, made for the normal player | **{len(exact)} of {len(normal)}** | the `.sid` that SID-Maker makes: every register of every SID, after every call of the player |
 | **SID-Wizard**, files opened and saved | **{f['modules_same']} of {f['modules']}** modules, **{f['instruments_same']} of {f['instruments']}** instruments | the file, byte for byte |
+| **SID-Wizard**, all modules that come with it, exported as a `.sid` | **{sid_files} of {len(swm)}** | the file that SID-Maker makes, byte for byte, but for its header |
 | **Impulse Tracker**, OpenMPT's player tests | **{len(won)} of {len(won) + len(lost)}** | openmpt123 {openmpt}: loudness, pitch and length, measured |
 | **Impulse Tracker**, files opened and saved | **{f['it_same']} of {f['it']}** | the sound before and after, sample for sample |
 
@@ -323,7 +328,21 @@ of them are the same. DUET plays and sets every speed up to 8x, the others are n
 All {f['modules']} modules and {f['instruments']} instruments that come with SID-Wizard 1.97, opened in DUET and saved again: {f['modules_same']} and {f['instruments_same']} are the same,
 byte for byte. The other one, `sixpack.swm`, has a pattern that is too long for the format, and DUET says so instead of saving it.
 
-DUET saves modules and instruments. A `.prg` or a `.sid` is still made with SID-Maker, out of the `.swm`.
+### As a `.sid`
+
+`EXPORT .SID` on the PROJECT page, and `--export-sid`, make a C64 music file. Hermit's SID-Maker itself does it: his program
+runs inside DUET, on [zig64](https://github.com/M64GitHub/zig64), a C64's processor in Zig. All {len(swm)} modules above were exported, and
+{sid_files} of {len(swm)} files are the one that SID-Maker writes on Hermit's emulated C64, byte for byte, but for three things in the header:
+
+- There are no spaces around the title and the author.
+- The line "released" has the year and the author.
+- A tune with three SIDs says version 4, because players look for a third SID only from there on. SID-Maker writes 3.
+
+That is at 125 BPM and with SIDs of one kind, which is what SID-Maker knows. In DUET each SID of a tune can be another one, and
+then the header says so for each. At another tempo 13 bytes come before the player and set the C64's timer, and in a multispeed
+tune two bytes of its timer change. The player and the tune are never changed.
+
+A `.prg` is still made with SID-Maker, out of the `.swm`.
 
 ## Impulse Tracker
 

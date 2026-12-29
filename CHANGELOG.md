@@ -3,24 +3,12 @@
 What changed for somebody who uses DUET, the newest version first. The versions
 before 1.0 were steps of the development.
 
-## 1.0.0-beta.2 (2027-01-01)
+## 1.0.0-beta.3 (2027-01-01)
 
 The first public version. It is still beta: does all it should, thoroughly tested, needs user
 testing.
 
 - The source code is public.
-- The web player plays m64's songs, and its strip names every note right.
-- `page-engine/` builds the programs of the product page.
-- `F7` in a co-play plays both halves from the line under the cursor, on SONG and on SWM
-  SONG: the other half comes in where it would be if the song had played from the start.
-  Before, the SID-Wizard module always started at its top.
-- On an instrument's first page the cursor stands on `VOL-ENV`, `PAN-ENV` and `PITCH-ENV`:
-  `ENTER` opens the envelope, `e` switches it on or off.
-- A held arrow key goes on moving the cursor on the PROJECT page, as everywhere else.
-- `+` places its mark on both order lists, and goes up an octave in a chord, on keyboards
-  where it is `SHIFT` and `=`. Before, it moved to the next pattern instead.
-- `OCTAVE` of a SID-Wizard instrument is a sign and one digit, as in SID-Wizard: `-3` is three
-  octaves down. Before, it showed and stepped semitones. The files and their sound are the same.
 - `EXPORT .SID` on the PROJECT page, and `--export-sid`: a SID-Wizard module, or a duet's SID
   columns, as a C64 music file. Hermit's SID-Maker makes it, inside DUET, on zig64's 6510. The
   song's tempo goes along, and a box says what a `.sid` cannot hold. The buttons beside it are
@@ -30,14 +18,26 @@ testing.
   switches the big letters off.
 - `KEYS` on the PROJECT page switches the key layout: Impulse Tracker's, or SID-Wizard's with
   its whole F-row, both built in. A `keys.zon` of your own is the third one.
-- `Ctrl+P` on the PROJECT page lists the recent files; `Ctrl+P`, `ENTER` goes back and forth
-  between two songs. `ALT+UP` and `ALT+DOWN` go from heading to heading there.
-- Names take capitals. Before, a kitty terminal and the window gave small letters only.
-- A SID-Wizard instrument with `00` as its first waveform plays it as `09`, as SID-Wizard does.
 - `Ctrl+F6`, or `SHIFT+F6`, plays the pattern from the cursor's row and loops it, as in Impulse
   Tracker, the phrases of a SID-Wizard tune as well. `Ctrl+F6` was a second key for `F7`.
+- `F7` in a co-play plays both halves from the line under the cursor, on SONG and on SWM
+  SONG: the other half comes in where it would be if the song had played from the start.
+  Before, the SID-Wizard module always started at its top.
+- `Ctrl+P` on the PROJECT page lists the recent files; `Ctrl+P`, `ENTER` goes back and forth
+  between two songs. `ALT+UP` and `ALT+DOWN` go from heading to heading there.
 - `F5` starts each DUST and DUSK column with its own patch, as an export does. Before, a note
   without a patch number played whatever had sounded last in its column, also when that was you.
+- The web player plays m64's songs, and its strip names every note right.
+- `page-engine/` builds the programs of the product page.
+- On an instrument's first page the cursor stands on `VOL-ENV`, `PAN-ENV` and `PITCH-ENV`:
+  `ENTER` opens the envelope, `e` switches it on or off.
+- A held arrow key goes on moving the cursor on the PROJECT page, as everywhere else.
+- `+` places its mark on both order lists, and goes up an octave in a chord, on keyboards
+  where it is `SHIFT` and `=`. Before, it moved to the next pattern instead.
+- `OCTAVE` of a SID-Wizard instrument is a sign and one digit, as in SID-Wizard: `-3` is three
+  octaves down. Before, it showed and stepped semitones. The files and their sound are the same.
+- Names take capitals. Before, a kitty terminal and the window gave small letters only.
+- A SID-Wizard instrument with `00` as its first waveform plays it as `09`, as SID-Wizard does.
 - In DUST a width typed into a new step of the PULSE table sets it (`=`), as in DUSK's MORPH.
   Before, the step stayed a hold (`-`) and the number was not seen.
 - On a computer without a graphics chip the window draws VOLTAGE and OBSIDIAN as fast as the

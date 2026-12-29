@@ -1,6 +1,6 @@
 # The programs of the product page
 
-https://duet.m64.io runs three small WebAssembly programs, all made from DUET itself at the tag **`v1.0.0-beta.2`**. They are
+https://duet.m64.io runs three small WebAssembly programs, all made from DUET itself at the tag **`v1.0.0-beta.3`**. They are
 here so that everybody can read and build exactly what the page runs.
 
 - **`duet.wasm`** is DUET's engine for the browser with `page-engine.patch`. The patch adds calls that the page needs and the
