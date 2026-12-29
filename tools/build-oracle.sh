@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the M6b oracle tools (sidrender + regplay) against a patched
+# Build the M6b oracle tools (sidrender + regplay, and sidmaker) against a patched
 # private copy of SID-Wizard's libcRSID (WTF license, Hermit).
 #
 # Patches applied to the copy (never to the SW tree):
@@ -104,4 +104,6 @@ cc -O2 -w -DCRSID_PLATFORM_PC -o tools/sidrender tools/sidrender.c \
    -I "$BUILD/crsid" "$BUILD/crsid/libcRSID.c"
 cc -O2 -w -DCRSID_PLATFORM_PC -o tools/regplay tools/regplay.c \
    -I "$BUILD/crsid"
-echo "built tools/sidrender + tools/regplay (lib build dir: $BUILD)"
+cc -O2 -w -DCRSID_PLATFORM_PC -o "$BUILD/sidmaker" tools/sidmaker.c \
+   -I "$BUILD/crsid" -I "$SW/native/sources/tools"
+echo "built tools/sidrender + tools/regplay + $BUILD/sidmaker (lib build dir: $BUILD)"

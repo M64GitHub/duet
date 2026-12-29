@@ -10,7 +10,10 @@
  *      -I ../SID-Wizard-1.97-sources-examples/libcRSID \
  *      ../SID-Wizard-1.97-sources-examples/libcRSID/libcRSID.c
  *
- * Usage: sidrender tune.sid out.wav seconds [subtune]
+ * Usage: sidrender tune.sid out.wav seconds [subtune] [SIDs]
+ *
+ * SIDs is 1 to 4. The emulation does not read it out of the file, and without it only the writes
+ * to the first SID are heard and traced.
  */
 
 #include <stdio.h>
@@ -25,7 +28,7 @@ static void wr16 (FILE* f, unsigned short v) { fputc(v, f); fputc(v >> 8, f); }
 
 int main (int argc, char** argv) {
  enum { SAMPLERATE = 48000 };
- if (argc < 4) { fprintf(stderr, "usage: sidrender tune.sid out.wav seconds [subtune]\n"); return 1; }
+ if (argc < 4) { fprintf(stderr, "usage: sidrender tune.sid out.wav seconds [subtune] [SIDs]\n"); return 1; }
  const char* sidpath = argv[1];
  const char* wavpath = argv[2];
  int seconds = atoi(argv[3]);
@@ -39,6 +42,9 @@ int main (int argc, char** argv) {
 
  cRSID_C64instance* C64 = cRSID_createC64(SAMPLERATE);
  if (!C64) { fprintf(stderr, "cRSID init failed\n"); return 3; }
+ int sids = (argc > 5) ? atoi(argv[5]) : 1;
+ if (sids < 1 || sids > 4) { fprintf(stderr, "1 to 4 SIDs\n"); return 1; }
+ C64->SIDchipCount = sids;
  cRSID_SIDheader* header = cRSID_processSIDfileData(filedata, size);
  if (!header) { fprintf(stderr, "bad SID file\n"); return 4; }
  cRSID_initSIDtune(header, (char)subtune);

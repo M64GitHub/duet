@@ -64,7 +64,8 @@ echo "$PAIRS" | while IFS=: read -r name swm sid drv; do
   out=$($BIN --swm-trace "$T/$name.trace" --seconds "$SECS" "$swm" 2>&1)
   fspeed=$(echo "$out" | sed -n 's/.*fspeed \([0-9]*\)x.*/\1/p')
   [ -z "$fspeed" ] && { echo "$name: TRACE FAILED: $out"; continue; }
-  info=$(REGTRACE=$T/$name.rtrace ./tools/sidrender "$sid" "$T/$name-ref.wav" "$SECS" 2>&1 >/dev/null)
+  case "$swm" in *.sws) sids=2 ;; *.swt) sids=3 ;; *.swq) sids=4 ;; *) sids=1 ;; esac
+  info=$(REGTRACE=$T/$name.rtrace ./tools/sidrender "$sid" "$T/$name-ref.wav" "$SECS" 1 $sids 2>&1 >/dev/null)
   cyc=$(echo "$info" | sed -n 's/.*framecycles \([0-9]*\).*/\1/p')
   model=$(echo "$info" | sed -n 's/.*model \([0-9]*\).*/\1/p')
   [ -z "$cyc" ] && cyc=19656

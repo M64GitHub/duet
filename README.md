@@ -12,6 +12,7 @@ one grid and one clock, with two synths of its own, DUST and DUSK, and a mixer.
 - **Documentation**: <https://docs.duet.m64.io>
 - **Downloads**: <https://github.com/M64GitHub/duet/releases>
 - **What changed**: [CHANGELOG.md](CHANGELOG.md)
+- **How exactly DUET plays and saves both formats**, measured: [COMPATIBILITY.md](COMPATIBILITY.md)
 
 `duet` runs in a terminal, `duet-gui` is the same program in a window of its
 own. On Windows there is only the window.

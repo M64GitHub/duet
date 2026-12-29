@@ -1603,11 +1603,10 @@ test "s179: seq_request plays from the position, and a reset still wins" {
     for (0..3) |t| try std.testing.expectEqual(@as(u8, 0), p.tracks[t].seq_pos);
 }
 
-// ------------------------------------------- the .sid's own player (s180)
+// ------------------------------------------- the .sid's own player
 //
-// ultimon's request 10: tunes read back out of their .sid files, where the
-// player inside the .sid and DUET disagreed. Each test is one cause on a
-// template module; the whole-tune proof is ultimon's kit (BATTERY).
+// Where the player that SID-Maker puts into a .sid and DUET disagreed once.
+// Each test is one cause on a template module.
 
 /// A template with phrases 1-3 set (one per track) and its playing flag up.
 fn sidRig(gpa: std.mem.Allocator, rows: [3][]const swmod.Row) !*swmod.SwModule {
