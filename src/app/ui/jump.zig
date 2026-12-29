@@ -38,6 +38,7 @@ const FRONT = [_]Front{
     .{ .name = "ops_popup", .list = true },
     .{ .name = "hist_popup", .list = true },
     .{ .name = "seq_popup", .list = true },
+    .{ .name = "recent_popup", .list = true },
     .{ .name = "fx_popup", .list = true },
     .{ .name = "import_popup", .list = true },
     .{ .name = "seed_popup", .list = true },
@@ -50,6 +51,12 @@ fn isUp(st: *hud.State, dialog: bool, comptime name: []const u8) bool {
     if (comptime std.mem.eql(u8, name, "offer")) return st.offerUp() != null;
     const v = @field(st, name);
     return if (@TypeOf(v) == bool) v else v != null;
+}
+
+/// Nothing stands in front of the page: the key is the page's own.
+pub fn pageHasKeys(st: *hud.State, dialog: bool) bool {
+    inline for (FRONT) |f| if (isUp(st, dialog, f.name)) return false;
+    return true;
 }
 
 /// How many plain steps the key is, here and now. 0 = at the list's end already.

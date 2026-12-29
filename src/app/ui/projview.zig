@@ -17,6 +17,7 @@ const theme = @import("theme.zig");
 const hud = @import("hud.zig");
 const logoview = @import("logoview.zig");
 const widgets = @import("widgets.zig");
+const recentpick = @import("recentpick.zig");
 const swmod = duet.sid.swmod;
 const itf = duet.it.format; // the tests' empty song (XXXIII's scroll walk)
 const sidrig = duet.sid.rig;
@@ -819,6 +820,51 @@ pub fn focusOf(list: []const widgets.FormWidget, id: Wid) usize {
     return 0;
 }
 
+/// ALT+UP and ALT+DOWN go from heading to heading: SONG, SETUP, FILES, to the first field under
+/// it. Upwards the first stop is the heading one stands under. The ends hold.
+pub fn jumpSection(st: *hud.State, up: bool) void {
+    const f = &st.proj_form;
+    f.setHidden(hiddenMask(st));
+    var stops: [3]?usize = .{ null, null, null };
+    for (f.widgets, 0..) |w, i| {
+        if (f.isHidden(i)) continue;
+        const s = @intFromEnum(sectionOf(@enumFromInt(w.id)));
+        // SETUP opens with the chips, not with the switches of its heading's line
+        if (stops[s] == null or (w.id == @intFromEnum(Wid.chip0))) stops[s] = i;
+    }
+    const here = @intFromEnum(sectionOf(@enumFromInt(f.focused().id)));
+    if (up) {
+        if (stops[here]) |first| if (f.focus != first) {
+            f.focus = first;
+            return;
+        };
+        var s = here;
+        while (s > 0) {
+            s -= 1;
+            if (stops[s]) |i| {
+                f.focus = i;
+                return;
+            }
+        }
+    } else for (stops[here + 1 ..]) |stop| if (stop) |i| {
+        f.focus = i;
+        return;
+    };
+}
+
+const Section = enum(u2) { song, setup, files };
+
+/// Under which of the page's three headings a field is drawn.
+fn sectionOf(w: Wid) Section {
+    if (widRec(@intFromEnum(w)) != null) return .files;
+    return switch (w) {
+        .name, .ins_mode, .scheme, .author, .gv, .mv, .speed, .tempo, .it_chans, .chan_hop, .pat_hop => .song,
+        .sw_name, .sw_author, .sw_speed, .sw_hilite, .sw_ptnlen => .song,
+        .open, .new, .new_it, .new_swm, .coplay, .recent, .save, .save_as, .save_as_duet, .save_swm_as, .export_wav, .export_swm => .song,
+        else => .setup,
+    };
+}
+
 /// The EXPORT SID button names the FILE the rig will actually produce
 /// — a two-chip duet exports .sws, and a button that still said ".SWM"
 /// would be the last thing you read before finding out otherwise. (The
@@ -1413,6 +1459,45 @@ fn drawRecent(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize) void {
     }
 }
 
+/// CTRL+P here: the same list as a popup, the folder of the chosen one in full below it.
+pub fn drawRecentPopup(c: *TextCanvas, st: *const hud.State) void {
+    const w: usize = 60;
+    const p = &st.recent_pick;
+    const n = recentpick.count(st.recent, p.filter());
+    const h = recentpick.VIS + 5;
+    if (c.w < w + 2 or c.h < h + 2) return;
+    const x0 = (c.w - w) / 2;
+    const y0 = (c.h - h) / 2;
+    widgets.frame(c, x0, y0, w, h, " RECENT FILES ");
+    for (0..@min(n, recentpick.VIS)) |i| {
+        const at = recentpick.nth(st.recent, p.filter(), i) orelse break;
+        const path = st.recent[at];
+        const y = y0 + 1 + i;
+        const on = i == p.sel;
+        const fg = if (on) theme.bg else theme.text_bright;
+        const bg = if (on) theme.focus_bg else theme.bg;
+        c.putRepeat(x0 + 2, y, w - 4, ' ', fg, bg);
+        const kind = recentKind(path);
+        var tb: [32]u8 = undefined;
+        const tail = std.fmt.bufPrint(&tb, "{s}{s}", .{ if (st.recent_cur == at) "open now  " else "", kind }) catch kind;
+        const name = base(path);
+        c.putStr(x0 + 3, y, name[0..@min(name.len, w - 8 - tail.len)], fg, bg);
+        c.putStr(x0 + w - 3 - tail.len, y, tail, if (on) fg else theme.text_dim, bg);
+    }
+    const room = w - 6;
+    if (p.selected(st.recent)) |at| {
+        var hbuf: [std.fs.max_path_bytes]u8 = undefined;
+        var fbuf: [std.fs.max_path_bytes]u8 = undefined;
+        const folder = tildeDir(st.recent[at], configm.homeDir(&hbuf), &fbuf);
+        const cut = folder.len -| room;
+        c.putStr(x0 + 3, y0 + h - 3, folder[cut..], theme.text_dim, theme.bg);
+        if (cut > 0) c.put(x0 + 3, y0 + h - 3, 0x2026, theme.dots, theme.bg); // …
+    } else c.putStr(x0 + 3, y0 + h - 3, "nothing matches - BACKSPACE widens it", theme.text_dim, theme.bg);
+    var kb: [64]u8 = undefined;
+    const foot = if (p.n > 0) std.fmt.bufPrint(&kb, " /{s}  ENTER opens  ESC ", .{p.filter()}) catch " ENTER opens  ESC " else " ENTER opens  TYPE to filter  ESC ";
+    c.putStr(x0 + 3, y0 + h - 1, foot, theme.text_dim, theme.header_bg);
+}
+
 /// What a RECENT entry IS, in the words the FILES chapter already uses
 /// for its own rows.
 pub fn recentKind(path: []const u8) []const u8 {
@@ -1723,7 +1808,9 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
         // ... and these two only have a SID half to talk about when the
         // session HAS one: in [IT] they were describing a half that is
         // not there, which is m64's own complaint one page over
-        .speed => if (hasSidHalf(st))
+        .speed => if (st.swm != null)
+            "SPEED: ticks per row of the IT half  -  the SID tune keeps its own tempo"
+        else if (hasSidHalf(st))
             "SPEED: ticks per row  -  the SID half plays at this speed too"
         else
             "SPEED: ticks per row  -  fewer ticks is a faster song",

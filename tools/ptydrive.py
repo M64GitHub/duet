@@ -180,6 +180,9 @@ def keybytes(k, kitty=False):
     # character, which is what the protocol reports while it is on.
     if k.startswith("alt+shift+") and len(k) == 11:
         return f"{E}[{ord(k[10].lower())};4u".encode()
+    # a capital as kitty sends it: the small letter and SHIFT, mods 2 = 1 + shift
+    if k.startswith("shift+") and len(k) == 7:
+        return f"{E}[{ord(k[6])};2u".encode()
     if k.startswith("alt+") and len(k) == 5:
         return f"{E}[{ord(k[4].lower())};3u".encode()
     # ... and everything else TYPES ITSELF, which is a feature (filenames

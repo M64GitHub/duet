@@ -455,7 +455,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     var swm_path: ?[]const u8 = null;
     var project_path: ?[]const u8 = null;
     var render_path: ?[]const u8 = null;
-    var render_seconds: u32 = 600;
+    var render_seconds: f64 = 600;
     var render_fade: u32 = 0; // --fade N: cos^2 tail over the last N s
     var render_bare = false; // --bare: the honesty switch, headless
     var render_stems = false; // --stems: one wav per console strip
@@ -710,8 +710,8 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 return usageError("--sid-quality <fast|interpolate|resample>");
             i += 1;
         } else if (std.mem.eql(u8, a, "--seconds")) {
-            if (i + 1 >= args.len) return usageError("--seconds <n|mm:ss>");
-            render_seconds = try parseSeconds(args[i + 1]);
+            if (i + 1 >= args.len) return usageError(SECONDS_USAGE);
+            render_seconds = parseSeconds(args[i + 1]) orelse return usageError(SECONDS_USAGE);
             i += 1;
         } else if (std.mem.eql(u8, a, "--fade")) {
             if (i + 1 >= args.len) return usageError("--fade <seconds>");
@@ -1933,7 +1933,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             // Engine takes any rate (the wav sheet renders at 44100)
             var spec = render.Spec{
                 .sample_rate = render_rate,
-                .max_frames = @as(u64, render_seconds) * render_rate,
+                .max_frames = @intFromFloat(@round(render_seconds * @as(f64, @floatFromInt(render_rate)))),
                 .fade_frames = @as(u64, render_fade) * render_rate,
                 .song = song,
                 .bare = render_bare,
@@ -2084,7 +2084,7 @@ fn movyToFormKey(k: anytype) ?widgets.FormKey {
         .Escape => .esc,
         .Backspace => .backspace,
         .Char => if (k.sequence.len > 0 and k.sequence[0] >= 0x20 and k.sequence[0] < 0x7f)
-            .{ .char = k.sequence[0] }
+            .{ .char = pageops.letter(k) }
         else
             null,
         else => null,
@@ -3094,15 +3094,20 @@ fn bounceBlockEmpty(m: *const itf.Module, bb: BounceBlockArg) bool {
 }
 
 /// "185" or "3:05" — the LENGTH flag's two spellings (M18).
-fn parseSeconds(s: []const u8) !u32 {
-    if (std.mem.indexOfScalar(u8, s, ':')) |k| {
-        const mm = try std.fmt.parseInt(u32, s[0..k], 10);
-        const ss = try std.fmt.parseInt(u32, s[k + 1 ..], 10);
-        if (ss >= 60) return error.InvalidCharacter;
-        return mm * 60 + ss;
-    }
-    return std.fmt.parseInt(u32, s, 10);
+fn parseSeconds(s: []const u8) ?f64 {
+    const colon = std.mem.indexOfScalar(u8, s, ':');
+    const mm: u32 = if (colon) |k| std.fmt.parseInt(u32, s[0..k], 10) catch return null else 0;
+    const rest = if (colon) |k| s[k + 1 ..] else s;
+    // digits and one point, no sign, no `1e3`, no `nan`
+    if (rest.len == 0 or !std.ascii.isDigit(rest[0])) return null;
+    for (rest) |c| if (!std.ascii.isDigit(c) and c != '.') return null;
+    const ss = std.fmt.parseFloat(f64, rest) catch return null;
+    if (colon != null and ss >= 60) return null;
+    const all = @as(f64, @floatFromInt(mm)) * 60 + ss;
+    return if (all <= 360_000) all else null; // a hundred hours
 }
+
+const SECONDS_USAGE = "--seconds <n|mm:ss>, as in 90, 8.7 or 2:30";
 
 /// ^E / the cockpit button: freeze the facts the popup teaches from
 /// (the transport stops at RENDER, the popup is modal — nothing can
@@ -4862,7 +4867,7 @@ fn runSwmTrace(
     /// row, stamped with the trace's own call numbers so the two join
     rows_path: ?[]const u8,
     file_name: []const u8,
-    seconds: u32,
+    seconds: f64,
     subtune: u8,
 ) !void {
     const TraceEngine = struct {
@@ -4907,7 +4912,7 @@ fn runSwmTrace(
     player.* = swplayer.SwPlayer.init(sm, subtune);
     player.playing.store(true, .release);
 
-    const calls: u32 = seconds * 50 * sm.header.fspeed;
+    const calls: u32 = @intFromFloat(@round(seconds * 50) * @as(f64, @floatFromInt(sm.header.fspeed)));
     if (rows_path != null) {
         try swmRowsHeader(allocator, &rows, sm, file_name, subtune, player.n_tracks);
         player.event_fn = RowHook.onEvent;
@@ -5098,7 +5103,7 @@ fn printHelp(allocator: std.mem.Allocator, all: bool) !void {
         \\usage: duet [files...] [options]
         \\  song.it              an Impulse Tracker module
         \\  tune.swm             a SID-Wizard module (.sws .swt .swq: with 2 3 4 SIDs)
-        \\  inst.swi             a SID-Wizard instrument, copied into the song
+        \\  inst.swi sound.wav   a SID-Wizard instrument, a sample: copied into the song
         \\  project.zon          a DUET project, with everything it holds
         \\
         \\  --play               start playing at once
@@ -5124,6 +5129,7 @@ fn printHelp(allocator: std.mem.Allocator, all: bool) !void {
         \\  inst.swi             SID-Wizard instrument (repeatable): COPIED into the S##
         \\                       pool — beside an .swm, IMPORTED into its bank; either
         \\                       way nothing stays linked to the file
+        \\  sound.wav            a sample (repeatable): copied into the P## slots
         \\  project.zon          a DUET project: its own song file plus every SID
         \\                       instrument, chord table and synth patch, inside
         \\
@@ -6158,6 +6164,7 @@ fn drawPage(canvas: *canvas_mod.TextCanvas, st: *hud.State, km: *const keymap.Ke
     if (st.undo_popup) hud.drawUndoPopup(canvas, st);
     if (st.fx_popup) hud.drawFxPopup(canvas, st);
     if (st.ops_popup) hud.drawOpsPopup(canvas, st, km);
+    if (st.recent_popup) projview.drawRecentPopup(canvas, st);
     if (st.hist_popup) hud.drawHistPopup(canvas, st);
     if (st.seq_popup) hud.drawSeqPopup(canvas, st);
     if (st.import_popup) insview.drawImportPopup(canvas, st);
@@ -8596,6 +8603,18 @@ fn blockNote(c: itf.Cell, doc: BlockDoc, delta: i16) ?itf.Cell {
 /// (XXXIV.2b, `ui/pageops.zig`).
 fn opsOpen(sess: *const Session, st: *hud.State, cols: usize) void {
     switch (st.page()) {
+        // PROJECT's own verbs are its buttons: here it is the way into another song
+        .project => {
+            if (st.proj_form.editing) {
+                st.setStatus("CTRL+P: finish the name first - ENTER keeps it, ESC takes it back");
+            } else if (st.recent.len == 0) {
+                st.setStatus("CTRL+P: nothing yet - a song you open or save is listed here");
+            } else {
+                st.recent_pick = .{};
+                st.recent_popup = true;
+            }
+            return;
+        },
         .pattern => {
             st.ops = .{};
             if (!st.sel.on) {
@@ -22373,6 +22392,28 @@ fn loadRecentFixture(allocator: std.mem.Allocator, cfg: *configm.Config, path: [
     cfg.fixRecent(paths[0..n]);
 }
 
+/// The recent files' popup has every key. The entry ENTER picked, or null.
+fn recentKey(st: *hud.State, k: anytype) ?usize {
+    if (k.event != .Press and k.event != .Repeat) return null;
+    const p = &st.recent_pick;
+    switch (k.type) {
+        .Escape => st.recent_popup = false,
+        .Up => p.move(st.recent, -1),
+        .Down => p.move(st.recent, 1),
+        .PageUp, .Home => p.move(st.recent, -999),
+        .PageDown, .End => p.move(st.recent, 999),
+        .Backspace => p.backspace(),
+        .Enter => if (k.event == .Press) {
+            const i = p.selected(st.recent) orelse return null;
+            st.recent_popup = false;
+            return i;
+        },
+        .Char => if (k.sequence.len == 1) p.type_(pageops.letter(k)),
+        else => {},
+    }
+    return null;
+}
+
 /// ENTER on a RECENT row: is the file still there (it can vanish while DUET
 /// runs)? Then the very road the OPEN dialog's pick takes.
 fn openRecent(
@@ -22454,7 +22495,12 @@ fn projNav(
     }
     // SWM-only sessions drive the buttons-only form (same Wid ids);
     // the module-field events below can never fire from it
-    const fk = movyToFormKey(k) orelse return false;
+    var fk = movyToFormKey(k) orelse return false;
+    // a SID-Wizard tune's name and author are capitals, as SID-Wizard writes them
+    if (fk == .char and st.proj_form.editing) switch (@as(projview.Wid, @enumFromInt(st.proj_form.focused().id))) {
+        .sw_name, .sw_author => fk.char = std.ascii.toUpper(fk.char),
+        else => {},
+    };
     // a parked chip has no PAN switch on screen: refresh the reachable
     // set before the key moves anything, so the cursor can neither walk
     // onto an invisible field nor be left standing on one after a chip
@@ -23254,6 +23300,14 @@ fn runSession(
                         continue;
                     }
                     if (k.alt and !k.shift and !k.ctrl and (k.type == .Up or k.type == .Down)) {
+                        // PROJECT: from heading to heading. An open name keeps its field, and a
+                        // typed number is taken by the plain arrow first
+                        if (st.page() == .project and jump.pageHasKeys(&st, dlg.open) and
+                            !st.proj_form.editing and st.proj_form.numEntry().len == 0)
+                        {
+                            projview.jumpSection(&st, k.type == .Up);
+                            continue;
+                        }
                         jumps = jump.steps(&st, dlg.open, k.type == .Up);
                         arrow = fev;
                         arrow.key.alt = false;
@@ -23799,6 +23853,14 @@ fn runSession(
                     // it takes the WHOLE keyboard, which is what lets it
                     // spend bare letters on a filter while the grid
                     // underneath keeps every letter it owns
+                    if (st.recent_popup) {
+                        if (recentKey(&st, k)) |i| {
+                            openRecent(allocator, sess, &st, &dlg, &cfg, &audio_ok, model, i);
+                            player_inst = sess.eng.player;
+                            sw_player = sess.eng.sw_player;
+                        }
+                        continue;
+                    }
                     const took = opsKey(allocator, sess, &st, &audio_ok, &dlg, &cfg, cols, k);
                     if (took != .no) {
                         // an instrument's verbs rebuild the graph (the
@@ -24150,12 +24212,15 @@ fn runSession(
                                 itiTarget(sess, &st) != null or
                                 dustTarget(sess, &st) != null or
                                 duskTarget(sess, &st) != null) continue;
-                        } else if (swiEditChar(sess, &st, pageops.typed(k)) or
-                            smpEditChar(sess, &st, k.sequence[0]) or
-                            itiEditChar(sess, &st, k.sequence[0], k.shift) or
-                            dustEditChar(sess, &st, k.sequence[0], k.shift) or
-                            duskEditChar(sess, &st, &audio_ok, k.sequence[0]))
-                        {
+                        } else if (ch: {
+                            // an open name takes the letter as it is meant
+                            const c = if (st.text_edit) pageops.letter(k) else k.sequence[0];
+                            break :ch swiEditChar(sess, &st, if (st.text_edit) c else pageops.typed(k)) or
+                                smpEditChar(sess, &st, c) or
+                                itiEditChar(sess, &st, c, k.shift) or
+                                dustEditChar(sess, &st, c, k.shift) or
+                                duskEditChar(sess, &st, &audio_ok, c);
+                        }) {
                             continue;
                         }
                     }

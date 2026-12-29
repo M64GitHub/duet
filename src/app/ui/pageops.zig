@@ -70,6 +70,20 @@ pub fn keyOf(p: Press, ch: *[1]u8) ?movy.input.Key {
     return k;
 }
 
+/// The character a key types into a TEXT: a name, a file, a filter. kitty and the window report
+/// the key and a SHIFT flag, so a capital arrives as its small letter with the flag, and a sign as
+/// the key's own; a terminal without the protocol sends the character itself. The signs are a US
+/// keyboard's, the letters everybody's.
+pub fn letter(k: anytype) u8 {
+    const ch = k.sequence[0];
+    if (!k.shift) return ch;
+    const plain = "`1234567890-=[]\\;',./";
+    const shifted = "~!@#$%^&*()_+{}|:\"<>?";
+    comptime std.debug.assert(plain.len == shifted.len);
+    if (std.mem.indexOfScalar(u8, plain, ch)) |i| return shifted[i];
+    return std.ascii.toUpper(ch);
+}
+
 /// The character a key types. kitty and the window report the key and a SHIFT
 /// flag, so the `+` of a US layout arrives as `=` with the flag; a terminal
 /// without the protocol, and a layout with a key of its own, send the `+`.
@@ -119,7 +133,7 @@ pub fn ordKey(k: anytype, orders: bool) ?ordedit.Key {
             // a shift flag — take both
             if (orders and (ch == 'n' or ch == 'N'))
                 break :blk if (ch == 'N' or k.shift) .insert_new else .insert;
-            break :blk .{ .char = ch };
+            break :blk .{ .char = if (orders) plusKey(ch) else ch };
         },
         else => null,
     };
@@ -147,10 +161,16 @@ pub fn seqKey(k: anytype) ?seqedit.Key {
             // plus a shift flag — take both (the IT face's own pair)
             if (ch == 'n' or ch == 'N')
                 break :blk if (ch == 'N' or k.shift) .insert_new else .insert;
-            break :blk .{ .char = ch };
+            break :blk .{ .char = plusKey(ch) };
         },
         else => null,
     };
+}
+
+/// On an order list the key with `=` and `+` on it is the `+`, with SHIFT or without: a plain `=`
+/// is the next pattern's key and walked the PATTERN page, unseen from here.
+fn plusKey(ch: u8) u8 {
+    return if (ch == '=') '+' else ch;
 }
 
 /// ... and is it the whole ROW's key: the grid's own widening, ALT.
@@ -253,7 +273,8 @@ pub fn open(st: *const hud.State, f: Facts) Open {
         .song_swm => swm(st, &o.title_buf),
         .mixer => mixer(st, &o.title_buf),
         .mixer_fx => mixerFx(st, &o.title_buf),
-        .project => .{ .say = "CTRL+P: everything PROJECT can do is on this page" },
+        // the recent files, a popup of its own (main's `opsOpen`)
+        .project => .{ .say = NOTHING },
         .visualizer => .{ .say = "CTRL+P: everything VISUALIZER can do is on this page" },
         // the grid and the instruments open their own lists
         .pattern, .instruments => .{ .say = NOTHING },
@@ -633,11 +654,28 @@ test "a '+' is a '+' however the keyboard sends it" {
         try t.expectEqual(@as(u8, '+'), seqKey(k).?.char);
         try t.expectEqual(@as(u8, '+'), typed(k));
     }
-    // ... and nothing else changes: a plain '=', the '-', another key with SHIFT
-    try t.expectEqual(@as(u8, '='), seqKey(K{ .sequence = "=" }).?.char);
-    try t.expectEqual(@as(u8, '='), ordKey(K{ .sequence = "=" }, true).?.char);
+    // the same key without SHIFT, on the two order lists and not on SONG's channels
+    try t.expectEqual(@as(u8, '+'), seqKey(K{ .sequence = "=" }).?.char);
+    try t.expectEqual(@as(u8, '+'), ordKey(K{ .sequence = "=" }, true).?.char);
+    try t.expectEqual(@as(u8, '='), ordKey(K{ .sequence = "=" }, false).?.char);
+    // ... and nothing else changes: the '-', another key with SHIFT
     try t.expectEqual(@as(u8, '-'), seqKey(K{ .sequence = "-" }).?.char);
     try t.expectEqual(@as(u8, 'j'), seqKey(K{ .sequence = "j", .shift = true }).?.char);
+}
+
+test "a text takes capitals and signs however the keyboard sends them" {
+    const K = struct { sequence: []const u8, shift: bool = false };
+    for ([_]struct { K, u8 }{
+        .{ .{ .sequence = "a" }, 'a' },
+        .{ .{ .sequence = "a", .shift = true }, 'A' }, // kitty and the window
+        .{ .{ .sequence = "A" }, 'A' }, // a terminal without the protocol
+        .{ .{ .sequence = "A", .shift = true }, 'A' },
+        .{ .{ .sequence = "1", .shift = true }, '!' },
+        .{ .{ .sequence = "/", .shift = true }, '?' },
+        .{ .{ .sequence = "-", .shift = true }, '_' },
+        .{ .{ .sequence = "-" }, '-' },
+        .{ .{ .sequence = " ", .shift = true }, ' ' },
+    }) |c| try t.expectEqual(c[1], letter(c[0]));
 }
 
 test "XXXIV.2b: SWM SONG, every kind of row and only what it can do" {
@@ -910,10 +948,8 @@ test "XXXIV.2b: MIXER FX, the sends, the units and their returns" {
     try b.expect("DELAY - RETURN", &([_][]const u8{"EQ ON / OFF"} ++ ms));
 }
 
-test "XXXIV.2b: PROJECT and VISUALIZER say why they have no list" {
+test "XXXIV.2b: VISUALIZER says why it has no list" {
     var b = Bench{};
-    b.st.setPage(.project);
-    try b.says("everything PROJECT can do is on this page");
     b.st.setPage(.visualizer);
     try b.says("everything VISUALIZER can do is on this page");
 }

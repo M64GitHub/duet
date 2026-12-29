@@ -982,16 +982,17 @@ def octave_like_sid_wizard(home):
 
 @case
 def plus_on_a_us_keyboard(home):
-    """kitty tells `+` as `=` with SHIFT: a mark on both order lists, an octave in a chord. A
-    plain `=` marks nothing. And DEL on the row that ends a track names the key that changes it."""
-    s = Desk(home, "ins.it", name="it").keys("f11 =")
-    if "+++" in "\n".join(s.d.rows()):
-        raise Fail("a plain = placed a +++ on SONG")
-    s.keys("shift+=").d.see(r"00 +\+\+\+", None)
-    s.d.quit()
-    s = Desk(home, "tune.swm", name="swm").keys("f11 down =").d
-    s.see(r"\b01 +13 +15 +14", None)
-    s.keys("shift+=").see(r"\b01 +-- +15 +14", None)
+    """kitty tells `+` as `=` with SHIFT: a mark on both order lists, an octave in a chord. The
+    key without SHIFT is the same mark, in a chord it is nothing. And DEL on the row that ends a track names the key that changes it."""
+    for n, key in enumerate(("shift+=", "=")):
+        s = Desk(home, "ins.it", name=f"it{n}").keys("f11 " + key)
+        s.d.see(r"00 +\+\+\+", None)
+        s.d.quit()
+        s = Desk(home, "tune.swm", name=f"swm{n}").keys("f11 down").d
+        s.see(r"\b01 +13 +15 +14", None)
+        s.keys(key).see(r"\b01 +-- +15 +14", None)
+        if n == 0:
+            s.quit()
     s.keys("^z end del").see(r"the last row stays - '-' makes it an END, or DEL a row above it")
     s.keys("-").see(r"\b14 +END +J00 +J00", None)
     s.keys("del").see(r"the last row stays - 'j' makes it a JUMP, or DEL a row above it")
@@ -1002,12 +1003,12 @@ def plus_on_a_us_keyboard(home):
     s.see(r"\b00 +FB +-5 st", None)
     s.keys("shift+=").see(r"\b00 +07 +\+7 st", None)
     s.keys("-").see(r"\b00 +FB +-5 st", None)
-    return "SONG, SWM SONG and a chord take it, = is no mark; DEL says - and j"
+    return "SONG, SWM SONG and a chord take it, the lists take = as well; DEL says - and j"
 
 
 # ... and where there is no list, ALT+DOWN is DOWN and ALT+UP is UP
 FORMS = {
-    "project": "f12", "mixer": "sf4", "mixer-fx": "sf4 tab", "export": "^e", "length": "f2 l", "subtune-line": "sf2 home up",
+    "mixer": "sf4", "mixer-fx": "sf4 tab", "export": "^e", "length": "f2 l", "subtune-line": "sf2 home up",
     "sample": "f4 enter", "sid-header": "f4 f4 enter", "voice": "f4 f4 f4 enter",
     "mod": "f4 f4 f4 enter up right right down", "mod-of-dusk": "f4 f4 f4 f4 enter up right right down",
 }
@@ -1038,6 +1039,65 @@ def one_field(form):
 
 for _f in FORMS:
     CASES["no-jump-" + _f] = one_field(_f)
+
+
+@case
+def names_take_capitals(home):
+    """kitty tells a capital as the small letter with SHIFT. A song's name takes both, a SID-Wizard
+    tune's is capitals whatever is typed, as a patch's; a sample's name takes both as well."""
+    def typed(s, keys):
+        at_once(s.d, "enter " + "bksp " * 26 + keys + " enter")
+        return s.d
+
+    s = typed(Desk(home, "ins.it", name="it").keys("f12 up up up up"), "shift+d a r k space shift+m 4 shift+1")
+    s.see(r"SONG Dark M4! ", None)
+    s.quit()
+    d = Desk(home, "tune.swm", name="swm").keys("f12 up up up up")
+    typed(d, "shift+d a r k").see(r"NAME\W+DARK\W", None)
+    s = typed(d.keys("down"), "m 6 4")
+    s.see(r"AUTHOR\W+M64\W", None)
+    s.quit()
+    s.quit()
+    s = Desk(home, "rack.zon", name="rack").keys("f4 enter")
+    typed(s, "shift+k i c k").see(r"NAME\W+Kick\W", None)
+    typed(s.keys("esc f4 f4 enter"), "shift+a c i d").see(r"NAME\W+ACID\W", None)
+    return "Dark M4! in an .it, DARK and M64 in a .swm, Kick on a sample, ACID on a D##"
+
+
+@case
+def project_from_heading_to_heading(home):
+    """ALT+DOWN: SETUP's first chip, the first recent file, and there it stays. ALT+UP: the heading
+    one stands under, then the one above. An open name keeps its field."""
+    d = Desk(home, "rack.zon").keys("f12 up up up up up up").d
+    for key, says in ("adown", "MODEL|SID 1|6581|8580"), ("adown", "ENTER"), ("adown", "ENTER"):
+        d.keys(key).see("▸.*(" + says + ")", None)
+    stands = [r for r in d.rows() if "▸" in r]
+    d.keys("aup").see("▸.*(MODEL|SID 1|6581|8580)", None)
+    d.keys("down down down aup").see("▸.*(MODEL|SID 1|6581|8580)", None)
+    d.keys("aup")
+    top = [r for r in d.rows() if "▸" in r]
+    d.keys("aup")
+    if [r for r in d.rows() if "▸" in r] != top or top == stands:
+        raise Fail(f"ALT+UP on the first field: {top} {stands}")
+    d.keys("enter adown shift+x enter").see(r"SONG m7 hybrid demoX ", None)
+    return "SONG, SETUP, FILES and back"
+
+
+@case
+def project_recent_files(home):
+    """CTRL+P lists the recent files. Typing filters, ENTER opens, with unsaved work it asks."""
+    s = Desk(home, "ins.it").keys("f12 ^p")
+    d = s.d
+    d.see("RECENT FILES", None)
+    d.see(r"ins\.it +open now +IT SONG", None)
+    d.keys("z z").see("nothing matches", None)
+    d.keys("bksp bksp shift+i n s").see(r"/Ins +ENTER opens", None)
+    d.see(r"ins\.it +open now", None)
+    d.keys("esc")
+    if "RECENT FILES" in "\n".join(d.rows()):
+        raise Fail("ESC leaves it open")
+    d.keys("up up up up enter x enter ^p enter").see(r"SAVE.*DON'T SAVE", None)
+    return "a list, a filter, ENTER, ESC, and the question"
 
 
 @case

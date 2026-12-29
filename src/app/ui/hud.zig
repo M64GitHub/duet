@@ -35,7 +35,8 @@ const opspick = @import("opspick.zig"); // ... and its ops picker (XII.3)
 const clipfile = @import("../clipfile.zig"); // XXXIV.3 ONE CLIPBOARD: the header an item wears, its history
 const clipitem = @import("../clipitem.zig"); // ... and what a ring is called
 const tabclip = @import("tabclip.zig"); // XXXIV.3c: the one table of a SID instrument the cursor is in
-const seqpick = @import("seqpick.zig"); // the SWM orderlist's kind picker (s72)
+const seqpick = @import("seqpick.zig");
+const recentpick = @import("recentpick.zig"); // the SWM orderlist's kind picker (s72)
 const kb_mod = @import("keymap.zig"); // the LIVE layout: the picker prints real keys
 const dustm = duet.sid.dust; // DUST (XIII) — the patch bank's shapes
 const dustedit = @import("dustedit.zig"); // ... and its faces (XIII.b)
@@ -447,6 +448,9 @@ pub const State = struct {
     /// THE SEQUENCE KIND PICKER's (s72), on the SWM song face.
     seq_popup: bool = false,
     seq_pick: seqpick.State = .{},
+    /// CTRL+P on the PROJECT page: the recent files
+    recent_popup: bool = false,
+    recent_pick: recentpick.State = .{},
     /// THE NUMBER IN HAND, a rack index for each list: the last I## and the
     /// last P## apart (XXXIV.5d), because only one of the two is what a cell
     /// names, and a look at the other list must change nothing (`pcmHand`).

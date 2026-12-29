@@ -518,6 +518,8 @@ const PROJ = [_]Section{
         fix("SH+LT/RT", "value -1 / +1, next choice"),
         fix("SH+UP/DN", "value +10 / -10"),
         fix("0-9", "type a number"),
+        fix("ALT+UP/DN", "to SONG, SETUP, FILES"),
+        act(.pattern_ops, "RECENT files, popup"),
     } },
     .{ .title = "SAVE", .lines = &.{
         at(.it_only, fix("SAVE", "the .it; it cannot hold what SAVE AS DUET keeps")),
