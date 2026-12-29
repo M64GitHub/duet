@@ -19606,7 +19606,7 @@ fn saveSwmProject(
     try save.commit();
 }
 
-/// EXPORT SID -> .SWM: build a standalone SwModule from the SD columns
+/// EXPORT .SWM: build a standalone SwModule from the SD columns
 /// and hand its file to `save`. Callers commit it and own the voice (CLI
 /// receipt vs cockpit status); constraint failures come back as
 /// swexport/swwriter errors.
@@ -19630,7 +19630,7 @@ fn exportSwmFiles(
     try save.add(out_path, try sww.write(save.mem(), sm));
 }
 
-/// The cockpit's EXPORT SID -> .SWM verb: build + write with the
+/// The cockpit's EXPORT .SWM verb: build + write with the
 /// status voice (the CLI twin prints the fuller receipt).
 fn applyExportSwm(
     allocator: std.mem.Allocator,

@@ -31,7 +31,7 @@ test {
 }
 
 test {
-    _ = @import("sid/swexport.zig"); // EXPORT SID -> .SWM (crosses it/sid; the SD dialect is sid/sdfx.zig)
+    _ = @import("sid/swexport.zig"); // EXPORT .SWM (crosses it/sid; the SD dialect is sid/sdfx.zig)
     _ = @import("sid/swiwriter.zig"); // .swi save (the editor's round trips sit beside the editor since XXI.c)
     _ = @import("sid/rig.zig"); // THE RIG — chips, the fixed home, columns
     _ = @import("sid/dust.zig"); // DUST (XIII) — the synth's pure core

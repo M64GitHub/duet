@@ -1065,7 +1065,7 @@ def chip_project(home):
 
 
 def chip_export(home):
-    """EXPORT SID: the rig's live chips, in order. The command line writes one file."""
+    """EXPORT .SWM: the rig's live chips, in order. The command line writes one file."""
     x = Box(home)
     put(x.dir, "p", OLD["zon"])
     n = len(shown(x, "p.zon")[0])

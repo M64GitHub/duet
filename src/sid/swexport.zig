@@ -1,4 +1,4 @@
-//! EXPORT SID -> .SWM — build a real SwModule from a duet's SD columns.
+//! EXPORT .SWM — build a real SwModule from a duet's SD columns.
 //!
 //! The other half of the format decision's export guarantee: SID notes
 //! authored in the IT grid (the SW-in-IT dialect on M7 hybrid channels)

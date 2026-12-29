@@ -89,7 +89,7 @@ pub const Wid = enum(u8) {
     /// carry four verbs. The `…` is the promise that a popup follows.
     new_swm,
     /// CO-PLAY only: the SID half already IS a module — write it
-    /// somewhere new. The morphing EXPORT-SWM button's other face,
+    /// somewhere new. The morphing EXPORT .SWM button's other face,
     /// split out so each lives on its activity's row (m64's three-row
     /// ruling, session 37).
     save_swm_as,
@@ -369,7 +369,7 @@ pub fn rigIsAway(r: *const sidrig.Rig) bool {
 // THE THREE BUTTON ROWS (m64's ruling, session 37 — the drop-in
 // replacement cockpit): open+new / save / export, one ACTIVITY per
 // line. The parenthesized pair of the sketch — SAVE SWM AS and
-// EXPORT SID — appear only when their session shape exists
+// EXPORT .SWM — appear only when their session shape exists
 // (hiddenMask), each on its activity's row.
 //
 // The FORM ROWS ARE THE DRAWN ROWS (s60): arrows navigate this grid, so
@@ -398,7 +398,7 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.coplay), .kind = .button, .row = 3, .col = 4 },
     // XXXIII: RECENT opens the save row under OPEN, and the row's other
     // buttons moved one seat right. The COLS ARE THE DRAWN COLUMNS (not
-    // dense indices): SAVE sits under NEW IT with EXPORT SID under it,
+    // dense indices): SAVE sits under NEW IT with EXPORT .SWM under it,
     // SAVE AS under NEW SWM..., SAVE SWM AS under + CO-PLAY — so UP and
     // DOWN go where the eye points.
     .{ .id = @intFromEnum(Wid.recent), .kind = .button, .row = 4, .col = 0 },
@@ -878,14 +878,15 @@ fn sectionOf(w: Wid) Section {
 }
 
 /// The EXPORT SID button names the FILE the rig will actually produce
+/// The EXPORT .SWM button names the FILE the rig will actually produce
 /// — a two-chip duet exports .sws, and a button that still said ".SWM"
 /// would be the last thing you read before finding out otherwise. (The
 /// old morphing button's other face is `save_swm_as`, its own widget
 /// on the save row since the three-row ruling.)
 fn swmButtonLabel(st: *const hud.State, buf: []u8) []const u8 {
-    return std.fmt.bufPrint(buf, "EXPORT SID -> {s}", .{
+    return std.fmt.bufPrint(buf, "EXPORT {s}", .{
         swExtUpper(st.rig.activeCount(), buf[24..]),
-    }) catch "EXPORT SID -> .SWM";
+    }) catch "EXPORT .SWM";
 }
 
 /// ".SWS" — the extension as the chrome spells it.
@@ -1304,10 +1305,10 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
 
 /// THE THREE ACTIVITY ROWS (m64's session-37 ruling): open+new, save,
 /// export — each conditional button on its activity's line. Both
-/// shapes draw the same cells (the `[SWM]` form has no EXPORT SID, and
+/// shapes draw the same cells (the `[SWM]` form has no EXPORT .SWM, and
 /// SAVE AS DUET where SAVE SWM AS stands otherwise). XXXIII put RECENT under OPEN and moved the save
 /// row's buttons one seat right, onto the grid the rows above and below
-/// already keep: SAVE under NEW IT (and over EXPORT SID), SAVE AS under
+/// already keep: SAVE under NEW IT (and over EXPORT .SWM), SAVE AS under
 /// NEW SWM..., SAVE SWM AS under + CO-PLAY.
 fn drawVerbs(c: *TextCanvas, st: *const hud.State, L: Layout, fw: ?Wid) void {
     widgets.button(c, VAL_X, L.verbs, "OPEN", fw == .open);
@@ -2204,10 +2205,19 @@ test "SAVE AS DUET has the seat under + CO-PLAY for a song that is one file, and
     }
 }
 
+test "EXPORT .SWM reads as the file that comes out, one format for each number of SIDs" {
+    var st = hud.State{};
+    for ([_][]const u8{ "EXPORT .SWM", "EXPORT .SWS", "EXPORT .SWT", "EXPORT .SWQ" }, 0..) |want, chip| {
+        try st.rig.setModel(chip, .mos8580);
+        var buf: [32]u8 = undefined;
+        try tst.expectEqualStrings(want, swmButtonLabel(&st, &buf));
+    }
+}
+
 // XXXIII: the save row is a GRID with the rows around it — RECENT under
-// OPEN, SAVE under NEW IT and over EXPORT SID — so UP and DOWN land
+// OPEN, SAVE under NEW IT and over EXPORT .SWM — so UP and DOWN land
 // where the eye points.
-test "XXXIII: RECENT sits under OPEN, SAVE under NEW IT, EXPORT SID under SAVE" {
+test "XXXIII: RECENT sits under OPEN, SAVE under NEW IT, EXPORT .SWM under SAVE" {
     const W = FORM_WIDGETS;
     const at = struct {
         fn f(id: Wid) widgets.FormWidget {

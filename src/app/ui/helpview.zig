@@ -544,7 +544,7 @@ const PROJ = [_]Section{
         at(.swm, fix("+ CO-PLAY", "add an .it, both play together")),
         at(.co, fix("DROP", "remove the added half; asks, no undo")),
         fix("EXPORT WAV", "audio file ({export_audio})"),
-        at(.sid, fix("EXPORT SID", "SID columns as a SID-Wizard module")),
+        at(.sid, fix("EXPORT .SWM", "SID columns as .swm .sws .swt .swq = 1 2 3 4 SIDs")),
         at(.sid_half, fix("EXPORT .SID", "C64 music file of the module or the SID columns")),
     } },
     .{ .title = "SONG", .on = .it, .lines = &.{
@@ -1535,7 +1535,7 @@ test "XXXIV.5c: no song's help names what the song does not have" {
         .{ 1, "the module; it cannot hold", " swm " },                     .{ 1, "project: .zon + module", " swm-zon " },
         .{ 1, "SAVE AS DUET .zon", " it it-smp swm " },                    .{ 1, "SAVE SWM AS", " co swm-zon " },
         .{ 1, "EXPORT .SID", " sid synth co swm swm-zon " },
-        .{ 1, "EXPORT SID", " sid synth " },                               .{ 1, "both play together", " it it-smp zon dust dusk swm swm-zon " },
+        .{ 1, "EXPORT .SWM", " sid synth " },                              .{ 1, "both play together", " it it-smp zon dust dusk swm swm-zon " },
         .{ 1, "switch all SIDs off first", " sid synth " },                .{ 1, "DROP  ", " co " },
         .{ 1, "CH-HOP       ", IT },                                       .{ 1, "P-HOP        ", IT },
         .{ 1, "SID 1-4", " it it-smp zon sid dust dusk synth " },          .{ 1, "MODEL", SW },
