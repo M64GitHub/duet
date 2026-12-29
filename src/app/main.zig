@@ -23354,7 +23354,7 @@ fn runSession(
                     if (k.alt and !k.shift and !k.ctrl and (k.type == .Up or k.type == .Down)) {
                         // PROJECT: from heading to heading. An open name keeps its field, and a
                         // typed number is taken by the plain arrow first
-                        if (st.page() == .project and jump.pageHasKeys(&st, dlg.open) and
+                        if (st.page() == .project and jump.pageHasKeys(&st, dlg.open) and st.frame_no >= logo_until and
                             !st.proj_form.editing and st.proj_form.numEntry().len == 0)
                         {
                             projview.jumpSection(&st, k.type == .Up);
@@ -26206,13 +26206,13 @@ fn runSession(
             @intCast(r.h * 2 + 4),
             0.45,
         );
-        // WHERE AM I: the new place in big letters, never over a question or the start logo
+        // WHERE AM I: the new place in big letters, never over a popup or the start logo
         sign.step(whereami.Place.of(&st), st.frame_no, pressed);
         pressed = false;
-        const sign_box = if (st.frame_no >= logo_until and !dlg.open and st.ask == null and st.note == null and st.move == null and st.offerUp() == null)
-            sign.box(cols, rows, st.frame_no)
-        else
-            null;
+        const sign_box = if (st.frame_no >= logo_until and jump.pageHasKeys(&st, dlg.open)) sign.box(cols, rows, st.frame_no) else none: {
+            sign.up = false; // whatever stands in front of the page ends it, for good
+            break :none null;
+        };
         if (sign_box) |b| frame.shadeRect(@intCast(b.x0), @intCast(b.y0 * 2), @intCast(b.w), @intCast(b.h * 2), b.shade);
         frame.composite();
 

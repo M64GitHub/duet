@@ -426,8 +426,13 @@ def keys_way_back(home):
     s.keys("f2 aright home z up right enter", r"D01 ONE on DUST1 - F2 back to the pattern")
     s.d.quit()
     keys = os.path.join(pd.ROOT, "keymaps/sidwizard.zon")
-    s = Desk(home, "rack.zon", "--keys", keys, name="z").keys("right enter", r"P01 kick").says(no="back to")
-    return "F2, and in a layout without one no word of it"
+    s = Desk(home, "rack.zon", "--keys", keys, name="z", first="f4 f4").keys("f5 right enter", r"P01 kick - F5 back to the pattern")
+    s.d.quit()
+    none = os.path.join(home, "none.zon")
+    with open(none, "w") as f:
+        f.write('.{ .page_pattern = "none" }')
+    s = Desk(home, "rack.zon", "--keys", none, name="n").keys("right enter", r"P01 kick").says(no="back to")
+    return "F2, F5 with SID-Wizard's keys, and in a layout without one no word of it"
 
 
 # --------------------------------------------------------- if there was room
@@ -621,8 +626,9 @@ def quality_down_is_timing(home):
             break
         s.keys("down right" if "EXPORT" in s.d.rows()[-2] else "down")
     s.says(r"FAST > INTERP", row=-2).keys("down").says(r"SID TIMING|EXACT|TIGHT", row=-2)
-    s.keys("down").says(r"off > 8580 > 6581", row=-2).keys("up up").says(r"FAST > INTERP|SID TIMING|EXACT", row=-2)
-    return "DOWN from QUALITY is SID TIMING, then a MODEL"
+    s.keys("down").says(r"off > 8580 > 6581", row=-2).keys("sleft").says(r"SID 1 OFF").keys("sright")
+    s.says(r"off > 8580 > 6581", row=-2).keys("up").says(r"FAST > INTERP", row=-2)
+    return "DOWN from QUALITY is SID TIMING, then SID 1's MODEL"
 
 
 @case
@@ -1249,9 +1255,9 @@ def jump_not_through_the_logo(home):
     """The logo of a bare start takes one key, and the cursor has not moved."""
     s = Desk(home, first="")
     s.d.pump(0.3)
-    for says in "OPEN: a project", "RECENT: nothing yet":
+    for says in "OPEN: a project", ".*off > 8580 > 6581":  # the second is the jump, to SETUP
         at_once(s.d, "adown").see("▸." + says, None)
-    return "the first key ends it, the second is a step"
+    return "the first key ends it, the second is the jump"
 
 
 @case

@@ -95,6 +95,10 @@ def opens(d, title, rows, wait=0.8):
 
 def body(d):
     """The screen under the header line that carries the CPU figure."""
+    for _ in range(20):  # the big name of the page is no part of it, and goes by itself
+        if not any("┏━" in r for r in d.rows()):
+            break
+        d.pump(0.1)
     # (the half blocks are the pixel layer under the text: it glows, so it moves)
     return "\n".join(re.sub(r"[▀▄█▌▐]", " ", r).rstrip() for r in d.rows()[2:])
 

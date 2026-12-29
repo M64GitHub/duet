@@ -428,8 +428,9 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.chip0), .kind = .cycle, .row = 7, .col = 0 },
     .{ .id = @intFromEnum(Wid.pan0), .kind = .cycle, .row = 7, .col = 1 },
     // the SID half's timing (XXXV.3b) stands under QUALITY (m64: those two belong together), at
-    // the right end of the first chip's row
-    .{ .id = @intFromEnum(Wid.timing), .kind = .cycle, .row = 7, .col = 2, .down_col = 0 },
+    // the right end of the first chip's row. DOWN goes on with that row's MODEL: the walk down the
+    // page leaves no field out
+    .{ .id = @intFromEnum(Wid.timing), .kind = .cycle, .row = 7, .col = 2, .down_id = @intFromEnum(Wid.chip0) },
     .{ .id = @intFromEnum(Wid.chip1), .kind = .cycle, .row = 8, .col = 0 },
     .{ .id = @intFromEnum(Wid.pan1), .kind = .cycle, .row = 8, .col = 1 },
     .{ .id = @intFromEnum(Wid.chip2), .kind = .cycle, .row = 9, .col = 0 },

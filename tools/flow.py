@@ -126,7 +126,7 @@ class Live(fe.Desk):
     def list_(self, letter):
         for _ in range(9):
             m = re.search(r"([PISWDK])## ", self.d.rows()[2])
-            if m and m.group(1) == letter and "INSTRUMENTS" in self.d.rows()[0]:
+            if m and m.group(1) == letter and re.search(r"1\.0 +(SAMPLES|IT INSTRUMENTS|SID|DUST|DUSK) ", self.d.rows()[0]):
                 return self
             self.d.keys("f4").pump(0.1)
         raise Fail(f"no {letter}## list")
@@ -479,7 +479,7 @@ def coplay(home):
         if not re.search(r"SW02", name):
             raise Fail(f"{keys}: the note went into {name}")
         s.d.keys("^z").see("undo")
-    song(r" SONG +ARRANGE")
+    song("  SONG  ARRANGE")
     # both from a place: what the top line promises is what the grid shows, and it goes on from there
     def places():
         rows = s.d.rows()
@@ -488,7 +488,7 @@ def coplay(home):
     s.keys("f2")
     top = places()
     s.keys("f8")
-    song(r" SONG +ARRANGE")
+    song("  SONG  ARRANGE")
     s.d.keys("home down f7").see(r"F7: ORDER 01 ROW 00 - TUNE POS (\w+) ROW (\w+)")
     s.keys("f2")
     if (top[0], places()[0]) != ("00", "01"):
@@ -506,7 +506,7 @@ def coplay(home):
     song("SWM SONG")
     s.d.keys("end f7").see(r"F7: ORDER \w+ ROW \w+ - TUNE POS 01 ROW 00")  # the jump leads to the top
     s.keys("f8")
-    song(r" SONG +ARRANGE")
+    song("  SONG  ARRANGE")
     s.d.keys("end f7").see(r"F7: ORDER 00 ROW 00 - TUNE POS 01 ROW 00")  # ... and so does the end mark
     return "both halves go on; the phrase in its own column; F7 starts both from either list"
 

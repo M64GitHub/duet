@@ -139,9 +139,19 @@ def open_(d, name):
     go_on(d.keys("enter"), r"OPENED " + re.escape(name))
 
 
+def no_sign(d):
+    """Wait until the big name of a page one has just gone to has faded: it is no part of the page."""
+    for _ in range(20):
+        if not any("┏━" in r for r in d.rows()):
+            return
+        d.pump(0.1)
+    raise Fail("the big name does not go")
+
+
 def body(d, hand=True):
     """The screen without the figures that move, and without the RECENT list;
     without `hand`, not the sound in hand either (the grid's last row)."""
+    no_sign(d)
     out = []
     for i, r in enumerate(d.rows()):
         r = re.sub(r"[▀▄█▌▐]", " ", r).rstrip()
@@ -789,7 +799,7 @@ TUNES = [(SWM + "clear-sky.swm", ".swm"), (SWM + "childhood.sws", ".sws"),
          (CORPUS + "swm/thizizda.swt", ".swt"), (CORPUS + "swm/4sid-example.swq", ".swq")]
 TOP = "f12 " + "up " * 9
 MODEL = TOP + "down " * 7  # the switch of SID 1 ...
-MODEL_IT = MODEL + "left "  # ... on the page of a song with an .it, where the way down ends on PAN
+MODEL_IT = MODEL + "left left "  # ... with SID TIMING at the end of its row, where the way down comes by
 SAVE_AS, SWM_AS = TOP + "down " * 4 + "right right enter", TOP + "down " * 4 + "right right right enter"
 DUET_AS = SWM_AS  # SAVE AS DUET has that seat for a song that is one file
 EXPORT = TOP + "down " * 5 + "right enter"
