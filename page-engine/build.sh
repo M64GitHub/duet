@@ -8,6 +8,7 @@
 # checkout stays as it is.
 set -euo pipefail
 tag=v1.0.0-beta.3
+tag=${FROM:-$tag} # FROM=HEAD tries the last commit
 
 stop() { printf 'STOPPED: %s\n' "$@" >&2; exit 1; }
 (($# == 1)) && [[ $1 != -* ]] || { sed -n '2,8s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; exit 2; }
@@ -34,8 +35,9 @@ cp "$here"/{viz,xlat}.zig .
 : >sizes.zig # the buffer sizes of src/options.zig: none is chosen
 common=(-target wasm32-wasi -mexec-model=reactor -fno-entry -rdynamic -O ReleaseSmall)
 
-# movy draws for the visualizer. The build above has fetched it
-movy=$(zig env | sed -n 's/^ *\.global_cache_dir = "\(.*\)",$/\1/p')/p/$(grep -o 'movy-[0-9][^"]*' build.zig.zon)
+# movy draws for the visualizer, and DUET's screens name what EXPORT .SID says. The build above has fetched both
+fetched=$(zig env | sed -n 's/^ *\.global_cache_dir = "\(.*\)",$/\1/p')/p
+movy=$fetched/$(grep -o 'movy-[0-9][^"]*' build.zig.zon) zig64=$fetched/$(grep -o 'zig64-[0-9][^"]*' build.zig.zon)
 png=$(dirname "$(find "$movy" -name lodepng.h | head -1)")
 cat >src/app/page_app.zig <<'Z'
 pub const vizview = @import("ui/vizview.zig");
@@ -46,10 +48,13 @@ pub const TextCanvas = @import("ui/canvas.zig").TextCanvas;
 Z
 zig build-exe "${common[@]}" -fsingle-threaded -lc -lc++ --name viz \
   --dep app --dep movy --dep duet -Mroot=viz.zig \
-  --dep movy --dep duet --dep duet_logo_png -Mapp=src/app/page_app.zig \
+  --dep movy --dep duet --dep duet_logo_png --dep sidmaker --dep keymap_sidwizard -Mapp=src/app/page_app.zig \
   -I "$png" "$png/lodepng.c" -Mmovy="$movy/src/movy.zig" \
   --dep duet_options -I vendor/resid -I src/sid -cflags -DVERSION='"0.16"' -- vendor/resid/*.cc src/sid/sid_shim.cpp -Mduet=src/duet.zig \
-  -Mduet_options=sizes.zig -Mduet_logo_png=assets/duet.png
+  --dep duet --dep zig64 --dep sid-maker-1 --dep sid-maker-2 --dep sid-maker-3 --dep sid-maker-4 -Msidmaker=src/sidmaker/sidmaker.zig \
+  -Mzig64="$zig64/src/zig64.zig" -Msid-maker-1=vendor/sid-maker/SID-Maker.prg -Msid-maker-2=vendor/sid-maker/SID-Maker-2SID.prg \
+  -Msid-maker-3=vendor/sid-maker/SID-Maker-3SID.prg -Msid-maker-4=vendor/sid-maker/SID-Maker-4SID.prg \
+  -Mkeymap_sidwizard=keymaps/sidwizard.zon -Mduet_options=sizes.zig -Mduet_logo_png=assets/duet.png
 
 echo 'pub const page_chordedit = @import("chordedit.zig");' >>src/app/ui/fxacross.zig
 zig build-exe "${common[@]}" -lc --name xlat \
