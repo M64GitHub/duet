@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# build.sh: the three WebAssembly programs of DUET's product page, from this repository.
+# build.sh: the WebAssembly programs of DUET's product page, from this repository, and one that is not on it today.
 #
 #   page-engine/build.sh <new folder>
 #
