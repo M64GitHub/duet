@@ -662,7 +662,7 @@ pub const SwChip = struct {
     /// The walk down the chain. Past TEMPOTBL come the subtunes' orderlist
     /// POINTERS, whose values depend on the address the tune was exported
     /// to: a module cannot answer that, so the table ends there ($FF). No
-    /// tune of the 145 in ultimon's kit reads that far.
+    /// tune we compared reads that far.
     fn readPast(self: *const SwChip, inst: *const ins.SwInstrument, i: u8) u8 {
         if (inst == &ins.DEAD_RAM) return 0;
         const at = @intFromPtr(inst);
