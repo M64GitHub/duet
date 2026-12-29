@@ -163,6 +163,9 @@ pub const Wid = enum(u8) {
     /// THE BOUNCE (M18): the song leaves the room as audio — opens
     /// the popup ^E owns, beside the SOUNDS switch.
     export_wav,
+    /// EXPORT .SID: the SID half, a module or the SID columns, as a C64 music
+    /// file. It has the column of `coplay` and `save_swm_as`.
+    export_sid,
     /// X.5 — THE PAIRING VERB (s58). OPEN replaces now, so co-play
     /// needs a gesture of its own: `+ CO-PLAY` opens the file dialog
     /// narrowed to the OTHER half, and in a paired session the same
@@ -268,6 +271,11 @@ fn hasSaveAsDuet(st: *const hud.State) bool {
     return !hasSaveSwmAs(st) and (st.swm != null or st.fileMode() == .it);
 }
 
+/// A .sid needs a SID half: a module, or the columns of a chip.
+fn hasExportSid(st: *const hud.State) bool {
+    return st.swm != null or (st.module != null and st.sidChanCount() > 0);
+}
+
 /// Which cockpit widgets have nothing on screen right now, as a mask over
 /// the form's widget indices. A PARKED chip's row prints its parked-cell count
 /// where the PAN switch would be, so the switch is not there to focus —
@@ -294,6 +302,8 @@ pub fn hiddenMask(st: *const hud.State) u64 {
             m |= @as(u64, 1) << @intCast(i);
         if (w.id == @intFromEnum(Wid.export_swm) and
             !(st.module != null and st.sidChanCount() > 0))
+            m |= @as(u64, 1) << @intCast(i);
+        if (w.id == @intFromEnum(Wid.export_sid) and !hasExportSid(st))
             m |= @as(u64, 1) << @intCast(i);
         // XIII: DUST is STRICT DUET — the rows are not drawn in the
         // `[SWM]`/`[CO]` shapes, nor at a height the ladder could not
@@ -399,6 +409,7 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.save_swm_as), .kind = .button, .row = 4, .col = 4 },
     .{ .id = @intFromEnum(Wid.export_wav), .kind = .button, .row = 5, .col = 0 },
     .{ .id = @intFromEnum(Wid.export_swm), .kind = .button, .row = 5, .col = 2 },
+    .{ .id = @intFromEnum(Wid.export_sid), .kind = .button, .row = 5, .col = 4 },
     .{ .id = @intFromEnum(Wid.home_rig), .kind = .button, .row = 6, .col = 0 },
     // ... and the SAMPLING switch shares that row: the SIDS header line
     // carries the table's two page-level controls, one at each end
@@ -485,6 +496,7 @@ pub const FORM_WIDGETS_SWM = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.save_as_duet), .kind = .button, .row = 4, .col = 4 },
     .{ .id = @intFromEnum(Wid.save_swm_as), .kind = .button, .row = 4, .col = 4 },
     .{ .id = @intFromEnum(Wid.export_wav), .kind = .button, .row = 5, .col = 0 },
+    .{ .id = @intFromEnum(Wid.export_sid), .kind = .button, .row = 5, .col = 4 },
     // the SIDS header row — the module owns the chip COUNT, never how
     // reSID samples them, so the knob is here in this shape too
     .{ .id = @intFromEnum(Wid.quality), .kind = .cycle, .row = 6, .col = 0 },
@@ -699,7 +711,7 @@ pub fn widY(st: *const hud.State, L: Layout, id: u8) usize {
         .speed, .tempo, .it_chans, .chan_hop, .pat_hop, .sw_speed, .sw_hilite, .sw_ptnlen => L.nums,
         .open, .new, .new_it, .new_swm, .coplay => L.verbs,
         .recent, .save, .save_as, .save_swm_as, .save_as_duet => L.verbs + 1,
-        .export_wav, .export_swm => L.verbs + 2,
+        .export_wav, .export_swm, .export_sid => L.verbs + 2,
         .home_rig, .quality => L.sids,
         .timing => L.sids + underChips(st),
         else => L.name,
@@ -1317,6 +1329,8 @@ fn drawVerbs(c: *TextCanvas, st: *const hud.State, L: Layout, fw: ?Wid) void {
         var swmb: [32]u8 = undefined;
         widgets.button(c, VAL_X + 18, L.verbs + 2, swmButtonLabel(st, &swmb), fw == .export_swm);
     }
+    if (hasExportSid(st))
+        widgets.button(c, VAL_X + 45, L.verbs + 2, "EXPORT .SID", fw == .export_sid);
 }
 
 /// The duet (and co-play) cockpit's body: the IT song's fields, the
@@ -1757,6 +1771,10 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
         else
             "SHIFT+Left/Right nudges 5, SHIFT+Up/Down jumps a stop - this chip's place in the stereo field",
         .export_swm => "the SID columns become a real SID-Wizard module - the number of SID chips picks the format",
+        .export_sid => if (st.swm != null)
+            "EXPORT .SID: the module as a C64 music file, by Hermit's SID-Maker"
+        else
+            "EXPORT .SID: the SID columns as a C64 music file, by Hermit's SID-Maker",
         .scheme => std.fmt.bufPrint(
             buf,
             "{s} - SHIFT+Left/Right walks the schemes, kept for this machine",

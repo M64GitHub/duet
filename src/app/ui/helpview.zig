@@ -148,7 +148,7 @@ const On = enum {
     pair, // a module can come in beside the IT song
     no_pair, // ... or could, with the SIDs off
     sections, // more than one group of columns
-    ins_fx, // some column takes the instrument effects
+    sid_half, // a module, or a chip's columns
     no_kitty,
     window, // DUET runs in a window of its own
     window_mac,
@@ -181,7 +181,7 @@ const On = enum {
             .sid, .no_pair => "[DUET] with a SID",
             .pair => "[IT], [DUET] without a SID",
             .sections => "[DUET] [CO]",
-            .ins_fx => "[SWM] [CO], [DUET] with a SID",
+            .sid_half => "[SWM] [CO], [DUET] with a SID",
             .window => "duet-gui",
             .window_mac => "macOS",
             .window_pc => "Linux, Windows",
@@ -254,7 +254,7 @@ const Shape = struct {
             .pair => !sw and !self.chips and !self.pool,
             .no_pair => !sw and self.chips,
             .sections => self.mode == .co or (it and (self.sid or self.dust or self.dusk)),
-            .ins_fx => sw or self.sid,
+            .sid_half => sw or self.sid,
             .no_kitty => !self.kitty,
             .window => self.window != .none,
             .window_mac => self.window == .mac,
@@ -545,6 +545,7 @@ const PROJ = [_]Section{
         at(.co, fix("DROP", "remove the added half; asks, no undo")),
         fix("EXPORT WAV", "audio file ({export_audio})"),
         at(.sid, fix("EXPORT SID", "SID columns as a SID-Wizard module")),
+        at(.sid_half, fix("EXPORT .SID", "C64 music file of the module or the SID columns")),
     } },
     .{ .title = "SONG", .on = .it, .lines = &.{
         fix("SOUNDS", "INS column plays I## (INSTRUMENTS) or P## (SAMPLES)"),
@@ -716,7 +717,7 @@ const PATTERN = [_]Section{
         at(.it, fix("ENTER", "VOL, FX: popup list")),
         at(.swm, fix("ENTER", "note, FX: popup list")),
         fix("ENTER", "on INS: go to instrument"),
-        at(.ins_fx, fix("ENTER", "on empty INS: INS-FX list")),
+        at(.sid_half, fix("ENTER", "on empty INS: INS-FX list")),
     } },
     .{ .title = "CHANGE VALUE (in EDIT)", .right = true, .lines = &.{
         fix("SH+LT/RT", "-/+ 1, note: semitone"),
@@ -1533,6 +1534,7 @@ test "XXXIV.5c: no song's help names what the song does not have" {
         .{ 1, "project: .zon + .it\n", DUETS },                            .{ 1, "project: .zon + .it + module", " co " },
         .{ 1, "the module; it cannot hold", " swm " },                     .{ 1, "project: .zon + module", " swm-zon " },
         .{ 1, "SAVE AS DUET .zon", " it it-smp swm " },                    .{ 1, "SAVE SWM AS", " co swm-zon " },
+        .{ 1, "EXPORT .SID", " sid synth co swm swm-zon " },
         .{ 1, "EXPORT SID", " sid synth " },                               .{ 1, "both play together", " it it-smp zon dust dusk swm swm-zon " },
         .{ 1, "switch all SIDs off first", " sid synth " },                .{ 1, "DROP  ", " co " },
         .{ 1, "CH-HOP       ", IT },                                       .{ 1, "P-HOP        ", IT },

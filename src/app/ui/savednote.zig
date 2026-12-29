@@ -1,9 +1,10 @@
 //! THE NOTE AFTER A SAVE (XXXIV.2h), for a song that is one file: a SID-Wizard
-//! module, or an `.it` (XXXIV.5d). Two faces:
+//! module, or an `.it` (XXXIV.5d). And after EXPORT .SID. Three faces:
 //!
-//!   SAVED AS DUET     the song has become a project: its two files, and what
-//!                     each one holds
-//!   SAVED tune.swm    what is not in that file, and the way to keep it
+//!   SAVED AS DUET       the song has become a project: its two files, and what
+//!                       each one holds
+//!   SAVED tune.swm      what is not in that file, and the way to keep it
+//!   EXPORTED tune.sid   what is in that file, and what of the song is not
 //!
 //! It waits until it is read: ENTER or ESC. When it stands is main.zig's.
 
@@ -11,6 +12,8 @@ const std = @import("std");
 const theme = @import("theme.zig");
 const widgets = @import("widgets.zig");
 const question = @import("question.zig");
+const Report = @import("../sidexport.zig").Report;
+const CREDIT = @import("../sidexport.zig").CREDIT;
 const TextCanvas = @import("canvas.zig").TextCanvas;
 const fit = question.fit;
 const text = question.text;
@@ -38,7 +41,7 @@ const Name = struct {
 pub const Act = enum { close, save_as_duet };
 
 pub const Note = struct {
-    face: enum { duet, left },
+    face: enum { duet, left, sid },
     /// `.duet`: the project keeps an `.it`'s mixer, not a module's
     it: bool = false,
     zon: Name = .{},
@@ -47,6 +50,8 @@ pub const Note = struct {
     from: Name = .{},
     /// `.left`: what the file could not hold
     lost: Name = .{},
+    /// `.sid`: `zon` is its name
+    made: Report = .{},
     sel: usize = 0,
 
     pub fn duet(zon: []const u8, swm: []const u8, from: []const u8) Note {
@@ -61,6 +66,10 @@ pub const Note = struct {
 
     pub fn left(swm: []const u8, lost: []const u8) Note {
         return .{ .face = .left, .swm = .of(swm), .lost = .of(lost) };
+    }
+
+    pub fn sid(name: []const u8, made: Report) Note {
+        return .{ .face = .sid, .zon = .of(name), .made = made };
     }
 
     pub fn key(self: *Note, k: widgets.FormKey) ?Act {
@@ -80,7 +89,40 @@ pub const Note = struct {
 
     const NOT = "NOT in the file: ";
 
+    /// The lines of `.sid` that this song needs, in order; null = no more.
+    const Said = struct {
+        note: *const Note,
+        i: usize = 0,
+        buf: [96]u8 = undefined,
+
+        fn next(self: *Said) ?struct { []const u8, enum { fact, left, note } } {
+            const r = &self.note.made;
+            while (self.i < 2 + Report.NOTES) {
+                defer self.i += 1;
+                switch (self.i) {
+                    0 => return .{ r.facts(&self.buf), .fact },
+                    1 => {
+                        @memcpy(self.buf[0..NOT.len], NOT);
+                        const lost = r.left(self.buf[NOT.len..]);
+                        if (lost.len > 0) return .{ self.buf[0 .. NOT.len + lost.len], .left };
+                    },
+                    else => if (r.note(self.i - 2, &self.buf)) |s| return .{ s, .note },
+                }
+            }
+            return null;
+        }
+    };
+
     pub fn rect(self: *const Note, cw: usize, ch: usize) question.Question.Rect {
+        if (self.face == .sid) {
+            var said: Said = .{ .note = self };
+            var w: usize = 62;
+            var h: usize = 7; // the facts and the last line, with air
+            var n: usize = 0;
+            while (said.next()) |line| : (n += 1) w = @max(w, line[0].len + 8);
+            if (n > 1) h += n;
+            return .{ .x0 = (cw -| w) / 2, .y0 = (ch -| h) / 2, .w = w, .h = h };
+        }
         const w = @max(62, NOT.len + width(self.lost.str()) + 8);
         const h: usize = if (self.from.len > 0) 11 else 9;
         return .{ .x0 = (cw -| w) / 2, .y0 = (ch -| h) / 2, .w = w, .h = h };
@@ -96,6 +138,7 @@ pub const Note = struct {
         text(c, r.x0 + 3, y, switch (self.face) {
             .duet => " SAVED AS DUET ",
             .left => std.fmt.bufPrint(&b, " SAVED {s} ", .{fit(&nb, self.swm.str(), 40)}) catch unreachable,
+            .sid => std.fmt.bufPrint(&b, " EXPORTED {s} ", .{fit(&nb, self.zon.str(), 40)}) catch unreachable,
         }, theme.text_bright, theme.header_bg);
         switch (self.face) {
             .duet => {
@@ -131,6 +174,20 @@ pub const Note = struct {
                     bx += l.len + 7;
                 }
                 hint(c, r, " LT/RT  ENTER ");
+            },
+            .sid => {
+                var said: Said = .{ .note = self };
+                var at = y + 2;
+                while (said.next()) |line| {
+                    text(c, x, at, line[0], switch (line[1]) {
+                        .fact => theme.text_bright,
+                        .left => theme.accent_pink,
+                        .note => theme.text,
+                    }, theme.bg);
+                    at += if (line[1] == .fact) 2 else 1;
+                }
+                c.putStr(x, y + r.h - 3, CREDIT, theme.text_dim, theme.bg);
+                hint(c, r, " ENTER ");
             },
         }
     }

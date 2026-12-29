@@ -21,6 +21,7 @@ test {
     _ = @import("load.zig"); // THE CPU METER (s64) — the callback's own load
     _ = @import("wavfile.zig"); // XXI.e THE I/O PURGE — the wav writer, uniquePath, the sinks, the file writers
     _ = @import("savefile.zig"); // XXXIV.2d1 A SAVE DESTROYS NOTHING — written beside, swapped at the end; links, permissions, pipes
+    _ = @import("sidexport.zig"); // EXPORT .SID — its words: what is in the file, what is not, why there is none
     _ = @import("chipfile.zig"); // XXXIV.2e A MODULE'S CHIP — the line beside it, read, written, left alone
     _ = @import("seen.zig"); // XXXIV.2f WHAT DUET LAST SAW OF A FILE — other bytes are a change, a new date is none
     _ = @import("ui/screens.zig"); // THE SCREEN LIST — rungs + the pair

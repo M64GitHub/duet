@@ -18,6 +18,10 @@ const wavfile = @import("wavfile.zig");
 const savefile = @import("savefile.zig"); // a save that fails leaves the old file as it was
 const seenm = @import("seen.zig"); // did another program change the song's files?
 const chipfile = @import("chipfile.zig"); // `x.swm.chip`: the SID a module was written for
+const sidexport = @import("sidexport.zig"); // EXPORT .SID, and what both exports read out of the rig
+const rigExportChannels = sidexport.channels;
+const exportChipCount = sidexport.chipCount;
+const exportInfoLine = sidexport.infoLine;
 const wavsheet = @import("wavsheet.zig"); // an instrument as one WAV of many notes
 const fmrender = @import("fmrender.zig"); // `--fm-render`
 const hud = @import("ui/hud.zig");
@@ -229,6 +233,7 @@ const Mode = union(enum) {
     resave: []const u8, // load the .it, write it back out (M8b save path)
     save_proj: []const u8, // write <out>.zon + <out>.it from the session (M9)
     export_swm: []const u8, // the duet's SD columns as a real .swm
+    export_sid: []const u8, // the SID half as a .sid
     wav_sheet: []const u8, // XXXI: an instrument as a multisample wav
 };
 
@@ -958,6 +963,10 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
         } else if (std.mem.eql(u8, a, "--export-swm")) {
             if (i + 1 >= args.len) return usageError("--export-swm <out.swm>");
             mode = .{ .export_swm = args[i + 1] };
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--export-sid")) {
+            if (i + 1 >= args.len) return usageError("--export-sid <out.sid>");
+            mode = .{ .export_sid = args[i + 1] };
             i += 1;
         } else if (std.mem.eql(u8, a, "--save-project")) {
             if (i + 1 >= args.len) return usageError("--save-project <out.zon>");
@@ -1909,6 +1918,29 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 out_path, chips, stats.patterns, song.swi_pool.count(), m.speed, stats.notes,
             });
             printExportNotes(&stats, m.tempo, song.rig);
+        },
+        .export_sid => |out| {
+            if (!sidexport.has(song))
+                return usageError("--export-sid needs a SID half: a .swm .sws .swt .swq, a project with SID columns, or --sid-channels N,N,N");
+            var rb: [200]u8 = undefined;
+            const made = sidexport.make(allocator, song) catch |err| {
+                const why = sidexport.refusal(&rb, err, song);
+                std.debug.print("export-sid: {s}\n", .{if (why.len > 0) why else @errorName(err)});
+                std.process.exit(1);
+            };
+            defer allocator.free(made.sid);
+            var pb: [std.fs.max_path_bytes]u8 = undefined;
+            const path = if (std.ascii.endsWithIgnoreCase(out, ".sid")) out else try std.fmt.bufPrint(&pb, "{s}.sid", .{out});
+            savefile.one(allocator, path, made.sid) catch |err| {
+                std.debug.print("export-sid: {s}: {s}\n", .{ path, savefile.why(err) });
+                std.process.exit(1);
+            };
+            const r = &made.report;
+            std.debug.print("exported {s}  ({s})\n", .{ path, r.facts(&rb) });
+            const left = r.left(&rb);
+            if (left.len > 0) std.debug.print("  NOT in the file: {s}\n", .{left});
+            for (0..sidexport.Report.NOTES) |k| if (r.note(k, &rb)) |n| std.debug.print("  {s}\n", .{n});
+            std.debug.print("  {s}\n", .{sidexport.CREDIT});
         },
         .swi_dump => {
             if (song.swi_pool.count() == 0)
@@ -5263,6 +5295,13 @@ fn printHelp(allocator: std.mem.Allocator, all: bool) !void {
         \\                       the SID columns as a real SID-Wizard module
         \\                       (instrument and effect bytes travel verbatim; the
         \\                       number of chips picks .swm/.sws/.swt/.swq)
+        \\  --export-sid <out.sid>
+        \\                       a C64 music file out of a .swm/.sws/.swt/.swq, the SID
+        \\                       columns of a project, or a co-play's module: made by
+        \\                       SID-Maker of Hermit's SID-Wizard, with its normal
+        \\                       player at $1000. The song's tempo goes along; samples,
+        \\                       DUST, DUSK and the mixer do not, and the receipt says
+        \\                       what is left out
         \\  --save-project <out.zon>
         \\                       write the session as <out>.zon + <out>.it (bare, or
         \\                       with .wav/.swi args = one-command project creation)
@@ -19591,30 +19630,6 @@ fn exportSwmFiles(
     try save.add(out_path, try sww.write(save.mem(), sm));
 }
 
-/// The exported header's 40-char info line, SW convention:
-/// "AUTHOR:TITLE" when the project has an author, else the title.
-fn exportInfoLine(buf: *[40]u8, m: *const itf.Module, proj_author: []const u8) []const u8 {
-    var n: usize = 0;
-    if (proj_author.len > 0) {
-        for (proj_author) |c| {
-            if (n >= buf.len) break;
-            buf[n] = std.ascii.toUpper(c);
-            n += 1;
-        }
-        if (n < buf.len) {
-            buf[n] = ':';
-            n += 1;
-        }
-    }
-    const title = if (m.name.len > 0) m.name else "UNTITLED";
-    for (title) |c| {
-        if (n >= buf.len) break;
-        buf[n] = std.ascii.toUpper(c);
-        n += 1;
-    }
-    return buf[0..n];
-}
-
 /// The cockpit's EXPORT SID -> .SWM verb: build + write with the
 /// status voice (the CLI twin prints the fuller receipt).
 fn applyExportSwm(
@@ -19680,6 +19695,43 @@ fn applyExportSwm(
             std.fs.path.basename(real_path), and_chip, stats.patterns, stats.notes,
         })) catch "exported";
     st.setStatus(msg);
+}
+
+/// [ EXPORT .SID ]. The file is made once before its name is asked for: a song
+/// that cannot be one says so at once, and nobody types a name for nothing.
+fn openExportSid(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, dlg: *filedialog.FileDialog, cfg: *configm.Config) void {
+    const made = sidexport.make(allocator, sess.song) catch |err| return refuseSid(sess, st, err);
+    allocator.free(made.sid);
+    var db: [std.fs.max_path_bytes]u8 = undefined;
+    const rel = songDir(&db, sess);
+    var hb: [std.fs.max_path_bytes]u8 = undefined;
+    const home = std.fs.cwd().realpath(rel, &hb) catch rel;
+    dlg.openForSaveIn(.sid, sessFileMode(sess), .ofFile(sess.proj_path orelse sess.swm_path orelse sess.module_path), configm.opens(cfg.lastDir(.sid)) orelse home);
+}
+
+/// ... and the dialog has a name for it.
+fn applyExportSid(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, path: []const u8) void {
+    const made = sidexport.make(allocator, sess.song) catch |err| return refuseSid(sess, st, err);
+    defer allocator.free(made.sid);
+    var save = savefile.Save.init(allocator);
+    defer save.deinit();
+    const done = if (save.add(path, made.sid)) save.commit() else |err| err;
+    done catch |err| {
+        _ = saveFailed(st, "EXPORT", &save, err);
+        return;
+    };
+    const name = std.fs.path.basename(path);
+    var buf: [300]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&buf, "EXPORTED {s}", .{name}) catch "EXPORTED");
+    st.note = .sid(name, made.report);
+}
+
+fn refuseSid(sess: *const Session, st: *hud.State, err: anyerror) void {
+    var rb: [100]u8 = undefined;
+    var buf: [140]u8 = undefined;
+    const why = sidexport.refusal(&rb, err, sess.song);
+    st.setStatusImportant(std.fmt.bufPrint(&buf, "NO .SID: {s}", .{if (why.len > 0) why else savefile.why(err)}) catch "NO .SID");
+    toRead(st);
 }
 
 /// Short status-line reasons (the 64-byte flash budget).
@@ -20155,36 +20207,6 @@ fn syncDuskToState(st: *hud.State, sess: *const Session) void {
         const i = @intFromEnum(st.dusk_ed.tab);
         if (st.dusk_scan[i]) |pos| st.dusk_ed.row = pos;
     }
-}
-
-/// THE EXPORT'S CHANNEL LIST: every LIVE chip's three voices in
-/// chip-then-voice order — the order SID-Wizard itself stores orderlists
-/// in (SWMconvert.c GenerateSWS: subtune-major, track-minor). The length
-/// picks the format, three channels per chip: .swm, .sws, .swt, .swq.
-///
-/// A PARKED chip contributes nothing and its neighbours close up behind
-/// it: parking means silent, so writing those columns into the export
-/// would hand back exactly what the switch turned off. An UNBOUND voice
-/// (a free-form `--sid-channels 4,5`) keeps its slot and exports an
-/// empty track instead, because voice position inside a chip is
-/// hardware — voice 3's filter routing is not voice 2's.
-fn rigExportChannels(r: sidrig.Rig, out: *[swmod.MAX_TRACKS]u8) []const u8 {
-    var n: usize = 0;
-    for (0..sidrig.MAX_SIDS) |c| {
-        if (!r.active(c)) continue;
-        for (r.chips[c].chans) |ch| {
-            if (n >= out.len) break;
-            out[n] = ch;
-            n += 1;
-        }
-    }
-    return out[0..n];
-}
-
-/// Live chips in the rig — the number that decides the export target.
-fn exportChipCount(r: ?sidrig.Rig) usize {
-    const rr = r orelse return 1;
-    return @max(rr.activeCount(), 1);
 }
 
 /// Drop a SW module extension so the rig's own can replace it —
@@ -22678,6 +22700,7 @@ fn projNav(
                     dlg.openForSave(.swm, sessFileMode(sess), cfg, .ofFile(sess.swm_path), sessSwmExt(sess));
                 },
             },
+            .export_sid => openExportSid(allocator, sess, st, dlg, cfg),
             // the 'o' key's twin (m64, s39): the button opens ANY
             // supported file, not just .zon — one OPEN, one meaning
             .open => dlg.openFor(.any, sessFileMode(sess), sessArms(sess), cfg),
@@ -23404,6 +23427,8 @@ fn runSession(
                                     // [IT] SAVE AS (s42): the bare .it,
                                     // adopted as the session's file
                                     applyItSaveAs(allocator, sess, &st, dlg.pickedPath());
+                                } else if (dlg.ctx == .sid) {
+                                    applyExportSid(allocator, sess, &st, dlg.pickedPath());
                                 } else if (dlg.ctx == .wav) {
                                     // XXXI: the wav sheet's [WRITE WAV...]
                                     applySheetWrite(allocator, sess, &st, dlg.pickedPath());

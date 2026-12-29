@@ -328,6 +328,7 @@ pub const FileDialog = struct {
             .swi => ".swi", // the SWI editor's save (session 15)
             .module => ".it", // [IT] mode's bare save (s42)
             .wav => ".wav", // XXXI THE WAV SHEET
+            .sid => ".sid",
             else => ".zon",
         };
     }
@@ -409,6 +410,7 @@ pub const FileDialog = struct {
             .project => &.{".zon"},
             .module => &.{".it"},
             .wav => &.{".wav"}, // XXXI: a sheet lands beside other wavs
+            .sid => &.{".sid"},
             .swm => &.{ ".swm", ".sws", ".swt", ".swq" },
             .swi => switch (m) { // the instrument-picker context
                 .it => &.{".wav"}, // no SID instrument can land here
@@ -975,6 +977,7 @@ pub const FileDialog = struct {
                 .swi => " SAVE INSTRUMENT: name.swi ",
                 .module => " SAVE IT: name.it ", // [IT] mode's bare save (s42)
                 .wav => " WRITE THE WAV SHEET: name.wav ", // XXXI
+                .sid => " EXPORT .SID: name.sid ",
                 else => if (self.lone)
                     std.fmt.bufPrint(&tbuf, " SAVE AS DUET: name.zon + name{s} ", .{self.swm_ext}) catch " SAVE AS DUET "
                 else if (self.with_module)
@@ -999,6 +1002,7 @@ pub const FileDialog = struct {
                     // is why the title says FROM and not the usual noun
                     .import => if (self.whole) "IMPORT ALL FROM" else "IMPORT FROM",
                     .wav => "WAV",
+                    .sid => ".SID", // (never: nothing opens one)
                 }),
                 self.extList(&ebuf),
             }) catch " OPEN ";
@@ -1227,7 +1231,8 @@ fn extBadge(c: *TextCanvas, x: usize, y: usize, shown: []const u8, bg: theme.Rgb
     else if (std.ascii.eqlIgnoreCase(ext, ".it"))
         theme.ins_col
     else if (std.ascii.eqlIgnoreCase(ext, ".swm") or std.ascii.eqlIgnoreCase(ext, ".sws") or
-        std.ascii.eqlIgnoreCase(ext, ".swt") or std.ascii.eqlIgnoreCase(ext, ".swq"))
+        std.ascii.eqlIgnoreCase(ext, ".swt") or std.ascii.eqlIgnoreCase(ext, ".swq") or
+        std.ascii.eqlIgnoreCase(ext, ".sid"))
         theme.sid_hdr
     else if (std.ascii.eqlIgnoreCase(ext, ".swi"))
         theme.accent_hot
