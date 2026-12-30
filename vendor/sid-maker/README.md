@@ -2,7 +2,10 @@
 
 Four C64 programs by Hermit (Mihály Horváth), out of SID-Wizard 1.97. They turn a
 SID-Wizard module into a `.sid`. DUET runs them on a 6510 of its own when it exports a
-`.sid` ([src/sidmaker/](../../src/sidmaker/)), and nothing in them is changed.
+`.sid` ([src/sidmaker/](../../src/sidmaker/)), and these files are
+Hermit's own, unchanged. In memory DUET mends one thing before it starts them: a lost carry, that
+put the pointers of the tempo programs and chords 256 bytes too low when a page ended just before
+them (`mend` in `sidmaker.zig`).
 
 | file | for | unpacked from, in SID-Wizard 1.97 |
 |---|---|---|

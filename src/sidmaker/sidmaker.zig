@@ -3,7 +3,7 @@
 //! SID-Maker is a C64 program and comes with SID-Wizard. It runs here as it is, on zig64's 6510
 //! (`Machine`). What stands around that processor is this file: the memory's three windows, the
 //! raster line, a disk with one file on it, a keyboard, and somebody who reads the screen and
-//! presses RETURN. Nothing in here knows how a module becomes a .sid.
+//! presses RETURN. Nothing in here knows how a module becomes a .sid, but for one repair (`mend`).
 //!
 //! What SID-Maker cannot be asked for is done to the finished file, in finish.zig: a SID of
 //! another kind for each chip, a tempo that is not a C64's fifty calls a second, a header that every
@@ -152,6 +152,7 @@ const Machine = struct {
         m.vic_mem.clear();
         const from = std.mem.readInt(u16, program[0..2], .little);
         @memcpy(c.mem.data[from..][0 .. program.len - 2], program[2..]);
+        _ = mend(c.mem.data[from..][0 .. program.len - 2]);
         m.code = 0x1000;
         while (c.mem.data[m.code] == 0) m.code += 1;
         @memset(m.fence(), FENCE);
@@ -185,6 +186,32 @@ const Machine = struct {
         @memcpy(m.list[0..dir.len], &dir);
         m.list[std.mem.indexOfScalar(u8, &dir, '?').?] = "MSTQ"[sids - 1];
         m.list_len = dir.len;
+    }
+
+    /// SID-Maker loses a carry (packdepack.inc and exporter.asm, before `temptad` and `chdptad`). It writes where every tempo
+    /// program and every chord begins into a table behind the tune. If a page ends between the table before and this one, the high
+    /// byte of the address stays behind, and the pointers land 256 bytes too low: a byte of a pattern is another one, and
+    /// the player finds a wrong program or chord. The same 24 bytes in another order do it right: first the
+    /// table's address, whole, then the one behind it. Returns how often it stood there.
+    fn mend(program: []u8) usize {
+        var n: usize = 0;
+        var i: usize = 0;
+        while (i + 24 <= program.len) : (i += 1) {
+            const b = program[i..][0..24];
+            // ADC low, STA to, PHP, ADC #1, STA place, LDA high, ADC #0, STA place+1, PLP, LDA high, ADC #0, STA to+1
+            if (b[0] != 0x65 or b[2] != 0x85 or !std.mem.eql(u8, b[4..8], &.{ 0x08, 0x69, 0x01, 0x8D })) continue;
+            const high = b[11];
+            if (b[10] != 0xA5 or !std.mem.eql(u8, b[12..15], &.{ 0x69, 0x00, 0x8D }) or
+                !std.mem.eql(u8, b[17..], &.{ 0x28, 0xA5, high, 0x69, 0x00, 0x85, b[3] + 1 })) continue;
+            const to = b[3];
+            const place = b[8..10].*;
+            const above = b[15..17].*;
+            b[4..].* = .{ 0xA5, high, 0x69, 0x00, 0x85, to + 1 } ++ // LDA high, ADC #0, STA to+1
+                .{ 0xA5, to, 0x69, 0x01, 0x8D } ++ place ++ // LDA to, ADC #1, STA place (the address does not go past $FFFF: no carry)
+                .{ 0xA5, to + 1, 0x69, 0x00, 0x8D } ++ above;
+            n += 1;
+        }
+        return n;
     }
 
     fn go(m: *Machine, cycles: u32) Error!void {
@@ -476,6 +503,65 @@ test "a tune SID-Maker has no room for is refused, and one that just fits is who
                 for (0..rows) |i| notes[2 * i ..][0..2].* = .{ 0x80 | @as(u8, @intCast(1 + (p + i) % 95)), 1 };
                 notes[2 * @as(usize, rows)] = 0xFF;
                 at = std.mem.indexOfPos(u8, sid, at, notes[0 .. 2 * @as(usize, rows) + 1]) orelse return error.NotWhole;
+            }
+        }
+    }
+}
+
+test "where a page ends makes no difference to a tune with tempo programs and chords" {
+    const chords = [_]u8{ 4, 7, 0x7E, 3, 7, 10, 0x7E, 5, 0x7F };
+    const tempos = [_]u8{ 6, 0x85, 6, 6, 6, 0x85, 0x87 };
+    for (programs) |p| {
+        const copy = try t.allocator.dupe(u8, p);
+        defer t.allocator.free(copy);
+        try t.expectEqual(2, Machine.mend(copy)); // once for each table
+        try t.expectEqual(0, Machine.mend(copy));
+    }
+    for (1..5) |sids| {
+        const lay = duet.sid.swmod.layoutForChips(@intCast(sids));
+        const rows = 40;
+        const plain = try big(@intCast(sids), 3, rows);
+        defer t.allocator.free(plain);
+        // where the programs and the chords begin, as the player reads it: the tables stand one behind the other
+        const first: u8 = @intCast(2 + 2 * lay.tracks());
+        const pointers = [_]u8{ first, first + 2, first + 6, first + 7, 0, 3, 7 };
+        // the orderlists make the tune longer, byte by byte, until a page has ended at every place of the tables at its end
+        var more: usize = 0;
+        var left: usize = 1;
+        while (left > 0) : (more += 1) {
+            var b: std.ArrayList(u8) = .empty;
+            defer b.deinit(t.allocator);
+            const head = 2 + @as(usize, lay.size);
+            try b.appendSlice(t.allocator, plain[0..head]);
+            b.items[2 + @as(usize, lay.chordlen)] = chords.len;
+            b.items[2 + @as(usize, lay.tempolen)] = tempos.len;
+            for (0..lay.tracks()) |i| {
+                const longer = if (i < 3) (more + 2 - i) / 3 else 0;
+                try b.appendNTimes(t.allocator, @intCast(i % 3 + 1), 1 + longer);
+                try b.appendSlice(t.allocator, &.{ 0xFF, 0, @intCast(3 + longer) });
+            }
+            try b.appendSlice(t.allocator, plain[head + 4 * lay.tracks() .. plain.len - 2]);
+            try b.appendSlice(t.allocator, &chords);
+            try b.appendSlice(t.allocator, &tempos);
+            try b.appendSlice(t.allocator, plain[plain.len - 2 ..]);
+            const sid = try run(t.allocator, b.items, .mos8580, "");
+            defer t.allocator.free(sid);
+            const end = 0x1000 + sid.len - 0x7E;
+            if (more == 0) {
+                // so far it is to the next page, and then once through the tables
+                const far = 0x100 - end % 0x100;
+                more = far - 1;
+                left = 64; // more than the tables behind the chords' pointers take
+                continue;
+            }
+            left -= 1;
+            errdefer std.debug.print("{d} SIDs, a tune to ${X:0>4}\n", .{ sids, end });
+            try t.expectEqual(1, std.mem.count(u8, sid[0x7E..], &pointers));
+            for (0..3) |k| {
+                var notes: [2 * rows + 1]u8 = undefined;
+                for (0..rows) |r| notes[2 * r ..][0..2].* = .{ 0x80 | @as(u8, @intCast(1 + (k + r) % 95)), 1 };
+                notes[2 * rows] = 0xFF;
+                try t.expectEqual(1, std.mem.count(u8, sid, &notes));
             }
         }
     }
