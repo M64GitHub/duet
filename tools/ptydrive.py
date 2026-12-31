@@ -81,6 +81,7 @@ KEYS = {
     # the jump by 8 on the vertical axis, THE ZONE JUMP on the horizontal.
     "aup": E + "[1;3A", "adown": E + "[1;3B",
     "aright": E + "[1;3C", "aleft": E + "[1;3D",
+    "apgup": E + "[5;3~", "apgdn": E + "[6;3~",  # the octave, on every keyboard
     "enter": "\r", "esc": E, "tab": "\t", "stab": E + "[Z", "space": " ",
     "bksp": "\x7f",
     # THE ROW VERBS (XII): shift+backspace and insert. Both need the

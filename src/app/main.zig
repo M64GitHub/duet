@@ -22529,8 +22529,9 @@ fn sessIdentity(sess: *const Session) ?[]const u8 {
     return sess.proj_path orelse sess.module_path orelse sess.swm_path;
 }
 
-/// The folder a WAV goes into: the song's own, or Documents for one whose folder takes no files. A song without a file writes into
-/// the working folder, or, started from the Finder, into the home folder.
+/// The folder a WAV goes into: the song's own, or Documents for one whose folder
+/// takes no files. A song without a file writes into the working folder, or,
+/// started from the Finder, into the home folder.
 fn songDir(buf: *[std.fs.max_path_bytes]u8, sess: *const Session) []const u8 {
     const path = sessIdentity(sess) orelse return configm.homeForRoot(buf) orelse ".";
     if (place.away(path)) return place.homeFor(buf, null); // its own folder takes no files

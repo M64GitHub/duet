@@ -1718,7 +1718,15 @@ def other_keyboards(home):
     head = open(song, "rb").read()[4:30].rstrip(b"\0 ")
     if head != b"yzua":
         raise Fail(f"the name: {head}")
-    return "3 keyboards, 11 rows each, and a name"
+    # a terminal: the letters as they are written, and the octave's second pair in both layouts
+    for layout, page in ("impulse", "f2"), ("sidwizard", "f5"):
+        s = Desk(home, "rack.zon", "--keys", layout, name="t" + layout, first=page + " +")
+        s.keys("z apgup z apgdn apgdn z")
+        for n, note in enumerate(("C-4", "C-5", "C-3")):
+            s.cell("CH01", n, note + " 01 ··· ···")
+        s.keys("f7" if layout == "sidwizard" else "f4").keys("apgup", "OCTAVE 3")
+        s.d.quit()
+    return "3 keyboards, 11 rows each, a name, and a terminal in both layouts"
 
 
 @case
