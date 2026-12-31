@@ -526,8 +526,8 @@ def read_only(home):
 
 
 def read_only_disk(home):
-    """A song opened inside a DMG: every save says that nothing goes there, and
-    names SAVE AS, which gets the work out."""
+    """A song opened inside a DMG: SAVE says that nothing goes there and asks for
+    a folder, the home folder first, under the song's own name. A WAV goes there, too."""
     if not shutil.which("hdiutil"):
         return "NOT RUN: a disk image needs a Mac"
     x = Box(home)
@@ -540,19 +540,21 @@ def read_only_disk(home):
     subprocess.run(["hdiutil", "create", "-quiet", "-srcfolder", src, image], check=True)
     subprocess.run(["hdiutil", "attach", "-quiet", "-readonly", "-nobrowse", "-mountpoint", disk, image], check=True)
     try:
-        for name, what in ("it.it", "IT SAVE"), ("swm.swm", "SWM SAVE"), ("duo.zon", "SAVE"):
+        for name in "it.it", "swm.swm", "duo.zon":
             d = Duet(x.home, name, per=0.05, cwd=disk)
-            edit_and_fail(d, rf"{what} FAILED: the disk is read-only - SAVE AS elsewhere \(F12\)")
-            asked(d.keys("^n"))
+            edit_and_fail(d, re.escape(name) + r" lies where nothing can be written - pick a folder for yours")
+            d.see(r"DIR ▾ ~ ", None)
+            d.see(r"❯ " + os.path.splitext(name)[0], None)
+            asked(d.keys("esc ^n"))
             if name != "duo.zon":
                 d.quit()
                 x.forget()
         d.keys("^e").see("EXPORT AUDIO", None)
-        d.keys("down " * 4 + "enter").see(r"FAILED  read-only disk: SAVE AS elsewhere first +│", None)
+        d.see("the name - written in your home folder", None)
+        d.keys("down " * 4 + "enter").see(r"BOUNCED  duo\.wav in your home folder", None, 60)
         d.keys("enter")
-        # BKSP takes the name's letters, one more goes up a folder
-        d.keys(SAVE_AS + " bksp" * len("duo")).see(r"❯ [ █]*│", None)
-        d.keys("bksp").see(r"DIR ▾ \S*/songs +", None)
+        # BKSP takes the name's letters
+        d.keys("^s" + " bksp" * len("duo")).see(r"❯ [ █]*│", None)
         d.keys("m i n e enter").see(r"SAVED mine\.zon \+ mine\.it \+ mine\.swm")
         d.keys("^n")
         if settle(lambda: "UNSAVED CHANGES" in "\n".join(d.rows()), 0.3):
@@ -560,9 +562,9 @@ def read_only_disk(home):
         d.quit()
     finally:
         subprocess.run(["hdiutil", "detach", "-quiet", "-force", disk], check=False)
-    got = sorted(f for f in os.listdir(x.dir) if f != "disk")
-    want(got, ["mine.it", "mine.swm", "mine.zon"], "beside the disk")
-    return "three kinds and a WAV refused, then out by SAVE AS"
+    got = sorted(f for f in os.listdir(x.home) if os.path.isfile(os.path.join(x.home, f)))
+    want(got, ["duo.wav", "mine.it", "mine.swm", "mine.zon"], "in the home folder")
+    return "three kinds asked where, a WAV and the project in the home folder"
 
 
 def closed_folder(home):

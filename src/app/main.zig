@@ -5256,7 +5256,8 @@ fn printHelp(allocator: std.mem.Allocator, all: bool) !void {
         \\  project.zon          a DUET project: its own song file plus every SID
         \\                       instrument, chord table and synth patch, inside
         \\
-        \\  bare `duet` (no files) opens an empty song behind the DUET splash.
+        \\  bare `duet` (no files) opens an empty song behind the DUET splash, the
+        \\  first time with a welcome that says the keys one needs.
         \\
         \\interactive:
         \\  --play               start playback on launch (a tracker loads stopped)
@@ -5270,8 +5271,8 @@ fn printHelp(allocator: std.mem.Allocator, all: bool) !void {
         \\                       mixfx2 = the FX units and their return strips).
         \\                       Popups over a page, mostly for --dump-screen:
         \\                       open|ptnlen|undo|export|bounce|sheet|pcm|newsw|
-        \\                       welcome|savereport|fxreport|history|fx (fx = THE FX PICKER;
-        \\                       --fx-list picks which; history = ALT+SHIFT+P's
+        \\                       welcome|savereport|fxreport|history|fx (fx = THE
+        \\                       FX PICKER; --fx-list picks which; history = ALT+SHIFT+P's
         \\                       list over the folder --clipboard-dir names, after
         \\                       --page ins the instruments' own; sheet = THE WAV
         \\                       SHEET over the rack's pick)

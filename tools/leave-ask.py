@@ -374,7 +374,7 @@ def project(home, stranger):
         d.keys("^s")
     d.see(r"SAVED p\.zon \+ p\.it \+ p\.swm")
     changed(x, was, *out)
-    d.keys("esc " + EDIT.replace("2", "3") + " ^s")  # they are its own now
+    d.keys("esc " + EDIT.replace("0 2", "0 3") + " ^s")  # they are its own now
     d.pump(0.2)
     if shows(d, "OVERWRITE"):
         raise Fail("it asks about its own file")
@@ -1257,7 +1257,7 @@ def into(home, kind):
     (become if kind == "swm" else become_it)(d, "a")
     if tree(x.dir)[f"a{ext}"] == was[f"a{ext}"]:
         raise Fail("the edit is not in the file")
-    d.keys(EDIT.replace("2", "3") + " ^s")
+    d.keys(EDIT.replace("0 2", "0 3") + " ^s")
     only(d, f"SAVED {both}")
     if kind == "swm":
         d.keys(ZON_AS + " enter").see(r"a\.zon EXISTS - ENTER overwrites", None)
@@ -1276,7 +1276,7 @@ def into_not(home):
         d.quit()
         x, d, was = tune(home, f"own{i}", kind=kind)  # ^S, and then more work
         only(d.keys(EDIT + " ^s"), f"SAVED a{ext}")
-        only(d.keys(EDIT.replace("2", "3") + " " + BUTTON + "enter enter"), f"SAVED a.zon + a{ext}")
+        only(d.keys(EDIT.replace("0 2", "0 3") + " " + BUTTON + "enter enter"), f"SAVED a.zon + a{ext}")
         d.quit()
     x, d, was = tune(home, "away", kind="swm")  # nothing there to lose
     os.remove(x.path("a.swm"))
@@ -1637,7 +1637,7 @@ def other_two(home):
     nl.put(x.dir, "a", nl.OLD["swm"])
     a, b = x.duet("a.swm"), x.duet("a.swm")
     a.keys(EDIT)
-    b.keys(EDIT.replace("2", "3"))
+    b.keys(EDIT.replace("0 2", "0 3"))
     quiet(b, "SAVED a.swm")
     his = tree(x.dir)
     asks(a, "a.swm").keys("n").see(NOT)

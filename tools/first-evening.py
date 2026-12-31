@@ -1580,6 +1580,24 @@ def songs_of_the_app(home):
                     d.quit()
                     if not any(f.endswith(".wav") for f in os.listdir(docs)):
                         raise Fail(f"no .wav in Documents: {os.listdir(docs)}")
+                # leaving with SAVE asks where as well, and then it ends
+                h2 = os.path.join(box, "home2")
+                os.makedirs(h2)  # and no Documents in it: the home folder
+                d = Stranger(h2, os.path.join(songs, song), bin=exe).d
+                d.keys("f2 end z ^c").see(r"SAVE.*DON'T SAVE", None)
+                d.keys("left left enter").see(r"DIR ▾ ~ ", None)
+                Duet.live.remove(d)
+                os.write(d.fd, pd.keybytes("enter", True))
+                t0 = time.time()
+                while os.waitpid(d.pid, os.WNOHANG) == (0, 0):
+                    if time.time() - t0 > 8:
+                        raise Fail(f"{song}: SAVE does not end it")
+                    try:
+                        os.read(d.fd, 1 << 20)
+                    except OSError:
+                        pass
+                if not os.path.exists(os.path.join(h2, song)):
+                    raise Fail(f"{song}: not in the home folder: {os.listdir(h2)}")
                 if whole() != was:
                     raise Fail(f"{song}: a file of the package has changed")
                 said.append(song)
