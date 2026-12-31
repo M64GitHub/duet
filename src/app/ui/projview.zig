@@ -1837,7 +1837,7 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
         else
             "EXPORT .SID: the SID columns as a C64 music file, by Hermit's SID-Maker",
         .keys => switch (st.layout) {
-            .impulse => "KEYS: Impulse Tracker's - F5 F6 F7 play, F8 stop, F2 F4 F11 F12 the pages",
+            .impulse => "KEYS: Impulse Tracker's - F5 F6 F7 play, F8 stop, F2 F3 F4 F11 F12 the pages",
             .sidwizard => "KEYS: SID-Wizard's - F1 F2 F3 play, F4 stop, F5 F6 F7 F8 the pages",
             .own => "KEYS: your own file, keys.zon - CTRL+K reads it again",
         },

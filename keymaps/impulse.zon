@@ -41,19 +41,21 @@
     .screen_next = "tab", //                    PROJECT      F12
     .screen_prev = "shift+tab", //              SONG         F11
     .screen_up = "ctrl+up", //                  PATTERN | INSTRUMENTS
-    .screen_down = "ctrl+down", //                F2    |   F4
+    .screen_down = "ctrl+down", //                F2    |   F4 (F3 its SAMPLES)
     // nothing moves sideways: ctrl+left/right  VOLUME/FX
     // hop CHANNELS on the pattern page instead VISUALS
     .screen_left = "none",
     .screen_right = "none",
     .help = "?,/,f1", // F1 = IT's help key
     .quit = "q",
-    // THE SIX JUMPS. They LAND, they never toggle — that is what makes
+    // THE JUMPS. They LAND, they never toggle — that is what makes
     // them muscle memory. F4 alone has several places to be: it comes back
     // to the list one was on, and there it rotates them, I## -> P## -> S##
     // -> W## -> I##, skipping what this session does not have, and never
     // walking out to the pattern (TAB's cycle is the one that does).
     .page_pattern = "f2",
+    .page_samples = "f3", // IT's sample list: the P## list of INSTRUMENTS
+    .open_sample = "ctrl+f3", // ... with the dialog that loads a .wav open
     .page_rack = "f4",
     .page_song = "f11,shift+f2",
     .page_mixer = "shift+f4",
@@ -67,7 +69,7 @@
     .split_toggle = "ctrl+t", // pin the SID columns to the right edge
     .col_view = "ctrl+w", // channel width: FULL > NOTE+INS > NOTE
     .follow_toggle = "ctrl+f",
-    .pulse_toggle = "f3", // grid pulses: CHAR (char-cell rasterbar) > LINE (playhead line only) > OFF
+    .pulse_toggle = "none", // grid pulses: OFF > LINE (playhead line only) > CHAR (char-cell rasterbar); PULSE on PROJECT
     .pattern_next = "+,=", // IT: +/- browse patterns
     .pattern_prev = "-,_",
     .pattern_hop_next = "ctrl+=,ctrl++", // ... PATTERN HOP at a time

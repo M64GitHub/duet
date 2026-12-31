@@ -457,6 +457,7 @@ const GLOBAL = [_]Section{
     .{ .title = "FILES", .lines = &.{
         act(.open_file, "open a song"),
         at(.it_only, act(.open_instrument, "load sample (.wav)")),
+        at(.it, act(.open_sample, "SAMPLES, load a .wav")),
         at(.zon_it, act(.open_instrument, "load .swi or .wav")),
         at(.swm, act(.open_instrument, "load instrument (.swi)")),
         at(.it_only, act(.project_save, "save the .it")),
@@ -485,6 +486,7 @@ const GLOBAL = [_]Section{
         at(.swm, go(.{ .act = .page_song }, &.{.song_swm})),
         at(.co, go(.{ .act = .page_song }, &.{ .song, .song_swm })),
         go(.{ .either = .{ .page_pattern, .page_rack } }, &.{ .pattern, .instruments }),
+        at(.it, act(.page_samples, "SAMPLES, the P## list")),
         go(.{ .act = .page_mixer }, &.{ .mixer, .mixer_fx }),
         go(.{ .act = .page_viz }, &.{.visualizer}),
         two(.screen_up, .screen_down, "page up / down this list"),

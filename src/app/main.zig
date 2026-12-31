@@ -24761,6 +24761,20 @@ fn runSession(
                                 } else rackRotate(&st);
                                 pageTransitions(sess, &st, old);
                             },
+                            // F3, IT's sample list, and ^F3 its library
+                            .page_samples, .open_sample => {
+                                const old = st.page();
+                                st.setPage(.instruments);
+                                const there = st.toSamples();
+                                if (there) rackSecReceipt(&st, .smp) else st.backToRack();
+                                pageTransitions(sess, &st, old);
+                                if (!there) {
+                                    st.setStatus("SAMPLES: a SID-Wizard module has none - this is its instrument list");
+                                } else if (act == .open_sample) {
+                                    // .wav alone: `.it` is the narrowing to what an IT song can hold
+                                    dlg.openFor(.swi, .it, .{}, &cfg);
+                                }
+                            },
                             .page_song => {
                                 const old = st.page();
                                 // ALWAYS the IT order list, F2's law
@@ -25936,7 +25950,7 @@ fn runSession(
                 cfg.setKeys(@tagName(want));
                 buildKeyHint(&st, &km);
                 st.setStatus(switch (want) {
-                    .impulse => "KEYS: IMPULSE - F5 F6 F7 play, F8 stop, F2 F4 F11 F12 the pages",
+                    .impulse => "KEYS: IMPULSE - F5 F6 F7 play, F8 stop, F2 F3 F4 F11 F12 the pages",
                     .sidwizard => "KEYS: SID-WIZARD - F1 F2 F3 play, F4 stop, F5 F6 F7 F8 the pages",
                     .own => "KEYS: KEYS.ZON - your own file",
                 });

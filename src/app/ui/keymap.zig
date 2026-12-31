@@ -13,16 +13,15 @@
 //! THE F-ROW IS IMPULSE TRACKER'S (s63, m64: *"the closest match to
 //! impulse tracker / schismtracker"*). Every F-key that IT defines
 //! means in DUET what it means there — F1 help, F2 pattern editor,
-//! **F4 the instrument lists**, F5-F8 transport, F9/F10 load/save,
-//! **F11 the order list**, **F12 the song setup** — and the four
-//! DUET verbs that used to sit on F4/F11/F12 moved to ctrl chords
-//! (^T split, ^K reload, `i`/^F4 load instrument). The ONE deliberate
-//! deviation is **F3**, which stays the grid pulse: m64's ruling, and
-//! F4 reaches the sample list IT keeps there anyway.
+//! **F3 the sample list**, **F4 the instrument lists**, F5-F8 transport,
+//! F9/F10 load/save, **F11 the order list**, **F12 the song setup** — and
+//! the DUET verbs that used to sit on F3/F4/F11/F12 went elsewhere (the
+//! grid's pulse to PULSE on the PROJECT page, ^T split, ^K reload,
+//! `i`/^F4 load instrument).
 //!
 //! The modified F-row is IT's too: ALT+F1..F8 mute channels 1-8,
 //! ALT+F9/F10 mute/solo the cursor's channel, ^F2 pattern length,
-//! ^F4 the instrument library, ^F5/^F6 the transport twins, and
+//! ^F3 the sample library, ^F4 the instrument library, ^F5/^F6 the transport twins, and
 //! SHIFT+F10 the export. Only kitty/xterm modifier-parameter forms
 //! carry those (`CSI 1;5Q` = Ctrl+F2) — a legacy terminal sends the
 //! bare key, so every one of them is an ALTERNATIVE to a plain
@@ -60,9 +59,16 @@ pub const Action = enum {
     /// JUMP, not a toggle: standing on the pattern page it stays there,
     /// where TAB would flip you to the instruments.
     page_pattern,
-    /// F4 — GO TO THE INSTRUMENT LISTS, and walk them. IT spends two
-    /// keys here (F3 sample list, F4 instrument list); DUET's lists are
-    /// four sections of ONE page, so one key ROTATES them: I## -> P##
+    /// F3 — GO TO THE SAMPLES, IT's Sample List: the P## list of the
+    /// INSTRUMENTS page, from every page and out of a slot's editor. It
+    /// lands, it never toggles.
+    page_samples,
+    /// ... and ^F3, IT's sample library: there, with the dialog that loads
+    /// a sample open.
+    open_sample,
+    /// F4 — GO TO THE INSTRUMENT LISTS, and walk them. IT spends one
+    /// key a list (F3 samples, F4 instruments); DUET's lists are
+    /// sections of ONE page, so this key ROTATES them: I## -> P##
     /// -> S## -> W## -> I##, skipping whatever this session does not
     /// have. m64's law (s63): *"it shall rotate through what CURRENTLY
     /// TAB is doing, just NOT go back to pattern view"* — so unlike
@@ -89,7 +95,7 @@ pub const Action = enum {
     split_toggle, // pin the SD block to the right edge (session 17)
     col_view, // channel width: FULL > NOTE+INS > NOTE (session 19)
     follow_toggle,
-    pulse_toggle, // grid pulses: CHAR > LINE > OFF (s167c)
+    pulse_toggle, // grid pulses: OFF > LINE > CHAR; no key, PULSE on the PROJECT page has it
     pattern_next,
     pattern_prev,
     /// ... the same walk, PATTERN HOP patterns at a time (the CH-HOP's
@@ -671,8 +677,11 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     // in s62, which moved to ^V — "V for VIEW", and a ctrl chord is
     // where the other view switches already live (^W width, ^F follow).
     .{ .page_pattern, "f2" },
-    // ... and F4 is IT's instrument list — one key for all four of our
-    // lists, because they are four sections of one page (see the action)
+    // IT: F3 = the sample list, ^F3 its library
+    .{ .page_samples, "f3" },
+    .{ .open_sample, "ctrl+f3" },
+    // ... and F4 is IT's instrument list — one key for all of our
+    // lists, because they are sections of one page (see the action)
     .{ .page_rack, "f4" },
     // IT: F11 = order list and panning. A Mac's F11 is SHOW DESKTOP, hence
     // the second key
@@ -695,7 +704,7 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     // stops on one key (the reasoning that kept SPLIT off it too).
     .{ .col_view, "ctrl+w" },
     .{ .follow_toggle, "ctrl+f" },
-    .{ .pulse_toggle, "f3" },
+    .{ .pulse_toggle, "none" }, // PULSE on the PROJECT page and CTRL+P
     .{ .pattern_next, "+,=" }, // IT: +/- browse patterns
     .{ .pattern_prev, "-,_" },
     // the CTRL twins of the same two keys hop PATTERN HOP at a time —
@@ -831,6 +840,8 @@ pub fn describe(a: Action) []const u8 {
         .help => "this help",
         .quit => "quit",
         .page_pattern => "go to the PATTERN editor",
+        .page_samples => "go to the SAMPLES",
+        .open_sample => "SAMPLES: load a .wav",
         .page_rack => "INSTRUMENTS: next list",
         .page_song => "go to the ORDER LIST",
         .page_mixer => "go to THE MIXER",
@@ -939,6 +950,8 @@ const Raw = struct {
     help: ?[]const u8 = null,
     quit: ?[]const u8 = null,
     page_pattern: ?[]const u8 = null,
+    page_samples: ?[]const u8 = null,
+    open_sample: ?[]const u8 = null,
     page_rack: ?[]const u8 = null,
     page_song: ?[]const u8 = null,
     page_mixer: ?[]const u8 = null,
@@ -1122,8 +1135,13 @@ test "SID-Wizard's layout is inside the program, the file in keymaps/, and has i
     // no command the default can reach is out of reach here
     const imp = default();
     for (std.enums.values(Action)) |a| {
-        if (imp.label(a).len > 0) try std.testing.expect(km.label(a).len > 0);
+        switch (a) {
+            // F3 plays the pattern there, as in SID-Wizard: SAMPLES is one of F7's lists
+            .page_samples, .open_sample => try std.testing.expectEqualStrings("", km.labelAll(a)),
+            else => if (imp.label(a).len > 0) try std.testing.expect(km.label(a).len > 0),
+        }
     }
+    try std.testing.expectEqualStrings("G ^F3", km.labelAll(.pulse_toggle));
     try std.testing.expectEqualDeep(imp, try builtin(gpa, .impulse));
 }
 
@@ -1213,9 +1231,10 @@ test "default layout: the F-row means what Impulse Tracker means" {
     // ... and XXXV.5's two
     try std.testing.expectEqual(Action.page_viz, km.action(.{ .special = .shift_f3 }).?);
     try std.testing.expectEqual(Action.sid_timing, km.action(.{ .special = .shift_f12 }).?);
-    // F3 is DUET's one deliberate deviation (m64's ruling): IT's sample
-    // list is one of the four F4 walks, and the pulse keeps the key
-    try std.testing.expectEqual(Action.pulse_toggle, km.action(.{ .special = .f3 }).?);
+    // F3 = the sample list, ^F3 its library; the pulse has no key
+    try std.testing.expectEqual(Action.page_samples, km.action(.{ .special = .f3 }).?);
+    try std.testing.expectEqual(Action.open_sample, km.action(.{ .special = .ctrl_f3 }).?);
+    try std.testing.expectEqualStrings("", km.labelAll(.pulse_toggle));
     // ALT+F1..F8 = mute channels 1-8, the row under IT's ALT+F9/F10
     try std.testing.expectEqual(Action.chan_mute_1, km.action(.{ .special = .alt_f1 }).?);
     try std.testing.expectEqual(Action.chan_mute_8, km.action(.{ .special = .alt_f8 }).?);
@@ -1299,6 +1318,23 @@ test "XXXV.5: both layouts have the two new keys, and a file that uses one keeps
     );
     try std.testing.expectEqual(Action.page_viz, moved.action(.{ .special = .shift_f5 }).?);
     try std.testing.expectEqual(@as(?Action, null), moved.action(.{ .special = .shift_f12 }));
+}
+
+test "a layout file that uses F3 or CTRL+F3 keeps them, whatever they are in the default" {
+    const gpa = std.testing.allocator;
+    const km = try loadSlice(gpa,
+        \\.{ .pulse_toggle = "f3", .stop = "f8,ctrl+f3" }
+    );
+    try std.testing.expectEqual(Action.pulse_toggle, km.action(.{ .special = .f3 }).?);
+    try std.testing.expectEqual(Action.stop, km.action(.{ .special = .ctrl_f3 }).?);
+    try std.testing.expectEqualStrings("F3", km.label(.pulse_toggle));
+    try std.testing.expectEqualStrings("", km.labelAll(.page_samples));
+    try std.testing.expectEqualStrings("", km.labelAll(.open_sample));
+    // ... and says where the samples shall be
+    const moved = try loadSlice(gpa,
+        \\.{ .play_pattern = "f3", .page_samples = "ctrl+f7" }
+    );
+    try std.testing.expectEqual(Action.page_samples, moved.action(.{ .special = .ctrl_f7 }).?);
 }
 
 test "zon overlay rebinds, unbinds, and renames (sidwizard)" {
@@ -1460,8 +1496,8 @@ test "ctrl chords rebind through the overlay" {
         \\.{ .pulse_toggle = "ctrl+g", .rewind = "none" }
     );
     try std.testing.expectEqual(Action.pulse_toggle, km.action(.{ .ctrl = 'g' }).?);
-    // the F3 default was replaced by the rebind
-    try std.testing.expectEqual(@as(?Action, null), km.action(.{ .special = .f3 }));
+    // it has no key of its own to lose: F3 stays the samples'
+    try std.testing.expectEqual(Action.page_samples, km.action(.{ .special = .f3 }).?);
     try std.testing.expectEqual(@as(?Action, null), km.action(.{ .ctrl = 'r' }));
     try std.testing.expectEqualStrings("^G", km.label(.pulse_toggle));
 }

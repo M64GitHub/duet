@@ -1776,6 +1776,22 @@ pub const State = struct {
         }
     }
 
+    /// F3: THE P## LIST ITSELF, on the slot it was left on, out of whatever
+    /// list or editor one was in. False = this session has no samples.
+    pub fn toSamples(self: *State) bool {
+        if (!self.secShowable(.smp)) return false;
+        const cur = self.rackSec();
+        if (cur != .smp) {
+            self.sec_sel[@intFromEnum(cur)] = @intCast(@min(self.ins_sel -| self.rackStart(), 0xFFFF));
+            self.rack_sec = .smp;
+            self.ins_scroll = 0;
+            self.ins_sel = @min(self.secBase(.smp) + self.sec_sel[@intFromEnum(RackSec.smp)], self.rackLast());
+        }
+        self.ins_focus = .rack;
+        self.syncRackSel();
+        return true;
+    }
+
     /// ... AND F4 COMES BACK WHERE ONE WAS (XXXV.3): it wraps, so no list is
     /// out of its reach from there.
     pub fn backToRack(self: *State) void {
