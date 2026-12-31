@@ -1,6 +1,6 @@
 # The programs of the product page
 
-https://duet.m64.io runs two small WebAssembly programs, both made from DUET itself at the tag **`v1.0.0-beta.3`**. They are
+https://duet.m64.io runs two small WebAssembly programs, both made from DUET itself at the tag **`v1.0.0-beta.3.1`**. They are
 here so that everybody can read and build exactly what the page runs. A third one is built along with them, and is not on the
 page today.
 

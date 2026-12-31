@@ -6,7 +6,7 @@
 
 const std = @import("std");
 
-pub const STRING = "1.0.0-beta.3";
+pub const STRING = "1.0.0-beta.3.1";
 
 /// The short form for the title bar, `0.16`: there is room for four characters.
 pub const BAR = blk: {

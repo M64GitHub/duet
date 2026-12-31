@@ -7,7 +7,7 @@
 # visualizer, xlat.wasm the translating paste. All of them are built from the tag below, in a temporary clone: this
 # checkout stays as it is.
 set -euo pipefail
-tag=v1.0.0-beta.3
+tag=v1.0.0-beta.3.1
 tag=${FROM:-$tag} # FROM=HEAD tries the last commit
 
 stop() { printf 'STOPPED: %s\n' "$@" >&2; exit 1; }

@@ -1,5 +1,5 @@
 ![License](https://img.shields.io/badge/License-GPL--2.0--or--later-d678ff?style=flat)
-![Version](https://img.shields.io/badge/Version-1.0.0--beta.3-d678ff?style=flat)
+![Version](https://img.shields.io/badge/Version-1.0.0--beta.3.1-d678ff?style=flat)
 ![Zig](https://img.shields.io/badge/Zig-0.15.2-orange?style=flat)
 
 # DUET

@@ -3,6 +3,30 @@
 What changed for somebody who uses DUET, the newest version first. The versions
 before 1.0 were steps of the development.
 
+## 1.0.0-beta.3.1 (2027-01-01)
+
+A small version for the first evening with DUET, made after the first voices on beta.3. How a
+song sounds and how it is saved has not changed.
+
+- The first start says hello: the few keys one needs, and a button that opens one of the five
+  songs that come with DUET. `ENTER`, `ENTER`, `F5`, and it plays. Later it is WELCOME, the last
+  row of `Ctrl+P` on the PROJECT page.
+- On a Mac the five songs are inside DUET.app now, and the first `Ctrl+O` shows them. Before, it
+  showed an empty list. A song from there, or from any folder that cannot be written, keeps
+  its name, and SAVE asks for a folder.
+- `F3` goes to the samples and `Ctrl+F3` loads one, as in Impulse Tracker. SID-Wizard's layout
+  keeps its own `F3`.
+- The pattern grid no longer flashes with every note. If you like the light: `PULSE` on the
+  PROJECT page, or GRID PULSE in `Ctrl+P` on the grid. DUET remembers it. It had been on `F3`.
+- Keyboards that are not American, in the window: the piano goes by the place of the keys, so
+  a German or French keyboard plays the right notes. `[` `]` `;` `'` and the keys for note off
+  and fade are where they are on a US keyboard, and `?` is the help wherever it is written.
+- `ALT+PGUP` and `ALT+PGDN` change the octave on every keyboard, in the terminal as well. In the
+  window the numeric keypad's `/` and `*` do it, too, as in Impulse Tracker.
+- `--pulse off|line|char` sets the grid's light for one run.
+- `EXPORT .SID`: in a few tunes with chords or tempo programs one byte was wrong, and a chord or
+  a tempo played as another one. If a `.sid` of yours sounds odd in one place, export it again.
+
 ## 1.0.0-beta.3 (2027-01-01)
 
 The first public version. It is still beta: does all it should, thoroughly tested, needs user
