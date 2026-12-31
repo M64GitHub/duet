@@ -19,7 +19,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Opened and saved again: files, and how many came back the same
-FILES = dict(version="1.0.0-beta.3", modules=100, modules_same=99, instruments=324, instruments_same=324, it=234, it_same=234)
+FILES = dict(version="1.0.0-beta.3.1", modules=100, modules_same=99, instruments=324, instruments_same=324, it=234, it_same=234)
 
 # Why a module of SID-Wizard's differs
 WHY_SW = {

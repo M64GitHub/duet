@@ -1,7 +1,7 @@
 # Compatibility
 
-How DUET 1.0.0-beta.3 plays and saves Impulse Tracker and SID-Wizard files, compared with the programs they come
-from. Measured on 2026-12-29. This page is written by a script out of the test results, the differences included.
+How DUET 1.0.0-beta.3.1 plays and saves Impulse Tracker and SID-Wizard files, compared with the programs they come
+from. Measured on 2026-12-31. This page is written by a script out of the test results, the differences included.
 
 SID-Maker is the program that comes with SID-Wizard and makes a `.sid` or a `.prg` out of a module.
 
