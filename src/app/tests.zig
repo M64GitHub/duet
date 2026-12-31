@@ -53,6 +53,7 @@ test {
     _ = @import("ui/sheetedit.zig"); // ... and THE WAV SHEET's (XXXI)
     _ = @import("ui/slotmove.zig"); // XXXIV.4 MOVE TO ... — its number, a paste, what it says of the notes
     _ = @import("ui/welcome.zig");
+    _ = @import("ui/uskeys.zig"); // a key's character and its place, six keyboards
     _ = @import("place.zig"); // where a song may be kept: never in an app
     _ = @import("ui/question.zig"); // XXXIV.2d2 THE QUESTION BEFORE A SONG GOES AWAY — its answers, a paste, 80x24
     _ = @import("rescue.zig"); // XXXIV.2g THE RESCUE COPY — a folder per DUET, its lock, one whole copy always, the side thread

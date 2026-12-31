@@ -19,6 +19,7 @@ const duet = @import("duet"); // THE LIBRARY (XXI.c) — every engine name comes
 const swmod = duet.sid.swmod;
 const hud = @import("hud.zig");
 const opspick = @import("opspick.zig");
+const uskeys = @import("uskeys.zig");
 const ordedit = @import("ordedit.zig");
 const seqedit = @import("seqedit.zig");
 const tempoedit = @import("tempoedit.zig");
@@ -77,11 +78,7 @@ pub fn keyOf(p: Press, ch: *[1]u8) ?movy.input.Key {
 pub fn letter(k: anytype) u8 {
     const ch = k.sequence[0];
     if (!k.shift) return ch;
-    const plain = "`1234567890-=[]\\;',./";
-    const shifted = "~!@#$%^&*()_+{}|:\"<>?";
-    comptime std.debug.assert(plain.len == shifted.len);
-    if (std.mem.indexOfScalar(u8, plain, ch)) |i| return shifted[i];
-    return std.ascii.toUpper(ch);
+    return uskeys.shifted(ch) orelse std.ascii.toUpper(ch);
 }
 
 /// The character a key types. kitty and the window report the key and a SHIFT

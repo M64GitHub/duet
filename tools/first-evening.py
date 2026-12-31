@@ -1653,6 +1653,75 @@ def pulse_is_remembered(home):
     return "OFF, the ring, config.zon, one run, CTRL+P"
 
 
+GUI = os.path.join(os.path.dirname(pd.BIN), "duet-gui")
+
+
+def window(home, keys, *args, cwd=None, exe=None):
+    """A script through the window's own keyboard road (a hidden window, a picture nobody looks at)."""
+    n = len(keys.split()) * 2 + 60
+    r = subprocess.run([exe or GUI, "--gui-shot", str(n), os.path.join(home, "shot.bmp"), "--gui-size", "80x24", "--gui-keys", keys, *args],
+                       env={**os.environ, "HOME": home}, cwd=cwd or home, capture_output=True, text=True, timeout=60)
+    if r.returncode != 0:
+        raise Fail(f"the window: {r.returncode} {r.stderr[-300:]}")
+
+
+def notes(song, col=0, rows=12):
+    """The notes of a channel, off the file."""
+    out = subprocess.run([pd.BIN, "--dump-pat", "0", song], capture_output=True, text=True, timeout=20).stdout
+    got = [re.findall(r"[A-G][-#]\d|===|~~~|\^\^\^|\.\.\.|···", l) for l in out.splitlines()]
+    return [g[col] for g in got if len(g) > col][:rows]
+
+
+@case
+def other_keyboards(home):
+    """The window at a German and a French keyboard (`aty=z`: the key where a US one has its Y,
+    and it writes z): the piano by the place, ü ö ä and the like as the US key there, a name and
+    a letter that is a command by what is written on the key. A US script types the same notes."""
+    boards = {
+        # one octave down with [, two notes, up with the keypad's *, a third with ALT+PGDN
+        "US": ("z y [ z kp* q apgdn m ` 1 ~ . s d", "C-4 A-5 C-3 C-5 B-3 === ^^^ ~~~ ... C#3 D#3"),
+        "German": ("atz=y aty=z at[=ü atz=y kp* atq=q apgdn atm=m at`=^ at1=1 sat`=^ at.=. ats=s atd=d", None),
+        "French": ("atz=w aty=y at[=^ atz=w kp* atq=a apgdn atm=, at`=² at1=1 sat`=² at.=: ats=s atd=d", None),
+    }
+    want = boards["US"][1].split()
+    for name, (keys, _) in boards.items():
+        b = Box(home, name)
+        song = b.path("a.it")
+        shutil.copyfile(os.path.join(COR, "inst/notemap-split.it"), song)
+        window(b.home, "f2 " + keys + " ^s", song, cwd=b.dir)
+        got = notes(song, 0, len(want))
+        if got != want:
+            raise Fail(f"{name}: {got}, wanted {want}")
+    # a name takes the letters that are on the keys, and ü none
+    b = Box(home, "name")
+    song = b.path("a.it")
+    shutil.copyfile(os.path.join(COR, "inst/notemap-split.it"), song)
+    window(b.home, "f12 up up up up up up enter " + "bksp " * 25 + "atz=y aty=z at[=ü atu=u atq=a enter ^s", song, cwd=b.dir)
+    head = open(song, "rb").read()[4:30].rstrip(b"\0 ")
+    if head != b"yzua":
+        raise Fail(f"the name: {head}")
+    return "3 keyboards, 11 rows each, and a name"
+
+
+@case
+def the_window_says_hello(home):
+    """The same first minutes in the window, out of a package: the welcome's buttons, the songs,
+    and a save that asks where."""
+    exe, songs = package(home, sys.platform == "darwin")
+    exe = os.path.join(os.path.dirname(exe), "duet-gui")
+    shutil.copy2(GUI, exe)
+    was = {f: open(os.path.join(songs, f), "rb").read() for f in os.listdir(songs)}
+    h = os.path.join(home, "h")
+    os.makedirs(os.path.join(h, "Documents"))
+    window(h, "enter enter f2 end z ^s enter", "--page", "welcome", cwd="/", exe=exe)
+    got = sorted(os.listdir(os.path.join(h, "Documents")))
+    if got != ["beyond-the-border.it", "beyond-the-border.zon"]:
+        raise Fail(f"in Documents: {got}")
+    if was != {f: open(os.path.join(songs, f), "rb").read() for f in os.listdir(songs)}:
+        raise Fail("a song of the package has changed")
+    return "ENTER, ENTER, a note, ^S, ENTER"
+
+
 def run(name):
     home = tempfile.mkdtemp(prefix="first-evening-")
     t0 = time.time()

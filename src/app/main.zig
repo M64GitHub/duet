@@ -97,6 +97,7 @@ const sheetedit = @import("ui/sheetedit.zig");
 const pcmedit = @import("ui/pcmedit.zig");
 const question = @import("ui/question.zig");
 const welcomem = @import("ui/welcome.zig");
+const uskeys = @import("ui/uskeys.zig");
 const place = @import("place.zig");
 const recentpick = @import("ui/recentpick.zig");
 const slotmove = @import("ui/slotmove.zig");
@@ -2144,6 +2145,65 @@ fn movyToFormKey(k: anytype) ?widgets.FormKey {
     };
 }
 
+/// The key as this place reads it: by its character or by where it is on the
+/// keyboard (`ui/uskeys.zig`). Only the window tells the second. A key that comes
+/// up is read as the piano's, because a note is what it can end.
+fn keyMeant(sess: *Session, st: *hud.State, dialog: bool, km: *const keymap.Keymap, ev: fe_event.Keyed) movy.input.Key {
+    var k = ev.key;
+    if (ev.at.place == 0 or k.type != .Char) return k;
+    const where: uskeys.Where = if (k.event == .Release) .piano else keysWhere(sess, st, dialog);
+    if (ev.at.place < ' ') {
+        // the keypad's two, IT's octave keys, where there is an octave: they are
+        // whatever key this layout has for it
+        if (where == .text or (st.page() != .pattern and st.page() != .instruments)) return k;
+        const act: keymap.Action = if (ev.at.place == uskeys.KEYPAD_DIVIDE) .octave_down else .octave_up;
+        for (km.chars, 0..) |slot, ch| if (slot == act) {
+            k.sequence = uskeys.text(@intCast(ch));
+            break;
+        };
+        return k;
+    }
+    if (uskeys.read(k.sequence, k.shift, ev.at, where, km)) |r| {
+        k.sequence = uskeys.text(r.ch);
+        k.shift = r.shift;
+    }
+    return k;
+}
+
+/// Is the piano meant here, is a text typed, or neither?
+fn keysWhere(sess: *Session, st: *hud.State, dialog: bool) uskeys.Where {
+    if (!jump.pageHasKeys(st, dialog)) {
+        if (dialog or st.ask != null or st.offerUp() != null) return .text;
+        if (st.welcome != null) return .keys;
+        if (st.pcm_popup) return if (st.pcm.jam) .piano else .keys;
+        // the lists that take no letters but for a command
+        return if (st.help_open or st.undo_popup or st.import_popup or st.seed_popup) .keys else .text;
+    }
+    return switch (st.page()) {
+        .pattern => if (!st.edit_mode)
+            (if (st.jamSelPlayable()) .piano else .keys)
+        else switch (editTarget(st, sess)) {
+            .none => .keys,
+            .sw_cell => if (patedit.fieldAt(.sd, st.cursor_field) == .note) .piano else .keys,
+            .cell => |t| if (patedit.fieldAt(t.kind, st.cursor_field) == .note) .piano else .keys,
+        },
+        .instruments => if (insTextOpen(sess, st))
+            .text
+        else if (!st.edit_mode and st.jamSelPlayable()) .piano else .keys,
+        .project => if (st.proj_form.editing) .text else .keys,
+        else => .keys,
+    };
+}
+
+/// ALT+PGUP / ALT+PGDN, or whatever keys the layout has for the octave: up or down.
+fn octaveOf(k: anytype, km: *const keymap.Keymap) ?i8 {
+    return switch (km.action(movyToInKey(k) orelse return null) orelse return null) {
+        .octave_down => -1,
+        .octave_up => 1,
+        else => null,
+    };
+}
+
 /// Which of one F-key's four bindings a keypress means. Only a
 /// kitty/xterm modifier-parameter form (`CSI 1;5Q`, `CSI 21;2~`) ever
 /// sets a flag — a legacy terminal sends the bare key and lands on the
@@ -2226,6 +2286,8 @@ fn movyToInKey(k: anytype) ?keymap.InKey {
         // and ALT+DOWN are no layout's: the loop takes them (ui/jump.zig).
         .Left => if (k.alt) .{ .special = .alt_left } else null,
         .Right => if (k.alt) .{ .special = .alt_right } else null,
+        .PageUp => if (k.alt) .{ .special = .alt_pgup } else null,
+        .PageDown => if (k.alt) .{ .special = .alt_pgdn } else null,
         else => null,
     };
 }
@@ -23406,7 +23468,7 @@ fn runSession(
         var jumps: usize = 0;
         var arrow: fe_event.FeEvent = undefined;
         while (if (jumps > 0) arrow else try fe.next()) |fev| {
-            if (fev == .key and fev.key.event == .Press) pressed = true;
+            if (fev == .key and fev.key.key.event == .Press) pressed = true;
             jumps -|= 1;
             switch (fev) {
                 .quit => if (st.ask == null or st.ask.?.next != .quit)
@@ -23431,7 +23493,8 @@ fn runSession(
                     cols = sz.cols;
                     rows = sz.rows;
                 },
-                .key => |k| {
+                .key => |ev| {
+                    const k = keyMeant(sess, &st, dlg.open, &km, ev);
                     if (k.event == .Release) {
                         // jam gate-off on key release (kitty protocol) —
                         // fan out to both engines (no-op on the idle one);
@@ -23462,7 +23525,7 @@ fn runSession(
                         }
                         jumps = jump.steps(&st, dlg.open, k.type == .Up);
                         arrow = fev;
-                        arrow.key.alt = false;
+                        arrow.key.key.alt = false;
                         continue;
                     }
                     // what the key before this one did (a pick, a step away
@@ -23525,6 +23588,11 @@ fn runSession(
                     }
                     // the file dialog swallows everything else while open
                     if (dlg.open) {
+                        // (SHIFT+UP / SHIFT+DOWN are the dialog's own)
+                        if (!dlg.save_mode and k.type != .Char) if (octaveOf(k, &km)) |d| {
+                            auditionOctave(&st, d);
+                            continue;
+                        };
                         const dlg_act = dlg.handleKey(k, &cfg, &st);
                         // SPACE: play the highlighted file where it lies
                         if (dlg_act == .audition)
@@ -23816,6 +23884,10 @@ fn runSession(
                         if (k.event != .Press and
                             (st.pcm.jam or st.pcm.form.focused().kind != .num))
                             continue;
+                        if (st.pcm.jam) if (octaveOf(k, &km)) |d| {
+                            auditionOctave(&st, d);
+                            continue;
+                        };
                         if (k.type == .CtrlChar and k.sequence.len == 1 and k.sequence[0] == 'z') {
                             pcmUndoOp(sess, &st);
                             continue;
@@ -24102,6 +24174,10 @@ fn runSession(
                     // the receipt names each landing as it happens.
                     if (st.import_popup) {
                         if (k.event == .Release) continue;
+                        if (octaveOf(k, &km)) |d| {
+                            auditionOctave(&st, d);
+                            continue;
+                        }
                         const n_ins = if (sess.import_src) |m| m.view().count() else 0;
                         const vis = insview.importVisible(rows);
                         switch (k.type) {
@@ -24158,6 +24234,10 @@ fn runSession(
                     // is the one the title named.
                     if (st.seed_popup) {
                         if (k.event == .Release) continue;
+                        if (octaveOf(k, &km)) |d| {
+                            auditionOctave(&st, d);
+                            continue;
+                        }
                         const n_smp = st.pcmSlotCount();
                         const vis = insview.importVisible(rows);
                         switch (k.type) {
@@ -24620,6 +24700,11 @@ fn runSession(
                     if (k.alt and k.event == .Press) {
                         if (movyToInKey(k)) |ik| {
                             if (km.action(ik)) |act| {
+                                // ALT+PGUP / ALT+PGDN likewise: a page's own PGUP is no octave
+                                if (k.type == .PageUp or k.type == .PageDown) if (octaveOf(k, &km)) |d| {
+                                    auditionOctave(&st, d);
+                                    continue;
+                                };
                                 if (altArrow(sess, &st, &audio_ok, act, &km))
                                     continue;
                             }

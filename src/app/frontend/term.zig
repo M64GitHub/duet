@@ -197,7 +197,7 @@ pub const TermFrontend = struct {
             return .{ .resize = sz };
         }
         while (try movy.input.get()) |ev| switch (ev) {
-            .key => |k| return .{ .key = k },
+            .key => |k| return .{ .key = .{ .key = k } },
             .mouse => {},
         };
         return null;

@@ -273,6 +273,10 @@ pub const SpecialKey = enum {
     // fixed like the arrows themselves (JUMP_KEYS)
     alt_left,
     alt_right,
+    // ... and the octave's second pair: every keyboard has these two, where
+    // `[` and `]` are a US one's
+    alt_pgup,
+    alt_pgdn,
 };
 
 /// One incoming key, as main.zig hands it over.
@@ -553,8 +557,8 @@ fn isJump(tok: []const u8) bool {
 pub const Error = error{ BadKeyToken, OutOfMemory };
 
 /// "f1".."f12", "tab", "shift+tab", "enter", "space",
-/// "ctrl+up/down/left/right", "ctrl+a".."ctrl+z", or a single
-/// printable character.
+/// "ctrl+up/down/left/right", "alt+left/right", "alt+pgup/pgdn",
+/// "ctrl+a".."ctrl+z", or a single printable character.
 pub fn parseKey(tok: []const u8) Error!InKey {
     if (tok.len == 1) {
         const ch = tok[0];
@@ -594,7 +598,8 @@ pub fn parseKey(tok: []const u8) Error!InKey {
         .{ "enter", .enter },           .{ "ctrl+up", .ctrl_up },
         .{ "ctrl+down", .ctrl_down },   .{ "ctrl+left", .ctrl_left },
         .{ "ctrl+right", .ctrl_right }, .{ "alt+left", .alt_left },
-        .{ "alt+right", .alt_right },
+        .{ "alt+right", .alt_right },   .{ "alt+pgup", .alt_pgup },
+        .{ "alt+pgdn", .alt_pgdn },
     };
     for (specials) |entry| {
         if (std.mem.eql(u8, lower, entry[0])) return .{ .special = entry[1] };
@@ -713,8 +718,10 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     .{ .pattern_hop_next, "ctrl+=,ctrl++" },
     .{ .pattern_hop_prev, "ctrl+-,ctrl+_" },
     .{ .goto_pattern, "ctrl+g" },
-    .{ .octave_down, "[,{" },
-    .{ .octave_up, "],}" },
+    // `[` and `]` are keys of a US keyboard; the second pair is one that every
+    // keyboard has, and every terminal reports
+    .{ .octave_down, "[,{,alt+pgdn" },
+    .{ .octave_up, "],},alt+pgup" },
     // IT's instrument select on the pattern editor — ;/' are the
     // unshifted (kitty-safe) twins of </>, and piano gap keys
     .{ .ins_prev, ";,<" },

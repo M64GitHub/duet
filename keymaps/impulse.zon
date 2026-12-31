@@ -75,8 +75,8 @@
     .pattern_hop_next = "ctrl+=,ctrl++", // ... PATTERN HOP at a time
     .pattern_hop_prev = "ctrl+-,ctrl+_",
     .goto_pattern = "ctrl+g", // GO TO pattern: type the number
-    .octave_down = "[,{",
-    .octave_up = "],}",
+    .octave_down = "[,{,alt+pgdn", // the second pair is there on every keyboard
+    .octave_up = "],},alt+pgup",
     .ins_prev = ";,<", // IT: instrument select on the pattern editor
     .ins_next = "',>", //     (;/' = the kitty-safe unshifted twins)
     .jam_toggle = "space", // pattern page: EDIT <-> JAM (the SW deviation)

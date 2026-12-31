@@ -20,6 +20,7 @@
 //! cascade consumes movy-SHAPED keys no matter who synthesized them.
 
 const movy = @import("movy");
+const uskeys = @import("../ui/uskeys.zig");
 
 // The cell-grid bounds every layout decision is made against — shared
 // policy, not a terminal detail: the SDL window enforces the same 80x24
@@ -31,13 +32,16 @@ pub const MAX_COLS: usize = 300;
 
 pub const Size = struct { cols: usize, rows: usize };
 
+/// A key, and where on the keyboard it is: only the window knows that.
+pub const Keyed = struct { key: movy.input.Key, at: uskeys.At = .{} };
+
 pub const FeEvent = union(enum) {
     /// A key in movy's shape. The GUI synthesizes these with KITTY
     /// semantics — base codepoint + shift flag on .Char, ctrl folded
     /// into the arrow/home/end TYPES (ctrl wins over shift), .CtrlChar
     /// carrying the lowercase character, real Press/Repeat/Release —
     /// so every dispatcher behaves identically under both frontends.
-    key: movy.input.Key,
+    key: Keyed,
     /// The cell grid changed (terminal resized, window resized, font
     /// size stepped, fullscreen toggled). The loop rebuilds the shared
     /// canvas+frame, then calls the frontend's applyResize.

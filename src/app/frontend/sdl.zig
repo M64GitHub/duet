@@ -39,6 +39,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const movy = @import("movy");
 const canvas_mod = @import("../ui/canvas.zig");
+const uskeys = @import("../ui/uskeys.zig");
 const fe = @import("event.zig");
 
 const c = @cImport({
@@ -408,13 +409,16 @@ pub const GuiFrontend = struct {
                         .consumed => {},
                         .resized => |sz| return .{ .resize = sz },
                         .not_owned => if (self.translate(ev.key)) |k| {
+                            const at: uskeys.At = if (k.type == .Char) placeOf(ev.key) else .{};
                             if (self.opts.log_keys) {
                                 std.debug.print(
-                                    "gui: key frame={d} type={s} event={s} seq=\"{s}\" shift={} alt={} ctrl={}\n",
+                                    "gui: key frame={d} type={s} event={s} seq=\"{s}\" shift={} alt={} ctrl={}",
                                     .{ self.frame_no, @tagName(k.type), @tagName(k.event), k.sequence, k.shift, k.alt, k.ctrl },
                                 );
+                                if (at.place >= ' ') std.debug.print(" place=\"{c}\"", .{at.place});
+                                std.debug.print("\n", .{});
                             }
-                            return .{ .key = k };
+                            return .{ .key = .{ .key = k, .at = at } };
                         },
                     }
                 },
@@ -591,8 +595,12 @@ pub const GuiFrontend = struct {
             c.SDL_SCANCODE_KP_PERIOD => '.',
             else => kc,
         };
-        if (kc == 0 or kc >= 0x40000000) return null; // unmapped / functional keys
-        if (kc < 0x20) return null;
+        // a key without a character: a functional one, or a dead one, which has
+        // its place all the same
+        if (kc < 0x20 or kc > std.math.maxInt(u21)) {
+            if (ctrl or alt or uskeys.usAt(kev.scancode) < ' ') return null;
+            return .{ .type = .Char, .sequence = &.{}, .event = event, .shift = shift };
+        }
         if (kc >= 'A' and kc <= 'Z') kc += 32; // belt+braces: base is lowercase
         if (ctrl and kc == 'c')
             return .{ .type = .CtrlC, .sequence = &.{}, .event = event };
@@ -622,6 +630,16 @@ pub const GuiFrontend = struct {
             .event = event,
             .shift = shift,
         };
+    }
+
+    /// Where the key is, and what SHIFT writes on it.
+    fn placeOf(kev: anytype) uskeys.At {
+        var at = uskeys.At{ .place = uskeys.usAt(kev.scancode) };
+        if ((kev.mod & c.SDL_KMOD_SHIFT) != 0) {
+            const typed = c.SDL_GetKeyFromScancode(kev.scancode, c.SDL_KMOD_SHIFT, false);
+            if (typed > ' ' and typed < 0x7f) at.typed = @intCast(typed);
+        }
+        return at;
     }
 
     fn bare(t: movy.input.KeyType, event: movy.input.KeyEvent) movy.input.Key {
@@ -860,6 +878,8 @@ pub const GuiFrontend = struct {
             .{ "ains", PushSpec{ .scan = c.SDL_SCANCODE_INSERT, .mod = c.SDL_KMOD_LALT } },
             .{ "pgup", PushSpec{ .scan = c.SDL_SCANCODE_PAGEUP } },
             .{ "pgdn", PushSpec{ .scan = c.SDL_SCANCODE_PAGEDOWN } },
+            .{ "apgup", PushSpec{ .scan = c.SDL_SCANCODE_PAGEUP, .mod = c.SDL_KMOD_LALT } },
+            .{ "apgdn", PushSpec{ .scan = c.SDL_SCANCODE_PAGEDOWN, .mod = c.SDL_KMOD_LALT } },
             .{ "home", PushSpec{ .scan = c.SDL_SCANCODE_HOME } },
             .{ "end", PushSpec{ .scan = c.SDL_SCANCODE_END } },
             .{ "c-", PushSpec{ .key = '-', .mod = c.SDL_KMOD_LCTRL } },
@@ -898,6 +918,18 @@ pub const GuiFrontend = struct {
                 }
             }
         }
+        // `aty=z`: the key where a US keyboard has its Y, and it writes z (any
+        // character), so that a script can sit at a German keyboard. `saty=z`: with SHIFT
+        const at = if (std.mem.startsWith(u8, tok, "sat")) tok[1..] else tok;
+        if (at.len >= 5 and std.mem.startsWith(u8, at, "at") and at[3] == '=') {
+            if (uskeys.scancodeOf(at[2])) |scan| if (std.unicode.utf8Decode(at[4..])) |cp| return .{
+                .scan = scan,
+                .key = cp,
+                .mod = if (at.ptr != tok.ptr) c.SDL_KMOD_LSHIFT else 0,
+            } else |_| {};
+        }
+        if (std.mem.eql(u8, tok, "kp/")) return .{ .scan = c.SDL_SCANCODE_KP_DIVIDE, .key = c.SDLK_KP_DIVIDE };
+        if (std.mem.eql(u8, tok, "kp*")) return .{ .scan = c.SDL_SCANCODE_KP_MULTIPLY, .key = c.SDLK_KP_MULTIPLY };
         if (tok.len == 2 and tok[0] == '^') // ^x = ctrl chord
             return .{ .key = std.ascii.toLower(tok[1]), .mod = c.SDL_KMOD_LCTRL };
         // the XII alt letters, spelled the way the KEYMAP spells them —
