@@ -1534,12 +1534,13 @@ fn drawRecent(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize) void {
     }
 }
 
-/// CTRL+P here: the same list as a popup, the folder of the chosen one in full below it.
+/// CTRL+P here: the same list as a popup, the folder of the chosen one in full below it, and
+/// between the two the WELCOME of the first start.
 pub fn drawRecentPopup(c: *TextCanvas, st: *const hud.State) void {
     const w: usize = 60;
     const p = &st.recent_pick;
     const n = recentpick.count(st.recent, p.filter());
-    const h = recentpick.VIS + 5;
+    const h = recentpick.VIS + 7;
     if (c.w < w + 2 or c.h < h + 2) return;
     const x0 = (c.w - w) / 2;
     const y0 = (c.h - h) / 2;
@@ -1559,8 +1560,22 @@ pub fn drawRecentPopup(c: *TextCanvas, st: *const hud.State) void {
         c.putStr(x0 + 3, y, name[0..@min(name.len, w - 8 - tail.len)], fg, bg);
         c.putStr(x0 + w - 3 - tail.len, y, tail, if (on) fg else theme.text_dim, bg);
     }
+    if (st.recent.len == 0)
+        c.putStr(x0 + 3, y0 + 1, "no file yet - a song you open or save is listed here", theme.text_dim, theme.bg);
+    const pick = p.selected(st.recent);
+    if (p.hasWelcome()) {
+        const y = y0 + 2 + @max(@min(n, recentpick.VIS), 1);
+        const on = pick != null and pick.? == .welcome;
+        const fg = if (on) theme.bg else theme.text_bright;
+        const bg = if (on) theme.focus_bg else theme.bg;
+        c.putRepeat(x0 + 2, y, w - 4, ' ', fg, bg);
+        c.putStr(x0 + 3, y, recentpick.WELCOME, fg, bg);
+    }
     const room = w - 6;
-    if (p.selected(st.recent)) |at| {
+    if (pick) |pk| if (pk == .welcome)
+        c.putStr(x0 + 3, y0 + h - 3, "the first steps, as DUET shows them at its first start", theme.text_dim, theme.bg)
+    else {
+        const at = pk.file;
         var hbuf: [std.fs.max_path_bytes]u8 = undefined;
         var fbuf: [std.fs.max_path_bytes]u8 = undefined;
         const folder = tildeDir(st.recent[at], configm.homeDir(&hbuf), &fbuf);

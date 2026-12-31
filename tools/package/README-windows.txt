@@ -7,6 +7,7 @@ two synths and a mixer of its own.
 START     Unpack the whole zip, then double-click duet-gui.exe. Nothing gets
           installed. Windows may say "Windows protected your PC", because the
           program is not signed: click "More info", then "Run anyway".
+          DUET says the first keys itself; ENTER opens the songs in songs\.
           A song from songs\ dropped onto duet-gui.exe opens as well.
 KEYS      Ctrl+O opens a song, F5 plays it (some laptops want Fn with it), F8
           stops, ? shows all the keys, Ctrl+C leaves.

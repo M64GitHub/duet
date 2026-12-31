@@ -50,6 +50,7 @@ const movy = @import("movy");
 const theme = @import("theme.zig");
 const hud = @import("hud.zig");
 const config = @import("../config.zig");
+const place = @import("../place.zig");
 const chipfile = @import("../chipfile.zig"); // XXXIV.2e: a module's `.chip` is overwritten with it
 const seenm = @import("../seen.zig"); // XXXIV.2h: one file under two names
 const widgets = @import("widgets.zig");
@@ -197,7 +198,28 @@ pub const FileDialog = struct {
     pub fn openFor(self: *FileDialog, ctx: Context, mode: hud.FileMode, arms: hud.Arms, cfg: *const config.Config) void {
         var cwd: [std.fs.max_path_bytes]u8 = undefined;
         var home: [std.fs.max_path_bytes]u8 = undefined;
-        self.openAt(ctx, mode, arms, config.dialogDir(cfg.lastDir(ctx), std.process.getCwd(&cwd) catch null, config.homeDir(&home)));
+        const at = std.process.getCwd(&cwd) catch null;
+        // the very first OPEN of a DUET that the Finder has started: the songs it came with
+        if (ctx == .any and config.opens(cfg.lastDir(ctx)) == null and at != null and std.mem.eql(u8, at.?, "/"))
+            if (place.songsDir(&home)) |d| return self.openSongs(mode, arms, d);
+        self.openAt(ctx, mode, arms, config.dialogDir(cfg.lastDir(ctx), at, config.homeDir(&home)));
+    }
+
+    /// OPEN over the songs DUET came with, the cursor on the first project: ENTER opens it.
+    pub fn openSongs(self: *FileDialog, mode: hud.FileMode, arms: hud.Arms, dir_path: []const u8) void {
+        self.openAt(.any, mode, arms, dir_path);
+        for (self.matches.items, 0..) |ei, i| {
+            const e = &self.entries.items[ei];
+            if (e.is_dir or !std.ascii.endsWithIgnoreCase(e.name, ".zon")) continue;
+            self.sel = i;
+            return;
+        }
+    }
+
+    /// Another folder for a dialog that is open; what is typed stays.
+    pub fn goTo(self: *FileDialog, dir_path: []const u8) void {
+        self.setDir(dir_path);
+        self.rescan(null);
     }
 
     /// IMPORT ALL's: a SID-Wizard tune, whatever else this session could
@@ -243,7 +265,9 @@ pub const FileDialog = struct {
     ) void {
         // a SAVE never narrows (`exts()` short-circuits on save_mode),
         // so the arms are nothing this road has to know
-        self.openFor(ctx, mode, .{}, cfg);
+        var cwd: [std.fs.max_path_bytes]u8 = undefined;
+        var home: [std.fs.max_path_bytes]u8 = undefined;
+        self.openAt(ctx, mode, .{}, config.saveDir(cfg.lastDir(ctx), std.process.getCwd(&cwd) catch null, config.homeDir(&home)));
         self.swm_ext = swm_ext orelse ".swm";
         self.with_module = ctx == .project and swm_ext != null;
         self.save_mode = true;

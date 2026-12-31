@@ -12,6 +12,8 @@
 //!   - POPUP: whether a page says its name in big letters when one comes to it
 //!   - PULSE: whether the pattern grid lights up with the notes: off, line, char
 //!
+//!   - whether the welcome of the first start has been shown
+//!
 //!   - THE RECENT LIST (s177, XXXIII): the last 12 songs opened or
 //!     saved, newest first, absolute paths — the PROJECT page's FILES
 //!     chapter lists them. Yours, not a song's, like the favorites
@@ -22,6 +24,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const place = @import("place.zig");
 
 pub const N_FAVS = 8;
 
@@ -52,6 +55,16 @@ pub fn dialogDir(remembered: ?[]const u8, cwd: ?[]const u8, home: ?[]const u8) [
     if (opens(remembered)) |d| return d;
     if (cwd) |d| if (!std.mem.eql(u8, d, "/")) if (opens(d)) |x| return x;
     return opens(home) orelse "/";
+}
+
+/// ... and one that saves: never in a folder that takes no files, whatever was
+/// opened there.
+pub fn saveDir(remembered: ?[]const u8, cwd: ?[]const u8, home: ?[]const u8) []const u8 {
+    return dialogDir(takes(remembered), takes(cwd), home);
+}
+
+fn takes(dir: ?[]const u8) ?[]const u8 {
+    return if (place.takesFiles(dir orelse return null)) dir else null;
 }
 
 /// `dir` if it can be listed right now.
@@ -109,6 +122,8 @@ const Disk = struct {
     big_name: bool = true,
     /// PULSE under it, the grid's light: "off", "line", "char"; "" = never picked, OFF
     pulse: []const u8 = "",
+    /// the welcome of the first start has been shown
+    welcomed: bool = false,
     /// XXXIII THE RECENT LIST, newest first. A NESTED struct, not twelve
     /// more flat fields: std.zon's parser unrolls a struct's fields at
     /// comptime and the flat Disk ran out of branch quota the moment it
@@ -164,6 +179,8 @@ pub const Config = struct {
     big_name: bool = true,
     /// The PULSE switch's word, null = never picked (OFF).
     pulse: ?[]u8 = null,
+    /// The welcome has been shown on this machine.
+    welcomed: bool = false,
     /// XXXIII THE RECENT LIST: owned absolute paths, newest first.
     recent: [N_RECENT][]const u8 = @splat(""),
     recent_n: usize = 0,
@@ -350,6 +367,11 @@ pub const Config = struct {
         self.save();
     }
 
+    pub fn setWelcomed(self: *Config) void {
+        self.welcomed = true;
+        self.save();
+    }
+
     pub fn setPulse(self: *Config, name: []const u8) void {
         const copy = self.gpa.dupe(u8, name) catch return;
         if (self.pulse) |old| self.gpa.free(old);
@@ -399,6 +421,7 @@ pub const Config = struct {
         disk.rail_folded = self.rail_folded;
         disk.big_name = self.big_name;
         disk.pulse = self.pulse orelse "";
+        disk.welcomed = self.welcomed;
         inline for (0..N_RECENT) |i| {
             @field(disk.recent, recentField(i)) = if (i < self.recent_n) self.recent[i] else "";
         }
@@ -457,6 +480,7 @@ pub fn load(gpa: std.mem.Allocator) Config {
     if (raw.keys.len > 0) cfg.keys = gpa.dupe(u8, raw.keys) catch null;
     cfg.rail_folded = raw.rail_folded;
     cfg.big_name = raw.big_name;
+    cfg.welcomed = raw.welcomed;
     if (raw.pulse.len > 0) cfg.pulse = gpa.dupe(u8, raw.pulse) catch null;
     cfg.takeRecent(raw);
     return cfg;

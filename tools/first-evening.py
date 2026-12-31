@@ -6,6 +6,8 @@ why it is silent, the keys a Mac does not take, `-12`, a .wav among instruments,
 MAP in hex, a phrase of a lone .swm, `--help` on one screen. XXXV.8's jump: ALT
 and an arrow against eight plain steps, by every cell and its colours. OPEN's one
 line a song and its first hit, and a machine without a sound card. EXPORT .SID.
+And the first five minutes: the welcome, ENTER ENTER F5 out of a package, F3, the
+quiet grid, a song that came with DUET.
 
   python3 tools/first-evening.py              # every case; exit 0 = all pass
   python3 tools/first-evening.py --only pick
@@ -1344,6 +1346,311 @@ def jump_in_any_layout(home):
     s.cell("CH01", 8, "C-4 01 ··· ···").says(no="IT CHANNELS")
     s.keys("cf7", r"IT CHANNELS 3$").keys("?").d.see(r"\^F7 +one IT channel more", None)
     return "it loads, they jump, CTRL+F7 is IT CHANNELS"
+
+
+# ------------------------------------------------------- the first five minutes
+
+class Stranger:
+    """A DUET that has never been started here: an empty HOME, no DUET_NO_WELCOME, and
+    where asked for another binary, folder, size or program argument."""
+
+    def __init__(self, home, *args, cwd="/", size=(40, 150), bin=None):
+        self.home = home
+        os.makedirs(home, exist_ok=True)
+        old = nl.ct.ROWS, nl.ct.COLS, pd.BIN
+        os.environ.pop("DUET_NO_WELCOME", None)
+        nl.ct.ROWS, nl.ct.COLS = size
+        pd.BIN = bin or pd.BIN
+        try:
+            self.d = Duet(home, *args, per=0.12, cwd=cwd)
+        finally:
+            os.environ["DUET_NO_WELCOME"] = "1"
+            nl.ct.ROWS, nl.ct.COLS, pd.BIN = old
+
+    def up(self):
+        return "WELCOME TO DUET" in self.d.text()
+
+    def config(self):
+        f = os.path.join(self.home, ".config/duet/config.zon")
+        return open(f).read() if os.path.exists(f) else ""
+
+
+NAMES = {  # what the welcome has to say in each layout, by its heading
+    "impulse": ("HEAR IT    CTRL+O open a song     F5 play     F8 stop",
+                "LOOK       F2 PATTERN   F3 SAMPLES   F4 INSTRUMENTS   F12 PROJECT"),
+    "sidwizard": ("HEAR IT    CTRL+O open a song     F1 play     F4 stop",
+                  "LOOK       F5 PATTERN     F7 INSTRUMENTS     F8 PROJECT"),
+}
+
+
+@case
+def welcome(home):
+    """The first start of a fresh home folder, in both layouts, narrow and wide: once, whatever
+    closed it, and again from CTRL+P. `^C` and `q` ask over it, its own keys do what it says."""
+    n = 0
+    for layout, lines in NAMES.items():
+        for size in (24, 80), (40, 150):
+            n += 1
+            h = os.path.join(home, f"h{n}")
+            s = Stranger(h, "--keys", layout, size=size)
+            d = s.d
+            if s.up():
+                raise Fail("it does not wait for the logo")
+            d.keys("space")  # any key skips the logo
+            d.see("WELCOME TO DUET", None)
+            for l in lines + ("CHANGE IT  ARROWS walk     SHIFT+ARROWS change a value",
+                              "PLAY IT    SPACE  the keys are a piano, SPACE again: they type",
+                              "LOST?      CTRL+P all you can do here   ? all the keys   CTRL+Z undo",
+                              "OPEN A SONG", "START EMPTY"):
+                if l not in d.text():
+                    raise Fail(f"{layout} {size}: no line `{l}`")
+            if ("SAMPLES " in lines[1]) != (layout == "impulse"):
+                raise Fail("SAMPLES")
+            if ".welcomed = true" not in s.config():
+                raise Fail(f"config.zon does not know it: {s.config()}")
+            # ^C asks in front of it, NO is back in it
+            d.keys("^c").see(r"REALLY QUIT\?", None)
+            d.keys("esc")
+            d.pump(0.3)
+            if not s.up() or "REALLY QUIT" in d.text():
+                raise Fail("NO does not lead back to it")
+            if n == 1:
+                d.keys("esc")
+            elif n == 2:
+                d.keys("right enter")
+            elif n == 3:
+                d.keys("q").see(r"REALLY QUIT\?", None)
+                d.keys("esc")
+            else:
+                d.keys("f5").see("PATTERN", 0)  # SID-Wizard's own key for the page it names
+            d.pump(0.3)
+            if s.up():
+                raise Fail("it does not close")
+            d.quit()
+            # the second start is quiet, and CTRL+P has it
+            s = Stranger(h, "--keys", layout, size=size)
+            s.d.keys("space").pump(0.4)
+            if s.up():
+                raise Fail("the second start shows it again")
+            s.d.keys("^p").see(r"WELCOME", None)
+            s.d.keys("w e l c enter").see("WELCOME TO DUET", None)
+            s.d.keys("tab enter").pump(0.2)
+            if s.up() or "OPEN: FILE" in s.d.text():
+                raise Fail("TAB does not go to START EMPTY")
+            s.d.quit()
+    # the logo goes by itself, too
+    s = Stranger(os.path.join(home, "waits"))
+    s.d.see("WELCOME TO DUET", None, 9)
+    return "4 first starts, 4 second ones, and one that waited"
+
+
+@case
+def welcome_stays_away(home):
+    """A song named, --play, a page asked for, and a start that offers a rescued song: none of
+    them shows it, and the next plain start does."""
+    song = os.path.join(pd.ROOT, "gallery/songs/trance/clockwork-lullaby.zon")
+    for i, args in enumerate(([song], ["--play"], ["--page", "pattern"])):
+        s = Stranger(os.path.join(home, f"a{i}"), *args)
+        s.d.keys("space").pump(0.5)
+        if s.up():
+            raise Fail(f"{args}: it is up")
+        s.d.quit()
+        s = Stranger(s.home)
+        s.d.keys("space").see("WELCOME TO DUET", None)
+        s.d.quit()
+    # a DUET that died with unsaved work, and the start after it
+    h = os.path.join(home, "r")
+    s = Stranger(h, "--page", "pattern")
+    s.d.keys("space f2 z x c")
+    if not nl.settle(lambda: os.path.isdir(os.path.join(h, ".local/share/duet/rescue")) and
+                     any("song.zon" in f for _, _, f in os.walk(os.path.join(h, ".local/share/duet/rescue"))), 20):
+        raise Fail("no rescue copy")
+    os.kill(s.d.pid, 9)
+    time.sleep(0.3)
+    Duet.live.remove(s.d)
+    os.waitpid(s.d.pid, 0)
+    s = Stranger(h)
+    s.d.see("OPEN THE COPY", None, 8)
+    if s.up() or "welcomed = true" in s.config():
+        raise Fail("it stands beside the offer")
+    s.d.keys("esc").pump(0.5)
+    if s.up():
+        raise Fail("it comes up behind the offer")
+    return "a song, --play, a page, the offer"
+
+
+FIVE = ("trance/clockwork-lullaby.zon trance/clockwork-lullaby.it trance/two-suns-one-sky-banger.zon "
+        "trance/two-suns-one-sky-banger.it trance/two-suns-one-sky-banger.swm acid/litmus-jack.zon acid/litmus-jack.it "
+        "chiptune/beyond-the-border.zon chiptune/beyond-the-border.it one-sid/strychnine.swm").split()
+
+
+def package(folder, mac):
+    """The program with its songs, as tools/package.sh lays them out; the terminal's DUET stands
+    in for the window's."""
+    app = os.path.join(folder, "DUET.app/Contents") if mac else os.path.join(folder, "duet-1.0")
+    exe, songs = (os.path.join(app, "MacOS"), os.path.join(app, "Resources/songs")) if mac else (app, os.path.join(app, "songs"))
+    os.makedirs(exe), os.makedirs(songs)
+    shutil.copy2(pd.BIN, os.path.join(exe, "duet"))
+    for f in FIVE:
+        shutil.copyfile(os.path.join(pd.ROOT, "gallery/songs", f), os.path.join(songs, os.path.basename(f)))
+    return os.path.join(exe, "duet"), songs
+
+
+@case
+def enter_enter_f5(home):
+    """Out of a package, started from `/` as the Finder does: ENTER on OPEN A SONG, ENTER on the
+    first project, F5, and it plays. The first ^O goes to the songs as well, a later one does not."""
+    for mac in (True, False) if sys.platform == "darwin" else (False,):
+        exe, songs = package(os.path.join(home, "mac" if mac else "zip"), mac)
+        h = os.path.join(home, f"h{mac}")
+        s = Stranger(h, bin=exe)
+        s.d.keys("space").see("WELCOME TO DUET", None)
+        s.d.keys("enter").see("OPEN: FILE", None)
+        s.d.see(r"beyond-the-border\.zon \+ \.it", None)
+        s.d.keys("enter").see(r"OPENED beyond-the-border\.zon")
+        s.d.keys("f5").see(r"▶", 0)
+        s.d.see(r"ROW 0[4-9]", 1, 8)
+        s.d.quit()
+        # with START EMPTY: ^O, nothing remembered, the working folder is `/`
+        s = Stranger(h + "2", bin=exe)
+        s.d.keys("space").see("WELCOME TO DUET", None)
+        s.d.keys("esc ^o enter").see(r"OPENED beyond-the-border\.zon")
+        s.d.quit()
+        # ... from a folder somebody chose it opens there, as ever
+        s = Stranger(h + "3", bin=exe, cwd=os.path.join(pd.ROOT, "tests/corpus/swm"))
+        s.d.keys("space esc ^o").see("clear-sky.swm", None)
+        s.d.quit()
+    # a DUET without songs: the dialog as it was
+    h = os.path.join(home, "bare")
+    s = Stranger(h)
+    s.d.keys("space enter").see("OPEN: FILE", None)
+    s.d.see(r"DIR ▾ ~ ", None)
+    return "an app, a folder, ^O, and without songs"
+
+
+@case
+def songs_of_the_app(home):
+    """A song out of the app or from a folder nobody can write to: changed, then SAVE asks where,
+    in Documents, under its own name. The files it came from are what they were."""
+    if sys.platform == "win32":
+        return "not here"
+    said = []
+    for where in ("app", "closed") if sys.platform == "darwin" else ("closed",):
+        for song in "beyond-the-border.zon", "two-suns-one-sky-banger.zon", "strychnine.swm", "litmus-jack.it":
+            box = os.path.join(home, where + song)
+            exe, songs = package(box, where == "app")
+            root = os.path.join(box, "DUET.app") if where == "app" else songs
+            whole = lambda: {f: open(os.path.join(d, f), "rb").read() for d, _, fs in os.walk(root) for f in fs}  # noqa: E731
+            was = whole()
+            if where == "closed":
+                for f in os.listdir(songs):
+                    os.chmod(os.path.join(songs, f), 0o444)
+                os.chmod(songs, 0o555)
+            try:
+                h = os.path.join(box, "home")
+                docs = os.path.join(h, "Documents")
+                os.makedirs(docs)
+                d = Stranger(h, os.path.join(songs, song), bin=exe).d
+                # a note on a row of its own, and the save
+                d.keys("f2 end z").pump(0.2)
+                stem, ext = os.path.splitext(song)
+                d.keys("^s").see(r"came with DUET|nothing can be written")
+                d.see(r"SAVE", None)
+                d.see(r"DIR ▾ .*Documents", None)
+                if stem not in d.text():
+                    raise Fail(f"{song}: its name is not in the dialog")
+                d.keys("enter").see(r"SAVED", None, 8)
+                got = sorted(os.listdir(docs))
+                if stem + ext not in got:
+                    raise Fail(f"{song}: {got} in Documents")
+                # it is the user's own now: another change goes there without a word
+                stamp = open(os.path.join(docs, stem + ext), "rb").read(), len(got)
+                d.keys("esc f2 end x ^s").pump(0.4)
+                d.keys("esc").pump(0.2)
+                if "DIR ▾" in d.text() or len(os.listdir(docs)) != stamp[1]:
+                    raise Fail(f"{song}: the second save asks again")
+                if whole() != was:
+                    raise Fail(f"{song}: a file of the package has changed")
+                d.quit()
+                # a wav goes beside its song, and beside this one that is Documents
+                if song == "litmus-jack.it":
+                    d = Stranger(h, os.path.join(songs, song), bin=exe).d
+                    d.keys("f2 alt+b down down down enter ^b").see(r"WRITE P\w\w", None, 20)
+                    d.keys("down down down down enter").see(r"WROTE .*\.wav in Documents", None, 5)
+                    d.quit()
+                    if not any(f.endswith(".wav") for f in os.listdir(docs)):
+                        raise Fail(f"no .wav in Documents: {os.listdir(docs)}")
+                if whole() != was:
+                    raise Fail(f"{song}: a file of the package has changed")
+                said.append(song)
+            finally:
+                if where == "closed":
+                    os.chmod(songs, 0o755)
+    return f"{len(said)} songs, their packages untouched"
+
+
+@case
+def f3_is_samples(home):
+    """F3 goes to the P## list from every page and out of an editor, and stays there; ^F3 has the
+    dialog for a .wav open. A lone module has no samples, and the top line says so."""
+    pages = "f2 f11 f12 f4 sf4 sf3".split() + ["f4 enter", "f4 f4", "f4 f4 enter", "sf4 tab"]
+    for song in "rack.zon", "ins.it", None, "tune.swm":
+        s = Desk(home, *([song] if song else []), name=f"s{song}")
+        for page in pages:
+            s.keys(page).keys("f3")
+            if song == "tune.swm":
+                s.says("SAMPLES: a SID-Wizard module has none").d.see(r"W## SWM BANK", 2)
+                continue
+            s.says(r"P## IT SAMPLES - \w\w of").d.see(r"P## SAMPLES", 2)
+            s.keys("f3").says(r"P## IT SAMPLES").d.see(r"P## SAMPLES", 2)  # it stays
+            s.keys(page + " cf3").d.see(r"OPEN: INSTRUMENT \(\.wav\)", None)
+            s.keys("esc").d.see(r"P## SAMPLES", 2)
+        if song == "tune.swm":
+            s.keys("cf3")
+            if "OPEN:" in s.d.text():
+                raise Fail("^F3 opens a dialog in a lone module")
+        else:
+            s.keys("cf3").keys("k i c k enter", r"IMPORTED kick\.wav -> P\w\w")
+        s.d.quit()
+    # SID-Wizard's layout plays the pattern with it; a file that has the key keeps it
+    s = Desk(home, "rack.zon", "--keys", "sidwizard", name="sw", first="f4")
+    s.keys("f3").d.see("[▶●]", 0)
+    s.keys("f4 cf3").says("GRID PULSE LINE")
+    s.d.quit()
+    f = os.path.join(home, "keys.zon")
+    with open(f, "w") as out:
+        out.write('.{ .pulse_toggle = "f3" }')
+    s = Desk(home, "rack.zon", "--keys", f, name="own").keys("f3")
+    s.says("GRID PULSE LINE")
+    return "10 places in 4 kinds of session, and two other layouts"
+
+
+@case
+def pulse_is_remembered(home):
+    """The grid starts quiet. PULSE on the PROJECT page and GRID PULSE in CTRL+P turn it, the next
+    start knows it, --pulse is for one run."""
+    s = Desk(home, "rack.zon")
+    d = s.d
+    d.keys("f12" + " up" * 16 + " right right down down down").see("PULSE: the grid lights up", None)
+    d.see(r"PULSE\W+OFF", None)
+    s.keys("sright", "GRID PULSE LINE").keys("enter", "GRID PULSE CHAR").keys("sright", "GRID PULSE OFF").keys("sleft", "GRID PULSE CHAR")
+    d.quit()
+    conf = os.path.join(s.box.home, ".config/duet/config.zon")
+    if '.pulse = "char"' not in open(conf).read():
+        raise Fail(open(conf).read())
+    again = lambda *a: s.box.duet("rack.zon", *a)  # noqa: E731
+    d = again("--pulse", "line")
+    d.keys("f12").see(r"PULSE\W+LINE", None)
+    d.quit()
+    d = again()
+    d.keys("f12").see(r"PULSE\W+CHAR", None)
+    d.keys("f2 ^p").see("SIDE OPS", None)
+    d.keys("p u l s e").see(r"GRID PULSE", None)
+    d.keys("enter").see("GRID PULSE OFF")
+    # the list had marked the side to name it, and that is gone with it
+    if "MARK" in d.rows()[0] or not nl.settle(lambda: '.pulse = "off"' in open(conf).read()):
+        raise Fail("CTRL+P's row is not remembered")
+    return "OFF, the ring, config.zon, one run, CTRL+P"
 
 
 def run(name):

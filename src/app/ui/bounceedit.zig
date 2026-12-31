@@ -117,6 +117,8 @@ pub const Effect = enum { rerender, audition, write_wav, write_slot, close };
 /// Facts frozen at popup open (the transport stops, the popup is
 /// modal — nothing underneath moves until a WRITE runs).
 pub const OpenCtx = struct {
+    /// where the wav goes when that is not beside the song: "in Documents"
+    into: []const u8 = "",
     /// default wav/sample stem — "<song>-p<pat>"
     name: []const u8 = "untitled",
     pattern: u16 = 0,

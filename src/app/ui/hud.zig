@@ -10,6 +10,7 @@ const bounceedit = @import("bounceedit.zig");
 const sheetedit = @import("sheetedit.zig");
 const pcmedit = @import("pcmedit.zig");
 const question = @import("question.zig");
+const welcomem = @import("welcome.zig");
 const slotmove = @import("slotmove.zig");
 const savednote = @import("savednote.zig");
 const rescueask = @import("rescueask.zig");
@@ -545,6 +546,8 @@ pub const State = struct {
     /// THE OFFER at a start (XXXIV.2g): what a DUET that died left behind. It
     /// takes the keys while it is `offerUp`.
     offer: ?rescueask.Offer = null,
+    /// THE WELCOME, once at the first start and from `^P` on the PROJECT page.
+    welcome: ?welcomem.Welcome = null,
     /// MOVE TO ... (XXXIV.4), from `^P` on an instrument. It takes the keys.
     move: ?slotmove.Move = null,
     /// The key that answered is still held down: its repeats are not meant

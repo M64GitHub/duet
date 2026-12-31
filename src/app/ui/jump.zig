@@ -22,6 +22,7 @@ const DIALOG = "the file dialog"; // the one that is no field of the State
 const FRONT = [_]Front{
     .{ .name = "ask", .list = false },
     .{ .name = "offer", .list = true },
+    .{ .name = "welcome", .list = false },
     .{ .name = DIALOG, .list = true },
     .{ .name = "note", .list = false },
     .{ .name = "move", .list = false }, // a number, no list

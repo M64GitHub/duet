@@ -15,6 +15,7 @@ const duet = @import("duet");
 const wav = duet.audio.wav;
 const bounce = duet.bounce;
 const savefile = @import("savefile.zig");
+const place = @import("place.zig");
 
 // ------------------------------------------------------- the wav writer
 // Moved verbatim from src/audio/wav.zig (the reader stayed): the same
@@ -100,6 +101,7 @@ pub const StreamWriter = struct {
 };
 
 pub fn streamBegin(path: []const u8, rate: u32, format: wav.Format, channels: u8) !StreamWriter {
+    if (place.inApp(path)) return error.InsideApp;
     const file = std.fs.cwd().createFile(path, .{}) catch |err| return savefile.named(err, path);
     return streamInto(file, rate, format, channels);
 }

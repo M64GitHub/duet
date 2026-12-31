@@ -4,8 +4,8 @@ DUET is a music tracker, and two trackers in one: it plays and edits Impulse
 Tracker songs (.it) and SID-Wizard tunes (.swm), alone or both together, with
 two synths and a mixer of its own.
 
-START     Drag DUET.app into Applications, copy songs/ to a folder of yours, and
-          open DUET.
+START     Drag DUET.app into Applications and open it. It says the first keys;
+          ENTER opens the five songs that are in it. songs/ has them once more.
           duet is the same program for a terminal. Copy it where you like:
           ./duet songs/clockwork-lullaby.zon
 KEYS      Ctrl+O opens a song, F5 plays it (many Macs want fn with it), F8

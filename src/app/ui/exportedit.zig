@@ -75,6 +75,8 @@ pub const OpenCtx = struct {
     name: []const u8 = "untitled",
     /// the song screen's clock (songview.timelineOf), 0 = unknown
     est_secs: u32 = 0,
+    /// where the file goes when that is not beside the song: "in Documents"
+    into: []const u8 = "",
     /// pure-SWM session: loops forever, AUTO is not on the menu
     swm_only: bool = false,
     room_armed: bool = false,

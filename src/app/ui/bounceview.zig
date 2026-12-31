@@ -197,7 +197,12 @@ fn fieldHint(bs: *const bounceedit.State, focus: bounceedit.Wid, frame: u32, buf
         .chans => "the P## sample: STEREO as heard, MONO folds L+R",
         .loop => "ON writes the P## looping over its whole length",
         .slot => "SH+arrows walk the P## slots - up/down jump 10",
-        .wav => "ENTER writes the wav beside the song",
+        .wav => if (bs.ctx.into.len == 0)
+            "ENTER writes the wav beside the song"
+        else if (std.mem.eql(u8, bs.ctx.into, "in Documents"))
+            "ENTER writes the wav in Documents"
+        else
+            "ENTER writes the wav in your home folder",
         .pslot => blk: {
             if (bs.slot == 0) break :blk "every P## slot holds a sample";
             if (!bs.slotOccupied(bs.slot))

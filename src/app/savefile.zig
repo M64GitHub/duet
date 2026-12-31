@@ -19,6 +19,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const Mark = @import("seen.zig").Mark;
+const place = @import("place.zig");
 
 /// A project's `.swm`, `.swm.chip`, `.it` and `.zon`.
 const MAX = 4;
@@ -150,7 +151,7 @@ pub const Save = struct {
         for (0..40) |_| {
             for ([_][]const u8{ "/dev/", "/proc/" }) |p| if (std.mem.startsWith(u8, at, p)) return null;
             var buf: [std.fs.max_path_bytes]u8 = undefined;
-            const link = std.fs.cwd().readLink(at, &buf) catch return at;
+            const link = std.fs.cwd().readLink(at, &buf) catch return if (place.inApp(at)) error.InsideApp else at;
             at = if (std.fs.path.isAbsolute(link))
                 try self.mem().dupe(u8, link)
             else
@@ -274,6 +275,7 @@ pub fn why(err: anyerror) []const u8 {
         error.FileTooBig => "too big for this disk",
         error.FileNotFound, error.NotDir => "its folder is not there",
         error.ReadOnlyFileSystem => "the disk is read-only",
+        error.InsideApp => "it lies in an app, pick another folder",
         error.IsDir => "a folder has that name",
         error.NameTooLong, error.BadPathName => "the system does not take that name",
         error.SymLinkLoop => "a link that leads back to itself",

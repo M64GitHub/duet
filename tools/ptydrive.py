@@ -55,6 +55,9 @@ import time
 # m64 works on this Mac: a driven DUET plays into nothing (src/app/device.zig).
 # Every tool that presses keys imports this file, and their children inherit it.
 os.environ["DUET_SILENT"] = "1"
+# ... and is no stranger: a fresh HOME would meet the welcome of the first start
+# in every run. The cases that are about it take this away.
+os.environ["DUET_NO_WELCOME"] = "1"
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # DUET_BIN drives another build (s176): a check's build goes to a

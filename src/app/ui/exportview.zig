@@ -175,7 +175,12 @@ fn drawSetup(c: *canvas_mod.TextCanvas, st: *const hud.State, o: Origin) void {
 
 fn fieldHint(ex: *const exportedit.State, focus: exportedit.Wid) []const u8 {
     return switch (focus) {
-        .file => "the name - written beside the song, never overwrites",
+        .file => if (std.mem.eql(u8, ex.ctx.into, "in Documents"))
+            "the name - written in Documents, never overwrites"
+        else if (ex.ctx.into.len > 0)
+            "the name - written in your home folder"
+        else
+            "the name - written beside the song, never overwrites",
         .length => if (ex.ctx.swm_only)
             "SWM loops forever: digits m:ss set the length"
         else
@@ -294,6 +299,8 @@ fn drawDone(c: *canvas_mod.TextCanvas, st: *const hud.State, o: Origin) void {
         else
             std.fmt.bufPrint(&buf, "{s}.wav", .{ex.nameSlice()}) catch "";
         c.putStr(o.x + PAD + 9, o.y + 2, nm, theme.text_bright, theme.bg);
+        if (PAD + 9 + nm.len + 1 + ex.ctx.into.len + 2 <= W)
+            c.putStr(o.x + PAD + 9 + nm.len + 1, o.y + 2, ex.ctx.into, theme.text_dim, theme.bg);
 
         var tb: [8]u8 = undefined;
         const dur = exportedit.timeText(&tb, rc.frames / RATE);

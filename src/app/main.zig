@@ -50,6 +50,8 @@ var scheme_cli = false;
 var keys_cli: ?keymap.Layout = null;
 /// `--pulse`: the grid's light for this run, whatever the config remembers.
 var pulse_cli: ?hud.Pulse = null;
+/// `--page welcome`: it stands over the PROJECT page from the start.
+var start_welcome = false;
 /// `--gui-shot`: a picture has the same colours everywhere, whatever the config says.
 var scripted_shot = false;
 /// `--gui-motion`: pictures show an animation as it runs, not where it ends.
@@ -94,6 +96,9 @@ const sheetview = @import("ui/sheetview.zig");
 const sheetedit = @import("ui/sheetedit.zig");
 const pcmedit = @import("ui/pcmedit.zig");
 const question = @import("ui/question.zig");
+const welcomem = @import("ui/welcome.zig");
+const place = @import("place.zig");
+const recentpick = @import("ui/recentpick.zig");
 const slotmove = @import("ui/slotmove.zig");
 const rescue = @import("rescue.zig"); // a copy of unsaved work, for after a crash
 const rescueask = @import("ui/rescueask.zig");
@@ -1171,7 +1176,10 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 .instruments
             else if (std.mem.eql(u8, pg, "proj"))
                 .project
-            else if (std.mem.eql(u8, pg, "song"))
+            else if (std.mem.eql(u8, pg, "welcome")) blk: {
+                start_welcome = true;
+                break :blk .project;
+            } else if (std.mem.eql(u8, pg, "song"))
                 .song
             else if (std.mem.eql(u8, pg, "swmsong"))
                 .song_swm
@@ -3184,6 +3192,7 @@ fn openExportPopup(sess: *Session, st: *hud.State) void {
     var ctx = exportedit.OpenCtx{
         .name = name_src,
         .est_secs = est,
+        .into = songDirWords(sess),
         .swm_only = sess.song.module == null,
         .room_armed = !sess.song.room.virgin(),
         .strip_muted = any_strip or sess.fx_ret_mute != 0,
@@ -3557,8 +3566,11 @@ fn exportSampleWav(sess: *Session, st: *hud.State) void {
     }
     const secs = @as(f64, @floatFromInt(smp.length)) /
         @as(f64, @floatFromInt(@max(1, smp.c5speed)));
-    st.setStatus(std.fmt.bufPrint(&buf, "bounced {s}  ({d:.2}s  {d} Hz  {s})", .{
+    const into = songDirWords(sess);
+    st.setStatus(std.fmt.bufPrint(&buf, "bounced {s}{s}{s}  ({d:.2}s  {d} Hz  {s})", .{
         std.fs.path.basename(path),
+        @as([]const u8, if (into.len > 0) " " else ""),
+        into,
         secs,
         smp.c5speed,
         @as([]const u8, if (smp.channels == 2) "stereo" else "mono"),
@@ -3690,6 +3702,7 @@ fn bounceOpen(
         if (i >= 255) break;
         if (!smp.isBlank()) ctx.occ[i / 64] |= @as(u64, 1) << @intCast(i % 64);
     }
+    ctx.into = songDirWords(sess);
     st.bnc.open(ctx, .{
         .with_room = sess.bounce_cfg.with_room,
         .tail = sess.bounce_cfg.tail,
@@ -3947,8 +3960,11 @@ fn bounceWriteWav(sess: *Session, st: *hud.State) void {
         return;
     }
     const secs = @as(f64, @floatFromInt(bs.frames)) / @as(f64, @floatFromInt(SAMPLE_RATE));
-    const line = std.fmt.bufPrint(&buf, "WROTE {s}  ({d:.2}s {s})", .{
+    const into = songDirWords(sess);
+    const line = std.fmt.bufPrint(&buf, "WROTE {s}{s}{s}  ({d:.2}s {s})", .{
         std.fs.path.basename(path),
+        @as([]const u8, if (into.len > 0) " " else ""),
+        into,
         secs,
         switch (bs.format) {
             .pcm16 => @as([]const u8, "PCM16"),
@@ -4475,7 +4491,7 @@ fn sheetWriteDialog(sess: *Session, st: *hud.State, dlg: *filedialog.FileDialog,
     // the DIR row names a real folder, not a relative "."
     var hb: [std.fs.max_path_bytes]u8 = undefined;
     const home = std.fs.cwd().realpath(rel, &hb) catch rel;
-    dlg.openForSaveIn(.wav, sessFileMode(sess), .{ .made = stem }, configm.opens(cfg.lastDir(.wav)) orelse home);
+    dlg.openForSaveIn(.wav, sessFileMode(sess), .{ .made = stem }, saveFolder(cfg.lastDir(.wav)) orelse home);
 }
 
 /// The dialog picked a path: write it (`writeData`, the CLI's own),
@@ -5192,7 +5208,7 @@ fn printHelp(allocator: std.mem.Allocator, all: bool) !void {
         \\                       mixfx2 = the FX units and their return strips).
         \\                       Popups over a page, mostly for --dump-screen:
         \\                       open|ptnlen|undo|export|bounce|sheet|pcm|newsw|
-        \\                       savereport|fxreport|history|fx (fx = THE FX PICKER;
+        \\                       welcome|savereport|fxreport|history|fx (fx = THE FX PICKER;
         \\                       --fx-list picks which; history = ALT+SHIFT+P's
         \\                       list over the folder --clipboard-dir names, after
         \\                       --page ins the instruments' own; sheet = THE WAV
@@ -6171,6 +6187,7 @@ fn runDumpScreen(
         }, true);
     };
     drawPage(&canvas, &st, km);
+    if (start_welcome) (welcomem.Welcome{}).draw(&canvas, km);
     if (open_dlg) {
         // --page open: the file dialog over the pattern chrome, pinned
         // to tests/corpus (falls back to cwd) with a BLANK config so
@@ -8663,8 +8680,6 @@ fn opsOpen(sess: *const Session, st: *hud.State, cols: usize) void {
         .project => {
             if (st.proj_form.editing) {
                 st.setStatus("CTRL+P: finish the name first - ENTER keeps it, ESC takes it back");
-            } else if (st.recent.len == 0) {
-                st.setStatus("CTRL+P: nothing yet - a song you open or save is listed here");
             } else {
                 // the open song stands first: ENTER at once is the way back into the one before
                 st.recent_pick = .{ .sel = if (st.recent_cur == 0 and st.recent.len > 1) 1 else 0 };
@@ -19708,6 +19723,12 @@ fn applyExportSwm(
     st.setStatus(msg);
 }
 
+/// The folder a dialog wrote to last, if it takes files still.
+fn saveFolder(dir: ?[]const u8) ?[]const u8 {
+    const d = configm.opens(dir) orelse return null;
+    return if (place.takesFiles(d)) d else null;
+}
+
 /// [ EXPORT .SID ]. The file is made once before its name is asked for: a song
 /// that cannot be one says so at once, and nobody types a name for nothing.
 fn openExportSid(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, dlg: *filedialog.FileDialog, cfg: *configm.Config) void {
@@ -19717,7 +19738,7 @@ fn openExportSid(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, d
     const rel = songDir(&db, sess);
     var hb: [std.fs.max_path_bytes]u8 = undefined;
     const home = std.fs.cwd().realpath(rel, &hb) catch rel;
-    dlg.openForSaveIn(.sid, sessFileMode(sess), .ofFile(sess.proj_path orelse sess.swm_path orelse sess.module_path), configm.opens(cfg.lastDir(.sid)) orelse home);
+    dlg.openForSaveIn(.sid, sessFileMode(sess), .ofFile(sess.proj_path orelse sess.swm_path orelse sess.module_path), saveFolder(cfg.lastDir(.sid)) orelse home);
 }
 
 /// ... and the dialog has a name for it.
@@ -20862,6 +20883,18 @@ fn saveAction(
     dlg: *filedialog.FileDialog,
     cfg: *configm.Config,
 ) void {
+    // a song out of DUET.app or from a disk nobody can write to keeps its name,
+    // and SAVE asks where: the first save makes it the user's own
+    if (sessIdentity(sess)) |own| if (place.away(own)) {
+        openSaveAs(sess, dlg, cfg);
+        var ab: [160]u8 = undefined;
+        var nb: [4 * question.Question.NAME_W]u8 = undefined;
+        st.setStatus(std.fmt.bufPrint(&ab, "{s} {s} - pick a folder for yours", .{
+            question.fit(&nb, std.fs.path.basename(own), 30),
+            @as([]const u8, if (place.inApp(own)) "came with DUET" else "lies where nothing can be written"),
+        }) catch "pick a folder for it");
+        return;
+    };
     var asked: Asked = .{};
     asked.look(sess, sess.proj_path);
     if (asked.names.n > 0) {
@@ -20882,6 +20915,28 @@ fn saveAction(
         dlg.openForSave(.module, mode, cfg, .UNTITLED, null)
     else
         dlg.openForSave(.project, mode, cfg, .ofFile(sess.module_path), moduleExt(sess));
+}
+
+/// SAVE AS: the dialog this session's shape wants, with its song's name in it. A
+/// song whose own folder takes no files gets one that does.
+fn openSaveAs(sess: *Session, dlg: *filedialog.FileDialog, cfg: *const configm.Config) void {
+    const own = sessIdentity(sess);
+    const is_away = own != null and place.away(own.?);
+    if (sess.song.module == null and sess.song.sw_module != null and sess.proj_path != null) {
+        openSaveAsDuet(sess, dlg, cfg);
+    } else if (sess.song.module == null and sess.song.sw_module != null) {
+        // the .swm editor's SAVE AS — a new .swm file
+        dlg.openForSave(.swm, sessFileMode(sess), cfg, .ofFile(sess.swm_path), sessSwmExt(sess));
+    } else if (sessFileMode(sess) == .it) {
+        // [IT] saves .it ONLY (s42, m64's ruling) — SAVE AS
+        // included; SAVE AS DUET is the road to a project
+        dlg.openForSave(.module, sessFileMode(sess), cfg, .ofFile(sess.module_path), null);
+    } else {
+        const was = sess.module_path orelse sess.swm_path;
+        dlg.openForSave(.project, sessFileMode(sess), cfg, .ofFile(if (is_away) own else was), moduleExt(sess));
+    }
+    var hb: [std.fs.max_path_bytes]u8 = undefined;
+    if (is_away) dlg.goTo(place.homeFor(&hb, cfg.lastDir(dlg.ctx)));
 }
 
 /// SAVE AS DUET (XXXIV.2h): the save dialog for a project around a lone module
@@ -22411,11 +22466,19 @@ fn sessIdentity(sess: *const Session) ?[]const u8 {
     return sess.proj_path orelse sess.module_path orelse sess.swm_path;
 }
 
-/// The folder a WAV goes into: the song's own. A song without a file writes into
+/// The folder a WAV goes into: the song's own, or Documents for one whose folder takes no files. A song without a file writes into
 /// the working folder, or, started from the Finder, into the home folder.
 fn songDir(buf: *[std.fs.max_path_bytes]u8, sess: *const Session) []const u8 {
     const path = sessIdentity(sess) orelse return configm.homeForRoot(buf) orelse ".";
+    if (place.away(path)) return place.homeFor(buf, null); // its own folder takes no files
     return std.fs.path.dirname(path) orelse ".";
+}
+
+/// ... and in words when that is not the song's own, "" when it is.
+fn songDirWords(sess: *const Session) []const u8 {
+    if (!place.away(sessIdentity(sess) orelse return "")) return "";
+    var db: [std.fs.max_path_bytes]u8 = undefined;
+    return if (std.mem.endsWith(u8, songDir(&db, sess), "/Documents")) "in Documents" else "in your home folder";
 }
 
 /// An open or a save made `path` this session's own: remember it
@@ -22464,7 +22527,7 @@ fn loadRecentFixture(allocator: std.mem.Allocator, cfg: *configm.Config, path: [
 }
 
 /// The recent files' popup has every key. The entry ENTER picked, or null.
-fn recentKey(st: *hud.State, k: anytype) ?usize {
+fn recentKey(st: *hud.State, k: anytype) ?recentpick.Pick {
     if (k.event != .Press and k.event != .Repeat) return null;
     const p = &st.recent_pick;
     switch (k.type) {
@@ -22615,20 +22678,7 @@ fn projNav(
             },
             .save => saveAction(allocator, sess, st, dlg, cfg),
             .save_as_duet => openSaveAsDuet(sess, dlg, cfg),
-            .save_as => {
-                if (sess.song.module == null and sess.song.sw_module != null and sess.proj_path != null) {
-                    openSaveAsDuet(sess, dlg, cfg);
-                } else if (sess.song.module == null and sess.song.sw_module != null) {
-                    // the .swm editor's SAVE AS — a new .swm file
-                    dlg.openForSave(.swm, sessFileMode(sess), cfg, .ofFile(sess.swm_path), sessSwmExt(sess));
-                } else if (sessFileMode(sess) == .it) {
-                    // [IT] saves .it ONLY (s42, m64's ruling) — SAVE AS
-                    // included; SAVE AS DUET is the road to a project
-                    dlg.openForSave(.module, sessFileMode(sess), cfg, .ofFile(sess.module_path), null);
-                } else {
-                    dlg.openForSave(.project, sessFileMode(sess), cfg, .ofFile(sess.module_path orelse sess.swm_path), moduleExt(sess));
-                }
-            },
+            .save_as => openSaveAs(sess, dlg, cfg),
             // THE SOUNDS SWITCH (I.2d): IT's instrument/sample mode.
             // The flag itself is one bool the player re-reads per note
             // trigger, so the flip needs no device cycle — and neither
@@ -23308,13 +23358,21 @@ fn runSession(
     // bare launch = the D U E T splash over the fresh template's
     // chrome, ~3 s; any key skips. The caller decides (the template
     // means content is never null here); --page logo forces it.
-    var logo_until: u64 = if (start_logo and st.offer == null) logoview.LOGO_FRAMES else 0;
+    var logo_until: u64 = if (start_logo and st.offer == null and !start_welcome) logoview.LOGO_FRAMES else 0;
     // decode the mask once, splash or not: since s60 the cockpit wears
     // the same logotype as a WATERMARK, and a session that skipped the
     // splash must not be the one session without it (`catch {}` — a
     // tracker that cannot decode its own PNG still runs, it just has no
     // logo, exactly as `--help` treats it)
     logoview.init(allocator) catch {};
+
+    // THE WELCOME: once, at a start without a song, over the PROJECT page when the logo has gone.
+    // No tool of ours meets it (DUET_NO_WELCOME), no picture, and nobody whose song waits to be
+    // rescued: that one is asked first, and the welcome at the next start
+    var welcome_due = !cfg.welcomed and start_page == .project and !scripted_shot and !start_play and
+        st.offer == null and sess.module_path == null and sess.swm_path == null and sess.proj_path == null and
+        !sess.dirty and !std.process.hasEnvVarConstant("DUET_NO_WELCOME");
+    if (start_welcome) st.welcome = .{};
 
     // THE FRAME CLOCK (XXVIII D): a live session animates; a scripted
     // shot draws every animation settled unless --gui-motion asks
@@ -23440,6 +23498,30 @@ fn runSession(
                         const act = o.key(movyToFormKey(k) orelse continue, st.frame_no) orelse continue;
                         offerAnswered(allocator, sess, &st, &dlg, &audio_ok, model, act);
                         continue;
+                    }
+                    // THE WELCOME: its own keys, and one that does something on the page
+                    // closes it and does that
+                    if (st.welcome) |*w| {
+                        if (k.event != .Press) continue;
+                        if (k.type == .Tab or k.type == .ShiftTab) {
+                            w.tab();
+                            continue;
+                        }
+                        if (movyToFormKey(k)) |fk| {
+                            if (w.key(fk)) |act| {
+                                st.welcome = null;
+                                st.ask_hold = true; // held, it is not meant for the dialog
+                                var sb: [std.fs.max_path_bytes]u8 = undefined;
+                                if (act == .songs) if (place.songsDir(&sb)) |d|
+                                    dlg.openSongs(sessFileMode(sess), sessArms(sess), d)
+                                else
+                                    dlg.openFor(.any, sessFileMode(sess), sessArms(sess), &cfg);
+                                continue;
+                            }
+                            if (fk != .char) continue;
+                        }
+                        if ((if (movyToInKey(k)) |ik| km.action(ik) else null) == null) continue;
+                        st.welcome = null;
                     }
                     // the file dialog swallows everything else while open
                     if (dlg.open) {
@@ -23950,11 +24032,14 @@ fn runSession(
                     // spend bare letters on a filter while the grid
                     // underneath keeps every letter it owns
                     if (st.recent_popup) {
-                        if (recentKey(&st, k)) |i| {
-                            openRecent(allocator, sess, &st, &dlg, &cfg, &audio_ok, model, i);
-                            player_inst = sess.eng.player;
-                            sw_player = sess.eng.sw_player;
-                        }
+                        if (recentKey(&st, k)) |pick| switch (pick) {
+                            .file => |i| {
+                                openRecent(allocator, sess, &st, &dlg, &cfg, &audio_ok, model, i);
+                                player_inst = sess.eng.player;
+                                sw_player = sess.eng.sw_player;
+                            },
+                            .welcome => st.welcome = .{},
+                        };
                         continue;
                     }
                     const took = opsKey(allocator, sess, &st, &audio_ok, &dlg, &cfg, cols, k);
@@ -25298,6 +25383,14 @@ fn runSession(
             }
         }
 
+        if (welcome_due and st.frame_no >= logo_until and st.ask == null) {
+            welcome_due = false;
+            if (st.page() == .project and jump.pageHasKeys(&st, dlg.open)) {
+                st.welcome = .{};
+                cfg.setWelcomed();
+            }
+        }
+
         // a letter or ENTER answers once it proved to be no paste
         if (st.ask) |*q| if (q.tick(st.frame_no)) |a| {
             answered(allocator, sess, &st, &dlg, &cfg, &audio_ok, model, a);
@@ -26252,6 +26345,7 @@ fn runSession(
             if (st.move) |*m| m.rect(cols, rows) else null,
             if (st.note) |*n| n.rect(cols, rows) else null,
             if (st.offerUp()) |o| o.rect(cols, rows) else null,
+            if (st.welcome) |*w| w.rect(cols, rows) else null,
             if (st.ask) |*q| q.rect(cols, rows) else null,
         }) |box| if (box) |r| frame.shadeRect(
             @as(i32, @intCast(r.x0)) - 2,
@@ -26291,6 +26385,7 @@ fn runSession(
         if (st.move) |*m| m.draw(&canvas);
         if (st.note) |*n| n.draw(&canvas);
         if (st.offerUp()) |o| o.draw(&canvas);
+        if (st.welcome) |*w| w.draw(&canvas, &km);
         if (st.ask) |*q| q.draw(&canvas);
         // D3 THE COMMIT FLASH, over the finished page (0 once it decayed)
         canvas.flashRun(

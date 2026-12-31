@@ -7,7 +7,7 @@
 #   duet-<version>-windows-x86_64.zip
 #   duet-<version>-linux-x86_64.tar.gz
 #
-# In each: README.txt, five songs, the key layouts, and licences/ with what THIRD-PARTY.md § What goes with a release
+# In each: README.txt, five songs (DUET.app has them inside, too), the key layouts, and licences/ with what THIRD-PARTY.md § What goes with a release
 # asks for. It needs Zig 0.15.2 and python3; the Mac's part can only be made on a Mac. The same commit gives the same
 # bytes, in every folder (duet-gui for Linux has the path of Zig's package cache in it, out of a header of SDL's).
 set -euo pipefail
@@ -132,6 +132,7 @@ if wants mac; then
   sed -e "s/@VERSION@/$version/" -e "s/@NUMBER@/${version%%-*}/" -e "s/@MACOS@/$macos/" tools/package/Info.plist >"$app/Info.plist"
   plutil -lint -s "$app/Info.plist"
   beside mac "$m"
+  cp -R "$m/songs" "$app/Resources/songs" # and in the app, which gets dragged out of the DMG alone
 fi
 if wants windows; then
   mkdir -p "$work/w/duet-$version"
