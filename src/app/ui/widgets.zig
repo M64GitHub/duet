@@ -68,6 +68,8 @@ pub const FormWidget = struct {
     down_col: ?u8 = null,
     /// ... or the very widget it goes to, one that is no row further down.
     down_id: ?u8 = null,
+    /// ... and the one UP goes to.
+    up_id: ?u8 = null,
 };
 
 pub const FormKey = union(enum) {
@@ -251,7 +253,8 @@ pub const Form = struct {
     /// one stays put, and a vertical move lands on the nearest column
     /// that is actually drawn.
     fn move(self: *Form, dr: i8, dc: i8) FormEvent {
-        if (dr > 0) if (self.focused().down_id) |id| for (self.widgets, 0..) |w, i| {
+        const named = if (dr > 0) self.focused().down_id else if (dr < 0) self.focused().up_id else null;
+        if (named) |id| for (self.widgets, 0..) |w, i| {
             if (w.id != id or self.isHidden(i)) continue;
             const typed = self.commitNum();
             self.focus = i;

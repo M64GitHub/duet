@@ -10,6 +10,7 @@
 //!     the user's, never a song's, so it lives here and nowhere else
 //!
 //!   - POPUP: whether a page says its name in big letters when one comes to it
+//!   - PULSE: whether the pattern grid lights up with the notes: off, line, char
 //!
 //!   - THE RECENT LIST (s177, XXXIII): the last 12 songs opened or
 //!     saved, newest first, absolute paths — the PROJECT page's FILES
@@ -106,6 +107,8 @@ const Disk = struct {
     rail_folded: bool = false,
     /// POPUP on the PROJECT page: the big name of a page
     big_name: bool = true,
+    /// PULSE under it, the grid's light: "off", "line", "char"; "" = never picked, OFF
+    pulse: []const u8 = "",
     /// XXXIII THE RECENT LIST, newest first. A NESTED struct, not twelve
     /// more flat fields: std.zon's parser unrolls a struct's fields at
     /// comptime and the flat Disk ran out of branch quota the moment it
@@ -159,6 +162,8 @@ pub const Config = struct {
     rail_folded: bool = false,
     /// The POPUP switch: a page's name in big letters when one comes to it.
     big_name: bool = true,
+    /// The PULSE switch's word, null = never picked (OFF).
+    pulse: ?[]u8 = null,
     /// XXXIII THE RECENT LIST: owned absolute paths, newest first.
     recent: [N_RECENT][]const u8 = @splat(""),
     recent_n: usize = 0,
@@ -181,6 +186,8 @@ pub const Config = struct {
         self.scheme = null;
         if (self.keys) |k| self.gpa.free(k);
         self.keys = null;
+        if (self.pulse) |p| self.gpa.free(p);
+        self.pulse = null;
         self.clearRecent();
     }
 
@@ -343,6 +350,13 @@ pub const Config = struct {
         self.save();
     }
 
+    pub fn setPulse(self: *Config, name: []const u8) void {
+        const copy = self.gpa.dupe(u8, name) catch return;
+        if (self.pulse) |old| self.gpa.free(old);
+        self.pulse = copy;
+        self.save();
+    }
+
     pub fn lastDir(self: *const Config, ctx: Context) ?[]const u8 {
         return self.last.get(ctx);
     }
@@ -384,6 +398,7 @@ pub const Config = struct {
         disk.keys = self.keys orelse "";
         disk.rail_folded = self.rail_folded;
         disk.big_name = self.big_name;
+        disk.pulse = self.pulse orelse "";
         inline for (0..N_RECENT) |i| {
             @field(disk.recent, recentField(i)) = if (i < self.recent_n) self.recent[i] else "";
         }
@@ -442,6 +457,7 @@ pub fn load(gpa: std.mem.Allocator) Config {
     if (raw.keys.len > 0) cfg.keys = gpa.dupe(u8, raw.keys) catch null;
     cfg.rail_folded = raw.rail_folded;
     cfg.big_name = raw.big_name;
+    if (raw.pulse.len > 0) cfg.pulse = gpa.dupe(u8, raw.pulse) catch null;
     cfg.takeRecent(raw);
     return cfg;
 }
@@ -644,6 +660,7 @@ test "POPUP is on in a config that does not know it, and stays as it was switche
     const old = try std.zon.parse.fromSlice(Disk, gpa, ".{ .scheme = \"IMPULSE\", .rail_folded = true }", null, .{ .ignore_unknown_fields = true });
     defer std.zon.parse.free(gpa, old);
     try tst.expect(old.big_name);
+    try tst.expectEqualStrings("", old.pulse); // ... and PULSE is off in it
     for ([_]bool{ false, true }) |on| {
         var aw = std.Io.Writer.Allocating.init(gpa);
         defer aw.deinit();

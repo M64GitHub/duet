@@ -74,13 +74,15 @@ pub const Block = enum {
     roll_up,
     roll_down,
     bounce,
+    /// the grid's own light, no block's verb
+    pulse,
 
     /// Does it act on the marked block? A paste goes to the CURSOR, so a side
     /// that opening the list has marked says nothing about it, and must not
     /// stay behind for the next DEL (XXXIV.5d).
     pub fn onMark(self: Block) bool {
         return switch (self) {
-            .paste, .mix, .translate, .history => false,
+            .paste, .mix, .translate, .history, .pulse => false,
             else => true,
         };
     }
@@ -268,6 +270,7 @@ pub const BLOCK_ROWS = [_]Entry{
     .{ .op = .{ .block = .roll_up }, .name = "ROLL UP", .desc = "rotate the rows up; the top wraps to the bottom" },
     .{ .op = .{ .block = .roll_down }, .name = "ROLL DOWN", .desc = "rotate the rows down; the bottom wraps to the top" },
     .{ .op = .{ .block = .bounce }, .name = "BOUNCE TO AUDIO", .act = .export_sample, .it_only = true, .desc = "render the block: listen, save a wav, or fill a P##" },
+    .{ .op = .{ .block = .pulse }, .name = "GRID PULSE", .act = .pulse_toggle, .desc = "the light on the grid as it plays: OFF, LINE, CHAR" },
     // NO DOUBLE/HALVE LENGTH. They shipped in s68 and came straight
     // back out: our "stretch inside the block's own rows" dropped every
     // second note off the block's end, which is a delete wearing a
@@ -595,10 +598,10 @@ test "XII: the filter narrows, and the cursor stays inside the list" {
     try t.expectEqual(@as(?Entry, null), none.selected());
 }
 
-test "XXXIV.5d: a paste does not act on the mark, every other row of the grid does" {
+test "XXXIV.5d: a paste and the grid's light do not act on the mark, every other row of the grid does" {
     for (&BLOCK_ROWS) |*e| {
-        const pastes = std.mem.indexOf(u8, e.name, "PASTE") != null;
-        try t.expectEqual(!pastes, e.op.block.onMark());
+        const else_where = std.mem.indexOf(u8, e.name, "PASTE") != null or e.op.block == .pulse;
+        try t.expectEqual(!else_where, e.op.block.onMark());
     }
 }
 
@@ -610,7 +613,7 @@ test "XII: the picker teaches the keys it duplicates" {
     var with_keys: usize = 0;
     for ([_][]const Entry{ &BLOCK_ROWS, &SLOT_ROWS }) |rows| {
         for (rows) |*e| {
-            if (e.act == null) continue;
+            if (e.act == null or e.act == .pulse_toggle) continue; // that one has no key of its own
             with_keys += 1;
             try t.expect(e.keyLabel(&km).len > 0);
         }

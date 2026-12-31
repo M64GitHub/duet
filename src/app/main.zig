@@ -48,6 +48,8 @@ fn schemesIn(comptime used: usize) []const u8 {
 var scheme_cli = false;
 /// ... and `--keys`: a layout by its name, or `.own` for a file.
 var keys_cli: ?keymap.Layout = null;
+/// `--pulse`: the grid's light for this run, whatever the config remembers.
+var pulse_cli: ?hud.Pulse = null;
 /// `--gui-shot`: a picture has the same colours everywhere, whatever the config says.
 var scripted_shot = false;
 /// `--gui-motion`: pictures show an animation as it runs, not where it ends.
@@ -707,6 +709,11 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             theme.apply(theme.schemeByName(args[i + 1]) orelse
                 return usageError("--scheme <" ++ SCHEME_LIST ++ ">"));
             scheme_cli = true;
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--pulse")) {
+            if (i + 1 >= args.len) return usageError("--pulse <off|line|char>");
+            pulse_cli = std.meta.stringToEnum(hud.Pulse, args[i + 1]) orelse
+                return usageError("--pulse <off|line|char>");
             i += 1;
         } else if (std.mem.eql(u8, a, "--sid-quality")) {
             // s64 — the rig-wide reSID sampling method. The FILE's own
@@ -5224,6 +5231,8 @@ fn printHelp(allocator: std.mem.Allocator, all: bool) !void {
         \\  --scheme <s>         colour scheme:
         ++ " " ++ SCHEME_LIST ++ "\n" ++
         \\                       (the project page's COLOURS picks and keeps one)
+        \\  --pulse <p>          the light of the pattern grid as it plays, for this run:
+        \\                       off|line|char (PULSE on the PROJECT page keeps one)
         \\  --keys <layout>      impulse, sidwizard, or a file.zon of your own. Without
         \\                       it: what KEYS on the PROJECT page says, else
         \\                       ~/.config/duet/keys.zon, else impulse. ^K reloads
@@ -5475,6 +5484,7 @@ fn runShot(
     st.setPage(page);
     st.viz = viz;
     st.bar_style = bars;
+    st.pulse = pulse_cli orelse .off;
     // the cockpit's WORDMARK needs the mask whether or not the splash
     // ran (s60) — the shot twin of the session's own unconditional init
     logoview.init(allocator) catch {};
@@ -5730,7 +5740,7 @@ fn runShot(
         }
     } else {
         // scripted playback: cursor trail + beat thumps + note flashes,
-        // so the 'g' pulse layer is PNG-verifiable headless too
+        // so the pulse's layer (--pulse line|char) is PNG-verifiable headless too
         st.playing = true;
         var i: u32 = 0;
         while (i < frames) : (i += 1) {
@@ -8747,6 +8757,7 @@ fn opsRun(
         .roll_up => _ = blockShapeOp(sess, st, .roll_up),
         .roll_down => _ = blockShapeOp(sess, st, .roll_down),
         .bounce => bounceOpen(allocator, sess, st),
+        .pulse => {}, // the page's, not the block's: `opsKey` has the config
     }
 }
 
@@ -8821,7 +8832,7 @@ fn opsKey(
                 else => false,
             });
             switch (sel.op) {
-                .block => |op| opsRun(allocator, sess, st, op),
+                .block => |op| if (op == .pulse) stepPulse(st, cfg, 1) else opsRun(allocator, sess, st, op),
                 .slot => |op| slotOpsRun(allocator, sess, st, audio_ok, dlg, cfg, op),
                 .press => |p| if (p == .play_here) return .play else placeRun(sess, st, audio_ok, cols, p),
             }
@@ -22149,6 +22160,18 @@ fn flipPopup(st: *hud.State, cfg: *configm.Config) void {
         "POPUP OFF - the top line still says where you are");
 }
 
+/// PULSE: the grid's light, off when DUET is new. The key a layout may give it and CTRL+P's row
+/// do this step, too.
+fn stepPulse(st: *hud.State, cfg: *configm.Config, dir: i2) void {
+    st.pulse = st.pulse.step(dir);
+    cfg.setPulse(@tagName(st.pulse));
+    st.setStatus(switch (st.pulse) {
+        .off => "GRID PULSE OFF",
+        .line => "GRID PULSE LINE",
+        .char => "GRID PULSE CHAR",
+    });
+}
+
 fn stepQuality(
     sess: *Session,
     st: *hud.State,
@@ -22686,6 +22709,7 @@ fn projNav(
             .scheme => stepScheme(st, cfg, 1),
             .keys => st.layout_step = 1, // the loop has the layout
             .popup => flipPopup(st, cfg),
+            .pulse => stepPulse(st, cfg, 1),
             .export_wav => openExportPopup(sess, st),
             .export_swm => switch (swmVerb(sess)) {
                 // no SID half at all — say what would make one
@@ -22913,6 +22937,7 @@ fn projNav(
             .scheme => stepScheme(st, cfg, if (cy.delta >= 0) 1 else -1),
             .keys => st.layout_step = if (cy.delta >= 0) 1 else -1,
             .popup => flipPopup(st, cfg),
+            .pulse => stepPulse(st, cfg, if (cy.delta >= 0) 1 else -1),
             // XV: the DUST switch is a THREE-stop ring now (off > 8580 >
             // 6581 > off), so SHIFT+arrows walk it both ways exactly as
             // they walk a chip's — the LSDJ rule (s59) with something
@@ -23179,11 +23204,13 @@ fn runSession(
     if (!scheme_cli and !scripted_shot) {
         if (cfg.scheme) |name| theme.apply(theme.schemeByName(name) orelse 0);
     }
-    // ... and the ORDER RAIL's fold (XXVIII B1) and POPUP, which no option outranks
+    // ... and the ORDER RAIL's fold (XXVIII B1), POPUP and PULSE
     if (!scripted_shot) {
         st.rail_folded = cfg.rail_folded;
         st.big_name = cfg.big_name;
+        if (cfg.pulse) |name| st.pulse = std.meta.stringToEnum(hud.Pulse, name) orelse .off;
     }
+    if (pulse_cli) |p| st.pulse = p;
     // THE KEY LAYOUT by the same rule: `--keys`, else what KEYS picked, else the
     // user's own file, else the default
     st.layout = keys_cli orelse if (keys_path != null) .own else .impulse;
@@ -23264,7 +23291,7 @@ fn runSession(
     // per SW note value (frame numbers; 0 = inactive, ~1/3 s hold)
     var jam_hold: [96]u64 = @splat(0);
 
-    // beat-row glow pulse state ('g' toggles the effect; envelopes are
+    // beat-row glow pulse state (PULSE switches the effect; envelopes are
     // computed every frame so toggling on lands mid-song without a pop)
     var pulse_buf: [PULSE_TAP_FRAMES * 2]f32 = undefined; // ~11 ms RMS window off the tap
     var prev_lvl: [67]f32 = @splat(0);
@@ -25085,18 +25112,7 @@ fn runSession(
                                 else
                                     "FOLLOW OFF - the cursor stays where you put it");
                             },
-                            .pulse_toggle => {
-                                st.pulse = switch (st.pulse) {
-                                    .char => .line,
-                                    .line => .off,
-                                    .off => .char,
-                                };
-                                st.setStatus(switch (st.pulse) {
-                                    .char => "GRID PULSE CHAR",
-                                    .line => "GRID PULSE LINE",
-                                    .off => "GRID PULSE OFF",
-                                });
-                            },
+                            .pulse_toggle => stepPulse(&st, &cfg, 1),
                             // BROWSING PAST THE END GROWS THE SONG (m64,
                             // session 24). '+' walks the patterns and
                             // stops at the last one — where it arms an

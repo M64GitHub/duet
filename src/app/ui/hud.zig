@@ -102,16 +102,35 @@ pub const canonicalCell = screens.cellOf;
 
 pub const pageTitle = screens.title;
 
-/// Pattern-grid pulse mode (F3 cycles): CHAR = the rasterbar in
+/// Pattern-grid pulse mode (PULSE on the PROJECT page, GRID PULSE in CTRL+P):
+/// OFF = the grid stands still, and that is where it starts; LINE = nothing
+/// but the playhead line, its note-flash slabs lighting it as the song
+/// plays (m64's distraction-free mode); CHAR = the rasterbar in
 /// CHARACTER cells: the band around the playhead lit across its full
 /// rows, empty cells included, and each note's flash a slab on its own
-/// row (m64's C64 mode — all colour character-sized); LINE = nothing
-/// but the playhead line, its note-flash slabs lighting it as the song
-/// plays (m64's distraction-free mode); OFF = no pulses. s167 took the
+/// row (m64's C64 mode — all colour character-sized). s167 took the
 /// ring from seven to three by his word ("too many modes are
 /// confusing"): FULL and CLIPPED were pixel light the opaque grid hides,
 /// HALO and PAPER two more ways of saying what CHAR says.
-pub const Pulse = enum { char, line, off };
+pub const Pulse = enum {
+    off,
+    line,
+    char,
+
+    pub fn label(self: Pulse) []const u8 {
+        return switch (self) {
+            .off => "OFF",
+            .line => "LINE",
+            .char => "CHAR",
+        };
+    }
+
+    /// The next one of the ring, or the one before.
+    pub fn step(self: Pulse, dir: i2) Pulse {
+        const n = std.meta.fields(Pulse).len;
+        return @enumFromInt((@intFromEnum(self) + if (dir > 0) @as(usize, 1) else n - 1) % n);
+    }
+};
 
 /// The visualizer screen's modes; LEFT/RIGHT cycle them there.
 pub const Viz = enum {
@@ -1007,10 +1026,10 @@ pub const State = struct {
     sid_voice_chan: [sidrig.MAX_SIDS][3]u8 = @splat(@splat(255)),
     /// The project's chip inventory + channel map, mirrored for drawing.
     rig: sidrig.Rig = sidrig.Rig.init(),
-    // pattern-grid glow pulses ('g' cycles the mode; main.zig feeds the
-    // envelopes each frame, every one decays — nothing accumulates).
-    // HALO — the rasterbar — is the boot default (m64's pick).
-    pulse: Pulse = .char,
+    // pattern-grid glow pulses (main.zig feeds the envelopes each frame,
+    // every one decays — nothing accumulates). A quiet grid is the start;
+    // PULSE on the PROJECT page turns them on, and config.zon keeps it.
+    pulse: Pulse = .off,
     pulse_beat: f32 = 0, // beat-row thump envelope
     pulse_rms: f32 = 0, // master-mix RMS (scales the thump)
     chan_flash: [67]f32 = @splat(0), // per-column note flashes (64 IT + 3 SW)

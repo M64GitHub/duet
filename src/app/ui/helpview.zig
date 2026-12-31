@@ -566,6 +566,7 @@ const PROJ = [_]Section{
         fix("COLOURS", count("{d} schemes, kept for this machine", .{theme.SCHEMES.len})),
         fix("KEYS", "the key layout: Impulse Tracker's or SID-Wizard's"),
         fix("POPUP", "a page's name in big letters when you get there"),
+        fix("PULSE", "OFF > LINE > CHAR: the grid lights up as it plays"),
     } },
 };
 
@@ -692,7 +693,7 @@ const PATTERN = [_]Section{
     .{ .title = "VIEW", .lines = &.{
         act(.col_view, "column width"),
         act(.follow_toggle, "follow playback on / off"),
-        act(.pulse_toggle, "note pulse, 3 looks"),
+        act(.pulse_toggle, "grid pulse, 3 looks"),
         at(.co, act(.grid_cycle, "grid: IT UNITY POLY SWM")),
         at(.sid, act(.split_toggle, "pin SID columns right")),
         at(.it, act(.rail_toggle, "order rail on / off")),
